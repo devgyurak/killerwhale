@@ -182,7 +182,11 @@ def main() -> None:
     if root != OWN_ROOT:
         emit(run_twin(root, payload))
     session = str(payload.get("session_id") or payload.get("sessionId") or "unknown")
-    state_file = doc_sync.state_dir() / "stop-gate" / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+    try:
+        folder = doc_sync.state_dir()
+    except (doc_sync.GitError, OSError) as exc:
+        emit(block_a_few_times(payload, f"The stop gate cannot keep its state, so nothing was checked: {exc}"))
+    state_file = folder / "stop-gate" / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

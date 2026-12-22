@@ -327,6 +327,7 @@ class Report:
     missing: dict[str, set[str]] = field(default_factory=dict)  # doc -> code files
     unmapped: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
+    committed: bool = False  # `ack` is only for what is not committed yet
 
     @property
     def ok(self) -> bool:
@@ -339,7 +340,9 @@ class Report:
             for doc, codes in sorted(self.missing.items()):
                 lines.append(f"  - {doc}  ← {', '.join(sorted(codes))}")
             lines.append(
-                "  → Update the docs to match the code, or if nothing really needs to change, "
+                "  → These changes are committed. Commit the doc, or a `Docs-Ack: <doc>: <reason>` trailer if nothing needs to change."
+                if self.committed
+                else "  → Update the docs to match the code, or if nothing really needs to change, "
                 '`python3 scripts/agentic/doc_sync.py ack <doc> --reason "…"` (in a commit, a `Docs-Ack:` trailer).'
             )
         if self.unmapped:
@@ -385,6 +388,7 @@ def branch_report(base: str) -> Report:
     """What the commits since `base` left undone. A doc that is being edited now is on its way."""
     doc_map, commits = load_map(), f"{base}..HEAD"
     report = build_report(range_changes(commits), doc_map, range_acks(commits, doc_map), {})
+    report.committed = True
     for doc in working_changes():
         report.missing.pop(doc, None)
     return report

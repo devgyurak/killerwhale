@@ -155,6 +155,7 @@ class GuardCommands(unittest.TestCase):
             "git checkout main\ngit pull",
             "git checkout main # and back",
             "git checkout $(git merge-base HEAD develop)",
+            'git checkout "$(git rev-parse origin/develop)"',
             "git branch -f topic main",
             "git branch -d merged",
             'grep -n ".env" scripts/a.py',
@@ -791,6 +792,29 @@ class ScratchRepo(unittest.TestCase):
         with patch.object(sync_agent_assets, "_ours", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             sync_agent_assets._replace(path, b"new", {})
         self.assertEqual(path.read_text(encoding="utf-8"), "edited")
+
+    def test_given_file_system_without_links_when_replacing_then_edits_are_kept_and_new_content_arrives(self) -> None:
+        path = self.base / "a.md"
+        with patch.object(os, "link", side_effect=OSError(95, "not supported")):
+            for ours, expected in ((False, "edited"), (True, "new")):
+                path.write_text("edited", encoding="utf-8")
+                with patch.object(sync_agent_assets, "_ours", return_value=ours), patch.object(sync_agent_assets, "_keep"):
+                    self.assertEqual(sync_agent_assets._replace(path, b"new", {}), ours)
+                self.assertEqual(path.read_text(encoding="utf-8"), expected)
+
+    def test_given_program_still_writing_to_a_generated_file_when_syncing_then_its_text_can_be_found(self) -> None:
+        with (self.repo / ".agents/rules/rust.md").open("a") as editor:
+            with (self.repo / ".claude/rules/rust.md").open("a") as source:
+                source.write("\nMore.\n")
+            self.script("scripts/agentic/sync_agent_assets.py")
+            editor.write("late text\n")
+        kept = self.repo / ".git/agentic/replaced/.agents__rules__rust.md"
+        self.assertIn("late text", kept.read_text(encoding="utf-8"))
+        self.assertIn("More.", (self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"))
+
+    def test_given_state_that_cannot_be_kept_when_stopping_then_it_says_that_nothing_was_checked(self) -> None:
+        (self.repo / ".git/agentic").write_text("in the way", encoding="utf-8")
+        self.assertIn("Nothing was checked", self.stop(self.repo, "a")["systemMessage"])
 
     def test_given_source_linked_to_a_private_file_when_syncing_then_nothing_is_copied(self) -> None:
         private = self.base / "private.md"

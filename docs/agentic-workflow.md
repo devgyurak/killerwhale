@@ -46,6 +46,17 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 - Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error.
 - After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
 
+### Known limits
+
+These are accepted and not findings of a review. Reopen one when there is a new way to solve it.
+
+- Claude Code and Pi do not load the hooks of the repository when they are started in a subfolder. Only the tools can change that. The instructions, pre-commit, and CI still apply, and killerwhale's own hooks do not depend on it because they are installed per user.
+- A session on an unmerged branch is asked to repair what an earlier session committed there.
+- Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it.
+- pre-commit sets changes that are not staged aside while its hooks run, so they check what is committed. Running `doc_sync.py check --staged` by hand checks links in the files on disk.
+- The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
+- When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` (one per file), for a program that was still writing to it.
+
 ## Language
 
 `lint_language.py` fails on Hangul in tracked and untracked (not ignored) `.md`, `.toml`, `.yml`, `.yaml`, `.sh`, `.py`, `.ts`, `.mjs`, and `.json` files, and in comments of `.rs` files (string literals are allowed because tests use Korean input). A line containing `lang-ok` is allowed, for unicode test data and trigger phrases; `description:` lines in Markdown frontmatter are allowed without it. The Stop gate, pre-commit, and CI run it. The rule is in `.claude/rules/docs.md`.

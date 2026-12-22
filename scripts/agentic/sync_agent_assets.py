@@ -135,6 +135,23 @@ def _put_back(old: Path, path: Path) -> None:
             return
         except FileExistsError:
             continue
+        except OSError:  # no hard links on this file system
+            if not os.path.lexists(place):
+                os.rename(old, place)
+                return
+
+
+def _keep(old: Path, path: Path) -> None:
+    """A program that has the old file open may still be writing to it. That must end up somewhere it can be found."""
+    record = _record_file()
+    if not record:
+        return
+    folder = record.parent / "replaced"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(old, folder / _rel(path).replace("/", "__"))
+    except OSError:  # another file system, where the open file cannot be moved to
+        return
 
 
 def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:
@@ -158,12 +175,17 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
                     _put_back(old, path)
             if keep:
                 return False
+            _keep(old, path)
         if content is None:
             return True
         try:
             os.link(new, path)  # unlike a rename this fails if a new file appeared
         except FileExistsError:
             return False
+        except OSError:  # no hard links on this file system
+            if os.path.lexists(path):
+                return False
+            os.rename(new, path)
     return True
 
 

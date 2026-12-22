@@ -79,7 +79,7 @@ EOF
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
         < "$tmp/prompt.md" > "$2" 2> "$tmp/log" ;;
     pi)
-      pi -p --no-session --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
+      pi -p --no-session --no-extensions --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
         "Review as the attached instructions say." < /dev/null > "$2" 2> "$tmp/log" ;;
   esac
 }

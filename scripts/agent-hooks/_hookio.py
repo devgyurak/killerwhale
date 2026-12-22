@@ -126,8 +126,11 @@ def block_a_few_times(payload: dict[str, Any], failure: str) -> dict[str, Any]:
     count = int(text) if counter.is_file() and (text := counter.read_text().strip()).isdigit() else 0
     if count >= 3:  # for the rest of the session, or every turn would cost three more attempts
         return {"systemMessage": f"Nothing was checked. {failure}"}
-    counter.parent.mkdir(exist_ok=True)
-    counter.write_text(str(count + 1))
+    try:
+        counter.parent.mkdir(exist_ok=True)
+        counter.write_text(str(count + 1))
+    except OSError:  # it could not stop blocking, so it does not begin
+        return {"systemMessage": f"Nothing was checked. {failure}"}
     return {"decision": "block", "reason": failure}
 
 
