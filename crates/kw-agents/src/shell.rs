@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use kw_core::environment::{is_basic, own_path};
+use kw_core::environment::{inherited, is_basic};
 use rustix::process::{Pid, Signal};
 
 const MAX_OUTPUT: u64 = 4 << 20;
@@ -61,10 +61,7 @@ impl LoginShell {
     /// Runs a script without a terminal. `script` is for POSIX shells, `fish` for fish.
     pub(crate) fn script(&self, script: &str, fish: &str, arguments: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
-        command.env_clear().envs(std::env::vars().filter(|(name, _)| is_basic(name)));
-        if let Ok(path) = std::env::var("PATH") {
-            command.env("PATH", own_path(&path));
-        }
+        command.env_clear().envs(inherited(std::env::vars_os(), is_basic));
         command.env("HOME", &self.home).current_dir(&self.home);
         if self.name() == "fish" {
             command.args(["-lic", fish]).args(arguments);
