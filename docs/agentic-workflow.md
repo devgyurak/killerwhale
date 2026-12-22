@@ -20,6 +20,7 @@ Grok reads `.claude/` directly through its Claude compatibility feature. Adding 
 
 ```bash
 pre-commit install                             # git hooks (pre-commit, commit-msg)
+scripts/setup_zig.sh                           # Zig for libghostty, per checkout (docs/architecture.md#workspace-settings)
 python3 scripts/agentic/sync_agent_assets.py   # check generated files
 ```
 

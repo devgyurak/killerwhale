@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+kw-core = { path = "crates/kw-core" }
+kw-app = { path = "crates/kw-app" }
+kw-git = { path = "crates/kw-git" }
+kw-host = { path = "crates/kw-host" }
+kw-store = { path = "crates/kw-store" }
+kw-term = { path = "crates/kw-term" }
+
+getrandom = "0.4"
+# Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustix = { version = "1.1", features = ["event", "fs", "process", "pty", "stdio", "system", "termios"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-normalization = "0.1"
+
+rstest = "0.26"
+tempfile = "3"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"   # crates are added one by one
+
+[workspace.lints.rust]
+unsafe_code = "deny"            # only FFI modules open this with #![allow(unsafe_code)]
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"

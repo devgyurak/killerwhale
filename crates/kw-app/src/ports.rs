@@ -1,0 +1,209 @@
+//! Boundaries implemented by adapters.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+
+use kw_core::archive::Snapshot;
+use kw_core::git::{ListedWorktree, Status};
+use kw_core::path::CanonicalPath;
+use kw_core::project::Millis;
+use kw_core::removal::Known;
+use kw_core::session::GridSize;
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Millis;
+}
+
+/// A short random string that does not repeat.
+pub trait Ids: Send + Sync {
+    fn fresh(&self) -> String;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("cannot open or read the store: {0}")]
+    Unavailable(String),
+    #[error("data was written by a newer killerwhale (version {found}, supported {supported})")]
+    TooNew { found: u32, supported: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Put { kind: &'static str, id: String, json: String },
+    Delete { kind: &'static str, id: String },
+}
+
+/// JSON documents addressed by kind and id. The daemon is the only writer.
+pub trait Store: Send + Sync {
+    fn load(&self, kind: &str) -> Result<Vec<(String, String)>, StoreError>;
+    /// Applies all changes or none.
+    fn commit(&self, changes: &[Change]) -> Result<(), StoreError>;
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum GitError {
+    #[error("not a git repository: {}", .0.display())]
+    NotARepository(PathBuf),
+    #[error("git {command} failed: {message}")]
+    Failed { command: String, message: String },
+    #[error("git {0} did not finish in time")]
+    TimedOut(String),
+    #[error("cannot run git: {0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The repository that contains a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoLocation {
+    /// Root of the working tree the folder belongs to. None in a bare repository.
+    pub toplevel: Option<CanonicalPath>,
+    /// Root of the main working tree, or the repository folder when bare.
+    pub main_root: CanonicalPath,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewWorktree<'a> {
+    pub repo: &'a CanonicalPath,
+    pub path: &'a Path,
+    pub branch: &'a str,
+    pub base: &'a str,
+}
+
+/// What could disappear together with a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInspection {
+    pub uncommitted: Known<u32>,
+    pub orphan_commits: Known<u32>,
+    pub unpushed_commits: Known<u32>,
+    pub ignored_files: Known<u32>,
+    pub operation_in_progress: Known<bool>,
+    pub submodules: Known<bool>,
+    pub hidden_changes: Known<bool>,
+}
+
+pub trait Git: Send + Sync {
+    fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError>;
+    /// The first entry is the main working tree.
+    fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError>;
+    fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError>;
+    /// Ref to base new worktrees on. An error when there are no commits.
+    fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError>;
+    fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError>;
+    fn add_worktree(&self, new: &NewWorktree<'_>) -> Result<(), GitError>;
+    fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection;
+    /// Saves the working tree and index as commits held by `ref_name`. Does not change the working tree.
+    fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
+    /// Removes only if nothing changed since the snapshot.
+    fn remove_snapshotted(
+        &self,
+        repo: &CanonicalPath,
+        worktree: &CanonicalPath,
+        snapshot: &Snapshot,
+    ) -> Result<(), GitError>;
+    fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError>;
+    /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached.
+    fn restore(
+        &self,
+        repo: &CanonicalPath,
+        path: &Path,
+        branch: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<(), GitError>;
+    fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError>;
+}
+
+pub trait Files: Send + Sync {
+    /// Resolves symlinks and letter case. An error when the path does not exist.
+    fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath>;
+    /// For a missing path, resolves the nearest existing ancestor and appends the rest. For agents running in a deleted folder.
+    fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath>;
+    fn is_dir(&self, path: &Path) -> bool;
+    /// Counts as present when it cannot be checked.
+    fn may_exist(&self, path: &Path) -> bool;
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+}
+
+/// Number of terminals and agents running in a workspace.
+pub trait LiveSessions: Send + Sync {
+    fn count_in(&self, workspace: &kw_core::id::WorkspaceId) -> Known<u32>;
+}
+
+/// What to run in a new terminal.
+#[derive(Debug, Clone)]
+pub struct TerminalSpec {
+    /// Program and arguments. Empty means the user's login shell.
+    pub command: Vec<String>,
+    pub cwd: PathBuf,
+    /// Added on top of the inherited environment.
+    pub env: Vec<(String, String)>,
+    pub size: GridSize,
+    /// Screen of an earlier run, shown above the new output.
+    pub previous: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalEvent {
+    Output(Arc<[u8]>),
+    Resized(GridSize),
+    /// None when a signal killed the program. Always the last event.
+    Exited(Option<i32>),
+}
+
+/// A client's view of a terminal: its state now, and everything after it with no gap or overlap.
+pub struct Attachment {
+    pub size: GridSize,
+    /// Terminal state in libghostty's snapshot format.
+    pub snapshot: Vec<u8>,
+    /// Ends without `Exited` when the client fell too far behind. Attach again to catch up.
+    pub events: Receiver<TerminalEvent>,
+}
+
+/// Facts about a running terminal, reported as they change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalNotice {
+    Title(String),
+    /// Folder reported by the shell through OSC 7.
+    Cwd(PathBuf),
+    Bell,
+    /// Notification sent by a program through OSC 9 or 777.
+    Notification {
+        title: String,
+        body: String,
+    },
+    Exited(Option<i32>),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum TerminalError {
+    #[error("cannot start {program}: {message}")]
+    Spawn { program: String, message: String },
+    #[error("the terminal has ended")]
+    Ended,
+    #[error("the program is not reading its input")]
+    InputFull,
+    #[error("terminal failure: {0}")]
+    Failed(String),
+}
+
+pub trait Terminal: Send + Sync {
+    fn attach(&self) -> Result<Attachment, TerminalError>;
+    fn write(&self, bytes: &[u8]) -> Result<(), TerminalError>;
+    fn resize(&self, size: GridSize) -> Result<(), TerminalError>;
+    /// Screen and scrollback as plain text.
+    fn text(&self) -> Result<String, TerminalError>;
+    fn snapshot(&self) -> Result<Vec<u8>, TerminalError>;
+    /// Process group in the foreground, for finding out what runs in the terminal.
+    fn foreground(&self) -> Option<u32>;
+    /// Hangs up, then kills what is still there after a grace period. Returns at once.
+    fn terminate(&self);
+}
+
+/// Called from the terminal's own thread. Must not block or call back into the terminal.
+pub type NoticeSink = Box<dyn Fn(TerminalNotice) + Send>;
+
+pub trait Terminals: Send + Sync {
+    fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError>;
+}

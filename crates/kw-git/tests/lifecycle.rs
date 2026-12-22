@@ -1,0 +1,289 @@
+//! Creating, removing, archiving and restoring worktrees in real repositories.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use kw_app::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::removal::{Blocker, Known, RemovalMode};
+use rstest::rstest;
+use support::{World, git, read, write};
+
+struct Setup {
+    world: World,
+    repo: PathBuf,
+    service: Workspaces,
+    project: ProjectId,
+}
+
+fn setup() -> Setup {
+    let world = World::new();
+    let repo = world.monorepo("app");
+    let mut service = world.service();
+    let project = service.add_project(&repo, false).unwrap();
+    Setup { world, repo, service, project }
+}
+
+impl Setup {
+    fn create(&mut self, name: &str) -> (WorkspaceId, PathBuf) {
+        let request = CreateWorktree { name: name.into(), ..Default::default() };
+        let id = self.service.create_worktree(&self.project, &request).unwrap();
+        let path = self.service.workspace(&id).unwrap().path.as_path().to_path_buf();
+        (id, path)
+    }
+}
+
+fn blocked<T: std::fmt::Debug>(result: Result<T, WorkspaceError>) -> Vec<Blocker> {
+    let Err(WorkspaceError::Blocked(blockers)) = result else { panic!("expected a refusal, got {result:?}") };
+    blockers
+}
+
+fn status(dir: &Path) -> String {
+    git(dir, &["status", "--porcelain", "-uall"])
+}
+
+#[test]
+fn given_taken_name_when_creating_twice_then_number_is_added_and_ports_differ() {
+    // Given
+    let mut s = setup();
+
+    // When
+    let (first, first_path) = s.create("fix login");
+    let (second, second_path) = s.create("fix login");
+
+    // Then
+    let (a, b) = (s.service.workspace(&first).unwrap(), s.service.workspace(&second).unwrap());
+    assert_eq!(first_path, s.world.path("worktrees/app/fix-login"));
+    assert_eq!(second_path, s.world.path("worktrees/app/fix-login-2"));
+    assert_eq!((a.branch.as_deref(), b.branch.as_deref()), (Some("fix-login"), Some("fix-login-2")));
+    assert_eq!((a.port_base, b.port_base), (Some(41_000), Some(41_010)));
+}
+
+#[test]
+fn given_existing_branch_when_creating_exactly_then_nothing_is_created() {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["branch", "topic"]);
+    let request = CreateWorktree { name: "topic".into(), exact: true, base: None };
+
+    // When
+    let result = s.service.create_worktree(&s.project, &request);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::NamesExhausted(_))));
+    assert!(!s.world.path("worktrees/app/topic").exists());
+}
+
+#[test]
+fn given_option_like_base_when_creating_then_it_is_rejected() {
+    // Given
+    let mut s = setup();
+    let request = CreateWorktree { name: "x".into(), base: Some("--detach".into()), exact: false };
+
+    // When / Then
+    assert!(s.service.create_worktree(&s.project, &request).is_err());
+}
+
+#[test]
+fn given_repository_without_commits_when_creating_then_reason_is_reported() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("empty")).unwrap();
+    git(&world.path("empty"), &["init", "-q"]);
+    let mut service = world.service();
+    let project = service.add_project(&world.path("empty"), false).unwrap();
+
+    // When
+    let result = service.create_worktree(&project, &CreateWorktree { name: "x".into(), ..Default::default() });
+
+    // Then
+    assert!(result.unwrap_err().to_string().contains("no commits yet"));
+}
+
+#[test]
+fn given_uncommitted_work_when_deleting_then_it_is_kept_until_confirmed() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("packages/web/new.ts"), "draft");
+
+    // When
+    let refused = s.service.remove(&id, RemovalMode::Delete, &[]);
+    let survived = path.join("packages/web/new.ts").exists();
+    let confirmed = s.service.remove(&id, RemovalMode::Delete, &[Blocker::Uncommitted]);
+
+    // Then
+    assert_eq!(blocked(refused), [Blocker::Uncommitted]);
+    assert!(survived);
+    assert!(confirmed.is_ok());
+    assert!(!path.exists());
+    assert_eq!(git(&s.repo, &["branch", "--list", "fix"]), "fix");
+}
+
+#[test]
+fn given_main_worktree_when_removing_with_every_confirmation_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let id = s.service.all()[0].id.clone();
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[Blocker::MainWorktree]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::MainWorktree]);
+    assert!(s.repo.join("packages/web/src/main.ts").exists());
+}
+
+#[test]
+fn given_live_or_unknown_sessions_when_archiving_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+
+    // When
+    s.world.set_sessions(Known::Yes(1));
+    let live = s.service.remove(&id, RemovalMode::Archive, &[]);
+    s.world.set_sessions(Known::Unknown);
+    let unknown = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert_eq!(blocked(live), [Blocker::LiveSessions]);
+    assert_eq!(blocked(unknown), [Blocker::LiveSessions]);
+    assert!(path.exists());
+}
+
+#[test]
+fn given_detached_commit_when_deleting_then_lost_commits_block() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    git(&path, &["checkout", "-q", "--detach"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::OrphanCommits]);
+}
+
+#[test]
+fn given_staged_unstaged_and_untracked_work_when_archiving_then_restore_brings_all_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("staged.txt"), "staged\n");
+    git(&path, &["add", "staged.txt"]);
+    write(&path.join("staged.txt"), "edited after staging\n");
+    write(&path.join("packages/web/src/main.ts"), "two\n");
+    write(&path.join("한글 파일.txt"), "untracked\n");
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    write(&path.join("later.txt"), "x");
+    let before = (status(&path), git(&path, &["rev-parse", "HEAD"]), git(&path, &["ls-files", "-s"]));
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().unwrap();
+    let gone = !path.exists();
+    let mut reopened = s.world.service();
+    let restored = reopened.restore(&archive).unwrap();
+
+    // Then
+    assert!(gone);
+    assert_eq!(restored, id);
+    assert_eq!((status(&path), git(&path, &["rev-parse", "HEAD"]), git(&path, &["ls-files", "-s"])), before);
+    assert_eq!(read(&path.join("staged.txt")), "edited after staging\n");
+    assert_eq!(read(&path.join("한글 파일.txt")), "untracked\n");
+    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
+    assert_eq!(git(&s.repo, &["for-each-ref", "refs/killerwhale"]), "");
+}
+
+#[test]
+fn given_branch_moved_after_archiving_when_restoring_then_worktree_is_detached_at_old_commit() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().unwrap();
+    git(&s.repo, &["checkout", "-q", "fix"]);
+    git(&s.repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&path, &["branch", "--show-current"]), "");
+    assert_eq!(read(&path.join("draft.txt")), "draft");
+}
+
+#[test]
+fn given_archived_name_when_creating_same_name_then_its_place_stays_reserved() {
+    // Given
+    let mut s = setup();
+    let (id, _) = s.create("fix");
+    s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    git(&s.repo, &["branch", "-D", "fix"]);
+
+    // When
+    let (_, path) = s.create("fix");
+
+    // Then
+    assert_eq!(path, s.world.path("worktrees/app/fix-2"));
+}
+
+#[rstest]
+#[case::nested_repository(&["init", "-q", "tools/inner"], Blocker::HiddenChanges)]
+#[case::assume_unchanged(&["update-index", "--assume-unchanged", "packages/web/src/main.ts"], Blocker::HiddenChanges)]
+#[case::bisect(&["bisect", "start"], Blocker::OperationInProgress)]
+fn given_state_a_snapshot_cannot_hold_when_archiving_then_it_is_refused(
+    #[case] command: &[&str],
+    #[case] expected: Blocker,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    git(&path, command);
+    write(&path.join("tools/inner/file.txt"), "x");
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert!(blocked(result).contains(&expected));
+    assert!(path.exists());
+}
+
+#[test]
+fn given_initialized_submodule_when_archiving_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let library = s.world.monorepo("library");
+    let (id, path) = s.create("fix");
+    let source = library.to_str().unwrap();
+    git(&path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::Submodules]);
+}
+
+#[test]
+fn given_unreadable_repository_when_refreshing_then_known_workspaces_are_kept() {
+    // Given
+    let mut s = setup();
+    s.create("fix");
+    std::fs::rename(s.repo.join(".git"), s.repo.join(".git-moved")).unwrap();
+
+    // When
+    let result = s.service.refresh(&s.project);
+
+    // Then
+    assert!(result.is_err());
+    assert_eq!(s.service.all().len(), 2);
+}

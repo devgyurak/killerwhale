@@ -1,0 +1,412 @@
+//! Registers projects and creates, archives and removes workspaces.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kw_core::archive::Archive;
+use kw_core::id::{ArchiveId, ProjectId, WorkspaceId};
+use kw_core::name::{self, NameError};
+use kw_core::path::{CanonicalPath, innermost};
+use kw_core::project::{self, Project, ProjectKind, SeenWorktree, Workspace};
+use kw_core::removal::{self, Blocker, RemovalFacts, RemovalMode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::ports::{Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, Store, StoreError};
+
+const PROJECT: &str = "project";
+const WORKSPACE: &str = "workspace";
+const ARCHIVE: &str = "archive";
+/// How many numbered names to try on a collision. Same as Orca worktree-remote.ts.
+const NAME_ATTEMPTS: u32 = 100;
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Name(#[from] NameError),
+    #[error("cannot check path {}: {source}", path.display())]
+    Path { path: PathBuf, source: std::io::Error },
+    #[error("not a git repository: {}; add it as a folder project instead", .0.display())]
+    NotARepository(PathBuf),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("a folder project cannot have worktrees")]
+    FolderProject,
+    #[error("no free name found for {0}")]
+    NamesExhausted(String),
+    #[error("needs confirmation before removal: {0:?}")]
+    Blocked(Vec<Blocker>),
+    #[error("stored data is unreadable: {0}")]
+    Corrupt(String),
+}
+
+/// Where a folder belongs. A folder that belongs nowhere is reported, never dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Workspace(WorkspaceId),
+    Unregistered { dir: CanonicalPath },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateWorktree {
+    pub name: String,
+    pub base: Option<String>,
+    /// Fail on a name collision instead of appending a number.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemovalPlan {
+    pub facts: RemovalFacts,
+    pub blockers: Vec<Blocker>,
+}
+
+#[derive(Clone)]
+pub struct Ports {
+    pub store: Arc<dyn Store>,
+    pub git: Arc<dyn Git>,
+    pub files: Arc<dyn Files>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn Ids>,
+    pub sessions: Arc<dyn LiveSessions>,
+}
+
+pub struct Workspaces {
+    ports: Ports,
+    /// Where new worktrees go.
+    worktrees_dir: PathBuf,
+    projects: Vec<Project>,
+    workspaces: Vec<Workspace>,
+    archives: Vec<Archive>,
+}
+
+fn load<T: DeserializeOwned>(store: &dyn Store, kind: &str) -> Result<Vec<T>, WorkspaceError> {
+    let corrupt = |id: &str, e: serde_json::Error| WorkspaceError::Corrupt(format!("{kind}/{id}: {e}"));
+    store.load(kind)?.iter().map(|(id, json)| serde_json::from_str(json).map_err(|e| corrupt(id, e))).collect()
+}
+
+fn put<T: Serialize>(kind: &'static str, id: &str, value: &T) -> Result<Change, WorkspaceError> {
+    let json = serde_json::to_string(value).map_err(|e| WorkspaceError::Corrupt(format!("{kind}/{id}: {e}")))?;
+    Ok(Change::Put { kind, id: id.to_owned(), json })
+}
+
+impl Workspaces {
+    pub fn open(ports: Ports, worktrees_dir: PathBuf) -> Result<Self, WorkspaceError> {
+        let store = ports.store.as_ref();
+        let mut projects: Vec<Project> = load(store, PROJECT)?;
+        projects.sort_by_key(|p| p.added_at);
+        let (workspaces, archives) = (load(store, WORKSPACE)?, load(store, ARCHIVE)?);
+        Ok(Self { projects, workspaces, archives, ports, worktrees_dir })
+    }
+
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    pub fn all(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
+    pub fn archives(&self) -> &[Archive] {
+        &self.archives
+    }
+
+    pub fn workspace(&self, id: &WorkspaceId) -> Result<&Workspace, WorkspaceError> {
+        self.workspaces.iter().find(|w| w.id == *id).ok_or_else(|| WorkspaceError::NotFound(id.to_string()))
+    }
+
+    pub fn project(&self, id: &ProjectId) -> Result<&Project, WorkspaceError> {
+        self.projects.iter().find(|p| p.id == *id).ok_or_else(|| WorkspaceError::NotFound(id.to_string()))
+    }
+
+    /// Adds a folder as a project. Picking a subfolder or a linked worktree registers the whole repository and
+    /// remembers the picked folder as the start location. Returns the existing project if there is one.
+    pub fn add_project(&mut self, path: &Path, as_folder: bool) -> Result<ProjectId, WorkspaceError> {
+        let dir = self.canonical(path)?;
+        let (kind, root, start_dir) = if as_folder {
+            (ProjectKind::Folder, dir.clone(), None)
+        } else {
+            let place = match self.ports.git.locate(&dir) {
+                Err(GitError::NotARepository(_)) => return Err(WorkspaceError::NotARepository(path.to_path_buf())),
+                other => other?,
+            };
+            let inside = place.toplevel.as_ref().and_then(|top| dir.relative_to(top));
+            (ProjectKind::Git, place.main_root, inside.filter(|p| !p.as_os_str().is_empty()))
+        };
+        if let Some(at) = self.projects.iter().position(|p| p.root == root && p.kind == kind) {
+            if start_dir.is_some() && self.projects[at].start_dir != start_dir {
+                let updated = Project { start_dir, ..self.projects[at].clone() };
+                self.ports.store.commit(&[put(PROJECT, updated.id.as_str(), &updated)?])?;
+                self.projects[at] = updated;
+            }
+            let id = self.projects[at].id.clone();
+            self.refresh(&id)?;
+            return Ok(id);
+        }
+        let name = root.as_path().file_name().map(|n| n.to_string_lossy().into_owned());
+        let project = Project {
+            id: ProjectId::new(format!("{}_{}", ProjectId::PREFIX, self.ports.ids.fresh())),
+            name: name.unwrap_or_else(|| root.to_string()),
+            kind,
+            root,
+            start_dir,
+            base_ref: None,
+            branch_prefix: None,
+            added_at: self.ports.clock.now(),
+        };
+        let found = self.scan(&project)?;
+        let mut changes = vec![put(PROJECT, project.id.as_str(), &project)?];
+        for workspace in &found {
+            changes.push(put(WORKSPACE, workspace.id.as_str(), workspace)?);
+        }
+        self.ports.store.commit(&changes)?;
+        let id = project.id.clone();
+        self.projects.push(project);
+        self.workspaces.extend(found);
+        Ok(id)
+    }
+
+    /// Takes it off the list only. Files and worktrees are not touched.
+    pub fn forget_project(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
+        self.project(id)?;
+        let mut changes = vec![Change::Delete { kind: PROJECT, id: id.to_string() }];
+        let ours = self.workspaces.iter().filter(|w| w.project == *id);
+        changes.extend(ours.map(|w| Change::Delete { kind: WORKSPACE, id: w.id.to_string() }));
+        self.ports.store.commit(&changes)?;
+        self.projects.retain(|p| p.id != *id);
+        self.workspaces.retain(|w| w.project != *id);
+        Ok(())
+    }
+
+    /// Matches git's current list. If git fails, the known list stays as it is.
+    pub fn refresh(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
+        let project = self.project(id)?.clone();
+        let next = self.scan(&project)?;
+        let before: Vec<_> = self.workspaces.iter().filter(|w| w.project == *id).cloned().collect();
+        let mut changes = Vec::new();
+        for old in before.iter().filter(|old| next.iter().all(|w| w.id != old.id)) {
+            changes.push(Change::Delete { kind: WORKSPACE, id: old.id.to_string() });
+        }
+        for workspace in next.iter().filter(|w| !before.contains(w)) {
+            changes.push(put(WORKSPACE, workspace.id.as_str(), workspace)?);
+        }
+        if !changes.is_empty() {
+            self.ports.store.commit(&changes)?;
+        }
+        self.workspaces.retain(|w| w.project != *id);
+        self.workspaces.extend(next);
+        Ok(())
+    }
+
+    fn scan(&self, project: &Project) -> Result<Vec<Workspace>, WorkspaceError> {
+        let listed = match project.kind {
+            ProjectKind::Git => self.ports.git.worktrees(&project.root)?,
+            ProjectKind::Folder => {
+                vec![kw_core::git::ListedWorktree { path: project.root.as_path().into(), ..Default::default() }]
+            }
+        };
+        let mut seen = Vec::new();
+        for (index, item) in listed.into_iter().enumerate() {
+            let path = self.ports.files.canonicalize_lossy(&item.path);
+            let path = path.map_err(|source| WorkspaceError::Path { path: item.path.clone(), source })?;
+            seen.push(SeenWorktree { path, listed: item, is_main: index == 0 });
+        }
+        let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
+        let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
+        Ok(project::reconcile(&project.id, known, seen, self.ports.clock.now(), fresh))
+    }
+
+    /// The workspace a folder belongs to. The same rule applies to roots, subfolders and subfolders of linked worktrees.
+    pub fn owner_of(&self, dir: &Path) -> Result<Owner, WorkspaceError> {
+        let canonical = self.ports.files.canonicalize_lossy(dir);
+        let dir = canonical.map_err(|source| WorkspaceError::Path { path: dir.to_path_buf(), source })?;
+        let found = innermost(&dir, self.workspaces.iter().map(|w| (&w.path, &w.id)));
+        Ok(found.map_or_else(|| Owner::Unregistered { dir: dir.clone() }, |id| Owner::Workspace(id.clone())))
+    }
+
+    pub fn create_worktree(
+        &mut self,
+        project: &ProjectId,
+        request: &CreateWorktree,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let project = self.project(project)?.clone();
+        if project.kind == ProjectKind::Folder {
+            return Err(WorkspaceError::FolderProject);
+        }
+        let name = name::sanitize(&request.name)?;
+        let base = match request.base.as_ref().or(project.base_ref.as_ref()) {
+            Some(base) if base.starts_with('-') => return Err(NameError::BadBranch(base.clone()).into()),
+            Some(base) => base.clone(),
+            None => self.ports.git.default_base(&project.root)?,
+        };
+        let folder = name::sanitize(&project.name).unwrap_or_else(|_| project.id.to_string());
+        let parent = self.worktrees_dir.join(folder);
+        self.ports
+            .files
+            .create_dir_all(&parent)
+            .map_err(|source| WorkspaceError::Path { path: parent.clone(), source })?;
+        let prefix = project.branch_prefix.as_deref().map(|p| p.trim_end_matches('/')).filter(|p| !p.is_empty());
+        let attempts = if request.exact { 1 } else { NAME_ATTEMPTS };
+        for candidate in name::candidates(&name, attempts) {
+            let branch = prefix.map_or_else(|| candidate.clone(), |p| format!("{p}/{candidate}"));
+            name::check_branch(&branch)?;
+            let path = parent.join(&candidate);
+            // Archived locations stay reserved: restoring to the same path keeps the agents' history attached.
+            let reserved = self.archives.iter().any(|a| a.workspace.path.as_path() == path);
+            if reserved || self.ports.files.may_exist(&path) || self.ports.git.branch_exists(&project.root, &branch)? {
+                continue;
+            }
+            self.ports.git.add_worktree(&NewWorktree {
+                repo: &project.root,
+                path: &path,
+                branch: &branch,
+                base: &base,
+            })?;
+            return self.register_created(&project, &path, &candidate, base);
+        }
+        Err(WorkspaceError::NamesExhausted(name))
+    }
+
+    fn register_created(
+        &mut self,
+        project: &Project,
+        path: &Path,
+        name: &str,
+        base: String,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let path = self.canonical(path)?;
+        self.refresh(&project.id)?;
+        let used: Vec<u16> = self
+            .workspaces
+            .iter()
+            .chain(self.archives.iter().map(|a| &a.workspace))
+            .filter_map(|w| w.port_base)
+            .collect();
+        let at = self.workspaces.iter().position(|w| w.path == path);
+        let at = at.ok_or_else(|| WorkspaceError::NotFound(path.to_string()))?;
+        let updated = Workspace {
+            name: name.to_owned(),
+            created_by_us: true,
+            base_ref: Some(base),
+            port_base: project::free_port_block(used),
+            ..self.workspaces[at].clone()
+        };
+        self.ports.store.commit(&[put(WORKSPACE, updated.id.as_str(), &updated)?])?;
+        self.workspaces[at] = updated;
+        Ok(self.workspaces[at].id.clone())
+    }
+
+    pub fn plan_removal(&self, id: &WorkspaceId, mode: RemovalMode) -> Result<RemovalPlan, WorkspaceError> {
+        let workspace = self.workspace(id)?;
+        let project = self.project(&workspace.project)?;
+        let seen = self.ports.git.inspect(&workspace.path);
+        let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
+            || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
+        let facts = RemovalFacts {
+            is_main: workspace.is_main,
+            is_folder_project: project.kind == ProjectKind::Folder,
+            locked: workspace.locked,
+            contains_other_worktree: contains_other,
+            live_sessions: self.ports.sessions.count_in(id),
+            uncommitted: seen.uncommitted,
+            orphan_commits: seen.orphan_commits,
+            unpushed_commits: seen.unpushed_commits,
+            ignored_files: seen.ignored_files,
+            operation_in_progress: seen.operation_in_progress,
+            submodules: seen.submodules,
+            hidden_changes: seen.hidden_changes,
+        };
+        let blockers = removal::blockers(&facts, mode);
+        Ok(RemovalPlan { facts, blockers })
+    }
+
+    /// `confirmed` holds the reasons the user confirmed one by one. State is read again right before removal.
+    pub fn remove(
+        &mut self,
+        id: &WorkspaceId,
+        mode: RemovalMode,
+        confirmed: &[Blocker],
+    ) -> Result<Option<ArchiveId>, WorkspaceError> {
+        let project = self.workspace(id)?.project.clone();
+        self.refresh(&project)?;
+        let plan = self.plan_removal(id, mode)?;
+        let left = removal::unresolved(&plan.blockers, confirmed);
+        if !left.is_empty() {
+            return Err(WorkspaceError::Blocked(left));
+        }
+        let workspace = self.workspace(id)?.clone();
+        let root = self.project(&project)?.root.clone();
+        let archived = match mode {
+            RemovalMode::Archive => Some(self.archive(&root, workspace)?),
+            RemovalMode::Delete => {
+                self.ports.git.remove(&root, &workspace.path, !plan.blockers.is_empty())?;
+                None
+            }
+        };
+        self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
+        self.workspaces.retain(|w| w.id != *id);
+        Ok(archived)
+    }
+
+    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<ArchiveId, WorkspaceError> {
+        let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
+        let ref_name = Archive::ref_name(&id);
+        let snapshot = self.ports.git.snapshot(&workspace.path, &ref_name)?;
+        let archive =
+            Archive { id: id.clone(), repo: root.clone(), workspace, snapshot, archived_at: self.ports.clock.now() };
+        // Record first: if saving failed after the removal, there would be no way back.
+        self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
+        let removed = self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot);
+        if let Err(error) = removed {
+            if self.ports.files.may_exist(archive.workspace.path.as_path()) {
+                self.ports.store.commit(&[Change::Delete { kind: ARCHIVE, id: id.to_string() }])?;
+                self.ports.git.delete_ref(root, &ref_name)?;
+            } else {
+                self.archives.push(archive);
+            }
+            return Err(error.into());
+        }
+        self.archives.push(archive);
+        Ok(id)
+    }
+
+    /// Restores an archived workspace in its original place. The snapshot is dropped only after success.
+    pub fn restore(&mut self, id: &ArchiveId) -> Result<WorkspaceId, WorkspaceError> {
+        let at = self.archives.iter().position(|a| a.id == *id);
+        let at = at.ok_or_else(|| WorkspaceError::NotFound(id.to_string()))?;
+        let archive = self.archives[at].clone();
+        let root = archive.repo.clone();
+        let owner = self.projects.iter().find(|p| p.root == root && p.kind == ProjectKind::Git);
+        let owner = owner.ok_or_else(|| WorkspaceError::NotFound(format!("project {root}")))?;
+        let old = Workspace { project: owner.id.clone(), ..archive.workspace };
+        self.ports.git.restore(&root, old.path.as_path(), old.branch.as_deref(), &archive.snapshot)?;
+        let mut changes = vec![Change::Delete { kind: ARCHIVE, id: id.to_string() }];
+        changes.push(put(WORKSPACE, old.id.as_str(), &old)?);
+        self.ports.store.commit(&changes)?;
+        self.archives.remove(at);
+        let (project, workspace) = (old.project.clone(), old.id.clone());
+        self.workspaces.push(old);
+        self.ports.git.delete_ref(&root, &Archive::ref_name(id))?;
+        self.refresh(&project)?;
+        Ok(workspace)
+    }
+
+    /// Permanently deletes an archive.
+    pub fn discard_archive(&mut self, id: &ArchiveId) -> Result<(), WorkspaceError> {
+        let archive = self.archives.iter().find(|a| a.id == *id).cloned();
+        let archive = archive.ok_or_else(|| WorkspaceError::NotFound(id.to_string()))?;
+        self.ports.git.delete_ref(&archive.repo, &Archive::ref_name(id))?;
+        self.ports.store.commit(&[Change::Delete { kind: ARCHIVE, id: id.to_string() }])?;
+        self.archives.retain(|a| a.id != *id);
+        Ok(())
+    }
+
+    fn canonical(&self, path: &Path) -> Result<CanonicalPath, WorkspaceError> {
+        let result = self.ports.files.canonicalize(path);
+        result.map_err(|source| WorkspaceError::Path { path: path.to_path_buf(), source })
+    }
+}

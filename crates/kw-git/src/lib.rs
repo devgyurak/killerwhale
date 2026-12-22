@@ -1,0 +1,297 @@
+//! Works on repositories through the user's git binary.
+
+mod run;
+mod snapshot;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, WorktreeInspection};
+use kw_core::archive::Snapshot;
+use kw_core::git::{ChangeKind, ListedWorktree, Status, parse_status, parse_worktree_list};
+use kw_core::path::CanonicalPath;
+use kw_core::removal::Known;
+use run::{Invocation, Output};
+
+/// Tried in order when the remote default branch is unknown. Source: Orca src/shared/git/refs/git-default-base-ref.ts
+const BASE_CANDIDATES: &[&str] = &["origin/main", "origin/master", "main", "master", "HEAD"];
+const OPERATION_FILES: &[&str] =
+    &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
+
+pub struct SystemGit {
+    program: OsString,
+    env: Vec<(String, OsString)>,
+}
+
+impl Default for SystemGit {
+    fn default() -> Self {
+        Self { program: "git".into(), env: Vec::new() }
+    }
+}
+
+fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).trim_end_matches(['\n', '\r']).to_owned()
+}
+
+fn output_path(output: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(output.strip_suffix(b"\n").unwrap_or(output)))
+}
+
+fn real(path: &Path) -> Result<CanonicalPath, GitError> {
+    let failed =
+        |e: String| GitError::Failed { command: "rev-parse".into(), message: format!("{}: {e}", path.display()) };
+    CanonicalPath::new(std::fs::canonicalize(path).map_err(|e| failed(e.to_string()))?)
+        .map_err(|e| failed(e.to_string()))
+}
+
+impl SystemGit {
+    /// Extra environment for the child git.
+    pub fn with_env(env: Vec<(String, OsString)>) -> Self {
+        Self { env, ..Self::default() }
+    }
+
+    fn call(&self, call: Invocation<'_>) -> Result<Output, GitError> {
+        run::run(&self.program, &self.env, call)
+    }
+
+    fn ok(&self, call: Invocation<'_>) -> Result<Vec<u8>, GitError> {
+        let command = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        let output = self.call(call)?;
+        if output.success { Ok(output.stdout) } else { Err(GitError::Failed { command, message: output.stderr }) }
+    }
+
+    fn commit_of(&self, dir: &Path, name: &str) -> Result<Option<String>, GitError> {
+        let query = format!("{name}^{{commit}}");
+        let output =
+            self.call(Invocation::read(dir, &["rev-parse", "--verify", "--quiet", "--end-of-options", &query]))?;
+        // --quiet is silent only when the name does not exist. Other failures explain themselves on stderr.
+        match (output.success, output.stderr.is_empty()) {
+            (true, _) => Ok(Some(text(&output.stdout))),
+            (false, true) => Ok(None),
+            (false, false) => Err(GitError::Failed { command: "rev-parse".into(), message: output.stderr }),
+        }
+    }
+
+    fn git_dir(&self, dir: &Path) -> Result<PathBuf, GitError> {
+        Ok(output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--absolute-git-dir"]))?))
+    }
+
+    /// The root of this folder's working tree if it is the main one. For submodules and separated git
+    /// directories the first path of `worktree list` is the git directory, not the working tree.
+    fn main_toplevel(&self, dir: &Path) -> Result<Option<CanonicalPath>, GitError> {
+        let inside = self.ok(Invocation::read(dir, &["rev-parse", "--is-inside-work-tree"]))?;
+        if text(&inside) != "true" {
+            return Ok(None);
+        }
+        let common = self.ok(Invocation::read(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
+        if real(&output_path(&common))? != real(&self.git_dir(dir)?)? {
+            return Ok(None);
+        }
+        real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?)).map(Some)
+    }
+
+    fn full_status(&self, worktree: &Path) -> Result<Status, GitError> {
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
+        let call = Invocation::read(worktree, &args).arg("--ignored=matching");
+        self.parse(self.ok(call)?)
+    }
+
+    fn parse(&self, output: Vec<u8>) -> Result<Status, GitError> {
+        parse_status(&output).map_err(|e| GitError::Failed { command: "status".into(), message: e.to_string() })
+    }
+
+    fn count(&self, dir: &Path, args: &[&str]) -> Known<u32> {
+        let output = self.ok(Invocation::read(dir, args));
+        output.ok().and_then(|o| text(&o).parse().ok()).map_or(Known::Unknown, Known::Yes)
+    }
+
+    /// Paths of tracked submodules.
+    fn gitlinks(&self, worktree: &Path, index: Option<&Path>) -> Result<Vec<PathBuf>, GitError> {
+        let mut call = Invocation::read(worktree, &["ls-files", "--stage", "-z"]);
+        if let Some(index) = index {
+            call = call.env("GIT_INDEX_FILE", index);
+        }
+        let output = self.ok(call)?;
+        let links = output.split(|b| *b == 0).filter(|r| r.starts_with(b"160000 "));
+        Ok(links.filter_map(|r| r.splitn(2, |b| *b == b'\t').nth(1)).map(output_path).collect())
+    }
+
+    fn has_submodules(&self, worktree: &Path) -> Result<bool, GitError> {
+        let initialized = |link: &PathBuf| worktree.join(link).join(".git").symlink_metadata().is_ok();
+        Ok(self.git_dir(worktree)?.join("modules").exists() || self.gitlinks(worktree, None)?.iter().any(initialized))
+    }
+
+    /// Changes `git status` does not mention: assume-unchanged files, and present files hidden by skip-worktree.
+    fn has_masked_files(&self, worktree: &Path) -> Result<bool, GitError> {
+        let output = self.ok(Invocation::read(worktree, &["ls-files", "-v", "-z"]))?;
+        Ok(output.split(|b| *b == 0).filter(|r| r.len() > 2).any(|record| {
+            let on_disk = || worktree.join(output_path(&record[2..])).symlink_metadata().is_ok();
+            record[0].is_ascii_lowercase() || (record[0] == b'S' && on_disk())
+        }))
+    }
+
+    fn operation_in_progress(&self, worktree: &Path) -> Result<bool, GitError> {
+        let dir = self.git_dir(worktree)?;
+        Ok(OPERATION_FILES.iter().any(|name| dir.join(name).symlink_metadata().is_ok()))
+    }
+}
+
+fn known(result: Result<bool, GitError>) -> Known<bool> {
+    result.map_or(Known::Unknown, Known::Yes)
+}
+
+fn counted(n: usize) -> Known<u32> {
+    Known::Yes(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// status prints a nested repository as `folder/` instead of listing its files.
+fn is_nested_repository(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().ends_with(b"/")
+}
+
+impl Git for SystemGit {
+    fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError> {
+        let dir = dir.as_path();
+        let output = self.call(Invocation::read(dir, &["rev-parse", "--is-inside-work-tree"]))?;
+        if !output.success {
+            // A repository refused for its owner (dubious ownership) is not the same as no repository.
+            return Err(if output.stderr.contains("not a git repository") {
+                GitError::NotARepository(dir.to_path_buf())
+            } else {
+                GitError::Failed { command: "rev-parse".into(), message: output.stderr }
+            });
+        }
+        let toplevel = if text(&output.stdout) == "true" {
+            Some(real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?))?)
+        } else {
+            None
+        };
+        let main_root = match self.main_toplevel(dir)? {
+            Some(root) => root,
+            None => {
+                let list =
+                    parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
+                let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
+                real(&first.path)?
+            }
+        };
+        Ok(RepoLocation { toplevel, main_root })
+    }
+
+    fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {
+        let output = self.ok(Invocation::read(repo.as_path(), &["worktree", "list", "--porcelain", "-z"]))?;
+        let mut list = parse_worktree_list(&output);
+        if let (Some(root), Some(first)) = (self.main_toplevel(repo.as_path())?, list.first_mut()) {
+            first.path = root.into();
+        }
+        Ok(list)
+    }
+
+    fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError> {
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+        self.parse(self.ok(Invocation::read(worktree.as_path(), &args))?)
+    }
+
+    fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError> {
+        let dir = repo.as_path();
+        let head =
+            self.call(Invocation::read(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]))?;
+        let remote = head.success.then(|| text(&head.stdout));
+        for name in remote.iter().map(String::as_str).chain(BASE_CANDIDATES.iter().copied()) {
+            if self.commit_of(dir, name)?.is_some() {
+                return Ok(name.to_owned());
+            }
+        }
+        Err(GitError::Refused("the repository has no commits yet; create the first commit and try again".into()))
+    }
+
+    fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
+        let name = format!("refs/heads/{branch}");
+        let output = self.call(Invocation::read(repo.as_path(), &["show-ref", "--verify", "--quiet", &name]))?;
+        match (output.success, output.stderr.is_empty()) {
+            (true, _) => Ok(true),
+            (false, true) => Ok(false),
+            (false, false) => Err(GitError::Failed { command: "show-ref".into(), message: output.stderr }),
+        }
+    }
+
+    fn add_worktree(&self, new: &NewWorktree<'_>) -> Result<(), GitError> {
+        if self.commit_of(new.repo.as_path(), new.base)?.is_none() {
+            return Err(GitError::Refused(format!("base commit not found: {}", new.base)));
+        }
+        let call = Invocation::write(new.repo.as_path(), &["worktree", "add", "--no-track", "-b", new.branch, "--"]);
+        self.ok(call.arg(new.path).arg(new.base)).map(drop)
+    }
+
+    fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection {
+        let dir = worktree.as_path();
+        let status = self.full_status(dir);
+        let ignored = |kind: &Option<ChangeKind>| *kind == Some(ChangeKind::Ignored);
+        let nested = status
+            .as_ref()
+            .is_ok_and(|s| s.changes.iter().any(|c| is_nested_repository(&c.path) && !ignored(&c.unstaged)));
+        let masked = self.has_masked_files(dir).map(|masked| masked || nested);
+        let (uncommitted, ignored_files, detached, unborn) = match &status {
+            Ok(s) => {
+                let skipped = s.changes.iter().filter(|c| ignored(&c.unstaged)).count();
+                (counted(s.changes.len() - skipped), counted(skipped), s.branch.is_none(), s.head.is_none())
+            }
+            Err(_) => (Known::Unknown, Known::Unknown, true, false),
+        };
+        let commits = |args: &[&str]| if unborn { Known::Yes(0) } else { self.count(dir, args) };
+        WorktreeInspection {
+            uncommitted,
+            ignored_files,
+            // Commits on a branch stay on the branch when the worktree goes away.
+            orphan_commits: if detached {
+                commits(&["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"])
+            } else {
+                Known::Yes(0)
+            },
+            unpushed_commits: commits(&["rev-list", "--count", "HEAD", "--not", "--remotes"]),
+            operation_in_progress: known(self.operation_in_progress(dir)),
+            submodules: known(self.has_submodules(dir)),
+            hidden_changes: if status.is_err() { Known::Unknown } else { known(masked) },
+        }
+    }
+
+    fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError> {
+        self.take_snapshot(worktree.as_path(), ref_name)
+    }
+
+    fn remove_snapshotted(
+        &self,
+        repo: &CanonicalPath,
+        worktree: &CanonicalPath,
+        snapshot: &Snapshot,
+    ) -> Result<(), GitError> {
+        if !self.matches_snapshot(worktree.as_path(), snapshot)? {
+            return Err(GitError::Refused(
+                "the working tree changed while it was being archived; nothing was removed".into(),
+            ));
+        }
+        self.remove(repo, worktree, true)
+    }
+
+    fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError> {
+        let args: &[&str] =
+            if force { &["worktree", "remove", "--force", "--"] } else { &["worktree", "remove", "--"] };
+        self.ok(Invocation::write(repo.as_path(), args).arg(worktree.as_path())).map(drop)
+    }
+
+    fn restore(
+        &self,
+        repo: &CanonicalPath,
+        path: &Path,
+        branch: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<(), GitError> {
+        self.restore_snapshot(repo, path, branch, snapshot)
+    }
+
+    fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError> {
+        self.ok(Invocation::write(repo.as_path(), &["update-ref", "-d", name])).map(drop)
+    }
+}

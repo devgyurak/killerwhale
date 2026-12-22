@@ -1,6 +1,6 @@
 # Orca porting status
 
-No feature has started porting yet. The baseline is commit `4ae7b321` of 2026-12-21, pinned in `docs/orca-upstream.toml`. Orca releases daily, so compare against this commit, not `main`.
+The baseline is commit `4ae7b321` of 2026-12-21, pinned in `docs/orca-upstream.toml`. Orca releases daily, so compare against this commit, not `main`.
 
 Status: `candidate` (scope not settled) → `planned` → `in progress` → `done`. `excluded` if decided not to port.
 
@@ -8,8 +8,8 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 
 | Feature | Orca location | Status | Crate |
 | --- | --- | --- | --- |
-| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | candidate | |
-| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | candidate | |
+| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | in progress | `kw-core`, `kw-app`, `kw-git` |
+| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term` |
 | Agent launch | `src/main/agent-launch` | candidate | |
 | Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | candidate | |
@@ -24,7 +24,14 @@ Orca's terminal view is xterm.js, and `src/main/ghostty` only imports settings. 
 
 ## Intentional differences
 
-Subfolder recognition is the only case where the behavior of the same feature is deliberately different. If porting introduces another difference, record it here with the reason. Features Orca does not have go in [Added features](#added-features).
+If porting introduces a difference, record it here with the reason. Features Orca does not have go in [Added features](#added-features).
+
+| Difference | Reason |
+| --- | --- |
+| [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
+| Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
+| Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
+| Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 
 ### Subfolder recognition
 
@@ -46,6 +53,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
+- The function is `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. The row about a running agent that moves is still to be covered with agent detection.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).
@@ -62,6 +70,8 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Feature | Reason | Status |
 | --- | --- | --- |
 | `libghostty` terminal | User decision | planned |
+| Archive and restore of worktrees | A mistake can be undone | in progress |
+| Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |
 
 ## Moving the pinned commit

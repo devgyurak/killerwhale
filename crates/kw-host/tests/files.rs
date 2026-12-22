@@ -1,0 +1,61 @@
+use std::os::unix::fs::symlink;
+
+use kw_app::ports::Files;
+use kw_host::SystemFiles;
+
+#[test]
+fn given_symlinked_folder_when_canonicalizing_then_real_path_is_returned() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("real/packages")).unwrap();
+    symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+
+    // When
+    let through_link = SystemFiles.canonicalize(&dir.path().join("link/packages")).unwrap();
+
+    // Then
+    assert_eq!(through_link, SystemFiles.canonicalize(&dir.path().join("real/packages")).unwrap());
+    assert!(through_link.as_path().ends_with("real/packages"));
+}
+
+#[test]
+fn given_deleted_folder_when_canonicalizing_lossy_then_existing_part_is_resolved() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+
+    // When
+    let path = SystemFiles.canonicalize_lossy(&dir.path().join("link/gone/deep")).unwrap();
+
+    // Then
+    assert!(path.as_path().ends_with("real/gone/deep"));
+}
+
+#[test]
+fn given_broken_symlink_when_checking_then_the_name_is_taken() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    symlink("/nonexistent/target", dir.path().join("broken")).unwrap();
+
+    // When
+    let taken = SystemFiles.may_exist(&dir.path().join("broken"));
+
+    // Then
+    assert!(taken);
+}
+
+// Only the default macOS file system ignores letter case.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_different_case_when_canonicalizing_then_on_disk_spelling_is_used() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("MyApp")).unwrap();
+
+    // When
+    let path = SystemFiles.canonicalize(&dir.path().join("myapp")).unwrap();
+
+    // Then
+    assert!(path.as_path().ends_with("MyApp"));
+}

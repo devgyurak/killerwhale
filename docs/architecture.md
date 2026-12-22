@@ -1,6 +1,6 @@
 # Architecture
 
-There are no crates yet. This document holds the layers to follow when the first code goes in, and the decisions people have to make.
+killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the GUI (planned). Closing a client never ends an agent. The daemon is the only writer of stored data.
 
 ## Layers
 
@@ -17,11 +17,31 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| (planned) | | Decided when the first feature is ported |
+| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records |
+| `kw-app` | app | `Workspaces` service, and the ports the adapters implement |
+| `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
+| `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
+| `kw-host` | adapter | File system, clock, random ids |
+| `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
+
+## Workspaces
+
+- **Ownership.** `kw_core::path::innermost` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. See [subfolder recognition](orca-parity.md#subfolder-recognition).
+- **Removal.** Facts are gathered right before removing, and anything that could not be checked counts as present. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
+- **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then removes the worktree. Restoring recreates both. Ignored files are not kept, and the caller is told how many there are. Nested repositories, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
+
+## Terminals
+
+- `kw-term` runs four threads per terminal: reader, screen, writer, waiter. Queues are bounded, so output that arrives faster than it is processed slows the program instead of filling memory.
+- The daemon's libghostty state is authoritative and answers the queries programs send. A client gets a snapshot of that state and then the same bytes, with no gap between them. A client that falls too far behind is cut off and attaches again.
+- Ending a terminal sends a hangup to the program and to the foreground job, and kills what remains after 3 seconds.
+- Children do not inherit variables of other terminals or of Orca.
 
 ## Workspace settings
 
-Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.99.1 from `rust-toolchain.toml`.
+Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.
+
+`libghostty-vt` is built from source with Zig. `scripts/setup_zig.sh` downloads the pinned version, checks its hash, and links it at `.tools/zig`. Run it once per checkout.
 
 ```toml
 # Cargo.toml
@@ -81,3 +101,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Decision | Recommended option implemented now, and why |
 | --- | --- |
 | Terminal library | Only `libghostty-vt`, the public C API for terminal state. Drawing and input are ours. The full `ghostty.h` is internal to the Ghostty macOS app and changes without notice |
+| Rust binding for libghostty | `libghostty-rs` pinned to a git commit, because its published release cannot build the library from source. Move to a release when one can |
+| Removing a worktree | Archive by default, so it can be brought back. Orca deletes. Permanent deletion needs a confirmation per kind of loss |
+| Archived places | The path and ports of an archived worktree stay reserved, so restoring does not collide |
+| Ports | Ten ports per worktree from 41000, so dev servers of parallel worktrees do not collide |

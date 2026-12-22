@@ -1,0 +1,219 @@
+//! Projects and workspaces.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::git::ListedWorktree;
+use crate::id::{ProjectId, WorkspaceId};
+use crate::path::CanonicalPath;
+
+/// Unix epoch in milliseconds.
+pub type Millis = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    Git,
+    /// A folder that is not a git repository. The folder itself is the only workspace.
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: ProjectId,
+    pub name: String,
+    pub kind: ProjectKind,
+    /// For git, the root of the main working tree (the repository when bare).
+    pub root: CanonicalPath,
+    /// Subfolder picked when adding the project. New terminals and agents start here.
+    pub start_dir: Option<PathBuf>,
+    /// Base for new worktrees. When unset, the remote default branch is looked up.
+    pub base_ref: Option<String>,
+    pub branch_prefix: Option<String>,
+    pub added_at: Millis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub project: ProjectId,
+    pub name: String,
+    pub path: CanonicalPath,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub is_main: bool,
+    pub locked: bool,
+    /// Whether the folder existed at the last check. Keeps the previous value when it could not be checked.
+    pub present: bool,
+    /// Only worktrees made by killerwhale are suggested for cleanup.
+    pub created_by_us: bool,
+    pub base_ref: Option<String>,
+    /// First of the ten ports reserved for this workspace.
+    pub port_base: Option<u16>,
+    pub pinned: bool,
+    pub note: String,
+    pub created_at: Millis,
+}
+
+impl Workspace {
+    /// Folder for a new terminal. Falls back to the root when this branch lacks the start folder.
+    pub fn start_path(&self, project: &Project, exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+        project
+            .start_dir
+            .as_ref()
+            .map(|dir| self.path.as_path().join(dir))
+            .filter(|path| exists(path))
+            .unwrap_or_else(|| self.path.as_path().to_path_buf())
+    }
+}
+
+pub const PORTS_PER_WORKSPACE: u16 = 10;
+const FIRST_PORT: u16 = 41_000;
+const LAST_PORT: u16 = 48_990;
+
+/// The lowest free port block. Pass the blocks of archived workspaces in `used` as well.
+pub fn free_port_block(used: impl IntoIterator<Item = u16>) -> Option<u16> {
+    let used: std::collections::HashSet<u16> = used.into_iter().collect();
+    (FIRST_PORT..=LAST_PORT).step_by(PORTS_PER_WORKSPACE.into()).find(|port| !used.contains(port))
+}
+
+/// A worktree reported by git, with its canonical path.
+#[derive(Debug, Clone)]
+pub struct SeenWorktree {
+    pub path: CanonicalPath,
+    pub listed: ListedWorktree,
+    pub is_main: bool,
+}
+
+/// Updates stored workspaces to match git's list. User-provided details are kept by path.
+/// Call it only after git listed worktrees successfully: a failure passed as an empty list drops them all.
+pub fn reconcile(
+    project: &ProjectId,
+    known: Vec<Workspace>,
+    seen: Vec<SeenWorktree>,
+    now: Millis,
+    mut fresh_id: impl FnMut() -> WorkspaceId,
+) -> Vec<Workspace> {
+    let mut known = known;
+    seen.into_iter()
+        .filter(|s| !s.listed.bare)
+        .map(|s| {
+            let at = known.iter().position(|w| w.path == s.path);
+            let mut workspace = at.map(|i| known.swap_remove(i)).unwrap_or_else(|| Workspace {
+                id: fresh_id(),
+                project: project.clone(),
+                name: display_name(&s),
+                path: s.path.clone(),
+                branch: None,
+                head: None,
+                is_main: s.is_main,
+                locked: false,
+                present: true,
+                created_by_us: false,
+                base_ref: None,
+                port_base: None,
+                pinned: false,
+                note: String::new(),
+                created_at: now,
+            });
+            workspace.branch = s.listed.branch;
+            workspace.head = s.listed.head;
+            workspace.is_main = s.is_main;
+            workspace.locked = s.listed.locked;
+            workspace.present = !s.listed.prunable;
+            workspace
+        })
+        .collect()
+}
+
+fn display_name(seen: &SeenWorktree) -> String {
+    let folder = seen.path.as_path().file_name().map(|n| n.to_string_lossy().into_owned());
+    folder.unwrap_or_else(|| seen.path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(path: &str, branch: &str) -> SeenWorktree {
+        SeenWorktree {
+            path: CanonicalPath::new(path).unwrap(),
+            listed: ListedWorktree { path: path.into(), branch: Some(branch.into()), ..Default::default() },
+            is_main: false,
+        }
+    }
+
+    fn reconcile_with(known: Vec<Workspace>, seen: Vec<SeenWorktree>) -> Vec<Workspace> {
+        let mut n = known.len();
+        reconcile(&ProjectId::new("prj_1"), known, seen, 5, || {
+            n += 1;
+            WorkspaceId::new(format!("ws_{n}"))
+        })
+    }
+
+    #[test]
+    fn given_known_worktree_when_branch_changes_then_identity_and_notes_survive() {
+        // Given
+        let mut known = reconcile_with(vec![], vec![seen("/w/a", "one")]);
+        known[0].note = "memo".into();
+
+        // When
+        let next = reconcile_with(known, vec![seen("/w/a", "two"), seen("/w/b", "x")]);
+
+        // Then
+        assert_eq!(next[0].id, WorkspaceId::new("ws_1"));
+        assert_eq!(next[0].branch.as_deref(), Some("two"));
+        assert_eq!(next[0].note, "memo");
+        assert_eq!(next[1].id, WorkspaceId::new("ws_2"));
+    }
+
+    #[test]
+    fn given_worktree_gone_from_git_when_reconciling_then_it_is_dropped() {
+        // Given
+        let known = reconcile_with(vec![], vec![seen("/w/a", "one"), seen("/w/b", "two")]);
+
+        // When
+        let next = reconcile_with(known, vec![seen("/w/b", "two")]);
+
+        // Then
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].id, WorkspaceId::new("ws_2"));
+    }
+
+    #[test]
+    fn given_used_blocks_when_reserving_ports_then_lowest_gap_is_used() {
+        // Given
+        let used = [41_000, 41_020];
+
+        // When
+        let port = free_port_block(used);
+
+        // Then
+        assert_eq!(port, Some(41_010));
+    }
+
+    #[test]
+    fn given_missing_start_folder_when_opening_terminal_then_root_is_used() {
+        // Given
+        let workspace = reconcile_with(vec![], vec![seen("/w/a", "one")]).remove(0);
+        let project = Project {
+            id: ProjectId::new("prj_1"),
+            name: "a".into(),
+            kind: ProjectKind::Git,
+            root: CanonicalPath::new("/w/a").unwrap(),
+            start_dir: Some("packages/web".into()),
+            base_ref: None,
+            branch_prefix: None,
+            added_at: 0,
+        };
+
+        // When
+        let present = workspace.start_path(&project, |_| true);
+        let absent = workspace.start_path(&project, |_| false);
+
+        // Then
+        assert_eq!(present, PathBuf::from("/w/a/packages/web"));
+        assert_eq!(absent, PathBuf::from("/w/a"));
+    }
+}

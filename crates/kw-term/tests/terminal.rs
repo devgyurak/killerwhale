@@ -1,0 +1,243 @@
+//! Real programs on real pseudo-terminals.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
+
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kw_app::ports::{Attachment, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals};
+use kw_core::session::GridSize;
+use kw_term::PtyTerminals;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn spec(script: &str) -> TerminalSpec {
+    TerminalSpec {
+        command: ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
+        cwd: std::env::temp_dir(),
+        env: vec![],
+        size: GridSize { cols: 80, rows: 24 },
+        previous: None,
+    }
+}
+
+fn start(script: &str) -> (Arc<dyn Terminal>, Receiver<TerminalNotice>) {
+    let (sender, notices) = mpsc::channel();
+    let terminal = PtyTerminals.spawn(&spec(script), Box::new(move |notice| drop(sender.send(notice)))).unwrap();
+    (terminal, notices)
+}
+
+fn exit_code(notices: &Receiver<TerminalNotice>) -> Option<i32> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if let TerminalNotice::Exited(code) = notices.recv_timeout(left).expect("the program did not end") {
+            return code;
+        }
+    }
+}
+
+fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < until, "timed out waiting: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn shows(terminal: &dyn Terminal, text: &str) {
+    eventually(text, || terminal.text().unwrap().contains(text));
+}
+
+/// What a client that follows an attachment to the end has on its screen.
+fn replay(attachment: &Attachment) -> String {
+    let mut copy = kw_term::decode(&attachment.snapshot).unwrap();
+    for event in &attachment.events {
+        if let TerminalEvent::Output(bytes) = event {
+            copy.vt_write(&bytes);
+        }
+    }
+    let text = libghostty_vt::fmt::Formatter::new(&copy).unwrap().format_alloc(None).unwrap().to_vec();
+    String::from_utf8(text).unwrap()
+}
+
+fn alive(pid_file: &Path) -> bool {
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+    let state = String::from_utf8(state.stdout).unwrap();
+    !state.trim().is_empty() && !state.starts_with('Z')
+}
+
+#[test]
+fn given_program_that_fails_when_it_ends_then_exit_code_is_reported() {
+    // Given
+    let (_terminal, notices) = start("exit 7");
+
+    // When
+    let code = exit_code(&notices);
+
+    // Then
+    assert_eq!(code, Some(7));
+}
+
+#[test]
+fn given_typed_line_when_writing_then_program_receives_it() {
+    // Given
+    let (terminal, notices) = start("read -r line; echo \"got <$line>\"; read -r end");
+
+    // When
+    terminal.write("한글 input\r".as_bytes()).unwrap();
+
+    // Then
+    shows(&*terminal, "got <한글 input>");
+    terminal.write(b"\r").unwrap();
+    assert_eq!(exit_code(&notices), Some(0));
+}
+
+#[test]
+fn given_new_size_when_resizing_then_program_is_told() {
+    // Given
+    let (terminal, _notices) = start("trap 'stty size' WINCH; echo ready; while :; do sleep 0.05; done");
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.resize(GridSize { cols: 100, rows: 30 }).unwrap();
+
+    // Then
+    shows(&*terminal, "30 100");
+}
+
+#[test]
+fn given_output_in_progress_when_attaching_then_nothing_is_missing_or_repeated() {
+    // Given
+    let (terminal, _notices) = start("i=0; while [ $i -lt 3000 ]; do echo \"line $i\"; i=$((i+1)); done");
+    shows(&*terminal, "line 50");
+
+    // When
+    let seen = replay(&terminal.attach().unwrap());
+
+    // Then
+    let expected: Vec<_> = (0..3000).map(|i| format!("line {i}")).collect();
+    assert_eq!(seen.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn given_client_that_stops_reading_when_output_floods_then_only_that_client_is_cut_off() {
+    // Given
+    let (terminal, notices) = start("read -r go; head -c 60000000 /dev/zero | tr '\\0' x; echo; echo finished");
+    let stuck = terminal.attach().unwrap();
+
+    // When
+    terminal.write(b"\r").unwrap();
+    let code = exit_code(&notices);
+
+    // Then
+    assert_eq!(code, Some(0));
+    assert!(!stuck.events.iter().any(|event| matches!(event, TerminalEvent::Exited(_))));
+}
+
+#[test]
+fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_screen_still_answers() {
+    // Given
+    let (terminal, _notices) = start("stty raw -echo; echo ready; sleep 600");
+    shows(&*terminal, "ready");
+    let chunk = vec![b'x'; 1 << 20];
+
+    // When
+    let refused = (0..20).find_map(|_| terminal.write(&chunk).err());
+
+    // Then
+    assert!(matches!(refused, Some(TerminalError::InputFull)));
+    assert!(terminal.text().unwrap().contains("ready"));
+}
+
+#[test]
+fn given_program_that_ignores_hangup_when_terminating_then_it_is_killed() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let (terminal, notices) =
+        start(&format!("trap '' HUP TERM; echo $$ > {}; echo ready; while :; do sleep 1; done", pid_file.display()));
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.terminate();
+
+    // Then
+    assert_eq!(exit_code(&notices), None);
+    assert!(!alive(&pid_file));
+}
+
+#[test]
+fn given_background_job_holding_the_terminal_when_shell_ends_then_session_still_ends() {
+    // Given
+    let (_terminal, notices) = start("trap '' HUP; sleep 30 & exit 3");
+
+    // When
+    let code = exit_code(&notices);
+
+    // Then
+    assert_eq!(code, Some(3));
+}
+
+#[test]
+fn given_dropped_handle_when_program_runs_then_it_is_ended() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let (terminal, _notices) = start(&format!("echo $$ > {}; echo ready; sleep 600", pid_file.display()));
+    shows(&*terminal, "ready");
+
+    // When
+    drop(terminal);
+
+    // Then
+    eventually("program ends", || !alive(&pid_file));
+}
+
+#[test]
+fn given_ended_terminal_when_using_it_then_it_reports_the_end() {
+    // Given
+    let (terminal, notices) = start("true");
+    exit_code(&notices);
+
+    // When
+    eventually("attach is refused", || matches!(terminal.attach(), Err(TerminalError::Ended)));
+    let written = terminal.write(b"x");
+
+    // Then
+    assert!(matches!(written, Err(TerminalError::Ended)));
+}
+
+#[test]
+fn given_missing_folder_or_program_when_spawning_then_reason_names_it() {
+    // Given
+    let no_folder = TerminalSpec { cwd: "/nonexistent/folder".into(), ..spec("true") };
+    let no_program = TerminalSpec { command: vec!["/nonexistent/program".into()], ..spec("true") };
+
+    // When
+    let errors = [no_folder, no_program].map(|s| PtyTerminals.spawn(&s, Box::new(drop)).err().unwrap().to_string());
+
+    // Then
+    assert!(errors[0].contains("/nonexistent/folder"), "{}", errors[0]);
+    assert!(errors[1].contains("/nonexistent/program"), "{}", errors[1]);
+}
+
+#[test]
+fn given_shell_in_control_when_it_starts_a_job_then_foreground_changes() {
+    // Given
+    let (terminal, _notices) = start("set -m; echo ready; read -r go; sleep 600");
+    shows(&*terminal, "ready");
+    let shell = Mutex::new(terminal.foreground());
+
+    // When
+    terminal.write(b"\r").unwrap();
+
+    // Then
+    eventually("job in the foreground", || {
+        let now = terminal.foreground();
+        now.is_some() && now != *shell.lock().unwrap()
+    });
+}

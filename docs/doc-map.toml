@@ -6,6 +6,8 @@
 watched = [
     "crates/**",
     "Cargo.toml",
+    ".cargo/**",
+    "rustfmt.toml",
     "clippy.toml",
     "rust-toolchain.toml",
     "docs/orca-upstream.toml",
@@ -23,7 +25,22 @@ ignored = ["**/__pycache__/**", "**/.DS_Store", "**/Cargo.lock"]
 
 [[rule]]
 why = "Workspace layout, lints, toolchain"
-code = ["Cargo.toml", "clippy.toml", "rust-toolchain.toml", "scripts/agentic/lint_crates.py"]
+code = ["Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml", "scripts/agentic/lint_crates.py"]
+docs = ["docs/architecture.md"]
+
+[[rule]]
+why = "Workspaces, sessions, storage"
+code = ["crates/kw-core/**", "crates/kw-app/**", "crates/kw-git/**", "crates/kw-store/**", "crates/kw-host/**"]
+docs = ["docs/architecture.md"]
+
+[[rule]]
+why = "Which workspace a folder belongs to"
+code = ["crates/kw-core/src/path.rs", "crates/kw-git/tests/subfolder.rs"]
+docs = ["docs/orca-parity.md"]
+
+[[rule]]
+why = "Terminals and how libghostty is built"
+code = ["crates/kw-term/**", ".cargo/config.toml"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
