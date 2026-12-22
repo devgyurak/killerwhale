@@ -230,6 +230,8 @@ def main() -> None:
     if isinstance(pattern_glob, str) and SECRET_PATH_RE.search(pattern_glob.rstrip(".*")):
         deny(f"Blocked a search for secret files: {pattern_glob}")
     command = extract_command(payload)
+    # quotes around a plain word change nothing
+    command = re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
     cwd = Path(str(payload.get("cwd") or "."))
     cwd = cwd if cwd.is_dir() else Path(".")
     if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):

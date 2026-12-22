@@ -109,18 +109,25 @@ class _Reader:
 
     def read(self) -> list[_Command]:
         text, quote = self.text, ""
+        is_ansi = False  # `$'…'`, which knows `\\n`
         while self.at < len(text):
             char = text[self.at]
-            if char == "\\" and quote != "'":
+            if char == "\\" and (quote != "'" or is_ansi):
                 following = text[self.at + 1 : self.at + 2]
-                if following != "\n":
+                if is_ansi:
+                    self.add({"n": "\n", "t": "\t"}.get(following, following))
+                elif following != "\n":
                     self.add(LITERAL if following == "$" else following)
                 self.at += 2
             elif quote != "'" and (char == "`" or text.startswith("$(", self.at)):
                 self.substitution()
+            elif not quote and text.startswith(("$'", '$"'), self.at):
+                is_ansi, quote = text[self.at + 1] == "'", text[self.at + 1]
+                self.add("")
+                self.at += 2
             elif quote or char in "'\"":
                 if char in "'\"" and quote in ("", char):
-                    quote = "" if quote else char
+                    quote, is_ansi = "" if quote else char, False
                     self.add("")
                 else:
                     self.add(LITERAL if char == "$" and quote == "'" else char)
@@ -191,18 +198,26 @@ def _unwrap(words: list[str]) -> tuple[list[str], str | None]:
 
 
 def _named_by_find(words: list[str]) -> list[str]:
-    """Where `find` begins, when it then takes everything there. `words` ends before what it does with it."""
+    """Where `find` begins, when it then takes everything there, or all but a few. `words` ends before `-exec`."""
     while words and words[0] in ("-H", "-L", "-P", "-E", "-X"):
         words = words[1:]
     first = next((i for i, word in enumerate(words) if word.startswith(("-", "!", "("))), len(words))
-    for test, value in zip(words[first:], [*words[first + 1 :], ""]):
-        if not test.startswith(("-", "!")):
-            continue
-        if re.fullmatch(r"-i?(?:name|path|regex)", test):
-            is_all = value in _MATCHES_ALL
+    choices: list[list[str]] = [[]]
+    for word in words[first:]:
+        if word in ("-o", "-or"):
+            choices.append([])
         else:
-            is_all = value == "f" if test == "-type" else test in _FIND_SELECTS_ALL
-        if not is_all:
+            choices[-1].append(word)
+    tests = next((choice for choice in choices if "-delete" in choice), choices[-1])
+    is_excluded = False
+    for test, value in zip(tests, [*tests[1:], ""]):
+        if test in ("!", "-not"):
+            is_excluded = True
+        elif test.startswith("-") and is_excluded:
+            is_excluded = False
+        elif re.fullmatch(r"-i?(?:name|path|regex)", test) and value not in _MATCHES_ALL:
+            return []
+        elif test.startswith("-") and not (test in _FIND_SELECTS_ALL or test == "-type" and value == "f" or value in _MATCHES_ALL):
             return []
     return words[:first] or ["."]
 
@@ -252,8 +267,11 @@ def _removed(words: list[str], names: list[str], stands_for: str | None) -> list
     for word in _arguments(words):
         found = names if word == stands_for else _expanded(word)
         (named if found == [word] else listed).extend(found)
+    if not any(re.match(r"-\w*[rR]|--r", word) for word in words):
+        # in a linked work tree this is a file
+        named = [name for name in named if os.path.basename(name) == ".git"]
     # every file by its name is as much as the folder
-    return listed + (named if any(re.match(r"-\w*[rR]|--r", word) for word in words) else [])
+    return listed + named
 
 
 def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path | None]]:
