@@ -1,10 +1,11 @@
-"""훅·게이트 자체 테스트. 실행: python3 -m unittest discover -s scripts/agentic/tests"""
+"""Hook and gate self-tests. Run: python3 -m unittest discover -s scripts/agentic/tests"""
 
 from __future__ import annotations
 
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-# git 훅에서 돌 때 GIT_INDEX_FILE 등이 넘어오면 임시 저장소의 git 이 실제 저장소를 가리킬 수 있다
+# run from a git hook, an inherited GIT_INDEX_FILE etc. could point the temp repository's git at the real one
 for _name in [name for name in os.environ if name.startswith("GIT_")]:
     del os.environ[_name]
 sys.path[:0] = [str(ROOT / "scripts/agent-hooks"), str(ROOT / "scripts/agentic")]
@@ -26,13 +27,15 @@ import _hookio  # noqa: E402
 import doc_sync  # noqa: E402
 import guard  # noqa: E402
 import lint_crates  # noqa: E402
+import lint_language  # noqa: E402
 import lint_tests  # noqa: E402
+import stop_gate  # noqa: E402
 import sync_agent_assets  # noqa: E402
-from rust_text import mask  # noqa: E402
+from rust_text import comments, mask  # noqa: E402
 
 
 def guard_reason(tool: str, tool_input: dict[str, str], cwd: Path = ROOT) -> str:
-    """가드가 막으면 사유, 허용하면 빈 문자열."""
+    """The reason if the guard blocks, an empty string if it allows."""
     payload = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)})
     out = io.StringIO()
     with patch("sys.stdin", io.StringIO(payload)), redirect_stdout(out), unittest.TestCase().assertRaises(SystemExit):
@@ -71,6 +74,25 @@ class GuardCommands(unittest.TestCase):
             "cp .env.local /tmp/x",
             "bash <<'EOF'\ngit push --force\nEOF",
             "cat > a.txt <<'EOF'\nhello\nEOF\ngit push --force",
+            "git reset --hard HEAD~1",
+            "git checkout -- .",
+            "git checkout .",
+            "git checkout -f main",
+            "git switch --discard-changes main",
+            "git restore src/a.rs",
+            "git stash drop",
+            "git branch -D topic",
+            "SKIP=doc-sync git commit -m x",
+            "git -c core.hookspath=/dev/null commit -m x",
+            "git config core.hooksPath /dev/null",
+            "pre-commit uninstall",
+            "rm -rf ~/.config/ghostty",
+            "echo x > ~/.claude/settings.json",
+            "cp a.json ~/.codex/config.toml",
+            "cat ~/.ssh/id_rsa",
+            "cat secrets/prod.json",
+            "grep KEY .env",
+            'git commit -m "$(git push --force)"',
         ):
             with self.subTest(command):
                 self.assertTrue(guard_reason("Bash", {"command": command}))
@@ -91,7 +113,18 @@ class GuardCommands(unittest.TestCase):
             "cat .env.example",
             "rg environment crates",
             "ls ~/.codex",
-            "cat > notes.md <<'EOF'\ngit push --force 는 금지다\nEOF\nls",
+            "cat > notes.md <<'EOF'\ngit push --force is forbidden\nEOF\nls",
+            "git commit -m 'fix: handle -n flag in parser'",
+            'git commit -m "docs: explain why git push --force is banned"',
+            "git config --get core.hooksPath",
+            "git restore --staged a.txt",
+            "git checkout feature/a",
+            "git checkout -b fix",
+            "git branch -d merged",
+            'grep -n ".env" scripts/a.py',
+            "cp ~/.config/ghostty/config fixtures/config",
+            "cat ~/.ssh/id_ed25519.pub",
+            "cat crates/app/src/secrets/mod.rs",
         ):
             with self.subTest(command):
                 self.assertEqual(guard_reason("Bash", {"command": command}), "")
@@ -131,7 +164,10 @@ class GuardPaths(unittest.TestCase):
     def test_given_search_aimed_at_secrets_when_guarding_then_it_is_denied(self) -> None:
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "path": ".env"}))
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "glob": "**/.env*"}))
+        self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "glob": ".env.*"}))
+        self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "path": str(Path.home() / ".codex")}))
         self.assertEqual(guard_reason("Grep", {"pattern": "KEY", "glob": "*.rs", "path": "crates"}), "")
+        self.assertEqual(guard_reason("Read", {"file_path": "crates/app/src/secrets/mod.rs"}), "")
 
     def test_given_codex_patch_on_generated_file_when_guarding_then_it_is_denied(self) -> None:
         body = "*** Begin Patch\n*** Update File: .agents/rules/rust.md\n+x\n*** End Patch"
@@ -157,7 +193,7 @@ mod tests {
     #[test]
     fn given_a_when_b_then_c() {
         // Given
-        let text = "if for while { }"; // if 는 문자열과 주석에 있어도 된다
+        let text = "if for while { }"; // if is fine in strings and comments
         // When
         let r = 'x';
         // Then
@@ -174,11 +210,11 @@ class RustTestLint(unittest.TestCase):
 
     def test_given_each_violation_when_linting_then_it_is_reported(self) -> None:
         cases = {
-            "이름은": GOOD_TEST.replace("given_a_when_b_then_c", "works"),
-            "주석이 순서대로": GOOD_TEST.replace("// When\n", "\n"),
-            "`for` 금지": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; for _ in 0..2 {}"),
-            "sleep 금지": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; std::thread::sleep(d);"),
-            "#[ignore] 금지": GOOD_TEST.replace("#[test]\n", "#[test]\n    #[ignore]\n"),
+            "name must be": GOOD_TEST.replace("given_a_when_b_then_c", "works"),
+            "once each, in order": GOOD_TEST.replace("// When\n", "\n"),
+            "no `for`": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; for _ in 0..2 {}"),
+            "no sleep": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; std::thread::sleep(d);"),
+            "no #[ignore]": GOOD_TEST.replace("#[test]\n", "#[test]\n    #[ignore]\n"),
         }
         for expected, source in cases.items():
             with self.subTest(expected):
@@ -187,8 +223,36 @@ class RustTestLint(unittest.TestCase):
                 self.assertIn(expected, problems[0])
 
     def test_given_ignore_before_async_test_attribute_when_linting_then_it_is_reported(self) -> None:
-        source = GOOD_TEST.replace("#[test]\n", '#[ignore = "느림"]\n    #[tokio::test]\n').replace("fn given", "async fn given")
-        self.assertIn("#[ignore] 금지", "".join(lint_tests.lint_source(source, "a.rs")))
+        source = GOOD_TEST.replace("#[test]\n", '#[ignore = "slow"]\n    #[tokio::test]\n').replace("fn given", "async fn given")
+        self.assertIn("no #[ignore]","".join(lint_tests.lint_source(source, "a.rs")))
+
+
+    def test_given_test_disabled_through_attributes_when_linting_then_it_is_reported(self) -> None:
+        for attributes in (
+            "#[ignore]\n    #[case(Point { x: 1 })]\n    #[rstest]",
+            "#[test]\n    #[cfg(any())]",
+            "#[cfg(false)]\n    #[test]",
+        ):
+            with self.subTest(attributes):
+                self.assertEqual(len(lint_tests.lint_source(GOOD_TEST.replace("#[test]", attributes), "a.rs")), 1)
+
+    def test_given_neighbor_is_ignored_when_linting_then_only_the_neighbor_is_blamed(self) -> None:
+        source = GOOD_TEST.replace("fn helper", "#[ignore]\nfn helper")
+        self.assertEqual(lint_tests.lint_source(source, "a.rs"), [])
+
+
+class StopGateRunner(unittest.TestCase):
+    def test_given_command_when_running_then_it_sees_no_user_settings(self) -> None:
+        script = f'[ "$HOME" != "{Path.home()}" ] && [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ -n "$CARGO_HOME" ]'
+        self.assertIsNone(stop_gate.run(["sh", "-c", script], ROOT))
+
+    def test_given_timeout_when_running_then_grandchildren_are_ended_too(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            failure = stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], ROOT, timeout=1)
+            self.assertIn("Timed out", failure or "")
+            state = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text().strip()], capture_output=True, text=True)
+            self.assertIn(state.stdout.strip()[:1], {"", "Z"})
 
 
 class RustMask(unittest.TestCase):
@@ -198,6 +262,53 @@ class RustMask(unittest.TestCase):
         self.assertEqual(len(masked), len(source))
         self.assertEqual(masked.count("}"), 1)
         self.assertIn("fn f<'a>(x: &'a str)", masked)
+
+
+HANGUL = "\ud55c\uae00"  # escaped so this file passes the language lint
+
+
+class LanguageLint(unittest.TestCase):
+    def test_given_hangul_in_a_doc_when_linting_then_the_line_is_reported(self) -> None:
+        problems = lint_language.lint_source(f"# Title\n{HANGUL}\n", "docs/a.md")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("docs/a.md:2", problems[0])
+
+    def test_given_marker_or_frontmatter_description_when_linting_then_it_is_allowed(self) -> None:
+        source = f'---\nname: a\ndescription: use on "{HANGUL}"\n---\npath {HANGUL} <!-- lang-ok -->\n'
+        self.assertEqual(lint_language.lint_source(source, "a.md"), [])
+
+    def test_given_description_line_outside_frontmatter_when_linting_then_it_is_reported(self) -> None:
+        for label, source in (("a.md", f"---\nname: a\n---\ndescription: {HANGUL}\n"), ("a.py", f"---\ndescription: {HANGUL}\n---\n")):
+            with self.subTest(label):
+                self.assertEqual(len(lint_language.lint_source(source, label)), 1)
+
+    def test_given_rust_source_when_linting_then_only_comments_are_checked(self) -> None:
+        source = f'let a = "{HANGUL} // {HANGUL}";\nlet b = r#"{HANGUL}"#; // {HANGUL}\n/* a\n{HANGUL} */\n'
+        problems = lint_language.lint_source(source, "a.rs")
+        self.assertEqual([p.split(": ")[0] for p in problems], ["a.rs:2", "a.rs:4"])
+
+    def test_given_ignored_and_skipped_files_when_checking_then_only_the_rest_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            (root / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
+            for name in ("new.md", "ignored.md", "target/a.md", ".upstream/a.md", ".claude/worktrees/a.md", "a.txt"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(HANGUL, encoding="utf-8")
+            problems = lint_language.check(root)
+        self.assertEqual([p.split(":")[0] for p in problems], ["new.md"])
+
+    def test_given_no_repository_when_checking_then_it_fails_instead_of_passing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(doc_sync.GitError):
+            lint_language.check(Path(tmp))
+
+
+class RustComments(unittest.TestCase):
+    def test_given_code_strings_and_comments_when_extracting_then_only_comments_remain(self) -> None:
+        source = 'let a = "// no"; // yes\n/* a /* b */ c */ x'
+        found = comments(source)
+        self.assertEqual(len(found), len(source))
+        self.assertEqual(found.split(), ["//", "yes", "/*", "a", "/*", "b", "*/", "c", "*/"])
 
 
 class DocMarkers(unittest.TestCase):
@@ -224,6 +335,16 @@ class DocMarkers(unittest.TestCase):
         report = doc_sync.build_report(["crates/a/src/lib.rs", "crates/b/src/lib.rs"], doc_map, {}, {})
         self.assertEqual(report.missing, {"docs/architecture.md": {"crates/a/src/lib.rs"}})
         self.assertEqual(report.unmapped, ["crates/b/src/lib.rs"])
+
+
+    def test_given_marker_between_two_inline_codes_when_verifying_then_mismatch_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
+            (Path(tmp) / "a.rs").write_text("const MAX: usize = 8;\n", encoding="utf-8")
+            doc = Path(tmp) / "a.md"
+            doc.write_text("`MAX` is <!-- sync: a.rs::MAX -->99<!-- /sync --> and `MIN` is `<!-- sync: b.rs::X -->`\n", encoding="utf-8")
+            problems = doc_sync.verify_markers([doc])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("99", problems[0])
 
 
 class CrateLayers(unittest.TestCase):
@@ -255,7 +376,7 @@ class CrateLayers(unittest.TestCase):
 
 
 class ScratchRepo(unittest.TestCase):
-    """워크플로 파일만 복사한 임시 저장소. 실제 git 과 실제 훅 프로세스로 확인한다."""
+    """Temporary repository with only the workflow files copied. Checked with real git and real hook processes."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -298,29 +419,77 @@ class ScratchRepo(unittest.TestCase):
         self.assertIn("missing.md", self.stop(worktree / "scripts/agentic", "a")["reason"])
         self.assertEqual(self.stop(self.repo, "a"), {})
 
+    def test_given_file_in_another_worktree_when_editing_then_that_worktree_is_checked(self) -> None:
+        worktree = self.base / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        (worktree / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
+        payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(worktree / "docs/architecture.md")}}
+        self.assertIn("missing.md", self.script("scripts/agent-hooks/post_edit.py", payload=payload).stdout)
+
+        for path, denied in ((".agents/rules/rust.md", True), (".codex/config.toml", False)):
+            payload["tool_input"] = {"file_path": str(worktree / path)}
+            out = self.script("scripts/agent-hooks/guard.py", payload=payload)
+            self.assertEqual("deny" in out.stdout, denied, path)
+
+    def test_given_unparsable_files_when_stopping_then_the_gate_blocks_instead_of_crashing(self) -> None:
+        for path, content in (("docs/doc-map.toml", b"[[["), (".claude/agents/helper.md", b"---\nname: x\n---\n"), ("docs/bad.md", b"\xff\xfe")):
+            with self.subTest(path):
+                (self.repo / path).write_bytes(content)
+                self.assertIn("itself failed", self.stop(self.repo, path)["reason"])
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-qfd")
+
+    def test_given_broken_link_in_a_nested_worktree_when_verifying_then_it_is_not_ours(self) -> None:
+        self.git("worktree", "add", "-q", ".claude/worktrees/w1")
+        (self.repo / ".claude/worktrees/w1/docs/wip.md").write_text("[x](missing.md)\n", encoding="utf-8")
+        self.assertEqual(self.script("scripts/agentic/doc_sync.py", "verify").returncode, 0)
+
+    def test_given_ack_in_a_merged_commit_when_merging_then_it_still_counts(self) -> None:
+        self.git("checkout", "-q", "-b", "topic")
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as f:
+            f.write("# x\n")
+        self.commit("feat: x\n\nDocs-Ack: docs/agentic-workflow.md: comment only")
+        self.git("checkout", "-q", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "other")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "topic")
+        message = self.base / "msg"
+        message.write_text("Merge topic\n", encoding="utf-8")
+        check = ("scripts/agentic/doc_sync.py", "check", "--staged", "--commit-msg", str(message))
+        self.assertEqual(self.script(*check).returncode, 0)
+
+    def test_given_commit_without_hooks_when_the_configured_command_runs_then_nothing_is_blocked(self) -> None:
+        shutil.rmtree(self.repo / "scripts")
+        hooks = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
+        codex = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for event, groups in [*hooks.items(), *codex.items()]:
+            with self.subTest(event):
+                env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.repo)}
+                out = subprocess.run(["sh", "-c", groups[0]["hooks"][0]["command"]], cwd=self.repo, env=env, input="{}", text=True)
+                self.assertEqual(out.returncode, 0)
+
     def test_given_worktree_without_hooks_when_stopping_then_the_gap_is_reported(self) -> None:
         worktree = self.base / "old"
         self.git("worktree", "add", "-q", str(worktree))
         shutil.rmtree(worktree / "scripts")
-        self.assertIn("검사를 하지 못했다", self.stop(worktree / "docs", "a")["systemMessage"])
+        self.assertIn("Could not check", self.stop(worktree / "docs", "a")["systemMessage"])
 
     def test_given_hand_edited_outputs_when_syncing_then_they_are_kept_and_reported(self) -> None:
         edited = self.repo / ".agents/rules/rust.md"
         taken = self.repo / ".pi/prompts/mine.md"
-        edited.write_text("직접 고침\n", encoding="utf-8")
-        taken.write_text("내 프롬프트\n", encoding="utf-8")
+        edited.write_text("edited by hand\n", encoding="utf-8")
+        taken.write_text("my prompt\n", encoding="utf-8")
         shutil.copy(self.repo / ".claude/agents/orca-scout.md", self.repo / ".claude/agents/mine.md")
         out = self.script("scripts/agentic/sync_agent_assets.py")
-        self.assertEqual(edited.read_text(encoding="utf-8"), "직접 고침\n")
-        self.assertEqual(taken.read_text(encoding="utf-8"), "내 프롬프트\n")
+        self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
+        self.assertEqual(taken.read_text(encoding="utf-8"), "my prompt\n")
         self.assertIn(".agents/rules/rust.md", out.stdout)
 
     def test_given_uncommitted_generated_output_when_source_changes_again_then_it_is_updated(self) -> None:
         source = self.repo / ".claude/rules/rust.md"
-        for text in ("하나\n", "둘\n"):
+        for text in ("one\n", "two\n"):
             source.write_text(text, encoding="utf-8")
             self.script("scripts/agentic/sync_agent_assets.py")
-        self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "둘\n")
+        self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "two\n")
 
     def test_given_two_sessions_when_one_is_released_then_the_other_is_still_blocked(self) -> None:
         (self.repo / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
@@ -330,14 +499,14 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_broken_index_when_stopping_then_the_gate_blocks(self) -> None:
         (self.repo / ".git/index").write_bytes(b"broken")
-        self.assertIn("변경을 확인할 수 없어", self.stop(self.repo, "a")["reason"])
+        self.assertIn("Could not determine the changes", self.stop(self.repo, "a")["reason"])
 
     def test_given_personal_files_when_syncing_then_only_marked_leftovers_are_deleted(self) -> None:
         personal = self.repo / ".pi/prompts/personal.md"
         orphan = self.repo / ".agents/skills/mine/SKILL.md"
         orphan.parent.mkdir()
-        personal.write_text("내 프롬프트\n", encoding="utf-8")
-        orphan.write_text("내 스킬\n", encoding="utf-8")
+        personal.write_text("my prompt\n", encoding="utf-8")
+        orphan.write_text("my skill\n", encoding="utf-8")
         (self.repo / ".claude/agents/orca-scout.md").unlink()
         out = self.script("scripts/agentic/sync_agent_assets.py")
         self.assertTrue(personal.exists())
@@ -351,18 +520,18 @@ class ScratchRepo(unittest.TestCase):
         base = self.git("rev-parse", "HEAD").strip()
         check = ("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD")
         target.write_text("# 1\n", encoding="utf-8")
-        self.commit("refactor: a\n\nDocs-Ack: docs/agentic-workflow.md: 동작 동일")
+        self.commit("refactor: a\n\nDocs-Ack: docs/agentic-workflow.md: same behavior")
         self.assertEqual(self.script(*check).returncode, 0)
         target.write_text("# 2\n", encoding="utf-8")
-        self.commit("feat: b\n\nDocs-Ack: docs/agentic-workflow.md: 본문 예시\n\n마지막 단락은 트레일러가 아니다")
+        self.commit("feat: b\n\nDocs-Ack: docs/agentic-workflow.md: body example\n\nthe last paragraph is not a trailer")
         self.assertEqual(self.script(*check).returncode, 1)
-        self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: 확인함")
+        self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: checked")
         self.assertEqual(self.script(*check).returncode, 0)
 
 
 def hook_scripts(path: str) -> dict[str, str]:
     hooks = json.loads((ROOT / path).read_text(encoding="utf-8"))["hooks"]
-    return {event: groups[0]["hooks"][0]["command"].split("/")[-1].strip('"') for event, groups in hooks.items()}
+    return {event: re.findall(r"agent-hooks/(\w+\.py)", groups[0]["hooks"][0]["command"])[0] for event, groups in hooks.items()}
 
 
 class HarnessConfig(unittest.TestCase):
@@ -372,7 +541,7 @@ class HarnessConfig(unittest.TestCase):
     def test_given_generated_codex_agents_when_parsing_then_instructions_survive(self) -> None:
         agent = tomllib.loads((ROOT / ".codex/agents/adversarial_reviewer.toml").read_text(encoding="utf-8"))
         self.assertEqual(agent["sandbox_mode"], "read-only")
-        self.assertIn("### 판정: BLOCK | FIX-THEN-SHIP | SHIP", agent["developer_instructions"])
+        self.assertIn("### Verdict: BLOCK | FIX-THEN-SHIP | SHIP", agent["developer_instructions"])
 
     def test_given_both_hook_configs_when_reading_then_they_run_the_same_scripts(self) -> None:
         claude = hook_scripts(".claude/settings.json")

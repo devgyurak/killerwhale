@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""크레이트 계층 검사 (docs/architecture.md#계층).
+"""Crate layer check (docs/architecture.md#layers).
 
-각 crates/*/Cargo.toml 은 계층을 선언한다:
+Each crates/*/Cargo.toml declares its layer:
     [package.metadata.killerwhale]
     layer = "core" | "app" | "adapter" | "bin"
 
-- 안쪽 계층은 바깥쪽 크레이트에 의존하지 못한다. adapter 끼리도 서로 의존하지 못한다.
-- core 는 I/O·런타임 크레이트에 의존하지 못한다.
-- 모든 크레이트는 `[lints] workspace = true`, 루트는 필수 린트를 켜야 한다.
-dev-dependencies 는 보지 않는다.
+- An inner layer may not depend on an outer crate. adapters may not depend on each other either.
+- core may not depend on I/O or runtime crates.
+- Every crate needs `[lints] workspace = true`, and the root must enable the required lints.
+dev-dependencies are not checked.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ IO_CRATES = {
 }  # fmt: skip
 REQUIRED_LINTS = {
     "rust": ("unsafe_code",),
-    "clippy": ("undocumented_unsafe_blocks", "unwrap_used", "expect_used", "todo", "dbg_macro"),
+    "clippy": ("undocumented_unsafe_blocks", "unwrap_used", "expect_used", "todo", "dbg_macro", "await_holding_lock"),
 }
 
 
@@ -62,19 +62,19 @@ def check(root: Path = ROOT) -> list[str]:
     for group, keys in REQUIRED_LINTS.items():
         for key in keys:
             if _level(lints.get(group, {}).get(key, "")) not in {"deny", "forbid"}:
-                problems.append(f"Cargo.toml: [workspace.lints.{group}] {key} = \"deny\" 가 필요하다")
+                problems.append(f"Cargo.toml: [workspace.lints.{group}] {key} = \"deny\" is required")
 
     layers: dict[str, str] = {}
     for folder, manifest in sorted(manifests.items()):
         package = manifest.get("package", {})
         layer = package.get("metadata", {}).get("killerwhale", {}).get("layer")
         if layer not in ALLOWED:
-            problems.append(f"crates/{folder}/Cargo.toml: [package.metadata.killerwhale] layer 가 {'·'.join(ALLOWED)} 중 하나여야 한다")
+            problems.append(f"crates/{folder}/Cargo.toml: [package.metadata.killerwhale] layer must be one of {', '.join(ALLOWED)}")
             continue
         layers[package.get("name", folder)] = layer
     for folder, manifest in sorted(manifests.items()):
         if manifest.get("lints", {}).get("workspace") is not True:
-            problems.append(f"crates/{folder}/Cargo.toml: [lints] workspace = true 가 필요하다")
+            problems.append(f"crates/{folder}/Cargo.toml: [lints] workspace = true is required")
         name = manifest.get("package", {}).get("name", folder)
         layer = layers.get(name)
         if layer is None:
@@ -82,15 +82,15 @@ def check(root: Path = ROOT) -> list[str]:
         for dep in sorted(_dependencies(manifest, workspace.get("dependencies", {}))):
             target = layers.get(dep)
             if target and target not in ALLOWED[layer]:
-                problems.append(f"crates/{folder}: {layer} 계층은 {dep}({target})에 의존할 수 없다")
+                problems.append(f"crates/{folder}: the {layer} layer may not depend on {dep}({target})")
             if layer == "core" and dep in IO_CRATES:
-                problems.append(f"crates/{folder}: core 계층은 I/O 크레이트 {dep} 를 쓸 수 없다 — app 에 포트를 두고 adapter 에서 구현한다")
+                problems.append(f"crates/{folder}: the core layer may not use the I/O crate {dep} — put a port in app and implement it in an adapter")
     return problems
 
 
 def main() -> int:
     problems = check()
-    print("\n".join(problems) if problems else "크레이트 계층 이상 없음")
+    print("\n".join(problems) if problems else "Crate layers OK")
     return 1 if problems else 0
 
 

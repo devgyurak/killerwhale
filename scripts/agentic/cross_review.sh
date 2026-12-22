@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# 독립 프로세스 적대적 리뷰. 작성한 모델과 다른 모델을 고른다 (docs/agentic-workflow.md#리뷰).
+# Adversarial review in a separate process. Pick a model other than the authoring one (docs/agentic-workflow.md#reviews).
 #
 #   scripts/agentic/cross_review.sh codex|claude|grok|pi [BASE]
 #
-# BASE 를 주면 BASE...HEAD + 작업 트리, 없으면 작업 트리 변경만 본다.
-# CROSS_REVIEW_FOCUS="<파일·디렉터리>"  범위를 좁힌다. 대상만 적고 결론·의도는 적지 않는다.
-# CROSS_REVIEW_MODEL=<모델>             리뷰어 모델을 고른다 (기본: 각 CLI 기본값).
-# codex 가 사용 한도에 걸리면 grok 으로 넘긴다. CROSS_REVIEW_NO_FALLBACK=1 이면 넘기지 않는다.
-# 지시문은 .claude/agents/adversarial-reviewer.md 본문이다. 결과는 .git/agentic/reviews/ 에 남는다.
+# With BASE, reviews BASE...HEAD plus the work tree; without it, only work tree changes.
+# CROSS_REVIEW_FOCUS="<files or directories>"  narrows the scope. Name targets only, no conclusions or intent.
+# CROSS_REVIEW_MODEL=<model>                   chooses the reviewer model (default: each CLI's default).
+# When codex hits its usage limit, grok takes over. CROSS_REVIEW_NO_FALLBACK=1 disables that.
+# The instructions are the body of .claude/agents/adversarial-reviewer.md. Results are kept in .git/agentic/reviews/.
 set -euo pipefail
 
 reviewer="${1:-}"
 base="${2:-}"
 case "$reviewer" in
   codex|claude|grok|pi) ;;
-  *) echo "사용: $0 codex|claude|grok|pi [BASE]" >&2; exit 2 ;;
+  *) echo "usage: $0 codex|claude|grok|pi [BASE]" >&2; exit 2 ;;
 esac
 
 root="$(git rev-parse --show-toplevel)"
@@ -23,18 +23,18 @@ out_dir="$(git rev-parse --path-format=absolute --git-path agentic)/reviews"
 mkdir -p "$out_dir"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/killerwhale-review.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
-export KILLERWHALE_REVIEW=1        # 리뷰어 세션에서는 Stop 게이트를 돌리지 않는다
-export CARGO_TARGET_DIR="$tmp/target"   # 읽기 전용 샌드박스에서도 cargo 를 돌릴 수 있게
+export KILLERWHALE_REVIEW=1        # no Stop gate in reviewer sessions
+export CARGO_TARGET_DIR="$tmp/target"   # so cargo can run even in a read-only sandbox
 
 if [ -n "${CROSS_REVIEW_FOCUS:-}" ]; then
   scope="$CROSS_REVIEW_FOCUS"
 elif [ -n "$base" ]; then
-  scope="git diff $base...HEAD 와 작업 트리 변경(git diff HEAD, git status --porcelain 의 새 파일)"
+  scope="git diff $base...HEAD and work tree changes (git diff HEAD, new files in git status --porcelain)"
 else
-  scope="작업 트리 변경(git diff HEAD, git status --porcelain 의 새 파일)"
+  scope="work tree changes (git diff HEAD, new files in git status --porcelain)"
 fi
 
-# pi 리뷰어에는 셸을 주지 않으므로 변경 내용을 파일로 준다
+# the pi reviewer gets no shell, so give it the changes as a file
 head_ref="$(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)"
 {
   git status --porcelain -uall
@@ -44,55 +44,62 @@ head_ref="$(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)
 
 {
   awk 'f>=2{print; next} /^---$/{f++}' .claude/agents/adversarial-reviewer.md
-  printf '\n리뷰 범위: %s\n저장소 루트: %s\n변경 목록과 diff 사본: %s\n' "$scope" "$root" "$tmp/changes.diff"
-  printf '파일을 수정하지 말고, 지시문의 보고 형식 그대로 한국어로 답하라.\n'
+  printf '\nReview scope: %s\nRepository root: %s\nCopy of the change list and diff: %s\n' "$scope" "$root" "$tmp/changes.diff"
+  printf 'Do not modify files. Answer in English, exactly in the report format of the instructions.\n'
 } > "$tmp/prompt.md"
 
 model_args=()
 if [ -n "${CROSS_REVIEW_MODEL:-}" ]; then model_args=(--model "$CROSS_REVIEW_MODEL"); fi
 
-# 형식 줄("BLOCK | FIX-THEN-SHIP | SHIP")만 되풀이한 출력은 리뷰로 치지 않는다
-is_review() { grep -qE '^#{1,3} *판정: *\**(BLOCK|FIX-THEN-SHIP|SHIP)\** *$' "$1" 2>/dev/null; }
+# output that only repeats the format line ("BLOCK | FIX-THEN-SHIP | SHIP") does not count as a review
+is_review() { grep -qE '^#{1,3} *Verdict: *\**(BLOCK|FIX-THEN-SHIP|SHIP)\** *$' "$1" 2>/dev/null; }
 hit_limit() { grep -qiE 'hit your usage limit|usage limit reached|rate_limit_exceeded|insufficient_quota' "$1"; }
 
-run_reviewer() { # <이름> <결과 파일>. ${a[@]+...} 는 bash 3.2 의 빈 배열 + set -u 대응이다
-  command -v "$1" >/dev/null 2>&1 || { echo "$1 CLI 가 없다" > "$tmp/log"; return 3; }
+run_reviewer() { # <name> <result file>. ${a[@]+...} handles empty arrays with set -u in bash 3.2
+  command -v "$1" >/dev/null 2>&1 || { echo "$1 CLI not found" > "$tmp/log"; return 3; }
   case "$1" in
     codex)
       codex exec --sandbox read-only --ephemeral -C "$root" ${model_args[@]+"${model_args[@]}"} -o "$2" - \
         < "$tmp/prompt.md" > "$tmp/log" 2>&1 ;;
     grok)
-      # 쓰기와 비밀 읽기는 .grok/sandbox.toml 의 프로필이 커널에서 막는다. 그래서 검사 명령은 승인 없이 돌린다
+      # the .grok/sandbox.toml profile blocks writes and secret reads in the kernel, so check commands run without approval
       grok --prompt-file "$tmp/prompt.md" --cwd "$root" --sandbox killerwhale-review --always-approve \
         --disable-web-search --no-memory --no-subagents --output-format plain ${model_args[@]+"${model_args[@]}"} \
         > "$2" 2> "$tmp/log" ;;
     claude)
-      # 쓰기를 막는 샌드박스가 없으므로 변경된 코드를 실행하는 명령(cargo, python)은 허용하지 않는다
-      claude -p --no-session-persistence --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
+      # no sandbox blocks writes, so commands that execute the changed code (cargo, python) are not allowed. The project
+      # settings allow some, so take only their denials and the guard
+      python3 - > "$tmp/settings.json" <<'EOF'
+import json
+project = json.load(open(".claude/settings.json"))
+print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git diff --output:*)"]},
+                  "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]}}))
+EOF
+      claude -p --no-session-persistence --setting-sources user --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
         < "$tmp/prompt.md" > "$2" 2> "$tmp/log" ;;
     pi)
       pi -p --no-session --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
-        "첨부한 지시대로 리뷰하라." < /dev/null > "$2" 2> "$tmp/log" ;;
+        "Review as the attached instructions say." < /dev/null > "$2" 2> "$tmp/log" ;;
   esac
 }
 
 review() {
-  out="$out_dir/$1-$(date +%Y%m%d-%H%M%S)-$$.md"   # 같은 초에 시작한 실행끼리 섞이지 않게
+  out="$out_dir/$1-$(date +%Y%m%d-%H%M%S)-$$.md"   # so runs started in the same second do not mix
   run_reviewer "$1" "$out" && is_review "$out"
 }
 
 if ! review "$reviewer"; then
   if [ "$reviewer" = codex ] && [ "${CROSS_REVIEW_NO_FALLBACK:-0}" != 1 ] && hit_limit "$tmp/log"; then
-    echo "codex 사용 한도에 걸렸다. grok 으로 리뷰한다." >&2
+    echo "codex hit its usage limit. Reviewing with grok." >&2
     model_args=()
     reviewer=grok
-    review grok || { tail -40 "$tmp/log" >&2; echo "grok 리뷰도 실패했다. 교차 리뷰를 못 했다고 보고하라." >&2; exit 1; }
+    review grok || { tail -40 "$tmp/log" >&2; echo "The grok review failed too. Report that the cross review could not be done." >&2; exit 1; }
   else
     tail -40 "$tmp/log" >&2
-    echo "$reviewer 리뷰가 실패했거나 보고 형식이 아니다 ($out). 교차 리뷰를 못 했다고 보고하라." >&2
+    echo "The $reviewer review failed or is not in the report format ($out). Report that the cross review could not be done." >&2
     exit 1
   fi
 fi
 cat "$out"
-printf '\n(리뷰어: %s, 저장: %s)\n' "$reviewer" "$out"
+printf '\n(reviewer: %s, saved: %s)\n' "$reviewer" "$out"

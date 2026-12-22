@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"",
-            "statusMessage": "작업 규약·문서 부채 확인 중",
+            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "statusMessage": "Checking conventions and doc debt",
             "timeout": 15
           }
         ]
@@ -18,8 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"",
-            "statusMessage": "위험 명령·보호 파일 검사 중",
+            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "statusMessage": "Checking for dangerous commands and protected files",
             "timeout": 10
           }
         ]
@@ -31,8 +31,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"",
-            "statusMessage": "rustfmt·테스트 규칙·관련 문서 확인 중",
+            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "statusMessage": "Checking test rules and related docs",
             "timeout": 60
           }
         ]
@@ -43,8 +43,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"",
-            "statusMessage": "종료 게이트: 문서·계층·clippy·테스트",
+            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "statusMessage": "Stop gate: docs, layers, clippy, tests",
             "timeout": 900
           }
         ]

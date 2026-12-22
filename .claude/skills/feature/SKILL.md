@@ -1,50 +1,50 @@
 ---
 name: feature
-description: killerwhale 에서 기능 추가·버그 수정·리팩터링을 할 때 따르는 순서. 명세 확인, 계층 배치, 실패하는 테스트, 구현, 문서 동기화, 검증, 적대적 리뷰. crates/ 코드를 바꾸는 요청이면 이 스킬로 시작한다.
+description: The sequence to follow when adding a feature, fixing a bug, or refactoring in killerwhale. Spec check, layer placement, failing test, implementation, doc sync, verification, adversarial review. Start with this skill for any request that changes code in crates/.
 ---
 
-# 기능 작업 순서
+# Feature work sequence
 
-문서나 설정만 고칠 때는 1, 5, 6단계만 한다.
+For docs-only or config-only changes, do only steps 1, 5, and 6.
 
-## 1. 명세
+## 1. Spec
 
-- `python3 scripts/agentic/doc_sync.py related <고칠 파일>` 이 알려 주는 문서를 읽는다.
-- Orca 에 있는 기능이면 `port-orca` 스킬로 동작 명세를 먼저 만든다.
-- 에이전트, cwd, 작업 공간을 다루면 `docs/orca-parity.md#하위-폴더-인식` 의 표를 완료 조건에 넣는다.
-- 버그면 원인을 재현부터 한다.
-- 완료 조건을 관찰할 수 있는 문장으로 적는다. 예: "데몬을 다시 시작해도 돌던 셸의 PID 가 같다."
-- `docs/architecture.md#결정` 과 어긋나면 사용자에게 묻는다. 새로 정할 것은 권장안으로 구현하고 `#열린-결정` 에 이유와 함께 적는다.
+- Read the docs that `python3 scripts/agentic/doc_sync.py related <file to change>` points to.
+- If Orca has the feature, first produce a behavior spec with the `port-orca` skill.
+- If it deals with agents, cwd, or workspaces, put the table in `docs/orca-parity.md#subfolder-recognition` into the completion criteria.
+- For a bug, start by reproducing the cause.
+- Write completion criteria as observable sentences. Example: "The PID of a running shell is the same after the daemon restarts."
+- If it conflicts with `docs/architecture.md#decisions`, ask the user. Implement the recommended option for anything new to decide and record it with the reason in `#open-decisions`.
 
-## 2. 배치
+## 2. Placement
 
-`docs/architecture.md#계층` 으로 위치를 정한다. 새 크레이트는 다음을 같은 변경에 넣는다.
+Choose the location by `docs/architecture.md#layers`. For a new crate, include the following in the same change.
 
-- `Cargo.toml` 의 `[package.metadata.killerwhale] layer` 와 `[lints] workspace = true`
-- `docs/doc-map.toml` 매핑, `docs/architecture.md` 크레이트 표
+- `[package.metadata.killerwhale] layer` and `[lints] workspace = true` in `Cargo.toml`
+- A `docs/doc-map.toml` mapping and the `docs/architecture.md` crate table
 
-첫 크레이트라면 `docs/architecture.md#워크스페이스-설정` 의 루트 `Cargo.toml` · `clippy.toml` 도 만든다.
+For the first crate, also create the root `Cargo.toml` and `clippy.toml` from `docs/architecture.md#workspace-settings`.
 
-## 3. 실패하는 테스트
+## 3. Failing test
 
-`gwt-test` 스킬로 쓰고, 기대한 이유로 실패하는지 확인한다. 단순 전달 코드처럼 테스트 가치가 낮으면 쓰지 않은 이유를 보고한다.
+Write it with the `gwt-test` skill and confirm it fails for the expected reason. If test value is low, as with simple pass-through code, report why none was written.
 
-## 4. 구현
+## 4. Implementation
 
-core → app → adapter → bin 순서. 고치는 동안에는 `cargo nextest run -p <크레이트> <이름>` 만 돌린다.
+In the order core → app → adapter → bin. While fixing, run only `cargo nextest run -p <crate> <name>`.
 
-## 5. 문서
+## 5. Docs
 
-바뀐 동작을 매핑 문서에 반영한다. 게이트가 막으면 `doc-sync` 스킬.
+Reflect the changed behavior in the mapped docs. If the gate blocks, use the `doc-sync` skill.
 
-## 6. 검증
+## 6. Verification
 
-Stop 게이트가 돌리는 검사는 `AGENTS.md#완료-조건` 에 있다. 끝내기 전에 직접 돌려 결과를 확인한다. 실제로 실행해 볼 수 있는 변경이면 임시 `HOME` 과 임시 저장소에서 바이너리를 실행해 완료 조건을 확인한다.
+The checks the Stop gate runs are in `AGENTS.md#definition-of-done`. Run them yourself and confirm the results before finishing. If the change can actually be executed, run the binary in a temporary `HOME` and a temporary repository to confirm the completion criteria.
 
-## 7. 적대적 리뷰
+## 7. Adversarial review
 
-코드 변경이면 `adversarial-review` 스킬. 확인된 지적을 고치고 6으로 돌아간다.
+For code changes, use the `adversarial-review` skill. Fix confirmed findings and go back to step 6.
 
-## 8. 보고
+## 8. Report
 
-바꾼 것, 돌린 명령과 결과, 리뷰 지적과 처리, 확인하지 못한 것, 사용자가 정할 것.
+What changed, commands run and their results, review findings and how they were handled, what was not verified, what the user needs to decide.

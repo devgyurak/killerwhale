@@ -1,71 +1,71 @@
-# Orca 이식 현황
+# Orca porting status
 
-이식을 시작한 기능은 아직 없다. 기준은 `docs/orca-upstream.toml` 에 고정한 2026-12-21 커밋 `4ae7b321` 이다. Orca 는 매일 릴리스하므로 `main` 이 아니라 이 커밋과 비교한다.
+No feature has started porting yet. The baseline is commit `4ae7b321` of 2026-12-21, pinned in `docs/orca-upstream.toml`. Orca releases daily, so compare against this commit, not `main`.
 
-상태: `후보`(범위 미확정) → `예정` → `진행` → `완료`. 옮기지 않기로 했으면 `제외`.
+Status: `candidate` (scope not settled) → `planned` → `in progress` → `done`. `excluded` if decided not to port.
 
-## 기능
+## Features
 
-| 기능 | Orca 위치 | 상태 | 크레이트 |
+| Feature | Orca location | Status | Crate |
 | --- | --- | --- | --- |
-| 워크트리 생성 · 목록 · 정리 | `src/main/git/worktrees`, `src/shared/worktree` | 후보 | |
-| PTY 세션과 살아남는 데몬 | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host`(Rust) | 후보 | |
-| 에이전트 실행 | `src/main/agent-launch` | 후보 | |
-| 에이전트 상태 추적(훅, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | 후보 | |
-| 세션 저장 · 복원 | `src/shared/workspace-session`, `src/main/persistence` | 후보 | |
-| 에이전트 오케스트레이션 | `src/shared/orchestration`, `src/main/runtime/orchestration` | 후보 | |
-| CLI | `src/cli` | 후보 | |
-| Ghostty 설정 가져오기 | `src/main/ghostty` | 후보 | |
-| 파일 감시 | `native/orca-sidecar`(Rust) | 후보 | |
+| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | candidate | |
+| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | candidate | |
+| Agent launch | `src/main/agent-launch` | candidate | |
+| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
+| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | candidate | |
+| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
+| CLI | `src/cli` | candidate | |
+| Ghostty settings import | `src/main/ghostty` | candidate | |
+| File watching | `native/orca-sidecar` (Rust) | candidate | |
 
-봇, 모바일 앱, 내장 브라우저, 에뮬레이터, 음성, 외부 이슈 트래커 연동은 표에 넣지 않았다. 필요하면 사용자가 정한다.
+Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
-Orca 의 터미널 화면은 xterm.js 이고 `src/main/ghostty` 는 설정 가져오기만 한다. 따라서 Ghostty 연동에는 옮길 원본이 없고 새로 설계해야 한다.
+Orca's terminal view is xterm.js, and `src/main/ghostty` only imports settings. So there is no original to port for Ghostty integration; it must be designed new.
 
-## 의도적으로 다른 점
+## Intentional differences
 
-같은 기능의 동작을 일부러 다르게 만든 것은 하위 폴더 인식 하나뿐이다. 이식하면서 달라진 것이 생기면 여기에 이유와 함께 적는다. Orca 에 없는 기능은 [더한 기능](#더한-기능)에 적는다.
+Subfolder recognition is the only case where the behavior of the same feature is deliberately different. If porting introduces another difference, record it here with the reason. Features Orca does not have go in [Added features](#added-features).
 
-### 하위 폴더 인식
+### Subfolder recognition
 
-Orca 는 git 저장소의 하위 폴더(모노레포의 `packages/app` 등)에서 에이전트를 켜면 인식하지 못하는 문제가 있다(사용자 보고, 2026-12-22). killerwhale 에는 이 문제가 없어야 한다. Orca 에서 어느 코드가 원인인지는 아직 확인하지 않았다. 이 경로를 이식할 때 재현부터 한다.
+Orca fails to recognize an agent started in a subfolder of a git repository (such as `packages/app` in a monorepo) (user report, 2026-12-22). killerwhale must not have this problem. Which Orca code causes it has not been confirmed yet. Start by reproducing it when porting this path.
 
-| 상황 | 결과 |
+| Situation | Result |
 | --- | --- |
-| 저장소 루트, 바로 아래 폴더, 깊은 폴더에서 에이전트를 켠다 | 모두 같은 작업 공간의 에이전트로 보인다 |
-| 연결된 워크트리의 하위 폴더에서 켠다 | 본 저장소가 아니라 그 워크트리에 속한다 |
-| 에이전트가 도는 중에 하위 폴더로 `cd` 한다 | 같은 에이전트로 계속 추적한다 |
-| 심볼릭 링크나 대소문자가 다른 경로로 들어간다 | 실제 경로가 같으면 같은 작업 공간이다 |
-| 작업 공간 안에 등록된 다른 작업 공간(서브모듈, 중첩 저장소)이 있다 | 가장 안쪽 작업 공간에 속한다 |
-| `/w/app` 과 `/w/app-old` 처럼 이름이 앞부분만 같다 | 서로 다른 작업 공간이다 |
-| 하위 폴더를 프로젝트로 추가한다 | 저장소를 찾아 등록하고, 고른 폴더는 시작 위치로 기억한다 |
-| 어느 작업 공간에도 속하지 않는다 | 버리지 않고 "미등록"으로 보여 준다 |
+| An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
+| Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
+| The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
+| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same |
+| Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
+| Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
+| A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
+| Belongs to no workspace | Not discarded; shown as "unregistered" |
 
-구현 제약:
+Implementation constraints:
 
-- cwd 와 작업 공간 경로를 `==` 로 비교하지 않는다. 정규화한 경로를 구성 요소 단위로 비교해 가장 안쪽 작업 공간을 고르는 함수를 core 에 하나만 두고, 실행 · 훅 수신 · 세션 복원 · 사용량 집계 · CLI 가 모두 그것을 쓴다.
-- 에이전트의 실제 cwd 는 작업 공간과 별도 필드로 보존한다. 저장소 루트로 바꿔서 실행하지 않는다.
-- 훅을 프로젝트 폴더에 설치하고 끝내지 않는다. 하위 폴더에서 켜면 읽지 않는 에이전트가 있다(아래 표). 켠 폴더와 무관하게 도는 위치에 설치하고, 지원하는 에이전트마다 하위 폴더에서 켜는 테스트를 둔다.
-- 첫 표의 행마다 회귀 테스트가 있어야 이 경로를 쓰는 기능을 `완료` 로 바꿀 수 있다.
+- Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
+- Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
+- Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
+- A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
-저장소 루트에 둔 프로젝트 훅을 `packages/app` 에서 켠 에이전트가 읽는지 임시 저장소에서 확인했다(2026-12-22).
+We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).
 
-| 에이전트 | 루트에서 켬 | 하위 폴더에서 켬 |
+| Agent | Started at root | Started in subfolder |
 | --- | --- | --- |
-| Claude Code (`.claude/settings.json`) | 읽음 | **읽지 않음** |
-| Pi 0.85.1 (`.pi/extensions/`) | 읽음 | **읽지 않음** |
-| Grok 2.0.21 (`.claude/settings.json`) | 읽음 | 읽음 (`grok inspect` 기준) |
-| Codex (`.codex/hooks.json`) | 확인 안 함 | 확인 안 함 |
+| Claude Code (`.claude/settings.json`) | reads | **does not read** |
+| Pi 0.85.1 (`.pi/extensions/`) | reads | **does not read** |
+| Grok 2.0.21 (`.claude/settings.json`) | reads | reads (per `grok inspect`) |
+| Codex (`.codex/hooks.json`) | not checked | not checked |
 
-## 더한 기능
+## Added features
 
-| 기능 | 이유 | 상태 |
+| Feature | Reason | Status |
 | --- | --- | --- |
-| `libghostty` 터미널 | 사용자 결정 | 예정 |
-| VSCode 스타일 코드 편집기와 언어별 린트 | 사용자 결정 | 예정 |
+| `libghostty` terminal | User decision | planned |
+| VSCode-style code editor and per-language linting | User decision | planned |
 
-## 기준 커밋 올리기
+## Moving the pinned commit
 
-1. 이식한 기능의 원본 디렉터리에서 두 커밋의 차이를 확인한다.
-2. 따라갈 변경과 따라가지 않을 변경을 사용자에게 보고한다.
-3. `docs/orca-upstream.toml` 과 이 문서의 날짜 · 커밋을 함께 바꾼다.
+1. Check the difference between the two commits in the original directories of ported features.
+2. Report to the user the changes to follow and not to follow.
+3. Change the date and commit in both `docs/orca-upstream.toml` and this document.

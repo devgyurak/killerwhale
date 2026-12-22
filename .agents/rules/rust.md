@@ -4,14 +4,15 @@ paths:
   - "**/Cargo.toml"
 ---
 
-# Rust 규칙 (구조: docs/architecture.md)
+# Rust rules (structure: docs/architecture.md)
 
-- 새 코드는 계층부터 정한다. 규칙 · 상태 전이 → core, 흐름과 포트(trait) → app, 실제 I/O → adapter, 조립 · CLI → bin. `lint_crates.py` 가 의존 방향을 검사한다.
-- core 는 시간, 난수, 파일, 프로세스를 직접 부르지 않는다. 값으로 받거나 app 의 포트로 뺀다.
-- 상태는 `bool` 여러 개가 아니라 `enum` 으로 표현한다. 식별자(세션, 패널, 워크트리)는 newtype 으로 구분한다.
-- 오류: 라이브러리 크레이트는 `thiserror` 로 상황 이름을 가진 enum 을 만든다. `anyhow` 는 bin 에서만 쓴다. 오류를 `let _ =` 나 `.ok()` 로 버릴 때는 버려도 되는 이유를 주석으로 남긴다.
-- `unwrap` · `expect` · `todo!` · `dbg!` 는 테스트 밖에서 금지(clippy `deny`). 불가능한 상태는 타입으로 없앤다.
-- 비동기: 락 가드를 잡은 채 `.await` 하지 않는다. 블로킹 호출은 전용 스레드나 `spawn_blocking` 으로 보낸다. 띄운 태스크는 누가 끝내는지 정한다. 채널은 크기를 제한하고 가득 찼을 때의 동작을 정한다.
-- 외부 입력(훅 페이로드, 소켓 메시지, 설정 파일)은 경계에서 한 번 파싱해 타입으로 바꾼다. 크기 상한을 둔다. 디스크 · 소켓 형식에는 버전을 넣는다.
-- 의존성은 필요할 때만 `[workspace.dependencies]` 에 추가하고 이유를 보고한다.
-- 주석은 코드로 드러나지 않는 이유만 적는다.
+- Decide the layer first for new code. Rules and state transitions → core, flows and ports (traits) → app, actual I/O → adapter, assembly and CLI → bin. `lint_crates.py` checks the dependency direction.
+- core does not call time, randomness, files, or processes directly. Take them as values or move them behind ports in app.
+- Express state as an `enum`, not several `bool`s. Distinguish identifiers (session, pane, worktree) with newtypes.
+- Errors: library crates define enums with situation-specific names using `thiserror`. Use `anyhow` only in bin. When discarding an error with `let _ =` or `.ok()`, comment why it is safe to discard.
+- `unwrap`, `expect`, `todo!`, and `dbg!` are forbidden outside tests (clippy `deny`). Eliminate impossible states with types.
+- Async: do not `.await` while holding a lock guard. Send blocking calls to a dedicated thread or `spawn_blocking`. Decide who ends every spawned task. Bound channels and define what happens when they are full.
+- Parse external input (hook payloads, socket messages, config files) into types once at the boundary. Set size limits. Put a version in disk and socket formats.
+- Add dependencies to `[workspace.dependencies]` only when needed, and report why.
+- Comment only the reasons the code does not show.
+- Write comments, doc comments, and log and error messages in English (`docs.md`).

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Rust 테스트 규칙 검사 (.claude/rules/testing.md).
+"""Rust test rule check (.claude/rules/testing.md).
 
-- 이름: given_<상황>_when_<행동>_then_<결과>
-- 본문 주석: // Given → // When → // Then (실패 검증은 // Given → // When / Then 도 된다)
-- 테스트 함수 안의 if · for · while · loop · match 금지, sleep 금지, #[ignore] 금지
+- Name: given_<situation>_when_<action>_then_<result>
+- Body comments: // Given → // When → // Then (failure assertions may use // Given → // When / Then)
+- No if, for, while, loop, or match inside test functions, no sleep, no #[ignore]
 
-사용: lint_tests.py [파일 ...]   (인자가 없으면 crates/ 전체)
+Usage: lint_tests.py [file ...]   (all of crates/ without arguments)
 """
 
 from __future__ import annotations
@@ -24,8 +24,28 @@ NAME_RE = re.compile(r"^(?:test_)?given_\w+_when_\w+_then_\w+$")
 STEP_RE = re.compile(r"^\s*//\s*(Given|When / Then|When|Then)\b", re.MULTILINE)
 CONTROL_RE = re.compile(r"\b(if|for|while|loop|match)\b(?!\s*<)")
 SLEEP_RE = re.compile(r"\bsleep(?:_ms|_until)?\s*\(")
-IGNORE_RE = re.compile(r"#\[\s*(?:ignore\b|cfg_attr\([^\]]*\bignore\b)")
+IGNORE_RE = re.compile(r"#\[\s*(?:ignore\b|cfg_attr\([^\]]*\bignore\b|cfg\(\s*(?:false|any\(\s*\))\s*\))")
 VALID_STEPS = (["Given", "When", "Then"], ["Given", "When / Then"])
+
+
+def attribute_block(masked: str, position: int) -> str:
+    """All attributes of the item that the attribute at `position` belongs to, before and after it."""
+    block: list[tuple[int, int]] = []
+    start = 0
+    while (start := masked.find("#[", start)) >= 0:
+        depth, end = 0, start + 1
+        while end < len(masked):
+            depth += {"[": 1, "]": -1}.get(masked[end], 0)
+            end += 1
+            if depth == 0:
+                break
+        if block and masked[block[-1][1] : start].strip():
+            if block[-1][1] > position:
+                break
+            block = []
+        block.append((start, end))
+        start = end
+    return masked[block[0][0] : block[-1][1]] if block else ""
 
 
 def lint_source(source: str, label: str) -> list[str]:
@@ -44,20 +64,18 @@ def lint_source(source: str, label: str) -> list[str]:
         name = fn.group(1)
         where = f"{label}:{line_of(source, fn.start())} {name}"
         if not NAME_RE.match(name):
-            problems.append(f"{where}: 이름은 given_…_when_…_then_… 이어야 한다")
+            problems.append(f"{where}: name must be given_…_when_…_then_…")
         steps = STEP_RE.findall(source[open_index:end])
         if steps not in VALID_STEPS:
-            problems.append(f"{where}: // Given → // When → // Then 주석이 순서대로 한 번씩 있어야 한다 (지금: {steps})")
+            problems.append(f"{where}: // Given → // When → // Then comments must appear once each, in order (found: {steps})")
         problems += [
-            f"{label}:{line_of(source, open_index + m.start())} {name}: 테스트 안의 `{m.group(1)}` 금지 — 테스트를 나누거나 헬퍼로"
+            f"{label}:{line_of(source, open_index + m.start())} {name}: no `{m.group(1)}` inside a test — split it or use a helper"
             for m in CONTROL_RE.finditer(masked[open_index:end])
         ]
         if SLEEP_RE.search(masked, open_index, end):
-            problems.append(f"{where}: sleep 금지 — 조건을 기다리는 헬퍼나 가짜 시계를 쓴다")
-        # 속성은 테스트 속성 앞뒤 어디에나 올 수 있다: 직전 항목 끝(`}` 또는 `;`)부터 fn 까지 본다
-        attrs_start = max(masked.rfind("}", 0, attr.start()), masked.rfind(";", 0, attr.start()), 0)
-        if IGNORE_RE.search(masked, attrs_start, fn.start()):
-            problems.append(f"{where}: #[ignore] 금지 — 실물이 필요한 테스트는 live-* cargo feature 로 나눈다")
+            problems.append(f"{where}: no sleep — use a helper that waits for the condition or a fake clock")
+        if IGNORE_RE.search(attribute_block(masked, attr.start())):
+            problems.append(f"{where}: no #[ignore] — put tests that need the real thing behind a live-* cargo feature")
     return problems
 
 
@@ -68,12 +86,12 @@ def lint_file(path: Path) -> list[str]:
 
 
 def collect() -> list[Path]:
-    return sorted(p for p in (ROOT / "crates").rglob("*.rs") if "target" not in p.relative_to(ROOT).parts)
+    return sorted(p for p in (ROOT / "crates").rglob("*.rs") if p.relative_to(ROOT).parts[2] != "target")
 
 
 def main(argv: list[str]) -> int:
     problems = [v for p in ([Path(a) for a in argv] or collect()) for v in lint_file(p)]
-    print("\n".join(problems) if problems else "테스트 규칙 이상 없음")
+    print("\n".join(problems) if problems else "Test rules OK")
     return 1 if problems else 0
 
 

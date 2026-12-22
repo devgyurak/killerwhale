@@ -5,9 +5,11 @@ paths:
   - ".claude/**/*.md"
 ---
 
-# 문서 규칙 (절차: doc-sync 스킬)
+# Documentation rules (procedure: doc-sync skill)
 
-- 한국어로 쓰고 결론부터 적는다. 짧은 문장, 이모지 없음.
-- 아직 없는 것은 `(예정)`, 권장안으로 먼저 구현했고 사람이 확인할 것은 `docs/architecture.md#열린-결정` 에 적는다. 계획을 이미 있는 것처럼 쓰지 않는다.
-- 코드에 있는 값과 이름은 sync 마커로 묶는다. 문법은 `docs/agentic-workflow.md#문서-동기화`.
-- `AGENTS.md` 는 모든 도구의 컨텍스트에 항상 들어간다. 매번 필요한 것만 두고 나머지는 규칙 · 스킬 · 문서로 보낸다.
+- Write in English and lead with the conclusion. Short sentences, no emoji.
+- The English default also covers code comments, doc comments, rules, skills, commit messages, and log and error messages. Talk to the user in the language the user uses.
+- `lint_language.py` rejects Hangul in docs, config, scripts, and Rust comments. Korean stays only where it is needed: unicode test data and user trigger phrases, on lines marked `lang-ok` (skill `description:` lines need no marker). Rust string literals are not checked.
+- Mark what does not exist yet as `(planned)`. Record what was implemented first as the recommended option and needs human confirmation in `docs/architecture.md#open-decisions`. Do not write plans as if they already exist.
+- Wrap values and names that exist in code in sync markers. Syntax: `docs/agentic-workflow.md#doc-sync`.
+- `AGENTS.md` is always in every tool's context. Keep only what is needed every time there and move the rest to rules, skills, and docs.

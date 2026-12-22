@@ -1,7 +1,7 @@
-"""Claude Code · Codex · Grok · Pi 공용 훅 I/O.
+"""Hook I/O shared by Claude Code, Codex, Grok, and Pi.
 
-네 도구의 페이로드와 출력 스키마는 거의 같다. 다른 점(경로가 담기는 키, apply_patch 본문, Grok 의 camelCase)을 여기서
-흡수해 훅 스크립트는 한 벌만 둔다. 표준 라이브러리만 쓴다 (Python 3.11+).
+The four tools' payload and output schemas are nearly the same. The differences (keys that hold paths, apply_patch bodies,
+Grok's camelCase) are absorbed here so there is only one set of hook scripts. Standard library only (Python 3.11+).
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ _PATCH_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$",
 _HEREDOC_RE = re.compile(
     r"^(?P<head>[^\n]*<<-?\s*(?P<q>[\"']?)(?P<tag>\w+)(?P=q)[^\n]*\n).*?^\t*(?P=tag)$", re.MULTILINE | re.DOTALL
 )
+# text of a commit message, unless it runs a command of its own
+_MESSAGE_RE = re.compile(r"""(\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
 _SHELL_RE = re.compile(r"\b(?:ba|z|da|k)?sh\b(?!\.)")
 
 
@@ -34,7 +36,7 @@ def read_payload() -> dict[str, Any]:
 
 
 def _git_dirs(cwd: Path) -> list[Path]:
-    """[작업 트리 루트, 공용 git 디렉터리]. git 저장소가 아니면 빈 목록."""
+    """[work tree root, common git directory]. Empty list if not a git repository."""
     out = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
         cwd=cwd,
@@ -45,31 +47,42 @@ def _git_dirs(cwd: Path) -> list[Path]:
     return [Path(line).resolve() for line in out.stdout.splitlines()] if out.returncode == 0 else []
 
 
-def repo_root(payload: dict[str, Any]) -> Path:
-    """작업 트리 루트. 하위 폴더에서 켠 에이전트도 루트를 찾고, 같은 저장소의 다른 워크트리면 그 루트를 쓴다.
+def _own_tree(folder: Path) -> Path | None:
+    """Root of the work tree of this repository that contains the folder. None for other repositories and no repository."""
+    here, own = _git_dirs(folder), _git_dirs(OWN_ROOT)
+    return here[0] if here and own and here[1] == own[1] else None
 
-    CLAUDE_PROJECT_DIR 는 에이전트를 켠 폴더라 루트가 아닐 수 있어 쓰지 않는다. cwd 가 다른 저장소(.upstream/orca,
-    임시 저장소)면 이 스크립트가 있는 저장소를 쓴다.
+
+def _tree_of(path: Path) -> Path | None:
+    """Same for a file that may not exist yet."""
+    folder = next((p for p in path.parents if p.is_dir()), None)
+    return _own_tree(folder) if folder else None
+
+
+def repo_root(payload: dict[str, Any]) -> Path:
+    """Root of the work tree being worked in: that of the edited file, otherwise that of cwd.
+
+    CLAUDE_PROJECT_DIR is the folder the agent was started in and may not be the root, so it is not used. In another
+    repository (.upstream/orca, a temporary repository), the repository containing this script is used.
     """
+    for root, _ in targets(payload):
+        if root:
+            return root
     cwd = payload.get("cwd")
-    if isinstance(cwd, str) and Path(cwd).is_dir():
-        here, own = _git_dirs(Path(cwd)), _git_dirs(OWN_ROOT)
-        if here and own and here[1] == own[1]:
-            return here[0]
-    return OWN_ROOT
+    return (_own_tree(Path(cwd)) if isinstance(cwd, str) and Path(cwd).is_dir() else None) or OWN_ROOT
 
 
 def hand_over(payload: dict[str, Any]) -> Path:
-    """에이전트가 같은 저장소의 다른 워크트리에서 일하면 그 워크트리의 같은 훅에 넘긴다. 아니면 루트를 돌려준다.
+    """If the work is in another worktree of this repository, hand over to that worktree's hook. Else return the root.
 
-    훅은 세션을 시작한 작업 트리에서 불리므로, 넘기지 않으면 옮겨 간 워크트리가 검사에서 빠진다.
+    Hooks are invoked from the work tree where the session started, so without this the other worktree goes unchecked.
     """
     root = repo_root(payload)
     if root == OWN_ROOT:
         return OWN_ROOT
     twin = root / "scripts/agent-hooks" / Path(sys.argv[0]).name
-    if not twin.is_file():  # 훅을 도입하기 전 브랜치. 시작한 작업 트리를 대신 검사하고 통과로 보고하지 않는다
-        notice(f"{root} 에는 이 저장소의 훅이 없어 {twin.name} 검사를 하지 못했다.")
+    if not twin.is_file():  # branch from before the hooks. Do not check the starting work tree instead and report a pass
+        notice(f"Could not check with {twin.name}: {root} does not have this repository's hooks.")
     out = subprocess.run([sys.executable, str(twin)], input=json.dumps(payload), stdout=subprocess.PIPE, text=True, check=False)
     print(out.stdout, end="")
     sys.exit(out.returncode)
@@ -88,9 +101,8 @@ def is_read(payload: dict[str, Any]) -> bool:
     return tool_name(payload).lower() in READ_TOOLS
 
 
-def extract_paths(payload: dict[str, Any]) -> list[Path]:
-    """대상 파일. 저장소 안이면 상대경로, 밖이면 절대경로."""
-    root = repo_root(payload)
+def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
+    """Target files as (work tree root, path in it). Files outside this repository are (None, absolute path)."""
     data = tool_input(payload)
     found = [v for k in _PATH_KEYS if isinstance(v := data.get(k), str) and v]
     if isinstance(resolved := payload.get("resolvedPath"), str) and resolved:
@@ -99,29 +111,31 @@ def extract_paths(payload: dict[str, Any]) -> list[Path]:
         for text in (v for v in data.values() if isinstance(v, str)):
             found += [m.strip() for m in _PATCH_RE.findall(text)]
     cwd = payload.get("cwd")
-    base = Path(cwd) if isinstance(cwd, str) and cwd else root
-    result: list[Path] = []
+    base = Path(cwd) if isinstance(cwd, str) and cwd else OWN_ROOT
+    result: list[tuple[Path | None, Path]] = []
     for raw in found:
         path = (base / Path(raw).expanduser()).resolve()
-        rel = path.relative_to(root) if path.is_relative_to(root) else path
-        if rel not in result:
-            result.append(rel)
+        # a repository nested in ours (.upstream/orca) is still ours to protect
+        root = _tree_of(path) or (OWN_ROOT if path.is_relative_to(OWN_ROOT) else None)
+        target = (root, path.relative_to(root)) if root else (None, path)
+        if target not in result:
+            result.append(target)
     return result
 
 
 def _without_heredoc_text(command: str) -> str:
-    """파일에 쓰는 heredoc 본문은 명령이 아니므로 뺀다. 셸에 넘기는 본문(bash <<EOF)은 남긴다."""
+    """Drop heredoc bodies written to files; they are not commands. Keep bodies passed to a shell (bash <<EOF)."""
     return _HEREDOC_RE.sub(lambda m: m.group() if _SHELL_RE.search(m.group("head")) else m.group("head"), command)
 
 
 def extract_command(payload: dict[str, Any]) -> str:
-    """셸 도구의 명령만. 편집 도구의 본문은 명령이 아니다 (문서에 적힌 금지 명령 예시를 막지 않기 위해)."""
+    """Commands of shell tools only. Edit tool bodies are not commands (so forbidden-command examples in docs pass)."""
     if tool_name(payload).lower() not in SHELL_TOOLS:
         return ""
     data = tool_input(payload)
     value = data.get("command") or data.get("cmd") or ""
     text = _without_heredoc_text(" ".join(map(str, value)) if isinstance(value, list) else str(value))
-    return text.replace("\\\n", " ")  # 줄 이음은 한 명령이다
+    return _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
 
 
 def _emit(obj: dict[str, Any]) -> NoReturn:
@@ -134,7 +148,7 @@ def allow() -> NoReturn:
 
 
 def deny(reason: str) -> NoReturn:
-    """PreToolUse: 실행 전에 막고 사유를 모델에게 준다."""
+    """PreToolUse: block before execution and give the model the reason."""
     _emit(
         {
             "hookSpecificOutput": {
@@ -147,15 +161,15 @@ def deny(reason: str) -> NoReturn:
 
 
 def block(reason: str) -> NoReturn:
-    """PostToolUse/Stop: 모델에게 고칠 것을 돌려보낸다 (Stop 이면 종료를 막는다)."""
+    """PostToolUse/Stop: send what to fix back to the model (on Stop, prevents stopping)."""
     _emit({"decision": "block", "reason": reason})
 
 
 def context(event: str, message: str) -> NoReturn:
-    """막지 않고 모델 컨텍스트에 정보를 넣는다."""
+    """Add information to the model context without blocking."""
     _emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}})
 
 
 def notice(message: str) -> NoReturn:
-    """사용자에게만 보이는 알림."""
+    """Notice visible only to the user."""
     _emit({"systemMessage": message})

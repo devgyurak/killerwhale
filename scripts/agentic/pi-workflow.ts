@@ -1,5 +1,6 @@
 /** Pi 0.85+ lifecycle adapter for the shared Python hooks. */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,18 +19,21 @@ type HookOutput = {
 };
 
 export function runHook(script: string, payload: object): Promise<HookOutput> {
+  const path = resolve(root, "scripts/agent-hooks", script);
+  // A commit from before the hooks is checked out. Failing here would even block the command that switches back.
+  if (!existsSync(path)) return Promise.resolve({});
   return new Promise((accept, reject) => {
-    const child = spawn("python3", [resolve(root, "scripts/agent-hooks", script)], {
+    const child = spawn("python3", [path], {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true, // 제한 시간이 지나면 훅이 띄운 cargo 까지 그룹째 끝낸다
+      detached: true, // on timeout, kill the whole group, including cargo started by the hook
       env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* 이미 끝났다 */ }
-    }, 900_000); // .claude/settings.json 의 Stop 과 같다
+      try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
+    }, 900_000); // same as Stop in .claude/settings.json
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.stdin.on("error", () => {}); // spawn/close reports startup failures, including EPIPE.
@@ -64,12 +68,12 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
   let hookFailures = 0;
   pi.on("session_start", async () => {
     try { startContext = message(await hook("session_start.py", { cwd: root })); }
-    catch (error) { startContext = `워크플로 시작 훅 실패: ${String(error)}`; }
+    catch (error) { startContext = `Workflow start hook failed: ${String(error)}`; }
   });
   pi.on("before_agent_start", async () => ({
     message: {
       customType: "killerwhale-workflow",
-      content: `${startContext}\nPi: AGENTS.md와 경로별 .agents/rules를 따른다. 스킬은 /skill:feature 처럼, 역할 프롬프트는 /orca-scout 처럼 실행한다. 역할 프롬프트는 현재 세션에서 돌므로 독립 리뷰가 아니다. 리뷰는 scripts/agentic/cross_review.sh로 한다.`,
+      content: `${startContext}\nPi: follow AGENTS.md and the path-specific .agents/rules. Run skills like /skill:feature and role prompts like /orca-scout. Role prompts run in the current session, so they are not independent reviews. Review with scripts/agentic/cross_review.sh.`,
       display: false,
     },
   }));
@@ -81,7 +85,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
       if (output.hookSpecificOutput?.permissionDecision === "deny") {
         return { block: true, reason: message(output) };
       }
-    } catch (error) { return { block: true, reason: `가드 실행 실패: ${String(error)}` }; }
+    } catch (error) { return { block: true, reason: `Guard failed to run: ${String(error)}` }; }
   });
   pi.on("tool_result", async (event, ctx) => {
     if (event.isError || !["edit", "write"].includes(event.toolName)) return;
@@ -95,7 +99,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
         isError: output.decision === "block",
       };
     } catch (error) {
-      return { content: [...event.content, { type: "text" as const, text: `편집 훅 실패: ${String(error)}` }], isError: true };
+      return { content: [...event.content, { type: "text" as const, text: `Edit hook failed: ${String(error)}` }], isError: true };
     }
   });
   pi.on("agent_end", async (event, ctx) => {
@@ -108,7 +112,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
       if (output.decision === "block") pi.sendUserMessage(message(output), { deliverAs: "followUp" });
       else if (output.systemMessage) ctx.ui.notify(output.systemMessage, "warning");
     } catch (error) {
-      const note = `종료 훅 실패: ${String(error)}`;
+      const note = `Stop hook failed: ${String(error)}`;
       ctx.ui.notify(note, "error");
       if (++hookFailures <= 3) pi.sendUserMessage(note, { deliverAs: "followUp" });
     }

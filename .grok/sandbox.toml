@@ -1,6 +1,6 @@
-# scripts/agentic/cross_review.sh grok 이 쓰는 읽기 전용 프로필. 임시 폴더와 ~/.grok 에만 쓸 수 있다.
-# macOS 에서는 restrict_network 가 자식 프로세스를 막지 못하므로 다른 도구의 자격 증명도 읽지 못하게 한다.
-# glob 에 부정이 없어 ".env.e[!x]*" 까지 막고 .env.example 은 연다.
+# Read-only profile used by `scripts/agentic/cross_review.sh grok`. Only temp folders and ~/.grok are writable.
+# On macOS restrict_network does not stop child processes, so other tools' credentials are unreadable too.
+# The glob has no negation, so it blocks up to ".env.e[!x]*" and leaves .env.example open.
 [profiles.killerwhale-review]
 extends = "read-only"
 restrict_network = true

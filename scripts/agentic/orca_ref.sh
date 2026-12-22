@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 고정 커밋의 Orca 소스를 .upstream/orca 에 필요한 디렉터리만 받는다 (전체는 240MB 가 넘는다).
+# Fetch only the needed directories of the Orca source at the pinned commit into .upstream/orca (all of it is over 240MB).
 #
-#   scripts/agentic/orca_ref.sh ls src/main/daemon                  # 파일 목록만 (내용은 받지 않는다)
-#   scripts/agentic/orca_ref.sh get src/main/daemon src/shared/pty  # 디렉터리를 받는다 (이전에 받은 것은 유지)
+#   scripts/agentic/orca_ref.sh ls src/main/daemon                  # file list only (no contents fetched)
+#   scripts/agentic/orca_ref.sh get src/main/daemon src/shared/pty  # fetch directories (earlier ones are kept)
 set -euo pipefail
 
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -34,7 +34,7 @@ case "$action" in
     ;;
   get)
     for dir in "$@"; do
-      [ "$(git -C "$ref" cat-file -t "$commit:${dir%/}" 2>/dev/null)" = tree ] || { echo "디렉터리가 아니거나 없다: $dir" >&2; exit 1; }
+      [ "$(git -C "$ref" cat-file -t "$commit:${dir%/}" 2>/dev/null)" = tree ] || { echo "Not a directory or does not exist: $dir" >&2; exit 1; }
     done
     git -C "$ref" sparse-checkout add "$@"
     git -C "$ref" checkout -q --detach "$commit"

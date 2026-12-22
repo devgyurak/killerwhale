@@ -6,7 +6,7 @@
 .DS_Store
 __pycache__/
 
-# 전역 gitignore 가 .claude/ 를 무시해도 이 저장소의 에이전트 설정(정본)은 커밋한다
+# Commit this repository's agent settings (the source) even if a global gitignore ignores .claude/
 !.claude/
 .claude/settings.local.json
 .claude/worktrees/

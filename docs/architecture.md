@@ -1,27 +1,27 @@
-# 구조
+# Architecture
 
-아직 크레이트가 없다. 이 문서는 첫 코드를 넣을 때 지킬 계층과, 사람이 정해야 하는 결정을 담는다.
+There are no crates yet. This document holds the layers to follow when the first code goes in, and the decisions people have to make.
 
-## 계층
+## Layers
 
-안쪽은 바깥쪽을 모른다. 크레이트마다 `[package.metadata.killerwhale] layer` 로 계층을 선언하고 `scripts/agentic/lint_crates.py` 가 의존 방향을 검사한다.
+Inner layers do not know outer ones. Each crate declares its layer with `[package.metadata.killerwhale] layer`, and `scripts/agentic/lint_crates.py` checks the dependency direction.
 
-| 계층 | 담는 것 | 의존할 수 있는 계층 |
+| Layer | Contains | May depend on |
 | --- | --- | --- |
-| `core` | 규칙, 상태 전이, 형식 파싱. I/O · 런타임 크레이트 금지 | core |
-| `app` | 흐름, 포트(trait) | core, app |
-| `adapter` | git, PTY, Ghostty, 저장소, 에이전트 CLI 연결. 어댑터끼리 의존 금지 | core, app |
-| `bin` | CLI, 데몬, 조립 | 전부 |
+| `core` | Rules, state transitions, format parsing. No I/O or runtime crates | core |
+| `app` | Flows, ports (traits) | core, app |
+| `adapter` | git, PTY, Ghostty, storage, agent CLI connections. Adapters may not depend on each other | core, app |
+| `bin` | CLI, daemon, assembly | all |
 
-## 크레이트
+## Crates
 
-| 크레이트 | 계층 | 책임 |
+| Crate | Layer | Responsibility |
 | --- | --- | --- |
-| (예정) | | 첫 기능을 이식할 때 정한다 |
+| (planned) | | Decided when the first feature is ported |
 
-## 워크스페이스 설정
+## Workspace settings
 
-첫 크레이트와 함께 만든다. `lint_crates.py` 가 아래 린트를 요구한다. 툴체인은 `rust-toolchain.toml` 의 1.99.1 이다.
+Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.99.1 from `rust-toolchain.toml`.
 
 ```toml
 # Cargo.toml
@@ -34,7 +34,7 @@ edition = "2024"
 publish = false
 
 [workspace.lints.rust]
-unsafe_code = "deny"            # FFI 모듈만 #![allow(unsafe_code)] 로 연다
+unsafe_code = "deny"            # only FFI modules open it with #![allow(unsafe_code)]
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -53,7 +53,7 @@ allow-dbg-in-tests = false
 ```
 
 ```toml
-# crates/<이름>/Cargo.toml
+# crates/<name>/Cargo.toml
 [package.metadata.killerwhale]
 layer = "core"
 
@@ -61,23 +61,23 @@ layer = "core"
 workspace = true
 ```
 
-## 결정
+## Decisions
 
-사용자가 정했다(2026-12-22). 바꾸려면 사용자에게 묻는다.
+Decided by the user (2026-12-22). Ask the user before changing them.
 
-| 결정 | 내용 |
+| Decision | Detail |
 | --- | --- |
-| 터미널 | `libghostty` 를 임베드한다. 설치된 Ghostty.app 을 조종하지 않는다 |
-| 화면 | Orca 와 최대한 비슷한 구성에, 다른 ADE 를 참고해 독자적인 디자인을 입힌다 |
-| 범위 | 오케스트레이션, 프로젝트 · 세션 관리, 에이전트(harness) 지원, 세션 한도 표시. 다른 ADE 의 좋은 기능도 넣는다 |
-| 코드 편집기 | VSCode 스타일의 편집기를 반드시 넣는다. 린트는 지원할 언어를 추려 언어별 도구를 연결한다 |
-| 플랫폼 | macOS 와 Linux |
-| Orca 와의 관계 | 완전히 별개다. Orca 의 설정 · 데이터 · 소켓 · 환경변수 · 훅을 읽거나 쓰지 않고, Orca 가 바뀌거나 함께 켜져 있어도 서로 영향이 없어야 한다 |
+| Terminal | Embed `libghostty`. Do not drive the installed Ghostty.app |
+| UI | A layout as close to Orca's as possible, with an original design informed by other ADEs |
+| Scope | Orchestration, project and session management, agent (harness) support, session limit display. Also include good features of other ADEs |
+| Code editor | A VSCode-style editor is mandatory. For linting, pick the supported languages and connect a tool per language |
+| Platforms | macOS and Linux |
+| Relationship to Orca | Completely separate. Do not read or write Orca's settings, data, sockets, environment variables, or hooks, and there must be no effect on either when Orca changes or runs alongside |
 
-## 열린 결정
+## Open decisions
 
-에이전트가 권장안으로 먼저 구현하고 여기에 적는다. 프로젝트를 완성할 때 사용자에게 한꺼번에 보고한다.
+Agents implement the recommended option first and record it here. Report them to the user all at once when the project is complete.
 
-| 결정 | 지금 구현한 권장안과 이유 |
+| Decision | Recommended option implemented now, and why |
 | --- | --- |
-| (없음) | |
+| Terminal library | Only `libghostty-vt`, the public C API for terminal state. Drawing and input are ours. The full `ghostty.h` is internal to the Ghostty macOS app and changes without notice |

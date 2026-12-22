@@ -3,26 +3,25 @@ paths:
   - "crates/*{term,pty,ghostty,vt,session,daemon}*/**"
 ---
 
-# 터미널 · PTY · Ghostty 규칙
+# Terminal, PTY, and Ghostty rules
 
 **PTY**
-- 출력은 바이트 스트림이다. UTF-8 문자와 이스케이프 시퀀스가 read 경계에서 잘린다. 파서는 상태를 이어 가야 하고, 문자열 변환은 화면에 쓸 때만 한다.
-- 읽는 쪽이 느리면 자식 프로세스가 멈춘다. 버퍼 상한과 넘칠 때의 동작을 정한다.
-- 크기 변경은 PTY 에 먼저 적용하고 `SIGWINCH` 전달을 확인한다. 0×0 은 보내지 않는다.
-- 자식은 새 세션(`setsid`)으로 띄우고 프로세스 그룹 단위로 정리한다. EOF 와 자식 종료는 순서가 정해져 있지 않다. 남은 출력을 읽고 `wait` 로 회수한다.
-- 물려줄 환경 변수와 fd 를 명시한다. 나머지 fd 는 `CLOEXEC`.
+- Output is a byte stream. UTF-8 characters and escape sequences get split at read boundaries. Parsers must carry state, and convert to strings only when drawing to the screen.
+- If the reader is slow, the child process stalls. Define the buffer limit and the overflow behavior.
+- Apply size changes to the PTY first and verify `SIGWINCH` delivery. Never send 0×0.
+- Start children in a new session (`setsid`) and clean up by process group. The order of EOF and child exit is not defined. Read the remaining output and reap with `wait`.
+- Specify the environment variables and fds to pass down. All other fds are `CLOEXEC`.
 
-**이스케이프 시퀀스**
-- 터미널 출력은 신뢰하지 않는 입력이다. 제목(OSC 0/2), 링크(OSC 8), 클립보드(OSC 52), 상태(OSC 7501)는 길이를 제한하고 제어 문자를 걸러서 쓴다. 클립보드 읽기 요청에는 기본으로 답하지 않는다.
-- 여러 줄을 붙여 넣을 때는 bracketed paste 를 쓰고 본문의 종료 시퀀스(`ESC[201~`)를 제거한다.
+**Escape sequences**
+- Terminal output is untrusted input. Limit the length of titles (OSC 0/2), links (OSC 8), clipboard (OSC 52), and status (OSC 7501), and filter control characters before use. Do not answer clipboard read requests by default.
+- Use bracketed paste for multi-line pastes and strip the end sequence (`ESC[201~`) from the body.
 
 **Ghostty**
-- Ghostty 기능은 app 의 포트 뒤에 둔다. core · app 은 Ghostty 를 몰라야 하고, 없는 환경에서도 빌드와 테스트가 된다.
-- 임베드에는 `libghostty-vt`(`include/ghostty/vt.h`)만 쓴다. `include/ghostty.h` 는 Ghostty macOS 앱 내부용이라고 헤더에 적혀 있으므로 쓰지 않는다.
-- 외부 Ghostty.app 제어(AppleScript)는 설치된 버전의 `Ghostty.sdef` 로 확인한다. 문자열은 인자로 넘기고 스크립트 본문에 끼워 넣지 않는다. `activate window` · `focus` 는 사용자가 직접 요청한 동작에서만 부른다.
-- 버전과 기능은 실행 중에 확인하고, 없으면 이유를 보여 주고 대체 동작을 한다.
-- 사용자의 Ghostty 설정은 읽기만 한다.
+- Put Ghostty features behind ports in app. core and app must not know about Ghostty, and must build and test in environments without it.
+- Use only `libghostty-vt` (`include/ghostty/vt.h`) for embedding. Do not use `include/ghostty.h`; the header says it is internal to the Ghostty macOS app.
+- Check version and capabilities at runtime; if missing, show why and fall back.
+- Only read the user's Ghostty settings.
 
 **FFI**
-- `unsafe` 는 바인딩 크레이트에 가두고 안전한 API 만 내보낸다. 포인터의 소유자, 수명, 스레드 제약을 타입(`Drop`, `!Send`)으로 표현한다.
-- C 에서 부르는 콜백으로 패닉이 넘어가지 않게 한다.
+- Confine `unsafe` to binding crates and export only safe APIs. Express pointer ownership, lifetime, and thread constraints with types (`Drop`, `!Send`).
+- Panics must not cross into callbacks called from C.

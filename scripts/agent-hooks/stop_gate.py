@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Stop 게이트 — "끝났다" 고 하기 전에 결정적 검사를 돌리고, 실패하면 종료를 막는다.
+"""Stop gate — run deterministic checks before "done", and prevent stopping if they fail.
 
-작업 트리에 변경이 있을 때만: 문서 동기화, 테스트 규칙, 크레이트 계층, 생성물 드리프트. Rust 코드가 바뀌었으면 추가로
-cargo fmt --check, clippy -D warnings, 테스트.
+Only when the work tree has changes: doc sync, test rules, crate layers, language, generated-file drift. If Rust code
+changed, also cargo fmt --check, clippy -D warnings, and tests.
 
-같은 문제로 3번 연속 막히면 무한 루프를 피하려고 종료를 허용하고 사용자에게 경고한다. 커밋 훅과 CI 가 다시 막는다.
+After blocking 3 times in a row for the same problem, stopping is allowed to avoid an infinite loop, and the user is
+warned. The commit hooks and CI block it again.
 """
 
 from __future__ import annotations
@@ -13,8 +14,11 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -22,23 +26,40 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
 import doc_sync  # noqa: E402
 import lint_crates  # noqa: E402
+import lint_language  # noqa: E402
 import lint_tests  # noqa: E402
 import sync_agent_assets  # noqa: E402
 from _hookio import allow, block, hand_over, notice, read_payload  # noqa: E402
 
 MAX_CONSECUTIVE_BLOCKS = 3
-RUST_FILES = (".rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml")
+RUST_PATHS = ("crates/", ".cargo/", ".config/", "Cargo.", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml")
+
+
+def isolated_env(home: str) -> dict[str, str]:
+    """A test that forgot to use a temporary HOME must not reach the user's settings: this gate runs it unattended."""
+    real = Path.home()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "ORCA_", "KILLERWHALE_"))}
+    env.setdefault("CARGO_HOME", str(real / ".cargo"))
+    env.setdefault("RUSTUP_HOME", str(real / ".rustup"))
+    return env | {"HOME": home, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 
 def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
-    """성공하면 None, 실패하면 출력 끝부분."""
-    try:
-        out = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        return f"시간 초과({timeout}초): {' '.join(cmd)}"
-    except FileNotFoundError:
-        return f"실행 파일 없음: {cmd[0]}"
-    return (out.stdout + out.stderr).strip()[-3000:] if out.returncode else None
+    """None on success, the tail of the output on failure."""
+    with tempfile.TemporaryDirectory(prefix="killerwhale-gate-", ignore_cleanup_errors=True) as home, tempfile.TemporaryFile() as log:
+        try:
+            # its own group, so a timeout also ends the test processes. A file, so a leftover child cannot hold a pipe open
+            process = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=log, env=isolated_env(home), start_new_session=True)
+        except FileNotFoundError:
+            return f"Executable not found: {cmd[0]}"
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            return f"Timed out ({timeout}s): {' '.join(cmd)}"
+        log.seek(0)
+        return log.read().decode(errors="replace").strip()[-3000:] if code else None
 
 
 def rust_problems(root: Path) -> list[str]:
@@ -50,28 +71,43 @@ def rust_problems(root: Path) -> list[str]:
     steps = (
         ("cargo fmt", ["cargo", "fmt", "--all", "--check"]),
         ("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings"]),
-        ("테스트", test),
+        ("tests", test),
     )
     return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root))]
 
 
-def collect_problems(root: Path, changed: list[str]) -> list[str]:
+def doc_problems() -> list[str]:
     report = doc_sync.working_report()
-    checks = (
-        ("문서 동기화", [] if report.ok else [report.render()]),
-        ("테스트 규칙 · .claude/rules/testing.md", [v for f in lint_tests.collect() for v in lint_tests.lint_file(f)]),
-        ("크레이트 계층 · docs/architecture.md#계층", lint_crates.check()),
-        ("생성물 드리프트 · scripts/agentic/sync_agent_assets.py 실행", sync_agent_assets.drift()),
+    return [] if report.ok else [report.render()]
+
+
+def attempt(check: Callable[[], list[str]]) -> list[str]:
+    """A checker that crashes on a file it cannot parse has not passed."""
+    try:
+        return check()
+    except doc_sync.GitError:
+        raise
+    except Exception as exc:
+        return [f"The check itself failed, so this was not checked: {type(exc).__name__}: {exc}"]
+
+
+def collect_problems(root: Path, changed: list[str]) -> list[str]:
+    checks: tuple[tuple[str, Callable[[], list[str]]], ...] = (
+        ("Doc sync", doc_problems),
+        ("Test rules · .claude/rules/testing.md", lambda: [v for f in lint_tests.collect() for v in lint_tests.lint_file(f)]),
+        ("Crate layers · docs/architecture.md#layers", lint_crates.check),
+        ("Language · .claude/rules/docs.md", lint_language.check),
+        ("Generated-file drift · run scripts/agentic/sync_agent_assets.py", sync_agent_assets.drift),
     )
-    problems = [f"[{name}]\n" + "\n".join(found) for name, found in checks if found]
-    if any(p.endswith(RUST_FILES) for p in changed) and any(root.glob("crates/*/Cargo.toml")):
+    problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))]
+    if any(p.startswith(RUST_PATHS) for p in changed) and any(root.glob("crates/*/Cargo.toml")):
         problems += rust_problems(root)
     return problems
 
 
 def main() -> None:
     payload = read_payload()
-    # 교차 리뷰어 세션(cross_review.sh)은 읽기 전용이다. Grok 은 세션이 닫힐 때도 Stop 을 부른다(reason ≠ end_turn).
+    # Cross reviewer sessions (cross_review.sh) are read-only. Grok also calls Stop when the session closes (reason ≠ end_turn).
     if os.environ.get("KILLERWHALE_REVIEW") == "1" or payload.get("reason", "end_turn") != "end_turn":
         allow()
     root = hand_over(payload)
@@ -81,12 +117,12 @@ def main() -> None:
         changed = doc_sync.working_changes()
         problems = collect_problems(root, changed) if changed else []
     except doc_sync.GitError as exc:
-        problems = [f"[git] 변경을 확인할 수 없어 검사하지 못했다\n{exc}"]
+        problems = [f"[git] Could not determine the changes, so nothing was checked\n{exc}"]
     if not problems:
         state_file.unlink(missing_ok=True)
         allow()
 
-    # 컴파일 시간 같은 숫자는 매번 달라지므로 빼고 같은 문제인지 본다
+    # numbers such as compile times differ every run, so drop them when comparing problems
     digest = hashlib.sha256("".join(c for c in "\n".join(problems) if not c.isdigit()).encode()).hexdigest()
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
@@ -97,8 +133,8 @@ def main() -> None:
     state_file.write_text(json.dumps({"digest": digest, "count": count}), encoding="utf-8")
     body = "\n\n".join(problems)[:8000]
     if count > MAX_CONSECUTIVE_BLOCKS:
-        notice("종료 게이트가 같은 문제로 반복 실패해 종료를 허용했다. 커밋 훅·CI 에서 다시 막힌다.\n" + body)
-    block("작업을 끝내기 전에 아래를 해결하라 (docs/agentic-workflow.md#훅):\n\n" + body)
+        notice("The stop gate failed repeatedly on the same problem and allowed stopping. Commit hooks and CI will block it again.\n" + body)
+    block("Resolve the following before finishing (docs/agentic-workflow.md#hooks):\n\n" + body)
 
 
 if __name__ == "__main__":

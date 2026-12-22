@@ -1,4 +1,4 @@
-# 이식 기준으로 고정한 Orca 커밋. scripts/agentic/orca_ref.sh 가 읽는다. 올리는 절차: docs/orca-parity.md#기준-커밋-올리기
+# Orca commit pinned as the porting baseline, read by scripts/agentic/orca_ref.sh. To move it: docs/orca-parity.md#moving-the-pinned-commit
 repo = "https://github.com/stablyai/orca.git"
 commit = "4ae7b321990ed29c18adb263ed4352249792b854"
 date = "2026-12-21"

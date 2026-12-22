@@ -1,8 +1,12 @@
-"""Rust 소스를 컴파일 없이 훑기 위한 최소 도구. 주석·문자열을 같은 길이의 공백으로 가려 토큰 검색 오탐을 막는다."""
+"""Minimal tools for scanning Rust source without compiling.
+
+Comments and strings are hidden behind equal-length blanks to prevent false token matches.
+"""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 _TOKEN_RE = re.compile(
     r"""(?P<line>//[^\n]*)
@@ -28,20 +32,39 @@ def _block_end(source: str, start: int) -> int:
     return len(source)
 
 
-def mask(source: str) -> str:
-    """주석과 문자열·문자 리터럴을 공백으로 바꾼다. 길이와 줄 번호는 그대로다."""
-    out: list[str] = []
+def _tokens(source: str) -> Iterator[tuple[int, int, bool]]:
+    """(start, end, is comment) of each comment and string or char literal."""
     pos = 0
     while m := _TOKEN_RE.search(source, pos):
-        end = _block_end(source, m.start()) if m.lastgroup == "block" else m.end()
-        out += [source[pos : m.start()], _blank(source[m.start() : end])]
+        pos = _block_end(source, m.start()) if m.lastgroup == "block" else m.end()
+        yield m.start(), pos, m.lastgroup in {"line", "block"}
+
+
+def mask(source: str) -> str:
+    """Blank out comments and string and char literals. Length and line numbers stay the same."""
+    out: list[str] = []
+    pos = 0
+    for start, end, _ in _tokens(source):
+        out += [source[pos:start], _blank(source[start:end])]
         pos = end
     out.append(source[pos:])
     return "".join(out)
 
 
+def comments(source: str) -> str:
+    """Blank out everything except comments. Length and line numbers stay the same."""
+    out: list[str] = []
+    pos = 0
+    for start, end, is_comment in _tokens(source):
+        text = source[start:end]
+        out += [_blank(source[pos:start]), text if is_comment else _blank(text)]
+        pos = end
+    out.append(_blank(source[pos:]))
+    return "".join(out)
+
+
 def matching_brace(masked: str, open_index: int) -> int:
-    """`{` 위치를 받아 짝이 되는 `}` 위치를 돌려준다. 없으면 파일 끝."""
+    """Given the index of a `{`, return the index of its matching `}`, or the end of the file."""
     depth = 0
     for i in range(open_index, len(masked)):
         depth += {"{": 1, "}": -1}.get(masked[i], 0)

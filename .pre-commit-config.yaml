@@ -1,33 +1,39 @@
-# 에이전트 훅과 같은 검사를 사람과 다른 도구의 커밋에도 건다 (docs/agentic-workflow.md#훅).
-# 설치: pre-commit install
+# Apply the same checks as the agent hooks to commits by people and other tools (docs/agentic-workflow.md#hooks).
+# Install: pre-commit install
 default_install_hook_types: [pre-commit, commit-msg]
 default_stages: [pre-commit]
 repos:
   - repo: local
     hooks:
       - id: agent-assets
-        name: Codex·Pi 자산 = .claude 정본
+        name: Codex and Pi assets match .claude sources
         entry: python3 scripts/agentic/sync_agent_assets.py --check
         language: system
         pass_filenames: false
         always_run: true
       - id: workflow-tests
-        name: 훅·게이트 자체 테스트
+        name: Hook and gate self-tests
         entry: python3 -m unittest discover -s scripts/agentic/tests
         language: system
         pass_filenames: false
         files: ^(scripts/|\.claude/|docs/)
       - id: lint-tests
-        name: 테스트 규칙 (GWT · 제어문 · sleep · ignore)
+        name: Test rules (GWT, control flow, sleep, ignore)
         entry: python3 scripts/agentic/lint_tests.py
         language: system
         files: ^crates/.*\.rs$
       - id: lint-crates
-        name: 크레이트 계층
+        name: Crate layers
         entry: python3 scripts/agentic/lint_crates.py
         language: system
         pass_filenames: false
         files: Cargo\.toml$
+      - id: lint-language
+        name: English comments and docs
+        entry: python3 scripts/agentic/lint_language.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: cargo-fmt
         name: cargo fmt
         entry: cargo fmt --all --check
@@ -35,7 +41,7 @@ repos:
         pass_filenames: false
         files: ^crates/.*\.rs$
       - id: doc-sync
-        name: 문서 동기화 (Docs-Ack 트레일러 인정)
+        name: Doc sync (accepts Docs-Ack trailers)
         entry: python3 scripts/agentic/doc_sync.py check --staged --commit-msg
         language: system
         stages: [commit-msg]

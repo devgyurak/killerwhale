@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""문서-코드 동기화 검사기 (docs/agentic-workflow.md#문서-동기화).
+"""Doc-code sync checker (docs/agentic-workflow.md#doc-sync).
 
-두 가지를 막는다.
+It prevents two things.
 
-1) 함께 수정 누락 — docs/doc-map.toml 이 "이 코드가 바뀌면 이 문서를 검토하라" 를 정의한다.
-   변경된 코드 파일에 매핑된 문서가 같은 변경 안에서 수정되지 않았고, 수정이 필요 없다는
-   확인(ack)도 없으면 위반이다. 매핑이 없는 감시 대상 파일도 위반이다(매핑을 먼저 추가).
+1) Missed co-changes — docs/doc-map.toml defines "when this code changes, review this doc".
+   It is a violation if a doc mapped to a changed code file was not changed in the same change and there is no
+   acknowledgment (ack) that it needs no edit. A watched file with no mapping is also a violation (add the mapping first).
 
-2) 값·이름 불일치 — 문서 안의 sync 마커를 Rust 소스와 대조한다.
-     <!-- sync: crates/<크레이트>/src/limits.rs::MAX_PANES -->8<!-- /sync -->
-       → const/static 리터럴 값이 문서에 보이는 값(8)과 같아야 한다.
-     <!-- sync: crates/<크레이트>/src/session.rs::SessionState -->
-       → 심볼(struct·enum·trait·type·fn·mod·const)이 있어야 한다 (이름 변경·삭제 감지).
-   마크다운 상대 링크와 doc-map 에 적힌 문서 경로도 실제로 있어야 한다.
+2) Value and name mismatches — sync markers in docs are compared with the Rust source.
+     <!-- sync: crates/<crate>/src/limits.rs::MAX_PANES -->8<!-- /sync -->
+       → the const/static literal value must equal the value shown in the doc (8).
+     <!-- sync: crates/<crate>/src/session.rs::SessionState -->
+       → the symbol (struct, enum, trait, type, fn, mod, const) must exist (detects renames and deletions).
+   Relative markdown links and doc paths listed in doc-map must also exist.
 
-사용:
-  doc_sync.py related <파일> ...               매핑된 문서 출력
-  doc_sync.py verify                           마커·링크·doc-map 검사 (2번만)
-  doc_sync.py check --working                  작업 트리 변경 기준 1번+2번 (에이전트 Stop 훅)
-  doc_sync.py check --staged [--commit-msg F]  스테이징 기준 (git commit-msg 훅, 트레일러 Docs-Ack 인정)
-  doc_sync.py check --range BASE..HEAD         커밋 범위 기준 (CI, 범위 안 커밋의 Docs-Ack 트레일러 인정)
-  doc_sync.py ack <문서> --reason "<이유>"      지금 작업 트리 변경에 대해 '문서 수정 불필요' 를 기록
-  doc_sync.py status                           현재 작업 트리 기준 남은 문서 부채 요약
+Usage:
+  doc_sync.py related <file> ...               print mapped docs
+  doc_sync.py verify                           check markers, links, doc-map (part 2 only)
+  doc_sync.py check --working                  parts 1+2 on work tree changes (agent Stop hook)
+  doc_sync.py check --staged [--commit-msg F]  on staged changes (git commit-msg hook, accepts Docs-Ack trailers)
+  doc_sync.py check --range BASE..HEAD         on a commit range (CI, accepts Docs-Ack trailers of commits in range)
+  doc_sync.py ack <doc> --reason "<reason>"    record "no doc edit needed" for the current work tree changes
+  doc_sync.py status                           summarize remaining doc debt in the current work tree
 
-Docs-Ack 트레일러 형식 (커밋 메시지 마지막 단락):
-  Docs-Ack: docs/architecture.md: 내부 리팩터링, 동작 변화 없음
+Docs-Ack trailer format (last paragraph of the commit message):
+  Docs-Ack: docs/architecture.md: internal refactoring, no behavior change
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOC_MAP = ROOT / "docs" / "doc-map.toml"
 
 SYNC_RE = re.compile(r"<!--\s*sync:\s*(?P<path>[^\s:]+)::(?P<symbol>\w+)\s*-->(?:(?P<value>.*?)<!--\s*/sync\s*-->)?")
-INLINE_CODE_MARKER_RE = re.compile(r"`[^`]*<!--[^`]*`")
+INLINE_CODE_RE = re.compile(r"`[^`]*`")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\((?P<target>[^)\s]+)\)")
 TRAILER_RE = re.compile(r"^Docs-Ack:\s*(?P<doc>\S+?):?\s+(?P<reason>.+)$", re.MULTILINE)
 
@@ -117,13 +117,13 @@ def load_map() -> DocMap:
 
 
 class GitError(Exception):
-    """git 이 실패했다. "변경 없음" 과 구분해야 게이트가 조용히 통과하지 않는다."""
+    """git failed. Must be distinct from "no changes" so the gate does not pass silently."""
 
 
 def _git(*args: str) -> str:
     out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, text=True, check=False)
     if out.returncode:
-        raise GitError(f"git {' '.join(args[:3])} 실패 ({out.returncode}): {out.stderr.strip()[-500:]}")
+        raise GitError(f"git {' '.join(args[:3])} failed ({out.returncode}): {out.stderr.strip()[-500:]}")
     return out.stdout
 
 
@@ -150,7 +150,7 @@ def range_changes(rev_range: str) -> list[str]:
 
 
 def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
-    """매핑 코드를 마지막으로 바꾼 커밋이나 그 뒤의 커밋에 있는 ack 만 인정한다."""
+    """Accept only acks in the commit that last changed the mapped code or in later commits."""
     log = _git(
         "log", "--reverse", "--topo-order", "--no-renames", "--name-only",
         "--format=%x01%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
@@ -192,7 +192,7 @@ def trailer_acks(message: str) -> dict[str, str]:
     return {m.group("doc"): m.group("reason").strip() for m in TRAILER_RE.finditer(message)}
 
 
-# ------------------------------------------------------------------ verify (2번)
+# ------------------------------------------------------------------ verify (part 2)
 
 
 _VIS = r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?"
@@ -205,7 +205,7 @@ _INT_SUFFIX_RE = re.compile(r"(?<=[0-9a-fA-F])_?(?:[iu](?:8|16|32|64|128|size)|f
 
 
 def rust_symbols(source: str) -> dict[str, str | None]:
-    """이름 → const/static 이면 값 표현식, 그 밖의 항목이면 None."""
+    """Name → value expression for const/static, None for other items."""
     masked = mask(source)
     table: dict[str, str | None] = {m.group(1): None for m in _NAMED_ITEM_RE.finditer(masked)}
     for m in _VALUE_ITEM_RE.finditer(masked):
@@ -215,7 +215,7 @@ def rust_symbols(source: str) -> dict[str, str | None]:
 
 
 def literal_text(expression: str) -> str | None:
-    """Rust 리터럴을 문서 표기로 바꾼다. 리터럴이 아니면 None (Duration::from_secs(5) 등)."""
+    """Convert a Rust literal to its doc form. None if not a literal (Duration::from_secs(5) and the like)."""
     if m := re.fullmatch(r'"((?:[^"\\]|\\.)*)"', expression):
         return m.group(1)
     if expression in {"true", "false"}:
@@ -235,27 +235,27 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
                 in_fence = not in_fence
                 continue
             if in_fence:
-                continue  # 코드 블록 안의 마커는 문법 예시다
-            line = INLINE_CODE_MARKER_RE.sub("", raw_line)  # `<!-- sync: … -->` 처럼 인라인 코드로 쓴 예시 제외
+                continue  # markers inside code blocks are syntax examples
+            line = INLINE_CODE_RE.sub(lambda m: "" if "<!--" in m.group() else m.group(), raw_line)  # skip examples written as inline code, like `<!-- sync: … -->`
             for m in SYNC_RE.finditer(line):
                 where = f"{rel_doc}:{lineno}"
                 src = ROOT / m.group("path")
                 if not src.exists():
-                    problems.append(f"{where}: sync 대상 파일 없음 → {m.group('path')}")
+                    problems.append(f"{where}: sync target file not found → {m.group('path')}")
                     continue
                 symbols = rust_symbols(src.read_text(encoding="utf-8"))
                 symbol = m.group("symbol")
                 if symbol not in symbols:
-                    problems.append(f"{where}: `{m.group('path')}::{symbol}` 심볼 없음 (이름 변경/삭제?)")
+                    problems.append(f"{where}: missing symbol `{m.group('path')}::{symbol}` (renamed or deleted?)")
                     continue
                 if m.group("value") is None:
                     continue
                 code_value = literal_text(symbols[symbol] or "")
                 shown = m.group("value").strip().strip("`").strip()
                 if code_value is None:
-                    problems.append(f"{where}: `{symbol}` 는 리터럴 상수가 아니라 값 비교 불가")
+                    problems.append(f"{where}: `{symbol}` is not a literal constant, so its value cannot be compared")
                 elif code_value != shown and code_value != shown.replace(",", "").replace("_", ""):
-                    problems.append(f"{where}: 값 불일치 — 문서 `{shown}` ≠ 코드 `{symbol} = {code_value}`")
+                    problems.append(f"{where}: value mismatch — doc `{shown}` ≠ code `{symbol} = {code_value}`")
     return problems
 
 
@@ -269,19 +269,15 @@ def verify_links(doc_paths: Iterable[Path]) -> list[str]:
                 continue
             path_part = target.split("#", 1)[0]
             if path_part and not (doc.parent / path_part).resolve().exists():
-                problems.append(f"{doc.relative_to(ROOT).as_posix()}: 깨진 링크 → {target}")
+                problems.append(f"{doc.relative_to(ROOT).as_posix()}: broken link → {target}")
     return problems
 
 
 def all_docs() -> list[Path]:
-    roots = [ROOT / "docs", ROOT / "AGENTS.md", ROOT / "CLAUDE.md", ROOT / "README.md", ROOT / ".claude"]
-    out: list[Path] = []
-    for r in roots:
-        if r.is_file():
-            out.append(r)
-        elif r.is_dir():
-            out.extend(sorted(r.rglob("*.md")))
-    return out
+    """Docs git knows or would add. Walking the folders would also find other worktrees in .claude/worktrees."""
+    roots = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", ".claude")
+    listed = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots)
+    return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file()]
 
 
 def verify(doc_map: DocMap) -> list[str]:
@@ -289,11 +285,11 @@ def verify(doc_map: DocMap) -> list[str]:
     for rule in doc_map.rules:
         for d in rule.docs:
             if not (ROOT / d).exists():
-                problems.append(f"docs/doc-map.toml: 매핑된 문서 없음 → {d}")
+                problems.append(f"docs/doc-map.toml: mapped doc not found → {d}")
     return problems
 
 
-# ------------------------------------------------------------------ check (1번)
+# ------------------------------------------------------------------ check (part 1)
 
 
 @dataclass
@@ -309,18 +305,18 @@ class Report:
     def render(self) -> str:
         lines: list[str] = []
         if self.missing:
-            lines.append("관련 문서가 갱신되지 않았다:")
+            lines.append("Related docs were not updated:")
             for doc, codes in sorted(self.missing.items()):
                 lines.append(f"  - {doc}  ← {', '.join(sorted(codes))}")
             lines.append(
-                "  → 문서를 코드에 맞게 고치거나, 정말 바뀔 내용이 없으면 "
-                '`python3 scripts/agentic/doc_sync.py ack <문서> --reason "…"` (커밋이면 `Docs-Ack:` 트레일러).'
+                "  → Update the docs to match the code, or if nothing really needs to change, "
+                '`python3 scripts/agentic/doc_sync.py ack <doc> --reason "…"` (in a commit, a `Docs-Ack:` trailer).'
             )
         if self.unmapped:
-            lines.append("docs/doc-map.toml 에 매핑이 없는 파일 (어느 문서가 설명하는지 매핑을 추가):")
+            lines.append("Files with no mapping in docs/doc-map.toml (add a mapping to the doc that describes them):")
             lines.extend(f"  - {p}" for p in self.unmapped)
         if self.stale:
-            lines.append("문서-코드 불일치:")
+            lines.append("Doc-code mismatch:")
             lines.extend(f"  - {p}" for p in self.stale)
         return "\n".join(lines)
 
@@ -360,12 +356,12 @@ def working_report(doc_map: DocMap | None = None) -> Report:
 
 def cmd_ack(doc: str, reason: str) -> int:
     if not reason.strip():
-        print("--reason 은 비울 수 없다", file=sys.stderr)
+        print("--reason must not be empty", file=sys.stderr)
         return 2
     doc_map = load_map()
     codes = {p for p in working_changes() if doc in doc_map.docs_for(p)}
     if not codes:
-        print(f"{doc} 에 매핑된 변경 코드가 없다 — ack 할 것이 없다", file=sys.stderr)
+        print(f"No changed code is mapped to {doc} — nothing to ack", file=sys.stderr)
         return 2
     acks = load_acks()
     acks[doc] = {
@@ -375,7 +371,7 @@ def cmd_ack(doc: str, reason: str) -> int:
         "files": ", ".join(sorted(codes)),
     }
     _acks_file().write_text(json.dumps(acks, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"ack 기록: {doc} ({len(codes)}개 파일). 해당 코드가 다시 바뀌면 ack 는 무효가 된다.")
+    print(f"Recorded ack: {doc} ({len(codes)} files). It becomes invalid if that code changes again.")
     return 0
 
 
@@ -389,17 +385,17 @@ def main(argv: list[str]) -> int:
     if cmd == "related":
         for p in rest:
             docs = sorted(doc_map.docs_for(p))
-            print(f"{p}: {', '.join(docs) if docs else '(매핑 없음)'}")
+            print(f"{p}: {', '.join(docs) if docs else '(no mapping)'}")
         return 0
 
     if cmd == "verify":
         problems = verify(doc_map)
-        print("\n".join(problems) if problems else "문서-코드 마커·링크 이상 없음")
+        print("\n".join(problems) if problems else "Doc-code markers and links OK")
         return 1 if problems else 0
 
     if cmd == "ack":
         if len(rest) < 3 or rest[1] != "--reason":
-            print('사용: doc_sync.py ack <문서> --reason "<이유>"', file=sys.stderr)
+            print('usage: doc_sync.py ack <doc> --reason "<reason>"', file=sys.stderr)
             return 2
         return cmd_ack(rest[0], rest[2])
 
@@ -410,20 +406,23 @@ def main(argv: list[str]) -> int:
             msg = ""
             if "--commit-msg" in rest:
                 msg = _git("interpret-trailers", "--parse", str(Path(rest[rest.index("--commit-msg") + 1]).resolve()))
-            report = build_report(staged_changes(), doc_map, trailer_acks(msg), {})
+            acks = trailer_acks(msg)
+            if (ROOT / _git("rev-parse", "--git-path", "MERGE_HEAD").strip()).exists():
+                acks = range_acks("HEAD..MERGE_HEAD", doc_map) | acks  # acknowledged in the merged commits
+            report = build_report(staged_changes(), doc_map, acks, {})
         elif "--range" in rest:
             rng = rest[rest.index("--range") + 1]
             report = build_report(range_changes(rng), doc_map, range_acks(rng, doc_map), {})
         else:
-            print("check 에는 --working | --staged | --range 중 하나가 필요하다", file=sys.stderr)
+            print("check requires one of --working | --staged | --range", file=sys.stderr)
             return 2
         if report.ok:
-            print("문서 동기화 이상 없음")
+            print("Doc sync OK")
             return 0
         print(report.render())
         return 0 if cmd == "status" else 1
 
-    print(f"알 수 없는 명령: {cmd}", file=sys.stderr)
+    print(f"Unknown command: {cmd}", file=sys.stderr)
     return 2
 
 

@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"",
+            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
             "timeout": 15
           }
         ]
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"",
+            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
             "timeout": 10
           }
         ]
@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"",
+            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
             "timeout": 60
           }
         ]
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"",
+            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
             "timeout": 900
           }
         ]

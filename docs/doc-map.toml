@@ -1,6 +1,6 @@
-# 코드 → 문서 매핑. scripts/agentic/doc_sync.py 와 훅이 읽는다 (docs/agentic-workflow.md#문서-동기화).
-# code 에 걸리는 파일이 바뀌면 같은 변경에서 docs 를 모두 고치거나 ack 한다.
-# watched 인데 어떤 rule 에도 없는 파일은 위반이다. 새 크레이트는 여기에 매핑부터 추가한다.
+# Code → doc mapping, read by scripts/agentic/doc_sync.py and the hooks (docs/agentic-workflow.md#doc-sync).
+# When a file matched by code changes, update every doc in docs or ack it in the same change.
+# A watched file that no rule covers is a violation. For a new crate, add the mapping here first.
 
 [settings]
 watched = [
@@ -22,17 +22,17 @@ watched = [
 ignored = ["**/__pycache__/**", "**/.DS_Store", "**/Cargo.lock"]
 
 [[rule]]
-why = "워크스페이스 구성, 린트, 툴체인"
+why = "Workspace layout, lints, toolchain"
 code = ["Cargo.toml", "clippy.toml", "rust-toolchain.toml", "scripts/agentic/lint_crates.py"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
-why = "이식 기준 커밋"
+why = "Pinned porting commit"
 code = ["docs/orca-upstream.toml"]
 docs = ["docs/orca-parity.md"]
 
 [[rule]]
-why = "훅, 게이트, 도구별 연결, 서브에이전트, 스킬"
+why = "Hooks, gates, per-tool wiring, subagents, skills"
 code = [
     "scripts/**",
     ".claude/settings.json",

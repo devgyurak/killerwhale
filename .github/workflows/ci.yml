@@ -30,12 +30,13 @@ jobs:
       - run: python3 scripts/agentic/sync_agent_assets.py --check
       - run: python3 scripts/agentic/lint_tests.py
       - run: python3 scripts/agentic/lint_crates.py
-      - name: 문서 동기화
+      - run: python3 scripts/agentic/lint_language.py
+      - name: Doc sync
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 scripts/agentic/doc_sync.py verify
-          # 강제 푸시 뒤에는 기준 커밋이 없을 수 있다. 그때는 마지막 커밋만 본다. 첫 커밋은 비교할 이전 상태가 없다
+          # After a force push the base commit may be gone; then check only the last commit. The first commit has no previous state
           git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE=$(git rev-parse --verify --quiet HEAD^ || true)
           if [ -n "$BASE" ]; then
             python3 scripts/agentic/doc_sync.py check --range "$BASE..HEAD"
@@ -46,7 +47,7 @@ jobs:
   rust:
     needs: gates
     if: needs.gates.outputs.rust == 'true'
-    runs-on: macos-latest # PTY·Ghostty 코드를 개발하는 플랫폼. Linux 는 첫 크레이트와 함께 더한다
+    runs-on: macos-latest # the platform where PTY and Ghostty code is developed. Linux is added with the first crate
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

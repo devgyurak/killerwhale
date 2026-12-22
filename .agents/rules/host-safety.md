@@ -3,25 +3,25 @@ paths:
   - "crates/**/*.rs"
 ---
 
-# 사용자 호스트 규칙 — git · 프로세스 · 에이전트 설정
+# User host rules — git, processes, agent settings
 
-**프로세스**
-- 셸 문자열을 만들지 않고 argv 로 실행한다. 사용자나 에이전트가 준 값(브랜치 이름, 경로, 프롬프트)이 옵션으로 읽히지 않게 `--` 를 쓰거나 `-` 로 시작하는 값을 거부한다.
-- 타임아웃, 출력 상한, 취소 시 정리를 정한다.
-- PID 만으로 "우리 프로세스"라고 판단하지 않는다. 시작 시각과 argv 를 함께 본다. `EPERM` 이나 타임아웃은 "모름"이다.
+**Processes**
+- Execute with argv; do not build shell strings. Values supplied by the user or an agent (branch names, paths, prompts) must not be read as options: use `--` or reject values starting with `-`.
+- Define timeouts, output limits, and cleanup on cancellation.
+- Do not decide a process is "ours" from the PID alone. Check the start time and argv too. `EPERM` or a timeout means "unknown".
 
-**git · 워크트리**
-- 사용자의 `git` 바이너리를 쓰고 출력은 `--porcelain -z` 형식으로 파싱한다.
-- 워크트리 · 브랜치 삭제 전에 커밋하지 않은 변경, 추적되지 않는 파일, 푸시하지 않은 커밋, 그 안에서 도는 세션을 확인한다. 강제 삭제는 사용자의 명시적 선택이 있을 때만 한다.
-- killerwhale 이 만들지 않은 워크트리는 자동으로 정리하지 않는다. 경로는 정규화한 뒤 관리 디렉터리 안인지 확인한다.
-- git 을 부를 때 물려받은 `GIT_DIR` · `GIT_INDEX_FILE` · `GIT_WORK_TREE` 등은 지운다. 남기면 다른 저장소를 고칠 수 있다.
-- 모든 작업 공간이 git 워크트리라고 가정하지 않는다.
-- **cwd 는 저장소 루트가 아닐 수 있다.** 작업 공간은 공용 함수로 찾고 cwd 와 루트를 직접 비교하지 않는다. 필수 요구사항: `docs/orca-parity.md#하위-폴더-인식`.
+**git and worktrees**
+- Use the user's `git` binary and parse output in `--porcelain -z` format.
+- Before deleting a worktree or branch, check for uncommitted changes, untracked files, unpushed commits, and sessions running inside it. Force-delete only on the user's explicit choice.
+- Do not automatically clean up worktrees killerwhale did not create. Normalize paths, then verify they are inside the managed directory.
+- When invoking git, remove inherited `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, and the like. Leaving them can modify another repository.
+- Do not assume every workspace is a git worktree.
+- **cwd may not be the repository root.** Find the workspace with the shared function and do not compare cwd to the root directly. Mandatory requirement: `docs/orca-parity.md#subfolder-recognition`.
 
-**에이전트 설정과 훅**
-- `~/.claude`, `~/.codex`, `~/.grok`, `~/.pi` 에 훅을 설치할 때는 기존 내용을 보존해 병합하고, 임시 파일에 쓴 뒤 `rename` 한다. 우리가 넣은 항목만 제거할 수 있어야 한다. 파싱할 수 없는 파일은 고치지 않는다.
-- 설치한 훅은 killerwhale 이 꺼져 있거나 응답하지 않아도 에이전트를 막거나 늦추지 않는다.
-- 로컬 소켓은 `0600`, 디렉터리는 `0700`. TCP 루프백을 쓰면 요청마다 토큰을 확인한다.
-- 소켓 경로를 지우거나 바꾸는 쪽은 그 자리의 주인이 죽었음을 접속으로 증명한 새 데몬뿐이다. 근거: Orca `src/main/daemon/AGENTS.md`.
+**Agent settings and hooks**
+- When installing hooks into `~/.claude`, `~/.codex`, `~/.grok`, or `~/.pi`, merge while preserving existing content, write to a temporary file, then `rename`. It must be possible to remove only the entries we added. Do not modify files that cannot be parsed.
+- Installed hooks must not block or slow the agent even when killerwhale is off or unresponsive.
+- Local sockets are `0600`, directories `0700`. If TCP loopback is used, check a token on every request.
+- Only a new daemon that has proven by connecting that the owner is dead may delete or replace a socket path. Reference: Orca `src/main/daemon/AGENTS.md`.
 
-**로그**: 프롬프트, 터미널 출력, 환경 변수 값, 토큰은 남기지 않는다. 식별자, 길이, 오류 종류만 남긴다.
+**Logs**: do not record prompts, terminal output, environment variable values, or tokens. Record only identifiers, lengths, and error kinds.
