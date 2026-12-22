@@ -101,8 +101,16 @@ class GuardCommands(unittest.TestCase):
             'rm -rf "$HOME"',
             "git read-tree --reset -u HEAD",
             "git read-tree -u --reset HEAD",
-            "git read-tree -mu HEAD",
             "git checkout-index -af",
+            "find . | xargs rm -rf",
+            "find . -print0 | xargs -0 rm -rf",
+            "ls -A | xargs rm -rf",
+            "rm -rf $(ls -A)",
+            "rm -rf `find .`",
+            "find . -name '*' -delete",
+            "find . -path '*' -exec rm -rf {} +",
+            f"cd /tmp && rm -rf {ROOT}",
+            "echo $(cat .env)",
             "git clean --force -d",
             "git -C . push --force",
             "git -C 'a b' push -f",
@@ -197,6 +205,16 @@ class GuardCommands(unittest.TestCase):
             "rm -rf docs/generated/*",
             "echo 'never run rm -rf .'",
             "git read-tree HEAD",
+            "git read-tree -m -u HEAD",
+            "git read-tree --prefix=vendor/ -u upstream/main",
+            "find . -type d -empty -delete",
+            "find . -type l -delete",
+            "find . -name '*.orig' | xargs rm -rf",
+            "ls target | xargs rm -rf",
+            'cd "$(mktemp -d)" && git init -q && rm -rf .git',
+            "cd /tmp && rm -rf .git",
+            "rm -rf /private/var/root/x",
+            "rm -rf " + "x" * 300,
             "find . -name '*.pyc' -delete",
             "git rm AGENTS.md",
             "git rm -r --cached -f target",
@@ -290,6 +308,12 @@ class GuardCommands(unittest.TestCase):
             self.assertEqual(guard_reason("Bash", command), "")
             (Path(folder) / ".git").write_text("gitdir: /unreadable\n", encoding="utf-8")
             self.assertTrue(guard_reason("Bash", command))
+
+    def test_given_command_as_a_list_when_guarding_then_each_word_stays_whole(self) -> None:
+        for script in ("rm -rf .", "git reset --hard", "cd docs; rm -rf *"):
+            with self.subTest(script):
+                self.assertTrue(guard_reason("shell", {"command": ["bash", "-lc", script]}))  # type: ignore[dict-item]
+        self.assertEqual(guard_reason("shell", {"command": ["rm", "-rf", "my folder"]}), "")  # type: ignore[dict-item]
 
     def test_given_grok_shell_tool_when_guarding_then_the_command_is_checked(self) -> None:
         self.assertTrue(guard_reason("run_terminal_command", {"command": "git push --force"}))
@@ -974,6 +998,20 @@ class ScratchRepo(unittest.TestCase):
                 self.script("scripts/agentic/sync_agent_assets.py")
                 self.assertEqual(path.read_text(encoding="utf-8"), "edited by hand\n")
 
+    def test_given_generator_killed_without_a_record_when_it_runs_again_then_no_edit_is_lost(self) -> None:
+        source = self.repo / ".claude/skills/feature/layout.new"
+        source.write_text("text\n", encoding="utf-8")
+        self.script("scripts/agentic/sync_agent_assets.py")
+        path, stranger = self.repo / ".agents/skills/feature/layout.new", self.repo / ".agents/skills/feature/mine.new"
+        (self.repo / ".git/agentic/generated.json").write_text("{", encoding="utf-8")
+        for file in (path, stranger):
+            aside = file.with_name(f".replacing-{file.stem}")
+            aside.mkdir()
+            (aside / file.name).write_text("edited by hand\n", encoding="utf-8")
+            file.unlink(missing_ok=True)
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual([file.read_text(encoding="utf-8") for file in (path, stranger)], ["edited by hand\n"] * 2)
+
     def test_given_generator_killed_with_nothing_left_to_put_back_when_it_runs_again_then_no_extra_file_appears(self) -> None:
         path, other = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
         for name in ("x", "y"):
@@ -1315,7 +1353,8 @@ class HarnessConfig(unittest.TestCase):
     def test_given_codex_hooks_when_reading_then_every_name_of_its_shell_reaches_the_guard(self) -> None:
         hooks = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
         matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
-        self.assertLessEqual({"Bash", "shell", "local_shell", "exec_command", "apply_patch"}, matcher)
+        names = {name.lower() for name in matcher}
+        self.assertLessEqual({"apply_patch", *_hookio.SHELL_TOOLS} - {"run_terminal_command"}, names)
 
 
 if __name__ == "__main__":

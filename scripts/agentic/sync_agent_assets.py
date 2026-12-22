@@ -243,7 +243,7 @@ def _let_age(folder: Path) -> Path:
     return folder.rename(folder.with_name(folder.name.replace(UNJUDGED, KEPT_BESIDE, 1)))
 
 
-def _recover(recorded: dict[str, str]) -> None:
+def _recover(recorded: dict[str, str], expected: set[str]) -> None:
     """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
     for top in (".agents", ".codex", ".pi"):
         for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
@@ -252,8 +252,9 @@ def _recover(recorded: dict[str, str]) -> None:
             files = sorted(folder.iterdir())
             names = {f.name for f in files}
             for new in [f for f in files if f.name.endswith(".new")]:  # staged, and maybe only half of it
-                is_known = _rel(folder.parent / new.name) in recorded  # a file that is called like that
-                if new.name.removesuffix(".new") in names or (len(names) == 1 and not is_known):
+                own, staged = (_rel(folder.parent / name) for name in (new.name, new.name.removesuffix(".new")))
+                is_own = own in recorded or own in expected  # a file that is called like that
+                if new.name.removesuffix(".new") in names or (not is_own and staged in expected):
                     new.unlink()
                     files.remove(new)
             if not files:
@@ -323,7 +324,7 @@ def _sync(is_alone: bool) -> SyncResult:
     except (OSError, json.JSONDecodeError):
         recorded = {}
     if is_alone:
-        _recover(recorded)
+        _recover(recorded, {_rel(path) for path in expected})
     result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
     for path, content in expected.items():
         if _linked(path):
@@ -339,7 +340,9 @@ def _sync(is_alone: bool) -> SyncResult:
     if record_file:
         kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
         record_file.parent.mkdir(parents=True, exist_ok=True)
-        record_file.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        half = record_file.with_name(f"{record_file.name}.half")
+        half.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        half.replace(record_file)
     return result
 
 

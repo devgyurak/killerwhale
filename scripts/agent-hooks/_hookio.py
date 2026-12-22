@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY"
 OWN_ROOT = Path(__file__).resolve().parents[2]
 _HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}
-SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "run_terminal_command"}
+SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "shell_command", "run_terminal_command"}
 _PATH_KEYS = ("file_path", "path", "notebook_path", "target_file")
 _PATCH_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE)
 
@@ -229,7 +230,7 @@ def extract_command(payload: dict[str, Any]) -> str:
         return ""
     data = tool_input(payload)
     value = data.get("command") or data.get("cmd") or ""
-    text = _without_heredoc_text(" ".join(map(str, value)) if isinstance(value, list) else str(value))
+    text = _without_heredoc_text(shlex.join(map(str, value)) if isinstance(value, list) else str(value))
     text = _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
     return _without_text_arguments(text)
 

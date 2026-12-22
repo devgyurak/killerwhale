@@ -74,7 +74,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
-            rf"{_GIT}read-tree\b{_SEG}\s-(?:-\S+\s+-)?[a-zA-Z]*u|{_GIT}checkout-index\b{_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
+            rf"{_GIT}read-tree\b(?={_SEG}\s--reset\b){_SEG}\s-u\b|{_GIT}checkout-index\b{_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}branch\b{_SEG}\s(?:-[a-zA-Z]*[DMCf]|--force\b)|"
             rf"{_GIT}switch\b{_SEG}\s(?:-[a-zA-Z]*C|--force-create\b)|{_GIT}(?:checkout|worktree\s+add)\b{_SEG}\s-[a-zA-Z]*B"  # moves a branch
         ),
@@ -91,7 +91,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             rf"\b(?:(?:cat|less|more|head|tail|bat|strings|xxd|base64|cp|scp|rsync)\b|"
             rf"(?:jq|sed|awk|[ef]?grep|rg)\b(?:\s+-\S+)*\s+(?!-){_ARG}){_SEG}"  # their first argument is a pattern, not a file
-            rf"(?:\s|/|@|[\"'])(?:{_ENV}|{_KEY}|{_CREDENTIAL}|(?<=\s)secrets/\S+)(?=[\s\"']|$)",
+            rf"(?:\s|/|@|[\"'])(?:{_ENV}|{_KEY}|{_CREDENTIAL}|(?<=\s)secrets/\S+)(?=[\s\"'`)]|$)",
             re.IGNORECASE,
         ),
         "Printing or copying secret file contents is forbidden",
@@ -162,7 +162,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
 
 _WIPES = "This deletes a whole folder of work: the one the shell is in, a work tree or .git of this repository, or home. Name what to delete inside of it"
 _RUNS_ANOTHER = {"sudo", "env", "command", "exec", "nice", "nohup", "time", "xargs", "builtin", "then", "do", "else", "if", "while", "until", "!", "{"}
-_FIND_SELECTS_ALL = {"-mindepth", "-maxdepth", "-depth", "-xdev", "-mount", "-type", "-print", "-print0", "-delete"}
+_FIND_SELECTS_ALL = {"-mindepth", "-maxdepth", "-depth", "-xdev", "-mount", "-print", "-print0", "-delete"}
 _EVERYTHING = {"*", "**", ".*", ".[!.]*", "{*,.*}", "{.*,*}", "{,.}*"}
 
 
@@ -194,23 +194,45 @@ def _commands_in(text: str) -> list[list[str]]:
     return [command for command in found if command]
 
 
-def _deleted_by(command: list[str]) -> list[str]:
-    """What it deletes with everything inside."""
-    program, words = os.path.basename(command[0]), command[1:]
+_MATCHES_ALL = {"*", "**", ".*", "./*", "*/*"}
+
+
+def _named_by_find(words: list[str]) -> list[str]:
+    """Where `find` begins, when it then takes everything there. `words` ends before what it does with it."""
+    while words and words[0] in ("-H", "-L", "-P", "-E", "-X"):
+        words = words[1:]
+    first = next((i for i, word in enumerate(words) if word.startswith(("-", "!"))), len(words))
+    for test, value in zip(words[first:], [*words[first + 1 :], ""]):
+        is_all = value in _MATCHES_ALL if re.fullmatch(r"-i?(?:name|path|regex)", test) else value == "f" if test == "-type" else test in _FIND_SELECTS_ALL
+        if test.startswith(("-", "!")) and not is_all:
+            return []
+    return words[:first] or ["."]
+
+
+def _deleted_by(commands: list[list[str]], at: int) -> list[str]:
+    """What a command deletes with everything inside."""
+    program, words = os.path.basename(commands[at][0]), commands[at][1:]
     if program == "rm":
         options = [word for word in words if word.startswith("-")]
-        is_recursive = any(re.match(r"-\w*[rR]|--r", option) for option in options)
-        return [word for word in words if not word.startswith("-")] if is_recursive else []
+        if not any(re.match(r"-\w*[rR]|--r", option) for option in options):
+            return []
+        named = [word for word in words if not word.startswith("-")]
+        # the names come from another command: `rm -rf $(ls)` or `ls | xargs rm -rf`
+        other = at + 1 if "$" in named else at - 1 if not named else len(commands)
+        return named + (_listed_by(commands[other]) if 0 <= other < len(commands) else [])
     if program != "find":
         return []
     acts = next((i for i, word in enumerate(words) if word in ("-exec", "-execdir")), len(words))
     deletes = "-delete" in words[:acts] or any(os.path.basename(word) == "rm" for word in words[acts + 1 : acts + 2])
-    while words and words[0] in ("-H", "-L", "-P", "-E", "-X"):
-        del words[0]
-        acts -= 1
-    first = next((i for i, word in enumerate(words) if word.startswith(("-", "!"))), len(words))
-    selects = [word for word in words[first:acts] if word.startswith(("-", "!")) and word not in _FIND_SELECTS_ALL]
-    return (words[:first] or ["."]) if deletes and not selects else []
+    return _named_by_find(words[:acts]) if deletes else []
+
+
+def _listed_by(command: list[str]) -> list[str]:
+    """Folders of which a command names everything."""
+    program, words = os.path.basename(command[0]), command[1:]
+    if program == "find":
+        return _named_by_find(words)
+    return ([word for word in words if not word.startswith("-")] or ["."]) if program == "ls" else []
 
 
 def _trees() -> list[Path]:
@@ -229,24 +251,29 @@ def _wipes(command: str, cwd: Path) -> bool:
     text = re.sub(r"\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)", lambda _: shlex.quote(str(OWN_ROOT)).strip("'"), text)
     text = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), text)
     commands = _commands_in(text)
-    deleted = [os.path.expanduser(target) for one in commands for target in _deleted_by(one)]
+    deleted = [os.path.expanduser(target) for at in range(len(commands)) for target in _deleted_by(commands, at)]
     if not deleted:
         return False
-    places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
+    place: Path | None = cwd  # None when only the shell knows
     for one in commands:
-        if one[0] in ("cd", "pushd") and len(one) > 1 and (moved := places[-1] / os.path.expanduser(one[-1])).is_dir():
-            places.append(moved)
-    precious = [place.resolve() for place in (Path.home(), *_trees()) if place.exists()]
-    around = [folder for place in precious for folder in (place, *place.parents)]
+        if one[0] in ("cd", "pushd") and len(one) > 1:
+            place = place / os.path.expanduser(one[-1]) if place and "$" not in one[-1] else None
+    precious = [kept.resolve() for kept in (Path.home(), *_trees()) if kept.exists()]
+    around = [folder for kept in precious for folder in (kept, *kept.parents)]
     for target in deleted:
         folder, _, last = target.rstrip("/").rpartition("/")
         if last in _EVERYTHING:
             target = (folder or ("/" if target.startswith("/") else "."))
         if re.fullmatch(r"(?:\.{1,2}/*)+", target):
             return True
-        found = [path for place in places if "$" not in target and (path := place / target).exists()]
-        if any(path.samefile(folder) for path in found for folder in around):
-            return True
+        if "$" in target or not (place or os.path.isabs(target)):
+            continue
+        path = (place or Path()) / target
+        try:
+            if any(os.path.samefile(path, folder) for folder in around):
+                return True
+        except (OSError, ValueError):  # it is not there, or belongs to somebody else
+            continue
     return False
 
 
