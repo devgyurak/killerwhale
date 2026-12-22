@@ -98,6 +98,9 @@ pub struct Status {
     /// The user pressed a key that interrupts or closes a question, and nothing was reported since.
     #[serde(default)]
     escaped: Option<Millis>,
+    /// Its hooks have reported before, so they would have told about a question.
+    #[serde(default)]
+    pub hooked: bool,
 }
 
 impl Status {
@@ -113,6 +116,7 @@ impl Status {
             title_worked: false,
             title_rested: None,
             escaped: None,
+            hooked: false,
         }
     }
 
@@ -152,6 +156,7 @@ impl Status {
     pub fn apply(&mut self, signal: Signal, source: Source, now: Millis) -> bool {
         let before = (self.activity, self.background, self.seen);
         let was_resting = self.title_rested.is_some();
+        self.hooked |= source == Source::Hook;
         if source == Source::Title {
             let working = signal == Signal::Working;
             self.title_worked |= working;

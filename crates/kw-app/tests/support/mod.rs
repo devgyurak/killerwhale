@@ -127,6 +127,11 @@ impl FakeProcesses {
         self.change(pid, |made| made.process.interactive = false);
     }
 
+    /// The program that started it has ended.
+    pub fn orphan(&self, pid: u32) {
+        self.change(pid, |made| made.process.parent = 1);
+    }
+
     /// How often the processes were listed.
     pub fn lists(&self) -> u64 {
         self.2.load(Ordering::SeqCst)

@@ -431,3 +431,38 @@ fn given_terminal_that_becomes_known_late_when_looking_then_the_agent_is_in_it(
     assert_eq!(first.session.is_some(), is_known_at_the_first_look);
     assert_eq!((s.only().id, s.only().session), (first.id, Some(session())));
 }
+
+#[test]
+fn given_agent_started_by_another_one_when_that_ends_then_it_counts_by_itself() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/fix/packages");
+    s.processes.run(201, 200, LEADER, "claude", "/w/fix/packages");
+    s.scan();
+    s.report(201, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "inner"}));
+
+    // When
+    s.processes.end(200);
+    s.processes.orphan(201);
+    s.scan();
+
+    // Then
+    let all = s.agents.all();
+    let alive: Vec<_> = all.iter().filter(|agent| agent.is_alive()).map(|agent| (agent.kind, agent.pid)).collect();
+    assert_eq!(alive, [(AgentKind::Claude, Some(201))]);
+}
+
+#[test]
+fn given_nobody_has_looked_yet_when_asking_who_works_in_a_workspace_then_it_is_unknown() {
+    // Given
+    let s = setup();
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let before = s.agents.living_in(&workspace);
+    s.scan();
+    let after = s.agents.living_in(&workspace);
+
+    // Then
+    assert_eq!((before, after), (Known::Unknown, Known::Yes(Vec::new())));
+}

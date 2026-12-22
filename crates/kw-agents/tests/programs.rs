@@ -138,11 +138,17 @@ fn given_startup_file_that_replaces_the_shell_when_asking_then_the_usual_folders
     assert!(installed.contains(&AgentKind::Cursor), "{installed:?}");
 }
 
-#[test]
-fn given_codex_with_an_account_when_asking_for_limits_then_its_answer_is_read() {
+#[rstest]
+#[case::usual_folder("", ".codex/auth.json")]
+#[case::folder_named_in_a_startup_file("export CODEX_HOME=\"$HOME/my codex\"\n", "my codex/auth.json")]
+fn given_codex_with_an_account_when_asking_for_limits_then_its_answer_is_read(
+    #[case] startup: &str,
+    #[case] account: &str,
+) {
     // Given
     let home = Home::new();
-    home.write(".codex/auth.json", "{}");
+    home.write(".profile", &format!("export PATH=\"$HOME/tools:$PATH\"\n{startup}"));
+    home.write(account, "{}");
     let answer = json!({"id": 2, "result": {"rateLimits": {
         "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1_800_000_000},
         "planType": "plus",
