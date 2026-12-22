@@ -94,7 +94,7 @@ class GuardCommands(unittest.TestCase):
             "rm -rf .git",
             "sudo rm -rf .",
             "/bin/rm -rf .",
-            "bash -c 'cd docs; rm -rf *'",
+            "bash -c 'cd docs; rm -rf ../*'",
             'echo "$(rm -rf .)"',
             "true && (rm -rf .)",
             "rm -rf ~/*",
@@ -135,6 +135,14 @@ class GuardCommands(unittest.TestCase):
             "cat <<'EOF'\nit's fine\nEOF\nrm -rf .",
             "pushd docs >/dev/null && ls && popd >/dev/null && rm -rf .git",
             "cd docs; cd -; rm -rf .git",
+            "true && cd docs; rm -rf .git",
+            "cd nowhere-at-all && ls; rm -rf .git",
+            "cd nowhere-at-all; rm -rf *",
+            'cd "$x" && rm -rf *',
+            "pushd docs >/dev/null; cd ../scripts; popd >/dev/null; rm -rf .git",
+            "cd docs; (cd ../scripts); cd - >/dev/null; rm -rf .git",
+            "(cd docs; case x in x) ls ;; esac; rm -rf ../.git)",
+            "git commit -m \"$(cat <<'EOF'\nfix: don't\nEOF\n)\" && rm -rf .git",
             "find . -type f -print0 | xargs -0 rm -f",
             "rm $(find . -type f)",
             "git read-tree --reset -um HEAD ORIG_HEAD",
@@ -148,7 +156,7 @@ class GuardCommands(unittest.TestCase):
             "find . -path ./target -prune -o -type f -delete",
             "rm -f .git",
             "bash -c $'rm -rf *'",
-            "bash -c $'cd docs\\nrm -rf *'",
+            "bash -c $'cd docs\\nrm -rf ../*'",
             'eval $"rm -rf ."',
             "if true; then rm -rf .; fi",
             "eval 'rm -rf .'",
@@ -247,6 +255,12 @@ class GuardCommands(unittest.TestCase):
             "find target -mindepth 1 -delete",
             'rm -rf "$tmp"',
             'rm -rf "$PWD/target"',
+            "cd docs && rm -rf ./*",
+            "cd docs && ls | xargs rm -rf",
+            "mkdir -p target/new && cd target/new && rm -rf ./*",
+            "mkdir -p target/new\ncd target/new\nrm -rf .git && git init",
+            "git commit -m \"$(cat <<'EOF'\n1) refuse `rm -rf .` in\nEOF\n)\"",
+            "x=$(case a in a) echo b;; esac); echo $x",
             "rm -rf docs/generated/*",
             "echo 'never run rm -rf .'",
             "git read-tree HEAD",
@@ -375,7 +389,7 @@ class GuardCommands(unittest.TestCase):
             self.assertTrue(guard_reason("Bash", command))
 
     def test_given_command_as_a_list_when_guarding_then_each_word_stays_whole(self) -> None:
-        for script in ("rm -rf .", "git reset --hard", "cd docs; rm -rf *"):
+        for script in ("rm -rf .", "git reset --hard", "cd docs; rm -rf ../*"):
             with self.subTest(script):
                 self.assertTrue(guard_reason("shell", {"command": ["bash", "-lc", script]}))  # type: ignore[dict-item]
         for words in (["rm", "-rf", "my folder"], ["bash", "-lc", "git commit -m 'never run git reset --hard'"]):

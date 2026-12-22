@@ -16,6 +16,8 @@ from pathlib import Path
 LITERAL = "\ue000"
 # commands in commands. Nobody writes more, and Python's own stack ends at some point
 _DEEPEST = 20
+# folders the shell may be in at the same time
+_MOST_PLACES = 4
 _KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "fi", "done"}
 # wrappers, and their options that take the next word
 _WRAPPERS = {
@@ -37,8 +39,13 @@ class _Command:
     here: str = ""
 
 
-def _end_of(text: str, start: int) -> int:
+def _end_of(text: str, start: int, level: int = 0) -> int:
     """Where the `$(` that begins before `start` is closed."""
+    if level < _DEEPEST:
+        reader = _Reader(text, start, level + 1)
+        reader.read()
+        return reader.at
+    # counts brackets only, for what is nested deeper than anybody writes
     depth, quote, at = 1, "", start
     while at < len(text):
         char = text[at]
@@ -64,8 +71,12 @@ _HERE_RE = re.compile(r"<<-?[ \t]*([\"']?)([^\s;&|()<>\"']+)\1")
 class _Reader:
     """Splits a script into its simple commands, in their order."""
 
-    def __init__(self, text: str) -> None:
-        self.text, self.at = text, 0
+    def __init__(self, text: str, at: int = 0, level: int = 0) -> None:
+        """With a `level` it reads the inside of a `$(…)` that begins at `at`, and stops where that ends."""
+        self.text, self.at, self.level = text, at, level
+        self.depth = 0
+        # depth of every `case` that is open. A `)` there ends a pattern
+        self.cases: list[int] = []
         self.commands = [_Command()]
         # parts of the word that is being read. None between words
         self.word: list[str] | None = None
@@ -80,12 +91,19 @@ class _Reader:
         if self.word is None:
             return
         if not self.is_target:
-            self.commands[-1].words.append("".join(self.word))
+            words = self.commands[-1].words
+            words.append("".join(self.word))
+            first = next((word for word in words if word not in _KEYWORDS), "")
+            if len(words) == 1 or first == words[-1]:
+                if first == "case":
+                    self.cases.append(self.depth)
+                elif first == "esac" and self.cases:
+                    self.cases.pop()
         self.word, self.is_target = None, False
 
     def substitution(self) -> None:
         start = self.at + (2 if self.text[self.at] == "$" else 1)
-        end = _end_of(self.text, start) if start == self.at + 2 else self.text.find("`", start)
+        end = _end_of(self.text, start, self.level) if start == self.at + 2 else self.text.find("`", start)
         end = end if end >= 0 else len(self.text)
         self.add(f"$({self.text[start:end]})")
         self.at = end + 1
@@ -97,15 +115,23 @@ class _Reader:
             self.at = end.end() if end else len(self.text)
         self.awaited = []
 
-    def operator(self) -> None:
+    def operator(self) -> bool:
+        """False at the end of the `$(…)`."""
         self.finish()
         self.is_target = False
         found = _OPERATOR_RE.match(self.text, self.at)[0]  # type: ignore[index]
-        self.at += len(found)
+        if found == ")" and self.cases and self.cases[-1] == self.depth:
+            self.commands[-1].words, found, self.at = [], ";", self.at + 1
+        elif found == ")" and self.level and not self.depth:
+            return False
+        else:
+            self.at += len(found)
+            self.depth += {"(": 1, ")": -1}.get(found, 0)
         self.commands[-1].then = "|" if found == "|&" else found
         if found == "\n":
             self.here_documents()
         self.commands.append(_Command())
+        return True
 
     def read(self) -> list[_Command]:
         text, quote = self.text, ""
@@ -149,7 +175,8 @@ class _Reader:
                 self.at = _REDIRECTION_RE.match(text, self.at).end()  # type: ignore[union-attr]
                 self.is_target = True
             elif char in ";&|()\n":
-                self.operator()
+                if not self.operator():
+                    break
             else:
                 self.add(char)
                 self.at += 1
@@ -278,53 +305,70 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
     """Everything the command deletes with all that is inside, and the folder it is in then, if that is known."""
     if depth > _DEEPEST:
         return
-    place: Path | None = cwd
-    outside: list[Path | None] = []
-    earlier: list[Path | None] = []
-    nowhere = Path("/nonexistent")
+    # where the shell may be. None is a folder only the shell knows
+    places: list[Path | None] = [cwd]
+    before: list[Path | None] = [cwd]  # for `cd -`
+    pushed: list[list[Path | None]] = []
+    outside: list[tuple[list[Path | None], list[Path | None], list[list[Path | None]]]] = []
+    # where it may still be when the `&&` chain is over, because a part of the chain did not run
+    doubts: list[Path | None] = []
+    made: set[Path] = set()
     commands = _read(text)
     for at, command in enumerate(commands):
         words, stands_for = _unwrap(command.words)
-        for word in command.words:
-            for inner in _inner(word):
-                for target, there in deletions(inner, place or nowhere, depth + 1):
-                    yield target, None if place is None else there
-        is_piped = at > 0 and commands[at - 1].then == "|"
-        names = _listed(commands, at - 1) if stands_for is not None and is_piped else []
-        for target in _removed(words, names, stands_for):
-            yield target, place
         program = os.path.basename(words[0]) if words else ""
-        script = ""
+        joined = commands[at - 1].then if at > 0 else ";"
+        names = _listed(commands, at - 1) if stands_for is not None and joined == "|" else []
+        scripts = [inner for word in command.words for inner in _inner(word)]
         if program == "eval":
-            script = " ".join(words[1:])
+            scripts.append(" ".join(words[1:]).replace(LITERAL, "$"))
         elif program in _SHELLS:
             flag = next((i for i, word in enumerate(words) if re.fullmatch(r"-\w*c", word)), None)
             script = command.here if flag is None else " ".join(words[flag + 1 : flag + 2])
-        for target, there in deletions(script.replace(LITERAL, "$"), place or nowhere, depth + 1) if script else ():
-            yield target, None if place is None else there
-        if program in ("cd", "pushd") and command.then != "|" and not is_piped:
-            earlier.append(place)
-            back = words[1:] == ["-"] and len(earlier) > 1
-            place = earlier[-2] if back else _entered(place, _arguments(words[1:]) or ["~"], command.then)
-        elif program == "popd" and earlier:
-            place = earlier.pop()
+            scripts.append(script.replace(LITERAL, "$"))
+        for place in places:
+            for script in filter(None, scripts):
+                for target, there in deletions(script, place or Path("/nonexistent"), depth + 1):
+                    yield target, None if place is None else there
+            for target in _removed(words, names, stands_for):
+                yield target, place
+            if program == "mkdir" and place:
+                made.update(place / os.path.expanduser(name) for name in _arguments(words[1:]))
+        if program in ("cd", "pushd", "popd") and command.then != "|" and joined != "|":
+            left = places
+            where = (_arguments(words[1:]) or ["~"])[-1]
+            is_sure = joined not in ("&&", "||")
+            if program == "popd":
+                places = pushed.pop() if pushed else places
+            elif where == "-":
+                places = before
+            else:
+                entered = [_entered(place, where, command.then, made) for place in places]
+                is_sure = is_sure and all(is_there for _, is_there in entered)
+                places = list(dict.fromkeys(folder for folder, _ in entered))[:_MOST_PLACES]
+            if program == "pushd":
+                pushed.append(left)
+            before = left
+            doubts += [] if is_sure else left
+        if command.then not in ("&&", "||", "|"):
+            places, doubts = list(dict.fromkeys([*places, *doubts]))[:_MOST_PLACES], []
         if command.then == "(":
-            outside.append(place)
+            outside.append((places, before, [*pushed]))
         elif command.then == ")" and outside:
-            place = outside.pop()
+            places, before, pushed = outside.pop()
 
 
-def _entered(place: Path | None, where: list[str], then: str) -> Path | None:
-    """The folder after a `cd`. One that fails changes nothing."""
-    if "$" in where[-1] or where[-1] == "-":
-        return None
-    target = Path(os.path.expanduser(where[-1]))
+def _entered(place: Path | None, where: str, then: str, made: set[Path]) -> tuple[Path | None, bool]:
+    """The folder after a `cd`, and whether it is there. A `cd` that fails changes nothing."""
+    if "$" in where:
+        return None, True
+    target = Path(os.path.expanduser(where))
     if place is None and not target.is_absolute():
-        return None
+        return None, True
     target = (place or Path()) / target
     try:
-        exists = target.is_dir()
+        exists = target.is_dir() or target in made
     except OSError:
         exists = False
     # after `&&` the rest runs only if somebody makes the folder before
-    return target if exists or then == "&&" else place
+    return (target if exists or then == "&&" else place), exists

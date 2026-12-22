@@ -189,7 +189,7 @@ def _wipes(command: str, cwd: Path) -> bool:
         folder, _, last = target.rstrip("/").rpartition("/")
         if last in _EVERYTHING:
             target = (folder or ("/" if target.startswith("/") else "."))
-        if re.fullmatch(r"(?:\.{1,2}/*)+", target):
+        if place is None and re.fullmatch(r"(?:\.{1,2}/*)+", target):
             return True
         if "$" in target or (place is None and not os.path.isabs(target)):
             continue
