@@ -483,3 +483,89 @@ fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_
     assert!(added.unwrap().success());
     assert!(current.contains(".claude/worktrees/task"), "{current}");
 }
+
+/// An agent that reports like the real one: it takes a prompt, works, and is done.
+const AGENT: &str = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell SessionStart
+echo "agent in $(pwd) with $*"
+while read -r line; do
+    tell UserPromptSubmit
+    echo "working on $line"
+    tell Stop
+done
+"#;
+
+impl World {
+    fn with_agent() -> Self {
+        let world = Self::new();
+        std::fs::create_dir_all(world.path("tools")).unwrap();
+        std::fs::write(world.path("tools/claude"), AGENT).unwrap();
+        std::fs::write(world.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(world.path("tools/claude"), executable).unwrap();
+        world
+    }
+
+    fn until_listed(&self, text: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !self.kw("", &["agent", "list"]).contains(text) {
+            assert!(Instant::now() < until, "no agent was ever {text}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+#[test]
+fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belongs_to_the_worktree() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let folder = world.path("kw/worktrees/app/fix/packages/web");
+    let folder = folder.to_str().unwrap();
+
+    // When
+    let terminal = world.id("", &["agent", "start", "claude", "--dir", folder]);
+    world.until_listed("idle");
+    let done = world.kw("", &["agent", "send", "claude", "the login", "--wait", "--timeout", "20"]);
+
+    // Then
+    assert!(done.contains("done") && done.contains(folder), "{done}");
+    world.until_shown(&terminal, "the login");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let workspace = world.kw("kw/worktrees/app/fix", &["worktree", "current"]);
+    assert_eq!(Some(agents[0]["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+}
+
+#[test]
+fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversation_goes_on() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+
+    // When
+    let listed = world.kw("", &["agent", "list"]);
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success() && listed.contains("cut off"), "{listed}");
+    world.until_shown(&terminal, "--resume talk-1");
+    world.until_listed("idle");
+}
+
+#[test]
+fn given_no_daemon_or_nonsense_when_a_hook_runs_then_it_succeeds_and_starts_nothing() {
+    // Given
+    let world = World::new();
+    let calls: [&[&str]; 4] = [&["hook", "claude"], &["hook", "unknown", "--bad"], &["hook"], &["statusline"]];
+
+    // When
+    let codes = calls.map(|args| world.run("app", args).status.code());
+
+    // Then
+    assert_eq!(codes, [Some(0); 4]);
+    assert_eq!(world.kw("", &["daemon", "status"]), "not running");
+}

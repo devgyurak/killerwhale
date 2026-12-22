@@ -10,11 +10,14 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kw_agents::{LoginShell, Programs, SystemProcesses};
+use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::changes::Changes;
 use kw_app::engine::Engine;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::workspaces::{Ports, Workspaces};
+use kw_core::agent::{Agent, AgentKind};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
 use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles};
@@ -26,6 +29,9 @@ use signal_hook::iterator::Signals;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How soon an agent the user started by hand is found.
+const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+const LIMITS_INTERVAL: Duration = Duration::from_secs(300);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 /// Longer than the grace period of a terminal, so that killed programs are recorded too.
 const END_TIMEOUT: Duration = Duration::from_secs(5);
@@ -57,8 +63,16 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
     };
-    let sessions = Arc::new(Sessions::open(ports, changes.clone(), env)?);
+    let agents = AgentPorts {
+        store: store.clone(),
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(RandomIds),
+        processes: Arc::new(SystemProcesses),
+    };
+    let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
     let git = Arc::new(SystemGit::default());
+    let programs =
+        Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
     let ports = Ports {
         store,
         git: git.clone(),
@@ -68,7 +82,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         sessions: sessions.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
-    Ok(Arc::new(Engine::new(workspaces, sessions, files, git, changes, VERSION.into())))
+    Ok(Arc::new(Engine::new(workspaces, sessions, files, git, programs, changes, VERSION.into())))
 }
 
 /// Ends every terminal in an orderly way and leaves.
@@ -124,6 +138,26 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             std::thread::sleep(CHECKPOINT_INTERVAL);
             saving.sessions().checkpoint();
+        }
+    });
+    let looking = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            looking.tick();
+            std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
+    let asking = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            // Claude Code tells by itself. Codex answers only when it is asked.
+            let codex = |agent: &Agent| agent.kind == AgentKind::Codex && agent.is_alive();
+            let due = asking.sessions().agents().all().iter().any(codex);
+            if due {
+                // Limits are shown with their age, so a failure only makes them older.
+                let _ = asking.refresh_limits(&[AgentKind::Codex]);
+            }
+            std::thread::sleep(if due { LIMITS_INTERVAL } else { LOOK_INTERVAL });
         }
     });
     let ending = engine.clone();

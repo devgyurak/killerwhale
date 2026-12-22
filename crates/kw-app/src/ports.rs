@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use kw_core::removal::Known;
@@ -191,6 +193,8 @@ pub enum TerminalNotice {
         title: String,
         body: String,
     },
+    /// The program said what it is doing (OSC 7501).
+    Program(Signal),
     /// The last notice. `screen` is the final state, in the same format as `Attachment::snapshot`.
     Exited {
         code: Option<i32>,
@@ -219,10 +223,43 @@ pub trait Terminal: Send + Sync {
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError>;
     /// Grows with every piece of output. Tells whether a stored screen is out of date.
     fn output_count(&self) -> u64;
-    /// Process group in the foreground, for finding out what runs in the terminal.
-    fn foreground(&self) -> Option<u32>;
+    /// Process of the program. It leads the terminal session, to which everything started from it belongs.
+    fn leader(&self) -> Option<u32>;
     /// Hangs up, then kills what is still there after a grace period. Returns at once.
     fn terminate(&self);
+}
+
+/// A running program, of any user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    pub parent: u32,
+    /// It has a terminal.
+    pub interactive: bool,
+    /// Program and arguments, joined with spaces. May hold secrets, so it is never logged or stored.
+    pub command: String,
+}
+
+pub trait Processes: Send + Sync {
+    /// Everything that runs. Does not include programs that ended and wait to be reaped.
+    fn list(&self) -> std::io::Result<Vec<Process>>;
+    /// Current folder of a process. None when it is gone or belongs to somebody else.
+    fn cwd(&self, pid: u32) -> Option<PathBuf>;
+    /// Leader of the terminal session a process belongs to.
+    fn session_of(&self, pid: u32) -> Option<u32>;
+}
+
+/// The agent programs on this computer.
+pub trait AgentPrograms: Send + Sync {
+    /// The ones the user's shell finds.
+    fn installed(&self) -> Vec<AgentKind>;
+    /// Command line that runs a program from the user's login shell, with everything the profile sets up, and leaves the
+    /// user in that shell afterwards.
+    fn in_shell(&self, command: &[String]) -> Vec<String>;
+    /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
+    fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// Asks a program how much of the plan is used. None when it cannot tell.
+    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Option<Limits>, String>;
 }
 
 /// Screens of terminals, kept so that they survive the daemon.

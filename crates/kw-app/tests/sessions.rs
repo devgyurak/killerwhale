@@ -6,6 +6,7 @@ mod support;
 
 use std::sync::Arc;
 
+use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
@@ -13,7 +14,7 @@ use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::id::WorkspaceId;
 use kw_core::removal::Known;
 use kw_core::session::{GridSize, SessionState};
-use support::{Counter, FakeTerminals, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, MemoryScreens, MemoryStore, SetClock};
 
 struct Setup {
     sessions: Arc<Sessions>,
@@ -29,7 +30,11 @@ fn setup() -> Setup {
         clock: Arc::new(SetClock::default()),
         ids: Arc::new(Counter::default()),
     };
-    let sessions = Arc::new(Sessions::open(ports, Arc::new(Changes::default()), Vec::new()).unwrap());
+    let processes = Arc::new(FakeProcesses::default());
+    processes.clear();
+    let agents =
+        AgentPorts { store: ports.store.clone(), clock: ports.clock.clone(), ids: ports.ids.clone(), processes };
+    let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     Setup { sessions, terminals }
 }
 
@@ -38,6 +43,7 @@ fn terminal() -> NewTerminal<'static> {
         workspace: None,
         dir: "/w/app/packages/web".into(),
         command: Vec::new(),
+        first: None,
         name: None,
         size: GridSize::DEFAULT,
     }

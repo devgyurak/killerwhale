@@ -17,12 +17,13 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records |
-| `kw-app` | app | `Workspaces` and `Sessions` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
+| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, and what is known about agents: their command lines, events, titles, and limits |
+| `kw-app` | app | `Workspaces`, `Sessions` and `Agents` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
 | `kw-host` | adapter | File system, saved screens, clock, random ids |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
+| `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program |
 
@@ -54,6 +55,21 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - Children start with the variables a desktop gives every application (`kw_core::environment`), and the login shell adds the rest. What the terminal or agent that happened to start the daemon had set, Orca included, does not reach them.
 - A session belongs to the workspace that contains the folder it was started in. This is worked out again after every change, so a terminal started before its project was added is not lost.
 - No terminal can start in a workspace that is being removed, and one that is starting already blocks the removal.
+
+## Agents
+
+Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+
+- **An agent is a process.** `Agents` looks at the running processes every two seconds and recognizes agents by program or package name. The terminal follows from the terminal session of the process, the workspace from the folder it was started in. Neither comes from an environment variable or from comparing the folder with the root, so it does not matter who started the agent, from which shell, or how deep in a repository.
+- **Which ones are shown.** Every agent in our terminals, also outside every workspace. In other terminals only agents in a registered workspace, and only when they have a terminal: background runs of other tools are left out. An agent started by another agent is part of that one.
+- **Status.** Four sources, best first: hooks, reports through the terminal (OSC 7501), the terminal title, and the fact that it runs. <!-- sync: crates/kw-core/src/agent/status.rs::Source --> A lesser source is believed after two minutes of silence of the better one. What nobody has told us is shown as unknown, never as idle.
+- **Starting.** `kw agent start` runs the agent from the login shell, so it is found the way the user finds it, and leaves a shell behind when it ends. The prompt is an argument and never part of a script.
+- **Reporting.** Claude Code gets its hooks and status line with `--settings`, Pi an extension with `-e`. This lasts for one run and touches no file of the user. The other agents have no such option.
+- **Hooks for all runs.** `kw hooks install` adds entries to the user's own settings of Claude Code, Codex, Grok, Gemini, and Pi, and `kw hooks remove` takes exactly those out again. It keeps the order of everything else, follows links, refuses files it cannot parse, and stores a copy in `backups/`. Codex runs them only after the user trusts them with `/hooks`; we do not write that trust ourselves.
+- **What a hook does.** It runs `kw hook <agent>`, which passes short fields of the event to the daemon and always succeeds within a second. It never starts a daemon. When `kw` is gone, the installed command does nothing.
+- **Resuming.** The daemon stores the conversation id. A terminal that was cut off with the daemon continues its agent's conversation when it is restarted. `kw agent resume` does the same in a new terminal.
+- **Prompts.** The first line of the latest prompt is kept in memory only. A prompt is refused while the agent waits for an answer, because Enter would answer it.
+- **Limits.** Claude Code tells its limits through the status line, which then shows the user's own status line. Codex is asked through `codex app-server` every five minutes while it runs. We never read or send tokens, so limits of the other agents are not known.
 
 ## Workspace settings
 
@@ -125,4 +141,8 @@ Agents implement the recommended option first and record it here. Report them to
 | Ports | Ten ports per worktree from 41000, so dev servers of parallel worktrees do not collide |
 | Data folder | `~/.killerwhale` on both systems, like the agents' own folders. One place to look at, back up, or delete |
 | Starting the daemon | Any client starts it on demand. No login item or system service is installed |
+| Hooks in the user's settings | Only with `kw hooks install`. Orca installs them by itself. Agents started from killerwhale report without it |
+| Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell, so some limits stay unknown |
+| Agents in other terminals | Shown when they run in a registered workspace, so removing it cannot pull the folder away from them |
+| Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |

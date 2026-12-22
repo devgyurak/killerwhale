@@ -59,6 +59,14 @@ pub struct Session {
     pub state: SessionState,
 }
 
+/// Text as a terminal program receives it when the user pastes it: line breaks do not submit it.
+pub fn paste(text: &str) -> Vec<u8> {
+    // Without control characters nothing in the text can end the paste early and be taken for typing.
+    let plain = text.replace("\r\n", "\n");
+    let plain = plain.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+    format!("\x1b[200~{}\x1b[201~", plain.collect::<String>()).into_bytes()
+}
+
 impl Session {
     pub fn is_running(&self) -> bool {
         self.state == SessionState::Running

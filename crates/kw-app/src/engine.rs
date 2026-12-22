@@ -4,17 +4,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
+use kw_core::agent::{Activity, Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
-use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::path::innermost;
 use kw_core::project::{Project, ProjectKind, Workspace};
-use kw_core::session::{GridSize, Session};
+use kw_core::session::{GridSize, Session, paste};
 
-use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
+use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Request, State};
 use crate::changes::Changes;
-use crate::ports::{Attachment, Files, Git, GitError};
+use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::sessions::{NewTerminal, Sessions};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+
+const PASTE_PAUSE: Duration = Duration::from_millis(50);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -31,6 +34,7 @@ pub struct Engine {
     sessions: Arc<Sessions>,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
+    programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
     version: String,
 }
@@ -58,6 +62,7 @@ impl Engine {
         sessions: Arc<Sessions>,
         files: Arc<dyn Files>,
         git: Arc<dyn Git>,
+        programs: Arc<dyn AgentPrograms>,
         changes: Arc<Changes>,
         version: String,
     ) -> Self {
@@ -67,6 +72,7 @@ impl Engine {
             sessions,
             files,
             git,
+            programs,
             changes,
             version,
         };
@@ -95,7 +101,9 @@ impl Engine {
     }
 
     fn assign(&self) {
-        self.sessions.assign(|dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        let owner = |dir: &Path| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id));
+        self.sessions.assign(owner);
+        self.sessions.agents().assign(owner);
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -129,6 +137,8 @@ impl Engine {
             workspaces: view.workspaces.clone(),
             archives: view.archives.clone(),
             sessions: self.sessions.all(),
+            agents: self.sessions.agents().all(),
+            limits: self.sessions.agents().limits(),
         }
     }
 
@@ -173,7 +183,7 @@ impl Engine {
         )
     }
 
-    fn create_session(&self, caller: &Caller, new: NewSession) -> Result<Session, Failure> {
+    fn create_session(&self, caller: &Caller, new: NewSession, first: Option<Vec<String>>) -> Result<Session, Failure> {
         let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
         let dir = match (new.dir, &given) {
             (Some(dir), _) if dir.is_absolute() => dir,
@@ -191,12 +201,89 @@ impl Engine {
             workspace: workspace.as_ref(),
             dir,
             command: new.command,
+            first,
             name: new.name,
             size: new.size.unwrap_or(GridSize::DEFAULT),
         })?;
         // The owner may have changed between looking it up and creating the record.
         self.assign();
         self.sessions.get(&session.id)
+    }
+
+    /// Command that continues the conversation of an agent. None when there is none to continue.
+    fn resume(&self, agent: &Agent) -> Option<Vec<String>> {
+        let options = LaunchOptions {
+            resume: Some(agent.conversation.clone()?),
+            extra: self.programs.reporting(agent.kind),
+            ..LaunchOptions::default()
+        };
+        agent.kind.launch(&options).map(|command| self.programs.in_shell(&command))
+    }
+
+    fn start_agent(&self, caller: &Caller, new: NewAgent) -> Result<Session, Failure> {
+        let options = LaunchOptions {
+            prompt: new.prompt,
+            model: new.model,
+            resume: new.resume,
+            extra: self.programs.reporting(new.kind),
+        };
+        let command = new.kind.launch(&options);
+        let command = command
+            .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
+        let session =
+            NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
+        self.create_session(caller, session, Some(self.programs.in_shell(&command)))
+    }
+
+    fn prompt_agent(&self, id: &AgentId, text: &str) -> Result<(), Failure> {
+        let agent = self.sessions.agents().get(id)?;
+        let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
+        let session = agent.session.as_ref().ok_or_else(|| conflict("runs in another terminal application"))?;
+        if !agent.is_alive() {
+            return Err(conflict("has ended"));
+        }
+        if matches!(agent.status.activity, Activity::NeedsYou(_)) {
+            // Enter would answer the question, and may allow something nobody has read.
+            return Err(conflict("is waiting for an answer in its terminal"));
+        }
+        self.sessions.write(session, &paste(text))?;
+        // Some agents take an Enter that comes together with the paste for a part of it.
+        std::thread::sleep(PASTE_PAUSE);
+        self.sessions.write(session, b"\r")
+    }
+
+    /// Looks for new and ended agents.
+    pub fn find_agents(&self) {
+        let owner = |dir: &Path| self.current_owner_of(dir).ok().flatten().map(|w| w.id);
+        self.sessions.agents().scan(&self.sessions.places(), &owner);
+    }
+
+    /// Called every few seconds. Costs nothing while no terminal runs and nobody watches.
+    pub fn tick(&self) {
+        if self.sessions.running() > 0 || self.sessions.agents().any_alive() || self.changes.is_watched() {
+            self.find_agents();
+        }
+    }
+
+    /// Asks the given agents for their limits. Fails with the first reason when none could tell.
+    pub fn refresh_limits(&self, kinds: &[AgentKind]) -> Result<(), Failure> {
+        let agents = self.sessions.agents();
+        let mut failure = None;
+        let mut found = false;
+        for kind in kinds {
+            match self.programs.limits(*kind, agents.now()) {
+                Ok(Some(limits)) => {
+                    found = true;
+                    agents.limit(limits);
+                }
+                Ok(None) => {}
+                Err(e) => failure = failure.or(Some(format!("{}: {e}", kind.label()))),
+            }
+        }
+        match failure {
+            Some(message) if !found => Err(Failure::new(FailureKind::Unavailable, message)),
+            _ => Ok(()),
+        }
     }
 
     pub fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
@@ -236,6 +323,8 @@ impl Engine {
             Request::RemoveWorktree { workspace, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
+                // An agent that somebody started there a moment ago must count.
+                self.find_agents();
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
                 Reply::Removed {
                     archive: removed.archive,
@@ -250,13 +339,16 @@ impl Engine {
                 self.change(|w| w.discard_archive(&archive))?;
                 Reply::Done
             }
-            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new)?),
+            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None)?),
             Request::RestartSession { session, size } => {
                 let last = self.sessions.get(&session)?;
+                let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
+                let resume = cut_off.as_ref().and_then(|agent| Some((agent, self.resume(agent)?)));
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
+                let (dir, first) = resume.map_or((dir, None), |(agent, command)| (agent.cwd.clone(), Some(command)));
                 let workspace = self.current_owner_of(&dir)?;
-                self.sessions.restart(&session, dir, workspace.as_ref(), size)?;
+                self.sessions.restart(&session, dir, workspace.as_ref(), size, first)?;
                 self.assign();
                 Reply::Session(self.sessions.get(&session)?)
             }
@@ -279,6 +371,33 @@ impl Engine {
             }
             Request::ResizeSession { session, size } => {
                 self.sessions.resize(&session, size)?;
+                Reply::Done
+            }
+            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new)?),
+            Request::PromptAgent { agent, text } => {
+                self.prompt_agent(&agent, &text)?;
+                Reply::Done
+            }
+            Request::SeeAgent { agent } => {
+                self.sessions.agents().see(&agent)?;
+                Reply::Done
+            }
+            Request::FindAgents => {
+                self.find_agents();
+                Reply::Done
+            }
+            Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::ReportEvent { kind, pid, event } => {
+                let owner = |dir: &Path| self.current_owner_of(dir).ok().flatten().map(|w| w.id);
+                self.sessions.agents().report(kind, pid, &event, &self.sessions.places(), &owner);
+                Reply::Done
+            }
+            Request::ReportStatusLine { status } => {
+                self.sessions.agents().status_line(&status);
+                Reply::Done
+            }
+            Request::RefreshLimits => {
+                self.refresh_limits(&self.programs.installed())?;
                 Reply::Done
             }
             Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {

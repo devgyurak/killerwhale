@@ -9,6 +9,7 @@ use kw_core::project::Workspace;
 use kw_core::removal::Known;
 use kw_core::session::{GridSize, Session, SessionState};
 
+use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
@@ -50,6 +51,7 @@ struct Table {
 pub struct Sessions {
     ports: SessionPorts,
     changes: Arc<Changes>,
+    agents: Arc<Agents>,
     /// Added to the environment of every terminal.
     env: Vec<(String, String)>,
     table: Mutex<Table>,
@@ -71,6 +73,8 @@ pub struct NewTerminal<'a> {
     pub workspace: Option<&'a Workspace>,
     pub dir: PathBuf,
     pub command: Vec<String>,
+    /// Runs in the login shell first. Not repeated by a restart.
+    pub first: Option<Vec<String>>,
     pub name: Option<String>,
     pub size: GridSize,
 }
@@ -102,7 +106,12 @@ fn record(session: &Session) -> Result<Change, Failure> {
 
 impl Sessions {
     /// Records that still say "running" belong to a daemon that is gone.
-    pub fn open(ports: SessionPorts, changes: Arc<Changes>, env: Vec<(String, String)>) -> Result<Self, Failure> {
+    pub fn open(
+        ports: SessionPorts,
+        agents: AgentPorts,
+        changes: Arc<Changes>,
+        env: Vec<(String, String)>,
+    ) -> Result<Self, Failure> {
         let mut records = BTreeMap::new();
         let mut updates = Vec::new();
         for (id, json) in ports.store.load(SESSION).map_err(stored)? {
@@ -115,7 +124,22 @@ impl Sessions {
             records.insert(session.id.clone(), session);
         }
         ports.store.commit(&updates).map_err(stored)?;
-        Ok(Self { ports, changes, env, table: Mutex::new(Table { records, ..Table::default() }) })
+        let agents = Arc::new(Agents::open(agents, changes.clone(), &records.keys().cloned().collect())?);
+        Ok(Self { ports, changes, agents, env, table: Mutex::new(Table { records, ..Table::default() }) })
+    }
+
+    pub fn agents(&self) -> &Arc<Agents> {
+        &self.agents
+    }
+
+    /// Where agents can be running.
+    pub fn places(&self) -> Vec<Place> {
+        let table = self.table();
+        let place = |(id, live): (&SessionId, &Live)| {
+            let title = table.records.get(id).map(|session| session.title.clone()).unwrap_or_default();
+            Some(Place { session: id.clone(), leader: live.terminal.leader()?, title })
+        };
+        table.live.iter().filter_map(place).collect()
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -162,7 +186,7 @@ impl Sessions {
             started_at: self.ports.clock.now(),
             state: SessionState::Running,
         };
-        self.start(session, new.workspace, None)
+        self.start(session, new.workspace, None, new.first)
     }
 
     /// Runs the command again in `dir`. `workspace` is the owner of `dir` now.
@@ -172,6 +196,7 @@ impl Sessions {
         dir: PathBuf,
         workspace: Option<&Workspace>,
         size: Option<GridSize>,
+        first: Option<Vec<String>>,
     ) -> Result<Session, Failure> {
         let mut session = self.get(id)?;
         if session.is_running() {
@@ -186,7 +211,7 @@ impl Sessions {
         session.state = SessionState::Running;
         // An unreadable screen only costs the old output.
         let previous = self.ports.screens.load(id).unwrap_or_default();
-        self.start(session, workspace, previous)
+        self.start(session, workspace, previous, first)
     }
 
     fn start(
@@ -194,12 +219,13 @@ impl Sessions {
         session: Session,
         workspace: Option<&Workspace>,
         previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
     ) -> Result<Session, Failure> {
         let id = session.id.clone();
         // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
         // and its folder may get another owner.
         let before = self.reserve(session.clone())?;
-        let started = self.spawn(&session, workspace, previous);
+        let started = self.spawn(&session, workspace, previous, first);
         let mut table = self.table();
         table.starting.remove(&id);
         let result = match started {
@@ -254,6 +280,7 @@ impl Sessions {
         session: &Session,
         workspace: Option<&Workspace>,
         previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
     ) -> Result<Arc<dyn Terminal>, Failure> {
         // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
         self.ports.store.commit(&[record(session)?]).map_err(stored)?;
@@ -267,7 +294,7 @@ impl Sessions {
             }
         }
         let spec = TerminalSpec {
-            command: session.command.clone(),
+            command: first.unwrap_or_else(|| session.command.clone()),
             cwd: session.cwd.clone(),
             env,
             size: session.size,
@@ -294,7 +321,11 @@ impl Sessions {
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
-            TerminalNotice::Title(title) => session.title = title,
+            TerminalNotice::Title(title) => {
+                self.agents.titled(id, &title);
+                session.title = title;
+            }
+            TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;
@@ -430,6 +461,7 @@ impl Sessions {
         drop(table);
         // A leftover file is harmless and never shown.
         let _ = self.ports.screens.delete(id);
+        self.agents.forget(id);
         self.changes.announce();
         Ok(())
     }
@@ -479,7 +511,12 @@ impl LiveSessions for Sessions {
             let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
             own == Some(workspace) || table.standing.get(*id) == Some(workspace)
         };
-        let count = table.live.keys().chain(&table.starting).filter(here).count();
-        Known::Yes(u32::try_from(count).unwrap_or(u32::MAX))
+        let here: HashSet<_> = table.live.keys().chain(&table.starting).filter(here).cloned().collect();
+        drop(table);
+        // Agents in other terminals, or in a terminal of ours that was started elsewhere.
+        match self.agents.count_in(workspace, &here) {
+            Known::Yes(more) => Known::Yes(u32::try_from(here.len()).unwrap_or(u32::MAX).saturating_add(more)),
+            Known::Unknown => Known::Unknown,
+        }
     }
 }

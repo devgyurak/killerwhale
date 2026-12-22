@@ -36,4 +36,6 @@ ids! {
     ArchiveId => "arc",
     /// One terminal. Survives restarts of the UI, and of the daemon as a record.
     SessionId => "ses",
+    /// One run of a coding agent.
+    AgentId => "agt",
 }

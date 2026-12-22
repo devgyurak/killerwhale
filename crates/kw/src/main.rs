@@ -1,7 +1,9 @@
 //! `kw`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
 
+mod agents;
 mod attach;
 mod daemon;
+mod hook;
 mod select;
 
 use std::error::Error;
@@ -12,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
+use kw_core::agent::AgentKind;
 use kw_core::id::SessionId;
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
@@ -47,6 +50,18 @@ enum Command {
     /// Terminals kept by the daemon.
     #[command(subcommand)]
     Terminal(TerminalCommand),
+    /// Coding agents.
+    #[command(subcommand)]
+    Agent(agents::AgentCommand),
+    /// Hooks in the settings of the agents, so that agents you start yourself report as well.
+    #[command(subcommand)]
+    Hooks(agents::HooksCommand),
+    /// How much of your plans the agents have used.
+    Limits {
+        /// Ask the agents now.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// The background process that owns the terminals.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -247,6 +262,16 @@ fn workspace_line(workspace: &Workspace) -> String {
     format!("{}  {branch}  {}{missing}", workspace.id, workspace.path)
 }
 
+fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+    if json {
+        print(&serde_json::to_string_pretty(value)?);
+    } else {
+        // Folder names and the like come from programs, and could otherwise control this terminal.
+        print(&text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"));
+    }
+    Ok(())
+}
+
 impl App {
     fn ask(&mut self, request: &Request) -> Result<Reply> {
         Ok(self.client.request(request)?)
@@ -260,13 +285,7 @@ impl App {
     }
 
     fn show<T: Serialize>(&self, value: &T, text: impl FnOnce() -> String) -> Result<()> {
-        if self.json {
-            print(&serde_json::to_string_pretty(value)?);
-        } else {
-            // Folder names and the like come from programs, and could otherwise control this terminal.
-            print(&text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"));
-        }
-        Ok(())
+        show(self.json, value, text)
     }
 
     /// Sends a request and prints the answer in words.
@@ -531,13 +550,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
         control_daemon(&endpoint, command, cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Hooks(command) = &cli.command {
+        agents::hooks(*command, endpoint.home(), cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let client = match Client::connect(&endpoint, caller()) {
         Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
         other => other?,
     };
     let mut app = App { client, json: cli.json };
     match cli.command {
-        Command::Status | Command::Daemon(_) => app.status()?,
+        Command::Status | Command::Daemon(_) | Command::Hooks(_) => app.status()?,
+        Command::Agent(command) => return app.agent(command),
+        Command::Limits { refresh } => app.limits(refresh)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
@@ -553,6 +578,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn main() -> ExitCode {
+    // Agents call these. A usage error would exit with 2, which some take for "stop what you are doing".
+    let arguments: Vec<_> = std::env::args().skip(1).take(2).collect();
+    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["hook", kind] => {
+            hook::report(AgentKind::from_id(kind));
+            return ExitCode::SUCCESS;
+        }
+        ["hook"] => return ExitCode::SUCCESS,
+        ["statusline", ..] => {
+            hook::status_line();
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     let cli = Cli::parse();
     let json = cli.json;
     run(cli).unwrap_or_else(|error| {

@@ -1,0 +1,126 @@
+//! The running processes.
+
+#![cfg_attr(
+    target_os = "macos",
+    allow(unsafe_code, reason = "macOS tells the folder of a process only through libproc")
+)]
+
+use std::io::{Error, Result};
+use std::path::PathBuf;
+
+use kw_app::ports::{Process, Processes};
+use rustix::process::Pid;
+
+pub struct SystemProcesses;
+
+fn pid_of(pid: u32) -> Option<Pid> {
+    Pid::from_raw(i32::try_from(pid).ok()?)
+}
+
+impl Processes for SystemProcesses {
+    fn list(&self) -> Result<Vec<Process>> {
+        let all = list()?;
+        // We are running, so an empty list is a failure.
+        if all.is_empty() { Err(Error::other("no processes were listed")) } else { Ok(all) }
+    }
+
+    fn cwd(&self, pid: u32) -> Option<PathBuf> {
+        cwd(pid)
+    }
+
+    fn session_of(&self, pid: u32) -> Option<u32> {
+        let session = rustix::process::getsid(Some(pid_of(pid)?)).ok()?;
+        u32::try_from(session.as_raw_nonzero().get()).ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn list() -> Result<Vec<Process>> {
+    let read = |pid: u32| {
+        // `pid (name) state parent group session terminal …`. The name may contain anything, also parentheses.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (head, rest) = stat.rsplit_once(')')?;
+        let fields: Vec<_> = rest.split_whitespace().collect();
+        if matches!(*fields.first()?, "Z" | "X") {
+            return None;
+        }
+        let arguments = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let arguments = String::from_utf8_lossy(&arguments).replace('\0', " ");
+        let name = head.split_once('(')?.1;
+        let command = if arguments.trim().is_empty() { format!("[{name}]") } else { arguments.trim_end().to_owned() };
+        Some(Process { pid, parent: fields.get(1)?.parse().ok()?, interactive: *fields.get(4)? != "0", command })
+    };
+    let entries = std::fs::read_dir("/proc")?.flatten();
+    Ok(entries.filter_map(|entry| read(entry.file_name().to_str()?.parse().ok()?)).collect())
+}
+
+#[cfg(target_os = "linux")]
+fn cwd(pid: u32) -> Option<PathBuf> {
+    let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    // Linux adds this to the name of a deleted folder.
+    (!folder.to_string_lossy().ends_with(" (deleted)")).then_some(folder)
+}
+
+#[cfg(target_os = "macos")]
+fn list() -> Result<Vec<Process>> {
+    let mut ps = std::process::Command::new("/bin/ps");
+    // No header, full width.
+    ps.args(["-Awwo", "pid=,ppid=,stat=,tty=,command="]).env_clear();
+    let output = crate::shell::run(&mut ps, b"", std::time::Duration::from_secs(5))?;
+    Ok(String::from_utf8_lossy(&output).lines().filter_map(parse).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn parse(line: &str) -> Option<Process> {
+    fn word<'a>(rest: &mut &'a str) -> Option<&'a str> {
+        let (word, after) = rest.trim_start().split_once(' ')?;
+        *rest = after;
+        Some(word)
+    }
+    let mut rest = line;
+    let (pid, parent) = (word(&mut rest)?.parse().ok()?, word(&mut rest)?.parse().ok()?);
+    let (state, terminal) = (word(&mut rest)?, word(&mut rest)?);
+    let process = Process { pid, parent, interactive: terminal != "??", command: rest.trim().to_owned() };
+    (!state.starts_with('Z')).then_some(process)
+}
+
+#[cfg(target_os = "macos")]
+fn cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let size = libc::c_int::try_from(size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    // SAFETY: The kernel writes at most `size` bytes to `info`, which has that size. The struct holds only numbers, for
+    // which zeros are valid, so it is initialized also after a shorter write.
+    let (written, info) = unsafe {
+        let written = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size);
+        (written, info.assume_init())
+    };
+    let bytes = info.pvi_cdir.vip_path.as_flattened().iter().map(|c| c.cast_unsigned());
+    let path: Vec<u8> = bytes.take_while(|c| *c != 0).collect();
+    (written == size && !path.is_empty()).then(|| std::ffi::OsString::from_vec(path).into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_lines_of_ps_when_parsing_then_columns_and_spaces_in_the_command_are_kept() {
+        // Given
+        let lines = [
+            "    1     0 Ss   ??       /sbin/launchd",
+            " 4242   311 S+   ttys003  node /opt/homebrew/bin/pi --model  a b",
+            " 4243   311 Z    ttys003  (claude)",
+        ];
+
+        // When
+        let parsed = lines.map(parse);
+
+        // Then
+        let init = Process { pid: 1, parent: 0, interactive: false, command: "/sbin/launchd".into() };
+        let command = "node /opt/homebrew/bin/pi --model  a b".to_owned();
+        assert_eq!(parsed, [Some(init), Some(Process { pid: 4242, parent: 311, interactive: true, command }), None]);
+    }
+}

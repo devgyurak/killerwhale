@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use kw_app::ports::{TerminalError, TerminalNotice};
+use kw_core::agent::{Need, Outcome, Signal};
 use kw_core::session::GridSize;
-use libghostty_vt::effect::{self, DesktopNotification};
+use libghostty_vt::effect::{self, DesktopNotification, ProgramStatus, ProgramStatusKind, ProgramStatusState};
 use libghostty_vt::fmt::{Extras, Format, Formatter};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::{Error, Terminal};
@@ -56,6 +57,32 @@ impl effect::OnPwdChanged for Handler {
             self.0.borrow_mut().notices.push(TerminalNotice::Cwd(path));
         }
     }
+}
+
+impl effect::OnProgramStatus for Handler {
+    fn on_program_status<'t>(&mut self, _: &'t Terminal<'_>, report: ProgramStatus<'t>) {
+        // Reports about parts of the work do not say what the program as a whole is doing.
+        if report.id().is_empty()
+            && let Some(signal) = signal(report)
+        {
+            self.0.borrow_mut().notices.push(TerminalNotice::Program(signal));
+        }
+    }
+}
+
+fn signal(report: ProgramStatus<'_>) -> Option<Signal> {
+    let finished = |outcome| Signal::Finished { outcome, background: false };
+    Some(match report.state().ok()? {
+        ProgramStatusState::Working => Signal::Working,
+        ProgramStatusState::Blocked if matches!(report.kind(), Ok(ProgramStatusKind::Permission)) => {
+            Signal::NeedsYou(Need::Permission)
+        }
+        ProgramStatusState::Blocked => Signal::NeedsYou(Need::Question),
+        ProgramStatusState::Done => finished(Outcome::Completed),
+        ProgramStatusState::Error => finished(Outcome::Failed),
+        ProgramStatusState::Idle => Signal::Resting,
+        _ => return None,
+    })
 }
 
 impl effect::OnDesktopNotification for Handler {
@@ -134,6 +161,7 @@ impl Screen {
             .and_then(effect::Effects::with_on_title_changed)
             .and_then(effect::Effects::with_on_pwd_changed)
             .and_then(effect::Effects::with_on_desktop_notification)
+            .and_then(effect::Effects::with_on_program_status)
             .map_err(failed)?;
         let mut screen = Self { terminal, effects };
         if previous.is_some() {

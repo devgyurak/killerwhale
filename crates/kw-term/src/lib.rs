@@ -309,9 +309,9 @@ impl Terminal for PtyTerminal {
         self.0.output.load(Ordering::Relaxed)
     }
 
-    fn foreground(&self) -> Option<u32> {
-        let group = rustix::termios::tcgetpgrp(&self.0.master).ok()?;
-        u32::try_from(group.as_raw_nonzero().get()).ok()
+    fn leader(&self) -> Option<u32> {
+        let child = lock(&self.0.child);
+        child.and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
     }
 
     fn terminate(&self) {

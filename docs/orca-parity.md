@@ -10,8 +10,9 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | --- | --- | --- | --- |
 | Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | in progress | `kw-core`, `kw-app`, `kw-git` |
 | PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term`, `kw-ipc`, `kw` |
-| Agent launch | `src/main/agent-launch` | candidate | |
-| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
+| Agent launch | `src/main/agent-launch` | in progress | `kw-core`, `kw-agents` |
+| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | in progress | `kw-core`, `kw-app`, `kw-agents` |
+| Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
 | CLI | `src/cli` | in progress | `kw` |
@@ -34,6 +35,10 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
+| Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
+| Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
+| Limits come from the agents only | We never touch their tokens |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition
@@ -56,7 +61,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
-- The function is `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. The row about a running agent that moves is still to be covered with agent detection.
+- The function is `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: started in every kind of folder, moving while they run, and outside every workspace.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).

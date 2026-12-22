@@ -1,6 +1,7 @@
 //! Finds what a user means by a short name.
 
 use kw_app::api::State;
+use kw_core::agent::Agent;
 use kw_core::project::{Project, Workspace};
 use kw_core::session::Session;
 
@@ -45,6 +46,23 @@ pub fn workspace<'a>(state: &'a State, wanted: &str) -> Result<&'a Workspace, St
 
 pub fn session<'a>(state: &'a State, wanted: &str) -> Result<&'a Session, String> {
     pick("terminal", wanted, &state.sessions, |s| s.id.as_str(), |s| s.name.iter().cloned().collect())
+}
+
+/// By id, terminal, or kind. Ended agents only when nothing else has that name.
+pub fn agent<'a>(state: &'a State, wanted: &str) -> Result<&'a Agent, String> {
+    let names = |agent: &&Agent| {
+        let session = state.sessions.iter().find(|s| Some(&s.id) == agent.session.as_ref());
+        let terminal = session.into_iter().flat_map(|s| s.name.iter().cloned().chain([s.id.to_string()]));
+        terminal.chain([agent.kind.id().to_owned()]).collect()
+    };
+    let (alive, ended): (Vec<_>, Vec<_>) = state.agents.iter().partition(|agent| agent.is_alive());
+    let find = |agents: &[&'a Agent]| pick("agent", wanted, agents, |a| a.id.as_str(), names).copied();
+    match find(&alive) {
+        // Several match, and picking one of them would be a guess.
+        Err(e) if !e.starts_with("no ") => Err(e),
+        Err(e) => find(&ended).map_err(|other| if other.starts_with("no ") { e } else { other }),
+        found => found,
+    }
 }
 
 /// Written as a path. `feature/login` is not: it is a branch, whether there is one or not.
