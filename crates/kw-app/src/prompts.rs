@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Agent, Source, title_shows_questions};
+use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
 use kw_core::id::{AgentId, SessionId};
 use kw_core::session::paste;
 
@@ -44,7 +44,11 @@ fn may_be_asking(agent: &Agent) -> bool {
         // Anything that is printed in the terminal can contain such a report.
         Source::Program | Source::Process => true,
         // Hooks are silent during a long tool call. A question would have ended the spinner, and they would have told.
-        Source::Title if agent.status.hooked && agent.status.activity == Activity::Working => false,
+        Source::Title
+            if agent.status.hooked && agent.status.activity == Activity::Working && title_shows_rest(agent.kind) =>
+        {
+            false
+        }
         Source::Title => !title_shows_questions(agent.kind),
     }
 }

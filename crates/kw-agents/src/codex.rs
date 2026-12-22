@@ -16,8 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// where Codex keeps it.
 const SCRIPT: &str = r#"if [ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]; then exec "$@"; fi
 echo '{"id":1,"result":"signed out"}'"#;
-const FISH_SCRIPT: &str = r#"set -q CODEX_HOME; or set CODEX_HOME $HOME/.codex
-if test -f $CODEX_HOME/auth.json; exec $argv; end
+const FISH_SCRIPT: &str = r#"set -q CODEX_HOME; or set CODEX_HOME "$HOME/.codex"
+if test -f "$CODEX_HOME/auth.json"; exec $argv; end
 echo '{"id":1,"result":"signed out"}'"#;
 const SIGNED_OUT: &str = "signed out";
 

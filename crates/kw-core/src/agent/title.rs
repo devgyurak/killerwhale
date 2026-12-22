@@ -14,6 +14,11 @@ pub fn title_shows_questions(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Codex | AgentKind::Gemini)
 }
 
+/// Does the title also tell that the agent rests? Otherwise the last sign of work in it can be old.
+pub fn title_shows_rest(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Pi | AgentKind::Opencode | AgentKind::Gemini)
+}
+
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     let title = title.trim();

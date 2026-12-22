@@ -559,9 +559,12 @@ impl World {
         world
     }
 
+    /// Whoever runs the tests may have agents of their own.
     fn until_listed(&self, text: &str) {
         let until = Instant::now() + Duration::from_secs(20);
-        while !self.kw("", &["agent", "list"]).contains(text) {
+        let home = self.path("").display().to_string();
+        let is_ours = |line: &str| line.contains(&home) && line.contains(text);
+        while !self.kw("", &["agent", "list"]).lines().any(is_ours) {
             assert!(Instant::now() < until, "no agent was ever {text}");
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -595,7 +598,8 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
 fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
     // Given
     let world = World::with_agent();
-    // One without hooks, because the first report would also tell which terminal it is in.
+    // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
+    // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
     std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
     let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
 

@@ -261,7 +261,7 @@ impl Agents {
             agent.task = report.task;
         }
         if let Some(signal) = report.signal {
-            changed |= agent.status.apply(signal, Source::Hook, now);
+            changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
         let update = record(agent).filter(|_| moved);
         self.save(update);
