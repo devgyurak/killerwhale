@@ -26,7 +26,7 @@ export function endHooks(): void {
   for (const end of active) end();
 }
 
-export function runHook(script: string, payload: object): Promise<HookOutput> {
+export function runHook(script: string, payload: object, cancelled?: AbortSignal): Promise<HookOutput> {
   const path = resolve(root, "scripts/agent-hooks", script);
   // A commit from before the hooks is checked out. Failing here would even block the command that switches back.
   if (!existsSync(path)) return Promise.resolve({});
@@ -44,6 +44,12 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
     };
     const ask = () => end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
     active.add(ask);
+    cancelled?.addEventListener("abort", ask, { once: true });
+    const settle = () => {
+      clearTimeout(timer);
+      active.delete(ask);
+      cancelled?.removeEventListener("abort", ask);
+    };
     let timer = setTimeout(() => {
       ask();
       timer = setTimeout(() => end("SIGKILL"), 5_000);
@@ -53,10 +59,9 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.stdin.on("error", () => {}); // spawn/close reports startup failures, including EPIPE.
-    child.on("error", (error) => { clearTimeout(timer); active.delete(ask); reject(error); });
+    child.on("error", (error) => { settle(); reject(error); });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      active.delete(ask);
+      settle();
       if (code !== 0) return reject(new Error(`${script}: exit ${code}: ${stderr.slice(-2000)}`));
       try { accept(stdout.trim() ? JSON.parse(stdout) : {}); }
       catch { reject(new Error(`${script}: invalid hook JSON`)); }
@@ -125,12 +130,16 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     // Escape and provider errors must stay stopped; never revive them via a gate follow-up.
     if (event.messages.some((entry) => entry.role === "assistant"
       && (entry.stopReason === "aborted" || entry.stopReason === "error"))) return;
+    const signal = ctx.signal; // of this run. The user may press Escape while the gate checks
+    if (signal?.aborted) return;
     try {
-      const output = await hook("stop_gate.py", { cwd: ctx.cwd, session_id: `pi-${ctx.sessionManager.getSessionId()}` });
+      const output = await hook("stop_gate.py", { cwd: ctx.cwd, session_id: `pi-${ctx.sessionManager.getSessionId()}` }, signal);
+      if (signal?.aborted) return;
       hookFailures = 0;
       if (output.decision === "block") pi.sendUserMessage(message(output), { deliverAs: "followUp" });
       else if (output.systemMessage) ctx.ui.notify(output.systemMessage, "warning");
     } catch (error) {
+      if (signal?.aborted) return;
       const note = `Stop hook failed: ${String(error)}`;
       ctx.ui.notify(note, "error");
       if (++hookFailures <= 3) pi.sendUserMessage(note, { deliverAs: "followUp" });

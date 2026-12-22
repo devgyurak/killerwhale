@@ -1125,12 +1125,24 @@ class ScratchRepo(unittest.TestCase):
                 self.assertNotEqual(self.script("scripts/agentic/sync_agent_assets.py").returncode, 0)
                 self.assertFalse(outside.with_suffix(".toml").exists())
 
+    def test_given_two_agents_with_one_name_for_codex_when_generating_then_both_are_named_and_nothing_is_written(self) -> None:
+        text = (self.repo / ".claude/agents/orca-scout.md").read_text(encoding="utf-8")
+        second = self.repo / ".claude/agents/second.md"
+        for name in ("orca_scout", "Orca-Scout"):
+            with self.subTest(name):
+                second.write_text(text.replace("name: orca-scout", f"name: {name}"), encoding="utf-8")
+                out = self.script("scripts/agentic/sync_agent_assets.py")
+                self.assertNotEqual(out.returncode, 0)
+                self.assertRegex(out.stderr, r"second\.md: has the same name for Codex as \.claude/agents/orca-scout\.md")
+                self.assertFalse((self.repo / ".pi/prompts/second.md").exists())
+
     def test_given_hand_edited_outputs_when_syncing_then_they_are_kept_and_reported(self) -> None:
         edited = self.repo / ".agents/rules/rust.md"
         taken = self.repo / ".pi/prompts/mine.md"
         edited.write_text("edited by hand\n", encoding="utf-8")
         taken.write_text("my prompt\n", encoding="utf-8")
-        shutil.copy(self.repo / ".claude/agents/orca-scout.md", self.repo / ".claude/agents/mine.md")
+        source = (self.repo / ".claude/agents/orca-scout.md").read_text(encoding="utf-8")
+        (self.repo / ".claude/agents/mine.md").write_text(source.replace("name: orca-scout", "name: mine"), encoding="utf-8")
         out = self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
         self.assertEqual(taken.read_text(encoding="utf-8"), "my prompt\n")

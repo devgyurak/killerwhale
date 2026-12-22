@@ -43,7 +43,7 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 - A checker that crashes or cannot be loaded counts as a failure; the stop gate lets go after 3 of those as well, for the rest of the session. When a commit without the hook scripts is checked out, the hooks do nothing.
 - The stop gate runs cargo with a temporary `HOME` and without the user's git config, but with the user's `CARGO_HOME`: cargo is the same as in any build, and its downloads are not repeated. It ends the whole process group on a timeout, when the hook itself is told to end, and when the agent that waits for it is gone. Pi tells its hooks to end when the session shuts down.
 - If a hook script exits abnormally, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it.
-- Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error.
+- Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error, and cancelling while it runs ends it without a follow-up.
 - After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
 
 ### Known limits

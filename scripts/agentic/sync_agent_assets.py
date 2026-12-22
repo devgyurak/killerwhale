@@ -86,12 +86,16 @@ STAGED = f"{MARK}.new"  # what we are about to put in place. A name no source ha
 
 def expected_files() -> dict[Path, bytes]:
     out = {path: text.encode() for path, text in PI_FILES.items()}
+    names: dict[str, str] = {}  # as a file system that ignores letter case sees them
     for src in sorted((CLAUDE / "agents").glob("*.md")):
         meta, body = frontmatter(_source(src).read_text(encoding="utf-8"))
         rel = src.relative_to(ROOT).as_posix()
         if not re.fullmatch(r"[A-Za-z0-9_-]+", meta["name"]):  # it becomes the name of a file
             raise ValueError(f"{rel}: the name of an agent has only letters, digits, - and _")
-        out[ROOT / ".codex/agents" / f"{meta['name'].replace('-', '_')}.toml"] = _codex_agent(rel, meta, body).encode()
+        codex = ROOT / ".codex/agents" / f"{meta['name'].replace('-', '_')}.toml"
+        if (taken := names.setdefault(codex.name.lower(), rel)) != rel:
+            raise ValueError(f"{rel}: has the same name for Codex as {taken}")
+        out[codex] = _codex_agent(rel, meta, body).encode()
         out[ROOT / ".pi/prompts" / src.name] = _pi_prompt(rel, meta, body).encode()
     for kind in ("skills", "rules"):
         for src in sorted((CLAUDE / kind).rglob("*")):
