@@ -40,8 +40,8 @@ export default function killerwhale(pi) {
   pi.on("session_start", (_event, ctx) => report("session_start", ctx));
   pi.on("before_agent_start", (event, ctx) => report("before_agent_start", ctx, { prompt: String(event.prompt ?? "").slice(0, 4000) }));
   pi.on("agent_start", (_event, ctx) => report("agent_start", ctx));
-  pi.on("tool_execution_start", (event, ctx) => report("tool_execution_start", ctx, { tool_name: event.toolName }));
-  pi.on("tool_execution_end", (event, ctx) => report("tool_execution_end", ctx, { tool_name: event.toolName }));
+  pi.on("tool_execution_start", (event, ctx) => report("tool_execution_start", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
+  pi.on("tool_execution_end", (event, ctx) => report("tool_execution_end", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
   pi.on("agent_end", (event, ctx) => {
     const last = [...(event.messages ?? [])].reverse().find((entry) => entry.role === "assistant");
     if (last?.stopReason === "error") report("stop_failure", ctx);

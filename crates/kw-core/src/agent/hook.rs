@@ -113,6 +113,7 @@ fn call(event: &str, payload: &Value) -> Call {
     Call {
         agent: text(payload, &["agent_id", "agentId"]).map(str::to_owned),
         id: dialog.or_else(|| text(payload, &["tool_use_id", "toolUseId"])).map(str::to_owned),
+        tool: text(payload, &["tool_name", "toolName", "name"]).filter(|_| dialog.is_none()).map(str::to_owned),
         input: input_mark(payload),
     }
 }
@@ -195,6 +196,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent::{Activity, Source, Status};
 
     const DONE: Signal = Signal::Finished { outcome: Outcome::Completed, background: false };
 
@@ -293,16 +295,36 @@ mod tests {
         assert!(asked.input.is_some() && asked.input == own.input && asked.input != other.input);
     }
 
-    #[test]
-    fn given_dialog_of_a_server_when_a_tool_ends_then_it_is_another_call() {
+    #[rstest]
+    #[case::dialog_and_a_tool_without_an_id(
+        json!({"event": "ui_prompt_start"}), json!({"event": "tool_execution_end", "tool_name": "bash"}), true)]
+    #[case::dialog_and_its_end(json!({"event": "ui_prompt_start"}), json!({"event": "ui_prompt_end"}), false)]
+    #[case::server_and_a_tool(
+        json!({"event": "Elicitation"}), json!({"event": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}), true)]
+    #[case::server_and_its_answer(json!({"event": "Elicitation"}), json!({"event": "ElicitationResult"}), false)]
+    #[case::other_tool_with_the_same_input(
+        json!({"event": "PermissionRequest", "tool_name": "delete", "tool_input": {"id": 1}}),
+        json!({"event": "PostToolUse", "tool_name": "get", "tool_input": {"id": 1}, "tool_use_id": "t1"}), true)]
+    #[case::the_tool_that_asked(
+        json!({"event": "PermissionRequest", "tool_name": "delete", "tool_input": {"id": 1}}),
+        json!({"event": "PostToolUse", "tool_name": "delete", "tool_input": {"id": 1}, "tool_use_id": "t1"}), false)]
+    #[case::question_that_names_nothing(
+        json!({"event": "PermissionRequest"}), json!({"event": "PostToolUse", "tool_name": "Bash"}), false)]
+    fn given_open_question_when_an_event_follows_then_only_its_own_call_ends_it(
+        #[case] asks: Value,
+        #[case] follows: Value,
+        #[case] is_open: bool,
+    ) {
         // Given
-        let event = |name: &str| json!({"hook_event_name": name, "tool_use_id": "t1"});
+        let read = |payload: &Value| read_hook(AgentKind::Pi, &shorten(payload)).unwrap();
+        let (asks, follows) = (read(&asks), read(&follows));
+        let mut status = Status::found(0);
+        status.apply_call(asks.signal.unwrap(), &asks.call, Source::Hook, 1);
 
         // When
-        let calls = ["Elicitation", "ElicitationResult", "PostToolUse"]
-            .map(|name| read_hook(AgentKind::Claude, &event(name)).unwrap().call.id);
+        status.apply_call(follows.signal.unwrap(), &follows.call, Source::Hook, 2);
 
         // Then
-        assert_eq!(calls, [Some("elicitation".into()), Some("elicitation".into()), Some("t1".to_owned())]);
+        assert_eq!(matches!(status.activity, Activity::NeedsYou(_)), is_open);
     }
 }
