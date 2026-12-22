@@ -20,6 +20,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,12 +73,15 @@ def _source(path: Path) -> Path:
     """A link out of .claude/ could copy a private file into the repository."""
     if not path.resolve().is_relative_to(ROOT.resolve() / ".claude"):
         raise ValueError(f"{path.relative_to(ROOT)} points out of .claude/")
+    if path.name.startswith(MARK):
+        raise ValueError(f"{path.relative_to(ROOT)} has a name this program uses for its own files")
     return path
 
 
 KEPT_BESIDE = ".replaced-"
 UNJUDGED = ".replacing-"  # what is in it may be the only copy of an edit, so age never deletes it
 MARK = ".by-sync-agent-assets"  # in every folder we make. Others may have folders of the same name
+STAGED = f"{MARK}.new"  # what we are about to put in place. A name no source has, so it is never taken for an edit
 
 
 def expected_files() -> dict[Path, bytes]:
@@ -85,6 +89,8 @@ def expected_files() -> dict[Path, bytes]:
     for src in sorted((CLAUDE / "agents").glob("*.md")):
         meta, body = frontmatter(_source(src).read_text(encoding="utf-8"))
         rel = src.relative_to(ROOT).as_posix()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", meta["name"]):  # it becomes the name of a file
+            raise ValueError(f"{rel}: the name of an agent has only letters, digits, - and _")
         out[ROOT / ".codex/agents" / f"{meta['name'].replace('-', '_')}.toml"] = _codex_agent(rel, meta, body).encode()
         out[ROOT / ".pi/prompts" / src.name] = _pi_prompt(rel, meta, body).encode()
     for kind in ("skills", "rules"):
@@ -205,7 +211,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     path.parent.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=UNJUDGED))
     (folder / MARK).touch()
-    old, new = folder / path.name, folder / f"{path.name}.new"
+    old, new = folder / path.name, folder / STAGED
     disposable = True  # the folder, once nothing in it is the only copy
     try:
         if content is not None:
@@ -252,20 +258,14 @@ def _drop(folder: Path, *files: Path) -> None:
         folder.rmdir()
 
 
-def _recover(recorded: dict[str, str], expected: set[str]) -> None:
+def _recover(recorded: dict[str, str]) -> None:
     """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
     for top in (".agents", ".codex", ".pi"):
         for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
             if _linked(folder) or not (folder / MARK).is_file():
                 continue
+            (folder / STAGED).unlink(missing_ok=True)  # maybe only half of it
             files = sorted(f for f in folder.iterdir() if f.name != MARK)
-            names = {f.name for f in files}
-            for new in [f for f in files if f.name.endswith(".new")]:  # staged, and maybe only half of it
-                own, staged = (_rel(folder.parent / name) for name in (new.name, new.name.removesuffix(".new")))
-                is_own = own in recorded or own in expected  # a file that is called like that
-                if new.name.removesuffix(".new") in names or (not is_own and staged in expected):
-                    new.unlink()
-                    files.remove(new)
             if not files:
                 _drop(folder)
                 continue
@@ -334,7 +334,7 @@ def _sync(is_alone: bool) -> SyncResult:
         recorded = {}
     recorded = recorded if isinstance(recorded, dict) else {}
     if is_alone:
-        _recover(recorded, {_rel(path) for path in expected})
+        _recover(recorded)
     result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
     for path, content in expected.items():
         if _linked(path):

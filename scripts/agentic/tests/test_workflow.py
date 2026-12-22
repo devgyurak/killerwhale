@@ -720,6 +720,15 @@ class DocMarkers(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("99", problems[0])
 
+    def test_given_marker_closed_on_another_line_when_verifying_then_it_is_a_problem(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
+            (Path(tmp) / "a.rs").write_text("const MAX: usize = 8;\n", encoding="utf-8")
+            doc = Path(tmp) / "a.md"
+            doc.write_text("<!-- sync: a.rs::MAX -->\n99\n<!-- /sync -->\n", encoding="utf-8")
+            problems = doc_sync.verify_markers([doc])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("a.md:3", problems[0])
+
     def test_given_text_and_number_constants_when_verifying_then_only_numbers_may_have_separators(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
             (Path(tmp) / "a.rs").write_text('const N: usize = 1024;\nconst S: &str = "oldname";\n', encoding="utf-8")
@@ -867,6 +876,13 @@ class ScratchRepo(unittest.TestCase):
         (worktree / "scripts/agent-hooks/stop_gate.py").write_text("raise RuntimeError('x')\n", encoding="utf-8")
         results = [self.stop(worktree, "a").get("decision") for _ in range(5)]
         self.assertEqual(results, ["block", "block", "block", None, None])
+
+    def test_given_slow_gate_of_another_worktree_when_stopping_then_its_answer_counts(self) -> None:
+        worktree = self.base / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        slow = "import json, sys, time\ngiven = json.load(sys.stdin)\ntime.sleep(2.5)\nprint(json.dumps({'decision': 'block', 'reason': given['session_id']}))\n"
+        (worktree / "scripts/agent-hooks/stop_gate.py").write_text(slow, encoding="utf-8")
+        self.assertEqual(self.stop(worktree / "docs", "slow"), {"decision": "block", "reason": "slow"})
 
     def test_given_gate_that_handed_over_when_told_to_end_then_the_other_gate_can_clean_up(self) -> None:
         worktree, started, cleaned = self.base / "linked", self.base / "started", self.base / "cleaned"
@@ -1084,6 +1100,15 @@ class ScratchRepo(unittest.TestCase):
         shutil.rmtree(worktree / "scripts")
         self.assertIn("Could not check", self.stop(worktree / "docs", "a")["systemMessage"])
 
+    def test_given_agent_named_like_a_path_when_generating_then_nothing_is_written_outside(self) -> None:
+        source, outside = self.repo / ".claude/agents/orca-scout.md", self.base / "outside"
+        text = source.read_text(encoding="utf-8")
+        for name in (str(outside), "../../../outside", ""):
+            source.write_text(text.replace("name: orca-scout", f"name: {name}"), encoding="utf-8")
+            with self.subTest(name):
+                self.assertNotEqual(self.script("scripts/agentic/sync_agent_assets.py").returncode, 0)
+                self.assertFalse(outside.with_suffix(".toml").exists())
+
     def test_given_hand_edited_outputs_when_syncing_then_they_are_kept_and_reported(self) -> None:
         edited = self.repo / ".agents/rules/rust.md"
         taken = self.repo / ".pi/prompts/mine.md"
@@ -1110,7 +1135,7 @@ class ScratchRepo(unittest.TestCase):
             aside.mkdir()
             (aside / sync_agent_assets.MARK).touch()
             path.rename(aside / path.name)
-            (aside / f"{path.name}.new").write_text("half", encoding="utf-8")
+            (aside / sync_agent_assets.STAGED).write_text("half", encoding="utf-8")
             os.utime(aside / path.name, (0, 0))
         out = self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
@@ -1124,7 +1149,7 @@ class ScratchRepo(unittest.TestCase):
         self.script("scripts/agentic/sync_agent_assets.py")
         path = self.repo / ".agents/skills/feature/layout.new"
         aside = path.with_name(".replacing-layout")
-        for staged in ((), ("layout.new.new",)):
+        for staged in ((), (sync_agent_assets.STAGED,)):
             with self.subTest(staged):
                 path.write_text("edited by hand\n", encoding="utf-8")
                 aside.mkdir()
@@ -1141,23 +1166,25 @@ class ScratchRepo(unittest.TestCase):
         self.script("scripts/agentic/sync_agent_assets.py")
         path, stranger = self.repo / ".agents/skills/feature/layout.new", self.repo / ".agents/skills/feature/mine.new"
         (self.repo / ".git/agentic/generated.json").write_text("{", encoding="utf-8")
+        source.rename(source.with_name("layout"))  # its copy has no source any more, and is still somebody's work
         for file in (path, stranger):
             aside = file.with_name(f".replacing-{file.stem}")
             aside.mkdir()
             (aside / sync_agent_assets.MARK).touch()
             (aside / file.name).write_text("edited by hand\n", encoding="utf-8")
+            (aside / sync_agent_assets.STAGED).write_text("half", encoding="utf-8")
             file.unlink(missing_ok=True)
         self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual([file.read_text(encoding="utf-8") for file in (path, stranger)], ["edited by hand\n"] * 2)
 
     def test_given_generator_killed_with_nothing_left_to_put_back_when_it_runs_again_then_no_extra_file_appears(self) -> None:
-        path, other = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
+        path = self.repo / ".agents/rules/rust.md"
         for name in ("x", "y"):
             (path.parent / f".replacing-{name}").mkdir()
             (path.parent / f".replacing-{name}" / sync_agent_assets.MARK).touch()
         path.write_text("edited by hand\n", encoding="utf-8")
         os.link(path, path.parent / ".replacing-x/rust.md")
-        (path.parent / f".replacing-y/{other.name}.new").write_text("half", encoding="utf-8")
+        (path.parent / ".replacing-y" / sync_agent_assets.STAGED).write_text("half", encoding="utf-8")
         before = sorted(f.name for f in path.parent.iterdir() if f.is_file())
         self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual(sorted(f.name for f in path.parent.iterdir()), before)

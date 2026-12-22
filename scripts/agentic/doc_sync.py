@@ -50,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOC_MAP = ROOT / "docs" / "doc-map.toml"
 
 SYNC_RE = re.compile(r"<!--\s*sync:\s*(?P<path>[^\s:]+)::(?P<symbol>\w+)\s*-->(?:(?P<value>.*?)<!--\s*/sync\s*-->)?")
+CLOSING_RE = re.compile(r"<!--\s*/sync\s*-->")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\((?P<target>[^)\s]+)\)")
 TRAILER_RE = re.compile(r"^Docs-Ack:\s*(?P<doc>\S+?):?\s+(?P<reason>.+)$", re.MULTILINE)
@@ -271,6 +272,8 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
             if in_fence:
                 continue  # markers inside code blocks are syntax examples
             line = INLINE_CODE_RE.sub(lambda m: "" if "<!--" in m.group() else m.group(), raw_line)  # skip examples written as inline code, like `<!-- sync: … -->`
+            if CLOSING_RE.search(SYNC_RE.sub("", line)):
+                problems.append(f"{rel_doc}:{lineno}: `/sync` without its marker on the same line, so its value is not compared")
             for m in SYNC_RE.finditer(line):
                 where = f"{rel_doc}:{lineno}"
                 src = ROOT / m.group("path")

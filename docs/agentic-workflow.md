@@ -104,4 +104,6 @@ There are at most <!-- sync: crates/<crate>/src/limits.rs::MAX_PANES -->8<!-- /s
 <!-- sync: crates/<crate>/src/session.rs::SessionState -->
 ```
 
+An opening marker, its value, and the closing one stand on one line.
+
 With a closing tag, the literal value of the `const` or `static` must match. Without one, an item with that name only has to exist. Markers inside code blocks and inline code are not checked.
