@@ -101,9 +101,17 @@ impl World {
     }
 
     pub fn service(&self) -> Workspaces {
+        self.service_with(git_adapter())
+    }
+
+    pub fn service_with_write_limit(&self, limit: std::time::Duration) -> Workspaces {
+        self.service_with(git_adapter().with_write_limit(limit))
+    }
+
+    fn service_with(&self, git: SystemGit) -> Workspaces {
         let ports = Ports {
             store: Arc::new(SqliteStore::open(&self.path("state.db")).unwrap()),
-            git: Arc::new(git_adapter()),
+            git: Arc::new(git),
             files: Arc::new(SystemFiles),
             clock: Arc::new(SystemClock),
             ids: Arc::new(RandomIds),

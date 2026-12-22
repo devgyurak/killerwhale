@@ -220,3 +220,25 @@ fn given_full_input_queue_when_pasting_then_it_waits_until_there_is_room_and_not
     assert!(pasted.is_ok() && given_up.is_err());
     assert_eq!(*s.terminals.typed.lock().unwrap(), b"all of it");
 }
+
+#[test]
+fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_not_overlooked() {
+    // Given
+    let s = setup();
+    let id = WorkspaceId::new("ws_1");
+    let (sessions, owner) = (s.sessions.clone(), id.clone());
+    let (sender, all_gone) = std::sync::mpsc::channel();
+    let end_all = move || {
+        sessions.assign(|_| Some(Some(owner.clone())));
+        sender.send(sessions.end_all_in(&owner, std::time::Duration::ZERO)).unwrap();
+    };
+    *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| end_all()));
+
+    // When
+    s.sessions.create(terminal()).unwrap();
+    let still_running = s.sessions.end_all_in(&id, std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!((all_gone.recv().unwrap(), still_running), (false, false));
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}

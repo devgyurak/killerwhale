@@ -13,6 +13,8 @@ use crate::{SystemGit, second_place, text};
 
 /// In the git folder of a restored worktree. Names the snapshot it came from.
 const RESTORED: &str = "killerwhale-restored";
+/// In the common git folder, followed by the snapshot, while it is being restored. Holds the place it is restored to.
+const RESTORING: &str = "killerwhale-restoring-";
 
 const IDENTITY: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "killerwhale"),
@@ -116,15 +118,27 @@ impl SystemGit {
         branch: Option<&str>,
         snapshot: &Snapshot,
     ) -> Result<(), GitError> {
+        let started = self.common_dir(repo.as_path())?.join(format!("{RESTORING}{}", snapshot.work));
+        let place = path.as_os_str().as_encoded_bytes();
         if path.symlink_metadata().is_err() {
-            self.check_out(repo, path, branch, snapshot)?;
+            std::fs::write(&started, place).map_err(|e| io_failed("restore", e))?;
+            let made = self.check_out(repo, path, branch, snapshot);
+            if made.is_err() && path.symlink_metadata().is_err() {
+                // Without the note a later attempt is only more careful.
+                let _ = std::fs::remove_file(&started);
+            }
+            made?;
             self.fill(path, snapshot)?;
         } else if !self.is_restored(path, snapshot) {
-            if !self.is_half_restored(repo, path, branch, snapshot).unwrap_or(false) {
+            // Without our note somebody else made this worktree, and what is missing there was deleted on purpose.
+            let is_ours = std::fs::read(&started).is_ok_and(|noted| noted == place);
+            if !is_ours || !self.is_half_restored(repo, path, branch, snapshot).unwrap_or(false) {
                 return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
             }
             self.fill(path, snapshot)?;
         }
+        // From here on the mark in the worktree counts.
+        let _ = std::fs::remove_file(&started);
         let aside = Archive::aside(path, snapshot);
         if let Some(aside) = aside.as_ref().filter(|aside| aside.symlink_metadata().is_err()) {
             match std::fs::rename(second_place(aside), aside) {
@@ -229,10 +243,11 @@ impl SystemGit {
         };
         let ([edited, absent, extra], [edited_head, _, extra_head]) =
             (foreign(&snapshot.work)?, foreign(&snapshot.head)?);
-        // What is in neither tree stays as it is, unless its folder has to become a file.
+        // What is in neither tree stays as it is, unless its folder has to become a file, or it a folder.
         let in_the_way = |name: &Vec<u8>| {
             let folders = name.iter().enumerate().filter(|(_, byte)| **byte == b'/').map(|(at, _)| &name[..at]);
-            folders.into_iter().any(|folder| absent.contains(folder))
+            let has_to_be_file = folders.into_iter().any(|folder| absent.contains(folder));
+            has_to_be_file || absent.iter().any(|path| path.strip_prefix(name.as_slice()).is_some_and(|p| p[0] == b'/'))
         };
         Ok(edited.iter().all(|name| !edited_head.contains(name) && !extra_head.contains(name))
             && extra.iter().all(|name| !edited_head.contains(name) && !in_the_way(name)))

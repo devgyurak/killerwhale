@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::ListedWorktree;
 use crate::id::{ProjectId, WorkspaceId};
-use crate::path::{CanonicalPath, any_path};
+use crate::path::{CanonicalPath, any_path, innermost};
 
 /// Unix epoch in milliseconds.
 pub type Millis = u64;
@@ -85,6 +85,13 @@ pub struct SeenWorktree {
     pub path: CanonicalPath,
     pub listed: ListedWorktree,
     pub is_main: bool,
+}
+
+/// The workspace a folder belongs to. A worktree whose folder was deleted counts only when nothing else is there: the
+/// folder may have been made again as an ordinary part of the worktree around it.
+pub fn owner<'a>(dir: &CanonicalPath, workspaces: &'a [Workspace]) -> Option<&'a Workspace> {
+    let among = |all: &mut dyn Iterator<Item = &'a Workspace>| innermost(dir, all.map(|w| (&w.path, w)));
+    among(&mut workspaces.iter().filter(|w| w.present)).or_else(|| among(&mut workspaces.iter()))
 }
 
 /// Updates stored workspaces to match git's list. User-provided details are kept by path.

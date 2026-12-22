@@ -2,7 +2,6 @@
 
 use std::error::Error;
 use std::fs::File;
-use std::os::fd::BorrowedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -139,10 +138,9 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
 fn keep_descriptors() -> std::io::Result<()> {
     let open: Vec<_> = std::fs::read_dir("/dev/fd")?.flatten().collect();
     for number in open.iter().filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok()).filter(|n| *n > 2) {
-        // SAFETY: The descriptor is only borrowed for one call that sets a flag. If it was closed since it was listed,
-        // the call fails without an effect.
-        let descriptor = unsafe { BorrowedFd::borrow_raw(number) };
-        let _ = rustix::io::fcntl_setfd(descriptor, rustix::io::FdFlags::CLOEXEC);
+        // SAFETY: The call takes a plain number and touches no memory. If it was closed since it was listed, the call fails
+        // without an effect. If it was opened again, the flag is one every file of a Rust program has.
+        unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     Ok(())
 }
