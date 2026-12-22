@@ -212,6 +212,9 @@ pub enum Reply {
         /// Ignored folders that were deleted although the archive does not have them: they can be rebuilt.
         #[serde(default)]
         dropped: Vec<String>,
+        /// Merged branch that was deleted with the worktree.
+        #[serde(default)]
+        branch: Option<String>,
     },
     Text(String),
     /// The snapshot follows as a binary frame, then output.

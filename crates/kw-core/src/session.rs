@@ -82,14 +82,24 @@ impl Session {
     }
 }
 
-/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
-pub fn is_bystander(command: &str) -> bool {
-    const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"];
+/// Splits a command line into the name of the program and its arguments.
+fn program(command: &str) -> (&str, impl Iterator<Item = &str>) {
     let mut words = command.split_whitespace();
-    let name = words.next().unwrap_or_default().rsplit('/').next().unwrap_or_default().trim_start_matches('-');
-    // With an argument it runs a script.
-    name == "kw"
-        || (SHELLS.contains(&name) && words.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
+    let name = words.next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    (name.trim_start_matches('-'), words)
+}
+
+fn is_shell(command: &str) -> bool {
+    matches!(program(command).0, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu")
+}
+
+/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
+pub fn is_bystander(command: &str, has_terminal: bool, parent: Option<&str>) -> bool {
+    let (name, mut arguments) = program(command);
+    // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
+    // started by another shell.
+    let waits = has_terminal && is_shell(command) && !parent.is_some_and(is_shell);
+    name == "kw" || (waits && arguments.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
 }
 
 #[cfg(test)]
@@ -154,21 +164,25 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case("-zsh", true)]
-    #[case("/bin/bash -l", true)]
-    #[case("/usr/local/bin/kw worktree rm fix", true)]
-    #[case("bash build.sh", false)]
-    #[case("/bin/sh -c sleep 5", false)]
-    #[case("node server.js", false)]
+    #[case("-zsh", true, "login -fp me", true)]
+    #[case("/bin/bash -l", true, "tmux", true)]
+    #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
+    #[case("bash build.sh", true, "tmux", false)]
+    #[case("/bin/sh -c sleep 5", true, "make", false)]
+    #[case("node server.js", true, "-zsh", false)]
+    #[case::piped_script("sh", true, "-zsh", false)]
+    #[case::script_of_a_service("sh", false, "cron", false)]
     fn given_command_when_its_folder_goes_away_then_only_waiting_shells_do_not_care(
         #[case] command: &str,
+        #[case] has_terminal: bool,
+        #[case] parent: &str,
         #[case] expected: bool,
     ) {
         // Given
         let running = command;
 
         // When
-        let bystander = is_bystander(running);
+        let bystander = is_bystander(running, has_terminal, Some(parent));
 
         // Then
         assert_eq!(bystander, expected);

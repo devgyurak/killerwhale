@@ -30,6 +30,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Difference | Reason |
 | --- | --- |
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
+| After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |

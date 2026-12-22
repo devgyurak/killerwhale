@@ -98,7 +98,7 @@ enum Loss {
     IgnoredFiles,
     /// The folder is gone, and with it what git knew about its index.
     MissingFolder,
-    /// Programs that work in the folder.
+    /// Programs that work in the folder. Its terminals are ended.
     Running,
 }
 
@@ -115,6 +115,16 @@ impl From<Loss> for Blocker {
             Loss::Running => Self::LiveSessions,
         }
     }
+}
+
+/// The options that accept these losses. Empty when one of them cannot be accepted.
+fn how_to_confirm(blockers: &[Blocker]) -> String {
+    let flag = |blocker: &Blocker| {
+        let loss = Loss::value_variants().iter().find(|loss| Blocker::from(**loss) == *blocker)?;
+        Some(format!(" --lose {}", loss.to_possible_value()?.get_name()))
+    };
+    let flags: Option<String> = blockers.iter().map(flag).collect();
+    flags.map(|flags| format!("\nto remove it anyway, add{flags}")).unwrap_or_default()
 }
 
 #[derive(Subcommand)]
@@ -301,13 +311,17 @@ impl App {
             Reply::Project(project) => format!("{}  {}", project.id, project.root),
             Reply::Workspace(workspace) => workspace_line(workspace),
             Reply::Session(session) => session_line(session),
-            Reply::Removed { archive: Some(id), leftover, dropped } => {
+            Reply::Removed { archive: Some(id), leftover, dropped, .. } => {
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
                 let without =
                     if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
                 format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
-            Reply::Removed { leftover: Some(dir), .. } => format!("removed; could not delete all of {}", dir.display()),
+            Reply::Removed { leftover, branch, .. } => {
+                let branch = branch.as_ref().map(|name| format!(" with its merged branch {name}")).unwrap_or_default();
+                let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
+                format!("removed{branch}{}", rest.unwrap_or_default())
+            }
             Reply::Text(text) => text.clone(),
             _ => "done".into(),
         })
@@ -393,7 +407,13 @@ impl App {
                 let workspace = self.workspace(Some(&worktree))?.id;
                 let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
                 let confirmed = lose.into_iter().map(Blocker::from).collect();
-                self.perform(&Request::RemoveWorktree { workspace, mode, confirmed })
+                let result = self.perform(&Request::RemoveWorktree { workspace, mode, confirmed });
+                result.map_err(|error| match error.downcast_ref() {
+                    Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
+                        format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
+                    }
+                    _ => error,
+                })
             }
             WorktreeCommand::Archives => {
                 let archives = self.state()?.archives;
@@ -586,8 +606,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     // Agents call these. A usage error would exit with 2, which some take for "stop what you are doing".
-    let arguments: Vec<_> = std::env::args().skip(1).take(2).collect();
-    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+    let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
+    match arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect::<Vec<_>>()[..] {
         ["hook", kind] => {
             hook::report(AgentKind::from_id(kind));
             return ExitCode::SUCCESS;

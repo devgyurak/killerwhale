@@ -100,6 +100,8 @@ pub struct Retired {
     pub leftover: Option<PathBuf>,
     /// Ignored folders that were deleted because they can be rebuilt.
     pub dropped: Vec<PathBuf>,
+    /// Branch that was deleted, too, because the default branch has all of it.
+    pub branch: Option<String>,
 }
 
 pub trait Git: Send + Sync {

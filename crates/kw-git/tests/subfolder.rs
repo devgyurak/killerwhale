@@ -211,3 +211,21 @@ fn given_linked_worktree_added_as_a_folder_when_resolving_then_the_repository_st
     let owner = service.owner_of(&linked.join("packages/web/src")).unwrap();
     assert_eq!(owner, Owner::Workspace(owners[0].id.clone()));
 }
+
+#[test]
+fn given_worktree_the_repository_has_not_seen_when_adding_it_as_a_folder_then_the_repository_owns_it() {
+    // Given
+    let world = World::new();
+    let repo = world.monorepo("app");
+    let mut service = world.service();
+    let repository = service.add_project(&repo, false).unwrap();
+    let linked = world.path("linked");
+    git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+
+    // When
+    let added = service.add_project(&linked, true).unwrap();
+
+    // Then
+    assert_eq!((added, service.projects().len()), (repository, 1));
+    assert!(matches!(service.owner_of(&linked.join("packages/web/src")), Ok(Owner::Workspace(_))));
+}

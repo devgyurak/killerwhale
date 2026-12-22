@@ -11,7 +11,7 @@ use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
 
 use kw_app::ports::{TerminalError, TerminalSpec};
-use kw_core::environment::{is_basic, own_path};
+use kw_core::environment::{inherited, is_basic};
 use kw_core::session::GridSize;
 use rustix::fs::{Mode, OFlags};
 use rustix::pty::OpenptFlags;
@@ -41,10 +41,7 @@ fn command(spec: &TerminalSpec) -> Command {
             command
         }
     };
-    command.env_clear().envs(std::env::vars().filter(|(name, _)| is_basic(name)));
-    if let Ok(path) = std::env::var("PATH") {
-        command.env("PATH", own_path(&path));
-    }
+    command.env_clear().envs(inherited(std::env::vars_os(), is_basic));
     command
         .current_dir(&spec.cwd)
         .env("TERM", "xterm-256color")

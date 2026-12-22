@@ -156,12 +156,11 @@ impl SystemGit {
         let forget = |path: &Path| self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path));
         let Err(cause) = forget(worktree) else { return Ok(checked) };
         // git may have noticed the move and know the new place. The folder must not be there either, or git deletes it.
-        let mut hidden = aside.as_os_str().to_owned();
-        hidden.push("-");
+        let hidden = second_place(aside);
         std::fs::rename(aside, &hidden).map_err(|e| back(failed(e)))?;
         let forgotten = forget(aside);
         if let Err(e) = std::fs::rename(&hidden, aside) {
-            return Err(GitError::Stranded { path: hidden.into(), message: format!("cannot move the worktree: {e}") });
+            return Err(GitError::Stranded { path: hidden, message: format!("cannot move the worktree: {e}") });
         }
         forgotten.map(|_| checked).map_err(|_| back(cause))
     }
@@ -179,7 +178,7 @@ impl SystemGit {
             Ok((ignored, kept))
         })?;
         let clean = ignored::delete_except(&aside, &kept);
-        Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop })
+        Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop, branch: None })
     }
 
     fn delete(&self, repo: &Path, worktree: &CanonicalPath, seen: &WorktreeInspection) -> Result<Retired, GitError> {
@@ -205,7 +204,43 @@ impl SystemGit {
             if has_submodules || self.inspect(&moved) == *seen { Ok(()) } else { Err(changed()) }
         })?;
         let clean = ignored::delete_except(&aside, &Kept::default());
-        Ok(Retired { leftover: (!clean).then_some(aside), dropped: Vec::new() })
+        Ok(Retired { leftover: (!clean).then_some(aside), ..Retired::default() })
+    }
+
+    /// Deletes a branch when the default branch has all of its commits and nobody uses it.
+    /// Source: Orca src/main/git/worktrees/removal/worktree-branch-removal.ts
+    fn delete_merged_branch(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
+        let (dir, full) = (repo.as_path(), format!("refs/heads/{branch}"));
+        let base = self.default_base(repo)?;
+        let is_default = matches!(branch, "main" | "master") || base == full || base == format!("origin/{branch}");
+        let Some(tip) = self.commit_of(dir, &full)?.filter(|_| !is_default) else { return Ok(false) };
+        let merged = self.call(Invocation::read(dir, &["merge-base", "--is-ancestor", &tip, &base]))?.success;
+        if !merged || self.is_in_use(repo, branch)? {
+            return Ok(false);
+        }
+        // Only if it still points to the commit that was judged.
+        self.ok(Invocation::write(dir, &["update-ref", "--no-deref", "-d", &full, &tip]))?;
+        // Fails when the branch had no settings.
+        let _ = self.call(Invocation::write(dir, &["config", "--remove-section", &format!("branch.{branch}")]));
+        Ok(true)
+    }
+
+    /// Is it checked out somewhere, or will a rebase or bisect go back to it?
+    fn is_in_use(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
+        const RETURNS: &[&str] = &["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"];
+        for listed in self.worktrees(repo)?.iter().filter(|w| !w.bare) {
+            if listed.branch.as_deref() == Some(branch) {
+                return Ok(true);
+            }
+            // One whose folder is missing cannot be asked.
+            let git_dir = self.git_dir(&listed.path)?;
+            let returns = |name: &&'static str| std::fs::read_to_string(git_dir.join(name)).unwrap_or_default();
+            let names = |text: String| text.trim().trim_start_matches("refs/heads/") == branch;
+            if RETURNS.iter().map(returns).any(names) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn is_worktree(&self, repo: &CanonicalPath, path: &Path) -> bool {
@@ -256,12 +291,32 @@ impl SystemGit {
     }
 }
 
+/// Tells two versions of a file apart without reading it, and of a folder by everything in it.
+fn mark(path: &Path, hasher: &mut impl Hasher) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = path.symlink_metadata() else { return path.hash(hasher) };
+    (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()).hash(hasher);
+    if meta.is_dir() {
+        let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+        let mut entries: Vec<_> = entries.map(|entry| entry.path()).collect();
+        entries.sort();
+        entries.iter().for_each(|entry| mark(entry, hasher));
+    }
+}
+
 fn known(result: Result<bool, GitError>) -> Known<bool> {
     result.map_or(Known::Unknown, Known::Yes)
 }
 
 fn counted(n: usize) -> Known<u32> {
     Known::Yes(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Where a worktree is for a moment while git forgets it. A crash can leave it there.
+pub(crate) fn second_place(aside: &Path) -> PathBuf {
+    let mut name = aside.as_os_str().to_owned();
+    name.push("-");
+    name.into()
 }
 
 /// status prints a nested repository as `folder/` instead of listing its files.
@@ -361,14 +416,16 @@ impl Git for SystemGit {
 
     fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection {
         let dir = worktree.as_path();
-        let output = self.full_status(dir);
-        let digest = output.as_ref().ok().map(|output| {
-            let mut hasher = std::hash::DefaultHasher::new();
-            output.hash(&mut hasher);
-            hasher.finish()
-        });
-        let status = output.and_then(|output| self.parse(output));
         let ignored = |kind: &Option<ChangeKind>| *kind == Some(ChangeKind::Ignored);
+        let output = self.full_status(dir);
+        let mut hasher = std::hash::DefaultHasher::new();
+        output.as_ref().ok().hash(&mut hasher);
+        let status = output.and_then(|output| self.parse(output));
+        if let Ok(status) = &status {
+            // The list alone does not change when a file on it is saved again.
+            let changed = status.changes.iter().filter(|c| !ignored(&c.unstaged)).map(|c| c.path.clone());
+            changed.chain(Ignored::of(dir, status).keep).for_each(|path| mark(&dir.join(path), &mut hasher));
+        }
         let nested = status
             .as_ref()
             .is_ok_and(|s| s.changes.iter().any(|c| is_nested_repository(&c.path) && !ignored(&c.unstaged)));
@@ -395,7 +452,7 @@ impl Git for SystemGit {
             operation_in_progress: known(self.operation_in_progress(dir)),
             submodules: known(self.has_submodules(dir)),
             hidden_changes: if status.is_err() { Known::Unknown } else { known(masked) },
-            digest,
+            digest: status.is_ok().then(|| hasher.finish()),
         }
     }
 
@@ -418,7 +475,12 @@ impl Git for SystemGit {
         worktree: &CanonicalPath,
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
-        self.delete(repo.as_path(), worktree, seen)
+        let listed = self.worktrees(repo)?.into_iter().find(|w| w.path == worktree.as_path());
+        let retired = self.delete(repo.as_path(), worktree, seen)?;
+        let branch = listed.and_then(|w| w.branch);
+        // The worktree is gone. A branch that cannot be judged stays, which loses nothing.
+        let branch = branch.filter(|name| self.delete_merged_branch(repo, name).unwrap_or(false));
+        Ok(Retired { branch, ..retired })
     }
 
     fn restore(
@@ -433,12 +495,15 @@ impl Git for SystemGit {
 
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError> {
         let Some(aside) = Archive::aside(worktree.as_path(), snapshot) else { return Ok(()) };
-        match std::fs::remove_dir_all(&aside) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(GitError::Refused(format!("cannot delete {}: {e}", aside.display())))
+        for place in [second_place(&aside), aside] {
+            match std::fs::remove_dir_all(&place) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(GitError::Refused(format!("cannot delete {}: {e}", place.display())));
+                }
+                _ => {}
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError> {

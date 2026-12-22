@@ -579,7 +579,8 @@ fn given_daemon_started_by_an_agent_when_git_runs_a_hook_then_the_hook_does_not_
     std::fs::write(&hook, format!("#!/bin/sh\nenv > {}\n", seen.display())).unwrap();
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut add = world.command(&world.path("app"), &["project", "add"]);
-    let added = add.env("CODEX_HOME", "/orca/codex").env("ORCA_PANE", "1").status().unwrap();
+    let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9".to_vec());
+    let added = add.env("CODEX_HOME", "/orca/codex").env("ORCA_PANE", "1").env("ODD", odd).status().unwrap();
 
     // When
     world.kw("app", &["worktree", "create", "fix"]);
@@ -600,12 +601,16 @@ fn given_shell_that_moved_into_a_worktree_silently_when_removing_it_then_it_is_r
     let script = format!("cd '{}' && echo moved; read x", folder.display());
     let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", &script]);
     world.until_shown(&terminal, "moved");
+    let inside = world.id("kw/worktrees/app/fix", &["terminal", "create", "--", "sleep", "600"]);
 
     // When
     let refused = world.refusal("", &["worktree", "rm", "fix"]);
     world.kw("", &["worktree", "rm", "fix", "--lose", "running"]);
 
     // Then
-    assert!(refused.contains("LiveSessions"), "{refused}");
+    assert!(refused.contains("--lose running"), "{refused}");
     assert!(!folder.exists());
+    let listed = world.kw("", &["terminal", "list"]);
+    let running: Vec<_> = listed.lines().filter(|line| line.contains("running")).collect();
+    assert!(running.len() == 1 && running[0].contains(&terminal) && !running[0].contains(&inside), "{listed}");
 }

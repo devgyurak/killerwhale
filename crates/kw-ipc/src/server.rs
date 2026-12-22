@@ -3,6 +3,7 @@
 use std::io::{self, BufReader, BufWriter, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -129,8 +130,10 @@ impl Connection {
         frame::write(&mut self.output, Kind::Snapshot, &attachment.snapshot)?;
         let Self { mut input, mut output, .. } = self;
         let engine = engine.clone();
+        let watching = Watching(Arc::new(AtomicBool::new(true)));
+        let watched = watching.0.clone();
         std::thread::Builder::new().name("client-input".into()).spawn(move || {
-            let _ = take_input(&mut input, &engine, &session);
+            let _ = take_input(&mut input, &engine, &session, &watched);
             // Ends the loop below when the client is gone but the terminal is quiet.
             let _ = input.get_ref().shutdown(std::net::Shutdown::Both);
         })?;
@@ -146,16 +149,30 @@ impl Connection {
     }
 }
 
+/// True until the client no longer gets output.
+struct Watching(Arc<AtomicBool>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn side(output: &mut impl Write, event: StreamEvent) -> io::Result<()> {
     frame::write_json(output, &Side(event))
 }
 
 /// Input and size changes from an attached client.
-fn take_input(input: &mut BufReader<UnixStream>, engine: &Engine, session: &SessionId) -> io::Result<()> {
+fn take_input(
+    input: &mut BufReader<UnixStream>,
+    engine: &Engine,
+    session: &SessionId,
+    watched: &AtomicBool,
+) -> io::Result<()> {
     while let Some((kind, body)) = frame::read(input)? {
         // Failures mean the terminal has ended, which the client learns from the stream.
         if kind == Kind::Bytes {
-            let _ = engine.sessions().write(session, &body);
+            let _ = engine.sessions().write_all(session, &body, || watched.load(Ordering::Acquire));
         } else if let Ok(StreamEvent::Resized { size }) = serde_json::from_slice::<Side>(&body).map(|side| side.0) {
             let _ = engine.sessions().resize(session, size);
         }
