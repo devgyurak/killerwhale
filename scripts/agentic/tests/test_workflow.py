@@ -26,6 +26,7 @@ for _name in [name for name in os.environ if name.startswith("GIT_")]:
     del os.environ[_name]
 sys.path[:0] = [str(ROOT / "scripts/agent-hooks"), str(ROOT / "scripts/agentic")]
 sys.dont_write_bytecode = True
+NO_GIT_SETTINGS = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
 
 import _hookio  # noqa: E402
 import doc_sync  # noqa: E402
@@ -362,7 +363,7 @@ class GuardCommands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(guard, "is_separate", return_value=False):
             other = Path(folder).resolve() / "other tree"
             (other / "sub").mkdir(parents=True)
-            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            subprocess.run(["git", "init", "-q", str(other)], check=True, env=NO_GIT_SETTINGS)
             (other / "sub/only-there.txt").write_text("x", encoding="utf-8")
             for command, denied in (
                 (f"git -C '{other}' checkout sub/only-there.txt", True),
@@ -427,10 +428,14 @@ class GuardCommands(unittest.TestCase):
                 ("checkout -b new", False),
                 ("switch --no-overwrite-ignore theirs", False),
                 ("switch nowhere", False),
+                ('switch "$BRANCH"', True),
+                ('checkout "$(git rev-parse theirs)"', True),
+                ('switch --no-overwrite-ignore "$BRANCH"', False),
             ):
                 with self.subTest(command):
                     self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"git -C '{repo}' {command}"}), denied)
                     self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"cd '{repo}/sub' && git {command}"}), denied)
+            self.assertIn("local.toml", guard_reason("Bash", {"command": 'git -C "$PWD" switch theirs'}, repo))
 
     def test_given_usual_ways_to_check_out_a_file_when_guarding_then_all_are_stopped(self) -> None:
         for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)"):
@@ -563,7 +568,7 @@ class RepoRoot(unittest.TestCase):
 
     def test_given_another_repository_when_resolving_then_the_script_repository_is_returned(self) -> None:
         with tempfile.TemporaryDirectory() as other:
-            subprocess.run(["git", "init", "-q", other], check=True)
+            subprocess.run(["git", "init", "-q", other], check=True, env=NO_GIT_SETTINGS)
             self.assertEqual(_hookio.repo_root({"cwd": other}), ROOT)
 
 
@@ -752,7 +757,7 @@ class LanguageLint(unittest.TestCase):
     def test_given_ignored_and_skipped_files_when_checking_then_only_the_rest_are_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
             (root / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
             for name in ("new.md", "ignored.md", "target/a.md", ".upstream/a.md", ".claude/worktrees/a.md", "a.txt"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -831,7 +836,7 @@ class DocMarkers(unittest.TestCase):
             (Path(tmp) / "docs/linked.md").symlink_to(Path(outside) / "own.md")
             (Path(tmp) / "a.rs").symlink_to(Path(outside) / "own.rs")
             (Path(tmp) / "docs/a.md").write_text("<!-- sync: a.rs::KEY -->x<!-- /sync -->\n", encoding="utf-8")
-            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
             problems = doc_sync.verify_markers(doc_sync.all_docs()) + doc_sync.verify_links(doc_sync.all_docs())
         self.assertEqual(problems, ["docs/a.md:1: sync target is outside of the repository → a.rs"])
 

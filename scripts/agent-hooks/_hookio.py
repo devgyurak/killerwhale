@@ -24,6 +24,9 @@ for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY"
 AGENT = os.getppid()  # as early as possible: it may be gone before the first command starts
 
 
+ENDING = 15  # seconds a stop gate may take to end cargo and what it started
+
+
 def agent_is_gone() -> bool:
     """Process 1 takes the children of one that has ended. On macOS it is never an agent; in a container it can be."""
     return os.getppid() != AGENT or (AGENT == 1 and sys.platform == "darwin")
@@ -142,7 +145,10 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                     sys.exit("the agent is gone")
     except BaseException:  # this hook was told to end. The other one has to end what it started before it is gone
         process.terminate()
-        process.wait(5)
+        try:
+            process.wait(ENDING)
+        except subprocess.TimeoutExpired:
+            process.kill()
         raise
     try:
         result = json.loads(stdout or "{}")

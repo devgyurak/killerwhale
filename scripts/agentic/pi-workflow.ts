@@ -52,7 +52,7 @@ export function runHook(script: string, payload: object, cancelled?: AbortSignal
     };
     let timer = setTimeout(() => {
       ask();
-      timer = setTimeout(() => end("SIGKILL"), 5_000);
+      timer = setTimeout(() => end("SIGKILL"), 20_000); // longer than the hook needs to end cargo
     }, 900_000); // same as Stop in .claude/settings.json
     child.stdout.setEncoding("utf8"); // a chunk may end inside a character
     child.stderr.setEncoding("utf8");

@@ -155,18 +155,29 @@ def _where(options: list[str]) -> tuple[Path, list[str]]:
 
 def _overwritten(command: str, cwd: Path) -> str | None:
     """An ignored file that a switch would replace. git refuses only for files it does not ignore."""
+    command = re.sub(r"\$\{PWD\}|\$PWD\b", ".", command)
     for match in _SWITCH_RE.finditer(command):
-        options, words = _words(match["options"]), _words(match["rest"].split("#")[0].split("(")[0].rstrip(")"))
-        if options is None or words is None or "--no-overwrite-ignore" in words or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
+        rest = match["rest"].split("#")[0]
+        if "--no-overwrite-ignore" in rest:
             continue
-        where = _where(options)[1]
+        options = _words(match["options"]) or []  # all worktrees share their branches, so any folder will do
+        if options and options[-1] in ("-C", "--git-dir", "--work-tree"):
+            continue
+        is_unknown = re.search(r"[$`]", rest) is not None  # only the shell knows the name, and it may be any branch
+        words = _words(rest.split("(")[0].rstrip(")")) or []
         makes_one = any(re.match(r"-[a-zA-Z]*[bBcC]|--(?:orphan|create|force-create)\b", word) for word in words)
+        git = ["git", *_where(options)[1]]
         for place in _places(command, match.start(), cwd):
-            for word in words:
-                if not word.startswith("-") or word == "-":
-                    if (file := _collision(["git", *where], place, "@{-1}" if word == "-" else word, makes_one)) is not None:
-                        return file
+            names = _branches(git, place) if is_unknown else ["@{-1}" if word == "-" else word for word in words if word == "-" or not word.startswith("-")]
+            for name in names:
+                if (file := _collision(git, place, name, makes_one)) is not None:
+                    return file
     return None
+
+
+def _branches(git: list[str], place: Path) -> list[str]:
+    cmd = [*git, "for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname)", "refs/heads", "refs/remotes"]
+    return subprocess.run(cmd, cwd=place, capture_output=True, text=True, check=False).stdout.split()
 
 
 def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str | None:
