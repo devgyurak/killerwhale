@@ -271,7 +271,10 @@ impl Agents {
             changed = true;
         }
         if report.task.is_some() {
-            agent.status.prompted();
+            // An element that we do not know may be from the agent itself, while a question is still open.
+            if !report.task.as_ref().is_some_and(|task| task.starts_with('<')) {
+                agent.status.prompted();
+            }
             changed |= agent.task != report.task;
             agent.task = report.task;
         }
@@ -359,13 +362,12 @@ impl Agents {
             return Met::No;
         }
         let Some(cwd) = self.ports.processes.cwd(process.pid).or(said) else { return Met::Later };
-        let workspace = owner(&cwd);
         let now = self.ports.clock.now();
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
             session: None,
-            workspace: workspace.clone().flatten(),
+            workspace: None,
             cwd,
             conversation: None,
             pid: Some(process.pid),
@@ -380,8 +382,10 @@ impl Agents {
         if table.by_pid(process.pid).is_some() {
             return Met::Yes;
         }
-        if workspace.is_none() {
-            table.unplaced.insert(agent.id.clone());
+        // Under the lock: when the workspaces change after this, `assign` comes after this too, and sees the agent.
+        match owner(&agent.cwd) {
+            Some(workspace) => agent.workspace = workspace,
+            None => drop(table.unplaced.insert(agent.id.clone())),
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
@@ -417,8 +421,10 @@ impl Agents {
         let wanted = table.unplaced.iter().filter_map(|id| Some((id.clone(), table.records.get(id)?.cwd.clone())));
         let wanted: Vec<_> = wanted.collect();
         drop(table);
-        for (id, workspace) in wanted.into_iter().filter_map(|(id, cwd)| Some((id, owner(&cwd)?))) {
+        for (id, cwd) in wanted {
+            // Under the lock, as in `meet`.
             let mut table = self.table();
+            let Some(workspace) = owner(&cwd) else { continue };
             table.unplaced.remove(&id);
             let update = table.records.get_mut(&id).filter(|agent| agent.workspace != workspace).and_then(|agent| {
                 agent.workspace = workspace;

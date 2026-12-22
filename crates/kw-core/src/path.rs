@@ -32,16 +32,16 @@ impl CanonicalPath {
         other.0.starts_with(&self.0)
     }
 
-    /// The same for folders that do not exist any more. The file system of macOS takes names in any letter case and
-    /// Unicode form, and tells how one is really written only while it is there. Existing folders have to be compared with
-    /// `contains`, because some volumes tell letter cases apart.
-    pub fn may_have_contained(&self, other: &CanonicalPath) -> bool {
+    /// The same for folders that do not exist any more. macOS takes names in any Unicode form, and on most volumes in any
+    /// letter case, and tells how one is really written only while it is there.
+    pub fn may_have_contained(&self, other: &CanonicalPath, ignores_case: bool) -> bool {
+        let folded = |path: &Path| folded(path, ignores_case);
         self.contains(other) || (cfg!(target_os = "macos") && folded(&other.0).starts_with(folded(&self.0)))
     }
 
     /// Can both be names of the same folder that does not exist any more?
-    pub fn may_have_been(&self, other: &CanonicalPath) -> bool {
-        self.may_have_contained(other) && other.may_have_contained(self)
+    pub fn may_have_been(&self, other: &CanonicalPath, ignores_case: bool) -> bool {
+        self.may_have_contained(other, ignores_case) && other.may_have_contained(self, ignores_case)
     }
 
     pub fn relative_to(&self, root: &CanonicalPath) -> Option<PathBuf> {
@@ -49,9 +49,10 @@ impl CanonicalPath {
     }
 }
 
-fn folded(path: &Path) -> PathBuf {
-    let fold = |text: &str| text.nfc().flat_map(char::to_lowercase).nfc().collect::<String>();
-    path.to_str().map_or_else(|| path.to_path_buf(), |text| fold(text).into())
+fn folded(path: &Path, ignores_case: bool) -> PathBuf {
+    let Some(text) = path.to_str() else { return path.to_path_buf() };
+    let text: String = text.nfc().collect();
+    if ignores_case { text.to_lowercase().nfc().collect::<String>().into() } else { text.into() }
 }
 
 impl TryFrom<any_path::Path> for CanonicalPath {
@@ -128,23 +129,6 @@ impl std::fmt::Display for CanonicalPath {
     }
 }
 
-/// The innermost workspace containing `dir`. Launching, hooks, session restore, usage and the CLI all use this.
-pub fn innermost<'a, T>(dir: &CanonicalPath, roots: impl IntoIterator<Item = (&'a CanonicalPath, T)>) -> Option<T> {
-    innermost_by(roots, |root| root.contains(dir))
-}
-
-/// Same, with another way to tell what is inside.
-pub fn innermost_by<'a, T>(
-    roots: impl IntoIterator<Item = (&'a CanonicalPath, T)>,
-    contains: impl Fn(&CanonicalPath) -> bool,
-) -> Option<T> {
-    roots
-        .into_iter()
-        .filter(|(root, _)| contains(root))
-        .max_by_key(|(root, _)| root.0.components().count())
-        .map(|(_, value)| value)
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -153,29 +137,6 @@ mod tests {
 
     fn path(raw: &str) -> CanonicalPath {
         CanonicalPath::new(raw).unwrap()
-    }
-
-    #[rstest]
-    #[case::root("/w/app", Some("app"))]
-    #[case::direct_child("/w/app/packages", Some("app"))]
-    #[case::deep_child("/w/app/packages/web/src", Some("app"))]
-    #[case::nested_workspace("/w/app/vendor/lib/src", Some("lib"))]
-    #[case::same_prefix("/w/app-old/src", Some("app-old"))]
-    #[case::prefix_only("/w/application", None)]
-    #[case::parent("/w", None)]
-    fn given_registered_roots_when_resolving_folder_then_innermost_owner_is_found(
-        #[case] dir: &str,
-        #[case] expected: Option<&str>,
-    ) {
-        // Given
-        let roots = [path("/w/app"), path("/w/app/vendor/lib"), path("/w/app-old")];
-        let named = roots.iter().zip(["app", "lib", "app-old"]);
-
-        // When
-        let owner = innermost(&path(dir), named);
-
-        // Then
-        assert_eq!(owner, expected);
     }
 
     #[rstest]

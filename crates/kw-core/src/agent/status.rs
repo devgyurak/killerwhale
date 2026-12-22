@@ -283,7 +283,11 @@ impl Status {
             Signal::ChildFinished { background } => {
                 let asked = self.asked.len();
                 self.asked.retain(|asked| call.agent.is_none() || asked.agent != call.agent);
-                if asked > 0 && self.asked.is_empty() {
+                if !self.asked.is_empty() {
+                    // Another one still asks. The turn ends once it has its answer and is done, too.
+                    return before != (self.activity, self.background, self.seen);
+                }
+                if asked > 0 {
                     self.enter(Activity::Working, now);
                 }
                 if let (false, Some(outcome)) = (background, self.pending) {
@@ -613,6 +617,22 @@ mod tests {
 
         // Then
         assert_eq!((first, second), (Activity::NeedsYou(Need::Permission), Activity::Working));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_ended_turn_with_an_open_question_when_another_child_ends_then_the_turn_ends_only_after_the_answer() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a", "", "x"), Source::Hook, 3);
+
+        // When
+        status.apply_call(Signal::ChildFinished { background: false }, &call("b", "", ""), Source::Hook, 4);
+        let asking = status.activity;
+        status.apply_call(Signal::ChildFinished { background: false }, &call("a", "", ""), Source::Hook, 5);
+
+        // Then
+        assert_eq!(asking, Activity::NeedsYou(Need::Permission));
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
     }
 

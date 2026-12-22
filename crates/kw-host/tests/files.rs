@@ -59,3 +59,17 @@ fn given_different_case_when_canonicalizing_then_on_disk_spelling_is_used() {
     // Then
     assert!(path.as_path().ends_with("MyApp"));
 }
+
+/// The answer of the volume the tests run on, whichever that is.
+#[test]
+fn given_folder_that_is_gone_when_asking_about_letter_case_then_the_volume_is_asked() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("name"), "x").unwrap();
+
+    // When
+    let ignores_case = SystemFiles.ignores_case(&dir.path().join("gone/deep"));
+
+    // Then
+    assert_eq!(ignores_case, dir.path().join("NAME").exists());
+}

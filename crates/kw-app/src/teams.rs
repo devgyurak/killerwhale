@@ -265,7 +265,7 @@ impl Teams {
     }
 
     /// Wakes resting agents that have mail. Can take a while, because it waits for the agents to react.
-    pub fn deliver(&self, sessions: &Sessions, prompts: &Prompts) {
+    pub fn deliver(&self, sessions: &Arc<Sessions>, prompts: &Prompts) {
         for (agent, session, mail) in self.due(sessions) {
             if sessions.is_shut() {
                 return;
