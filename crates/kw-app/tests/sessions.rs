@@ -12,8 +12,9 @@ use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
-use kw_core::id::WorkspaceId;
+use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
+use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, SessionState};
 use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
@@ -48,8 +49,25 @@ fn setup() -> Setup {
     Setup { sessions, terminals, processes }
 }
 
-fn root(path: &str) -> CanonicalPath {
-    CanonicalPath::new(path).unwrap()
+fn place(id: &WorkspaceId, path: &str) -> Workspace {
+    Workspace {
+        id: id.clone(),
+        project: ProjectId::new("prj_1"),
+        name: "fix".into(),
+        path: CanonicalPath::new(path).unwrap(),
+        branch: None,
+        head: None,
+        is_main: false,
+        locked: false,
+        present: true,
+        ignores_case: false,
+        created_by_us: true,
+        base_ref: None,
+        port_base: None,
+        pinned: false,
+        note: String::new(),
+        created_at: 0,
+    }
 }
 
 fn terminal() -> NewTerminal<'static> {
@@ -100,7 +118,7 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
 
     // Then
     assert_eq!(session.workspace, Some(id.clone()));
-    assert_eq!(s.sessions.count_in(&id, &root("/w/app"), false), working(1, 0));
+    assert_eq!(s.sessions.count_in(&place(&id, "/w/app")), working(1, 0));
 }
 
 #[test]
@@ -119,10 +137,7 @@ fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_
     });
 
     // Then
-    assert_eq!(
-        [&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"), false)),
-        [working(1, 0), working(1, 0)]
-    );
+    assert_eq!([&first, &second].map(|id| s.sessions.count_in(&place(id, "/w/none"))), [working(1, 0), working(1, 0)]);
 }
 
 #[test]
@@ -174,13 +189,15 @@ fn given_program_left_in_a_deleted_folder_when_counting_then_any_spelling_of_its
     // Given
     let s = setup();
     s.processes.run(300, 1, 300, "node left-behind.js", "/w/Cafe\u{301}/packages/web");
-    let (id, path) = (WorkspaceId::new("ws_fix"), root("/w/caf\u{e9}"));
+    let there = place(&WorkspaceId::new("ws_fix"), "/w/caf\u{e9}");
+    let gone = Workspace { present: false, ignores_case: true, ..there.clone() };
+    let on_a_volume_with_cases = Workspace { ignores_case: false, ..gone.clone() };
 
     // When
-    let counts = [true, false].map(|missing| s.sessions.count_in(&id, &path, missing));
+    let counts = [&gone, &on_a_volume_with_cases, &there].map(|workspace| s.sessions.count_in(workspace));
 
     // Then
-    assert_eq!(counts, [working(0, 1), working(0, 0)]);
+    assert_eq!(counts, [working(0, 1), working(0, 0), working(0, 0)]);
 }
 
 #[test]
@@ -196,9 +213,9 @@ fn given_programs_that_never_said_where_they_are_when_counting_then_their_real_f
     let id = WorkspaceId::new("ws_fix");
 
     // When
-    let counts = ["/w/fix", "/w/other", "/w/none"].map(|path| s.sessions.count_in(&id, &root(path), false));
+    let counts = ["/w/fix", "/w/other", "/w/none"].map(|path| s.sessions.count_in(&place(&id, path)));
     s.processes.fail();
-    let failed = s.sessions.count_in(&id, &root("/w/none"), false);
+    let failed = s.sessions.count_in(&place(&id, "/w/none"));
 
     // Then
     assert_eq!(counts, [working(1, 1), working(1, 0), working(0, 0)]);
@@ -230,7 +247,7 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     let id = WorkspaceId::new("ws_fix");
 
     // When
-    let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&id, &root(path), false));
+    let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&place(&id, path)));
 
     // Then
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
@@ -262,17 +279,38 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     let (sender, all_gone) = std::sync::mpsc::channel();
     let end_all = move || {
         sessions.assign(|_| Some(Some(owner.clone())));
-        sender.send(sessions.end_all_in(&owner, &root("/w/app"), false, std::time::Duration::ZERO).is_ok()).unwrap();
+        sender.send(sessions.end_all_in(&place(&owner, "/w/app"), std::time::Duration::ZERO).is_ok()).unwrap();
     };
     *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| end_all()));
 
     // When
     s.sessions.create(terminal()).unwrap();
-    let now_gone = s.sessions.end_all_in(&id, &root("/w/app"), false, std::time::Duration::ZERO).is_ok();
+    let now_gone = s.sessions.end_all_in(&place(&id, "/w/app"), std::time::Duration::ZERO).is_ok();
 
     // Then
     assert_eq!((all_gone.recv().unwrap(), now_gone), (false, false));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}
+
+/// It counts for its own workspace, so confirming that one's end has to include it.
+#[test]
+fn given_agent_that_works_in_another_folder_for_now_when_ending_all_of_its_workspace_then_its_terminal_ends() {
+    // Given
+    let s = setup();
+    let fix = place(&WorkspaceId::new("ws_fix"), "/w/fix");
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_fix"))));
+    s.processes.move_to(200, "/w/app");
+    let counted = s.sessions.count_in(&fix);
+
+    // When
+    let left = s.sessions.end_all_in(&fix, std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!(counted, Known::Yes(Working { terminals: 1, outside: 0 }));
+    assert_eq!((left, s.terminals.terminated.load(Ordering::SeqCst)), (Err(vec![LEADER]), 1));
 }
 
 #[test]
@@ -287,7 +325,7 @@ fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_
     s.processes.run(301, 1, 301, "-zsh", "/w/fix");
 
     // When
-    let left = s.sessions.end_all_in(&WorkspaceId::new("ws_fix"), &root("/w/fix"), false, std::time::Duration::ZERO);
+    let left = s.sessions.end_all_in(&place(&WorkspaceId::new("ws_fix"), "/w/fix"), std::time::Duration::ZERO);
 
     // Then
     assert_eq!(left, Err(vec![300, LEADER]));

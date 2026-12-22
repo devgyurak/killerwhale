@@ -40,9 +40,15 @@ fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end_matches(['\n', '\r']).to_owned()
 }
 
+/// The path git printed as its only line.
 fn output_path(output: &[u8]) -> PathBuf {
+    record_path(output.strip_suffix(b"\n").unwrap_or(output))
+}
+
+/// A path from a list that is separated by NUL. Every byte belongs to it, also a newline at the end.
+fn record_path(record: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(output.strip_suffix(b"\n").unwrap_or(output)))
+    PathBuf::from(std::ffi::OsStr::from_bytes(record))
 }
 
 fn real(path: &Path) -> Result<CanonicalPath, GitError> {
@@ -385,7 +391,7 @@ impl SystemGit {
         }
         let output = self.ok(call)?;
         let links = output.split(|b| *b == 0).filter(|r| r.starts_with(b"160000 "));
-        Ok(links.filter_map(|r| r.splitn(2, |b| *b == b'\t').nth(1)).map(output_path).collect())
+        Ok(links.filter_map(|r| r.splitn(2, |b| *b == b'\t').nth(1)).map(record_path).collect())
     }
 
     fn has_submodules(&self, worktree: &Path) -> Result<bool, GitError> {
@@ -401,7 +407,7 @@ impl SystemGit {
     fn has_masked_files(&self, worktree: &Path) -> Result<bool, GitError> {
         let output = self.ok(Invocation::read(worktree, &["ls-files", "-v", "-z"]))?;
         Ok(output.split(|b| *b == 0).filter(|r| r.len() > 2).any(|record| {
-            let on_disk = || worktree.join(output_path(&record[2..])).symlink_metadata().is_ok();
+            let on_disk = || worktree.join(record_path(&record[2..])).symlink_metadata().is_ok();
             record[0].is_ascii_lowercase() || (record[0] == b'S' && on_disk())
         }))
     }
@@ -613,7 +619,7 @@ impl Git for SystemGit {
             matches!(worktree.as_path().symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let is_it = |w: &ListedWorktree| w.path == worktree.as_path();
         let may_be_it =
-            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree));
+            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree, false));
         let at = listed.iter().position(is_it).or_else(|| listed.iter().position(may_be_it));
         let listed = at.map(|at| listed.swap_remove(at));
         // Without it nobody can tell which commits would lose their last place.

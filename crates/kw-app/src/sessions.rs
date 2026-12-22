@@ -35,6 +35,8 @@ struct Live {
     terminal: Arc<dyn Terminal>,
     /// Output count at the last saved screen.
     saved_at: u64,
+    /// How often somebody has typed something.
+    typed: u64,
 }
 
 #[derive(Default)]
@@ -265,7 +267,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0 });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0 });
                 }
                 Ok(session)
             }
@@ -415,15 +417,19 @@ impl Sessions {
         Ok((Attachment { size: session.size, snapshot, events }, None))
     }
 
-    /// Process group that reads what is typed into a terminal.
-    pub fn foreground(&self, id: &SessionId) -> Result<Option<u32>, Failure> {
-        Ok(self.live(id)?.foreground())
-    }
-
     pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        self.live(id)?.write(bytes).map_err(terminal_failure)?;
+        let terminal = self.live(id)?;
+        self.count_typing(id);
+        terminal.write(bytes).map_err(terminal_failure)?;
         self.typed(id, bytes);
         Ok(())
+    }
+
+    /// Before it is typed, so that nobody takes the line for untouched in between.
+    fn count_typing(&self, id: &SessionId) {
+        if let Some(live) = self.table().live.get_mut(id) {
+            live.typed += 1;
+        }
     }
 
     fn typed(&self, id: &SessionId, bytes: &[u8]) {
@@ -467,23 +473,21 @@ impl Sessions {
     }
 
     /// Ends the terminals of a workspace, those with a program in its folder, and those that are just starting, and waits
-    /// until nothing runs there. Programs outside our terminals are not ended. The error names what is left.
-    pub fn end_all_in(
-        &self,
-        workspace: &WorkspaceId,
-        path: &CanonicalPath,
-        missing: bool,
-        timeout: std::time::Duration,
-    ) -> Result<(), Vec<u32>> {
+    /// until nothing runs there. Programs outside our terminals are not ended. The error names what is left. Returns how
+    /// many terminals may still be there, because they have a program that hides its folder.
+    pub fn end_all_in(&self, workspace: &Workspace, timeout: std::time::Duration) -> Result<u32, Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
         let mut told = HashSet::new();
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
-            let inside = self.inside(path, missing).unwrap_or_default();
+            let inside = self.inside(workspace).unwrap_or_default();
+            let of_agents = self.with_agents_of(workspace);
             let left: Vec<_> = {
                 let table = self.table();
                 let ids = table.live.keys().chain(&table.starting);
-                let ours = ids.filter(|id| table.is_at(id, workspace) || inside.terminals.contains(*id));
+                let ours = ids.filter(|id| {
+                    table.is_at(id, &workspace.id) || inside.terminals.contains(*id) || of_agents.contains(*id)
+                });
                 ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
             let mut pids = inside.others;
@@ -495,7 +499,7 @@ impl Sessions {
                 }
             }
             if left.is_empty() && pids.is_empty() {
-                return Ok(());
+                return Ok(u32::try_from(inside.unclear.len()).unwrap_or(u32::MAX));
             }
             if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty()) {
                 return Err(pids);
@@ -504,8 +508,22 @@ impl Sessions {
         }
     }
 
-    /// What runs in a folder. None when the system does not tell. Programs can go on in one that is `missing`.
-    fn inside(&self, path: &CanonicalPath, missing: bool) -> Option<Inside> {
+    /// Would `end_all_in` end this terminal?
+    pub fn is_in(&self, id: &SessionId, workspace: &Workspace) -> bool {
+        let inside = self.inside(workspace).unwrap_or_default();
+        inside.terminals.contains(id)
+            || self.with_agents_of(workspace).contains(id)
+            || self.table().is_at(id, &workspace.id)
+    }
+
+    /// Terminals with an agent that belongs to a workspace. They count for it also when they have moved elsewhere for now.
+    fn with_agents_of(&self, workspace: &Workspace) -> HashSet<SessionId> {
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return HashSet::new() };
+        agents.into_iter().filter_map(|agent| agent.session).collect()
+    }
+
+    /// What runs in the folder of a workspace. None when the system does not tell. Programs can go on in one that is gone.
+    fn inside(&self, workspace: &Workspace) -> Option<Inside> {
         let leaders = self.table().leaders();
         let processes = &self.ports.processes;
         let running = processes.list().ok()?;
@@ -515,10 +533,7 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
-        let is_inside = |dir: PathBuf| {
-            let is_other_name = || CanonicalPath::new(&dir).is_ok_and(|dir| path.may_have_contained(&dir));
-            dir.starts_with(path.as_path()) || (missing && is_other_name())
-        };
+        let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
         for process in &running {
             let parent = parents.get(&process.parent).map(|parent| parent.arguments.as_slice());
@@ -546,7 +561,7 @@ impl Sessions {
     pub fn outsiders(&self, workspace: &Workspace) -> BTreeSet<u32> {
         let agents = self.agents.living_in(&workspace.id);
         let agents = if let Known::Yes(agents) = agents { agents } else { Vec::new() };
-        outside(self.inside(&workspace.path, !workspace.present).unwrap_or_default().others, &agents)
+        outside(self.inside(workspace).unwrap_or_default().others, &agents)
     }
 
     /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
@@ -658,6 +673,7 @@ impl TerminalInput {
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
     /// Gives up when `wanted` says so.
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
+        self.sessions.count_typing(&self.id);
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
                 match self.terminal.write(piece) {
@@ -668,6 +684,37 @@ impl TerminalInput {
         }
         self.sessions.typed(&self.id, bytes);
         Ok(())
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.id
+    }
+
+    /// Process group that reads what is typed.
+    pub fn foreground(&self) -> Option<u32> {
+        self.terminal.foreground()
+    }
+
+    pub fn is_same_run(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.terminal, &other.terminal)
+    }
+
+    /// How often somebody has typed something into this run.
+    pub fn typing_count(&self) -> u64 {
+        self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
+    }
+
+    /// Presses Enter, unless somebody has typed something since that count.
+    pub fn submit_untouched(&self, count: u64) -> Result<(), Failure> {
+        let table = self.sessions.table();
+        let is_untouched = |live: &&Live| Arc::ptr_eq(&live.terminal, &self.terminal) && live.typed == count;
+        // Still under the lock, which whoever types next has to wait for.
+        table
+            .live
+            .get(&self.id)
+            .filter(is_untouched)
+            .map_or(Ok(()), |live| live.terminal.write(b"\r"))
+            .map_err(terminal_failure)
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {
@@ -684,15 +731,16 @@ impl TerminalInput {
 impl LiveSessions for Sessions {
     /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
     /// have outlived the terminal it was started in.
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath, missing: bool) -> Known<Working> {
-        let Some(inside) = self.inside(path, missing) else { return Known::Unknown };
+    fn count_in(&self, workspace: &Workspace) -> Known<Working> {
+        let Some(inside) = self.inside(workspace) else { return Known::Unknown };
         let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
         {
             let table = self.table();
-            terminals.extend(table.live.keys().chain(&table.starting).filter(|id| table.is_at(id, workspace)).cloned());
+            let ids = table.live.keys().chain(&table.starting);
+            terminals.extend(ids.filter(|id| table.is_at(id, &workspace.id)).cloned());
         }
         // They count also when they have moved elsewhere for now.
-        let Known::Yes(agents) = self.agents.living_in(workspace) else { return Known::Unknown };
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return Known::Unknown };
         let outside = outside(inside.others, &agents);
         terminals.extend(agents.into_iter().filter_map(|agent| agent.session));
         let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);

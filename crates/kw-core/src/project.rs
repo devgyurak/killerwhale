@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::ListedWorktree;
 use crate::id::{ProjectId, WorkspaceId};
-use crate::path::{CanonicalPath, any_path, innermost, innermost_by};
+use crate::path::{CanonicalPath, any_path};
 
 /// Unix epoch in milliseconds.
 pub type Millis = u64;
@@ -48,6 +48,9 @@ pub struct Workspace {
     pub locked: bool,
     /// Whether the folder existed at the last check. Keeps the previous value when it could not be checked.
     pub present: bool,
+    /// Whether its volume takes names in any letter case. Matters once the folder is gone.
+    #[serde(default)]
+    pub ignores_case: bool,
     /// Only worktrees made by killerwhale are suggested for cleanup.
     pub created_by_us: bool,
     pub base_ref: Option<String>,
@@ -59,6 +62,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Is the folder in this workspace? Says nothing about others inside of it, see `owner`.
+    pub fn holds(&self, dir: &CanonicalPath) -> bool {
+        if self.present { self.path.contains(dir) } else { self.path.may_have_contained(dir, self.ignores_case) }
+    }
+
     /// Folder for a new terminal. Falls back to the root when this branch lacks the start folder.
     pub fn start_path(&self, project: &Project, exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
         project
@@ -86,13 +94,19 @@ pub struct SeenWorktree {
     pub path: CanonicalPath,
     pub listed: ListedWorktree,
     pub is_main: bool,
+    /// Whether its volume takes names in any letter case.
+    pub ignores_case: bool,
 }
 
-/// The workspace a folder belongs to. A worktree whose folder was deleted counts only when nothing else is there: the
+/// The workspace a folder belongs to, which is the innermost one that holds it. Launching, hooks, session restore, usage
+/// and the CLI all use this. A worktree whose folder was deleted counts only when nothing else is there: the
 /// folder may have been made again as an ordinary part of the worktree around it.
 pub fn owner<'a>(dir: &CanonicalPath, workspaces: &'a [Workspace]) -> Option<&'a Workspace> {
-    let roots = |present| workspaces.iter().filter(move |w| w.present == present).map(|w| (&w.path, w));
-    innermost(dir, roots(true)).or_else(|| innermost_by(roots(false), |root| root.may_have_contained(dir)))
+    let among = |present| {
+        let holding = workspaces.iter().filter(|w| w.present == present && w.holds(dir));
+        holding.max_by_key(|w| w.path.as_path().components().count())
+    };
+    among(true).or_else(|| among(false))
 }
 
 /// Updates stored workspaces to match git's list. User-provided details are kept by path.
@@ -111,7 +125,9 @@ pub fn reconcile(
         .map(|s| {
             // git and the file system may write the name in different ways, which shows once the folder is gone.
             let same_name = |w: &Workspace| {
-                (s.listed.prunable || !w.present) && w.path.may_have_been(&s.path) && !paths.contains(&w.path)
+                (s.listed.prunable || !w.present)
+                    && w.path.may_have_been(&s.path, w.ignores_case && s.ignores_case)
+                    && !paths.contains(&w.path)
             };
             let at = known.iter().position(|w| w.path == s.path).or_else(|| known.iter().position(same_name));
             let mut workspace = at.map(|i| known.swap_remove(i)).unwrap_or_else(|| Workspace {
@@ -124,6 +140,7 @@ pub fn reconcile(
                 is_main: s.is_main,
                 locked: false,
                 present: true,
+                ignores_case: s.ignores_case,
                 created_by_us: false,
                 base_ref: None,
                 port_base: None,
@@ -138,6 +155,7 @@ pub fn reconcile(
             workspace.head = s.listed.head;
             workspace.is_main = s.is_main;
             workspace.locked = s.listed.locked;
+            workspace.ignores_case = s.ignores_case;
             workspace.present = !s.listed.prunable;
             workspace
         })
@@ -151,6 +169,8 @@ fn display_name(seen: &SeenWorktree) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn seen(path: &str, branch: &str) -> SeenWorktree {
@@ -158,6 +178,7 @@ mod tests {
             path: CanonicalPath::new(path).unwrap(),
             listed: ListedWorktree { path: path.into(), branch: Some(branch.into()), ..Default::default() },
             is_main: false,
+            ignores_case: false,
         }
     }
 
@@ -167,6 +188,54 @@ mod tests {
             n += 1;
             WorkspaceId::new(format!("ws_{n}"))
         })
+    }
+
+    #[rstest]
+    #[case::root("/w/app", Some("app"))]
+    #[case::direct_child("/w/app/packages", Some("app"))]
+    #[case::deep_child("/w/app/packages/web/src", Some("app"))]
+    #[case::nested_workspace("/w/app/vendor/lib/src", Some("lib"))]
+    #[case::same_prefix("/w/app-old/src", Some("app-old"))]
+    #[case::prefix_only("/w/application", None)]
+    #[case::parent("/w", None)]
+    fn given_registered_roots_when_resolving_folder_then_innermost_owner_is_found(
+        #[case] dir: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let roots = ["/w/app", "/w/app/vendor/lib", "/w/app-old"].map(|path| seen(path, "main"));
+        let workspaces = reconcile_with(vec![], roots.to_vec());
+
+        // When
+        let owner = owner(&CanonicalPath::new(dir).unwrap(), &workspaces).map(|w| w.name.as_str());
+
+        // Then
+        assert_eq!(owner, expected);
+    }
+
+    /// Two folders on a volume that tells letter cases apart are different ones, also when one of them is gone.
+    #[cfg(target_os = "macos")]
+    #[rstest]
+    #[case::other_case(true, Some("Tool"))]
+    #[case::other_case_is_another_folder(false, None)]
+    fn given_missing_worktree_when_a_name_differs_in_case_then_the_volume_decides_whose_it_is(
+        #[case] ignores_case: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let mut gone = seen("/w/Tool", "one");
+        (gone.listed.prunable, gone.ignores_case) = (true, ignores_case);
+        let known = reconcile_with(vec![], vec![gone]);
+        let id = known[0].id.clone();
+        let another = SeenWorktree { ignores_case, ..seen("/w/tOOl", "two") };
+
+        // When
+        let owner = owner(&CanonicalPath::new("/w/TOOL/sub").unwrap(), &known).map(|w| w.name.clone());
+        let next = reconcile_with(known, vec![another]);
+
+        // Then
+        assert_eq!(owner.as_deref(), expected);
+        assert_eq!(next[0].id == id, ignores_case);
     }
 
     #[test]

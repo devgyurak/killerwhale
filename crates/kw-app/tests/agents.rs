@@ -13,7 +13,7 @@ use kw_app::agents::{AgentPorts, Agents, Place};
 use kw_app::changes::Changes;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
-use kw_core::path::{CanonicalPath, innermost};
+use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
 use rstest::rstest;
 use serde_json::json;
@@ -39,7 +39,7 @@ fn owner(dir: &Path) -> Option<Option<WorkspaceId>> {
     let roots = [("/w/app", "ws_app"), ("/w/fix", "ws_fix")];
     let roots = roots.map(|(root, id)| (CanonicalPath::new(root).unwrap(), id));
     let dir = CanonicalPath::new(dir).ok()?;
-    Some(innermost(&dir, roots.iter().map(|(root, id)| (root, *id))).map(WorkspaceId::new))
+    Some(roots.iter().find(|(root, _)| root.contains(&dir)).map(|(_, id)| WorkspaceId::new(*id)))
 }
 
 fn open(ports: &AgentPorts) -> Agents {
@@ -129,6 +129,35 @@ fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_t
 
     // Then
     assert_eq!((before, s.only().workspace), (None, Some(WorkspaceId::new("ws_new"))));
+}
+
+/// The project is added between the look at its folder and the registration of the agent.
+#[test]
+fn given_agent_being_registered_when_its_project_is_added_then_it_belongs_to_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let first_look = std::sync::Once::new();
+
+    // When
+    std::thread::scope(|threads| {
+        let outdated = |_: &Path| {
+            first_look.call_once(|| {
+                let (sender, added) = std::sync::mpsc::channel();
+                let agents = &s.agents;
+                threads.spawn(move || {
+                    agents.assign(owner);
+                    sender.send(())
+                });
+                let _ = added.recv_timeout(std::time::Duration::from_millis(200));
+            });
+            Some(None)
+        };
+        s.agents.scan(&places, &outdated);
+    });
+
+    // Then
+    assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_app")));
 }
 
 #[test]

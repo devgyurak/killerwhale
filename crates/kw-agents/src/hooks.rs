@@ -4,6 +4,7 @@
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use indexmap::IndexMap;
 use kw_core::agent::AgentKind;
@@ -118,6 +119,12 @@ pub(crate) fn pi_extension(cli: &Path) -> String {
     PI.replace("\"@CLI@\"", &quoted)
 }
 
+/// A name next to `name` that no other thread or program uses.
+fn own_name(name: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!(".{name}.killerwhale-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Replaces a file in one step. With `before`, fails without a change when that is no longer its content.
 pub(crate) fn write_file(path: &Path, content: &[u8], before: Option<Option<&[u8]>>) -> Result<(), HookError> {
     // The file may be a link into a repository with the user's configuration.
@@ -127,7 +134,7 @@ pub(crate) fn write_file(path: &Path, content: &[u8], before: Option<Option<&[u8
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(failed)?;
     let mode = std::fs::metadata(&target).map_or(0o600, |meta| meta.permissions().mode() & 0o777);
     let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let temporary = dir.join(format!(".{name}.killerwhale-{}", std::process::id()));
+    let temporary = dir.join(own_name(&name));
     let write = || {
         // Left behind by a process of that number that died.
         let _ = std::fs::remove_file(&temporary);
@@ -152,7 +159,7 @@ pub(crate) fn write_file(path: &Path, content: &[u8], before: Option<Option<&[u8
 fn take_away(path: &Path, expected: &[u8]) -> Result<(), HookError> {
     let failed = |e| HookError::Io(path.to_path_buf(), e);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let aside = path.with_file_name(format!(".{name}.killerwhale-{}", std::process::id()));
+    let aside = path.with_file_name(own_name(&name));
     std::fs::rename(path, &aside).map_err(failed)?;
     if std::fs::read(&aside).is_ok_and(|content| content == expected) {
         return std::fs::remove_file(&aside).map_err(failed);

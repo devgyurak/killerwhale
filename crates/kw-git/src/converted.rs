@@ -11,7 +11,7 @@ use kw_core::archive::Snapshot;
 
 use crate::run::Invocation;
 use crate::snapshot::io_failed;
-use crate::{SystemGit, output_path, text};
+use crate::{SystemGit, record_path, text};
 
 const ATTRIBUTES: &[&str] = &["filter", "ident", "working-tree-encoding"];
 
@@ -81,7 +81,7 @@ impl SystemGit {
         let mut found = BTreeSet::new();
         for attribute in ATTRIBUTES {
             let without = format!(":(top,exclude,attr:!{attribute})");
-            found.extend(records(&list(&["ls-files", "-z", "--", ":/", &without])?).map(output_path));
+            found.extend(records(&list(&["ls-files", "-z", "--", ":/", &without])?).map(record_path));
         }
         let setting = |name: &str| {
             let value = self.call(Invocation::read(worktree, &["config", "--get", name]))?;
@@ -93,7 +93,7 @@ impl SystemGit {
             let Some(tab) = record.iter().position(|b| *b == b'\t') else {
                 return Err(GitError::Failed { command: "ls-files".into(), message: "unexpected output".into() });
             };
-            let path = output_path(&record[tab + 1..]);
+            let path = record_path(&record[tab + 1..]);
             if may_change(&String::from_utf8_lossy(&record[..tab]), writes_crlf) || is_closed(&worktree.join(&path)) {
                 found.insert(path);
             }
@@ -112,7 +112,7 @@ impl SystemGit {
             return Ok(true);
         }
         let stored = self.ok(Invocation::read(worktree, &["ls-tree", "-r", "-z", "--name-only", &snapshot.work]))?;
-        for path in records(&stored).map(output_path).filter(|path| is_file(&aside.join(path))) {
+        for path in records(&stored).map(record_path).filter(|path| is_file(&aside.join(path))) {
             let is_there = is_file(&worktree.join(&path));
             if is_there && !self.is_as_archived(worktree, aside, &path, &[&snapshot.work, &snapshot.head])? {
                 return Ok(false);
@@ -158,7 +158,7 @@ impl SystemGit {
             return Ok(());
         }
         let tracked = self.ok(Invocation::read(worktree, &["ls-files", "-z", "--", ":/"]))?;
-        for path in records(&tracked).map(output_path).filter(|path| is_file(&aside.join(path))) {
+        for path in records(&tracked).map(record_path).filter(|path| is_file(&aside.join(path))) {
             put(&aside.join(&path), &worktree.join(&path)).map_err(|e| io_failed("bring back a file", e))?;
         }
         Ok(())

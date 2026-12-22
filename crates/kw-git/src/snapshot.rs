@@ -10,7 +10,7 @@ use kw_core::path::CanonicalPath;
 use crate::converted::records;
 use crate::ignored::merge;
 use crate::run::{Invocation, Output};
-use crate::{SystemGit, output_path, second_place, text};
+use crate::{SystemGit, record_path, second_place, text};
 
 /// In the git folder of a restored worktree. Names the snapshot it came from.
 const RESTORED: &str = "killerwhale-restored";
@@ -169,7 +169,7 @@ impl SystemGit {
         }
         let compare = ["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=a", "--name-only"];
         let differing = self.ok(Invocation::read(worktree, &compare).arg(&snapshot.work).arg(&now.work))?;
-        for path in records(&differing).map(output_path) {
+        for path in records(&differing).map(record_path) {
             // Storing a file again can change it, when it was stored before its rules were made. The file itself counts.
             if !self.is_as_archived(worktree, aside, &path, &[&snapshot.work])? {
                 return Ok(false);
@@ -337,7 +337,7 @@ impl SystemGit {
         // git compares what it would store now, which can differ although nobody touched the file.
         let mut edited = edited;
         for name in edited.clone() {
-            if self.is_as_archived(path, aside, &output_path(&name), &[&snapshot.work, &snapshot.head])? {
+            if self.is_as_archived(path, aside, &record_path(&name), &[&snapshot.work, &snapshot.head])? {
                 edited.remove(&name);
             }
         }

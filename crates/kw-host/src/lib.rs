@@ -25,6 +25,23 @@ impl Files for SystemFiles {
         checked(std::fs::canonicalize(path)?)
     }
 
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code, reason = "only pathconf tells this")]
+    fn ignores_case(&self, path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+
+        let Some(there) = path.ancestors().find(|folder| folder.exists()) else { return false };
+        let Ok(name) = std::ffi::CString::new(there.as_os_str().as_bytes()) else { return false };
+        // SAFETY: `name` ends with a zero byte and outlives the call, which only reads it.
+        let tells_apart = unsafe { libc::pathconf(name.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+        tells_apart == 0
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ignores_case(&self, _: &Path) -> bool {
+        false
+    }
+
     fn canonicalize_lossy(&self, path: &Path) -> Result<CanonicalPath> {
         if !path.is_absolute() {
             return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path"));

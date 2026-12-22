@@ -4,7 +4,7 @@
 //! the agent itself is in front and is not asking anything, and that is checked again before every Enter.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
@@ -12,8 +12,10 @@ use kw_core::id::{AgentId, SessionId};
 use kw_core::session::paste;
 
 use crate::api::{Failure, FailureKind};
-use crate::sessions::Sessions;
+use crate::sessions::{Sessions, TerminalInput};
 
+/// The paste and the Enter after it.
+const OWN_WRITES: u64 = 2;
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
@@ -54,7 +56,7 @@ fn may_be_asking(agent: &Agent) -> bool {
 }
 
 /// The agent and its terminal, if a prompt would reach it now. `unsure` accepts one that may be asking something.
-fn ready(sessions: &Sessions, id: &AgentId, unsure: bool) -> Result<(Agent, SessionId), Failure> {
+fn ready(sessions: &Arc<Sessions>, id: &AgentId, unsure: bool) -> Result<(Agent, TerminalInput), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
     let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
@@ -70,10 +72,12 @@ fn ready(sessions: &Sessions, id: &AgentId, unsure: bool) -> Result<(Agent, Sess
         }
         _ => {}
     }
-    if !agents.is_in_front(&agent, sessions.foreground(&session)?) {
+    // What was looked at and what is typed into is the same run of the terminal, also if somebody restarts it now.
+    let input = sessions.input(&session)?;
+    if !agents.is_in_front(&agent, input.foreground()) {
         return Err(conflict("is not in front in its terminal; it may be suspended"));
     }
-    Ok((agent, session))
+    Ok((agent, input))
 }
 
 impl Prompts {
@@ -90,16 +94,22 @@ impl Prompts {
     }
 
     /// Types a prompt and submits it. An error tells whether the text is already in the terminal.
-    pub fn send(&self, sessions: &Sessions, id: &AgentId, text: &str, unsure: bool) -> Result<(), Failure> {
-        let _turn = self.turn(&ready(sessions, id, unsure)?.1)?;
-        let (_, session) = ready(sessions, id, unsure)?;
-        sessions.write(&session, &paste(text))?;
+    pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, unsure: bool) -> Result<(), Failure> {
+        let _turn = self.turn(ready(sessions, id, unsure)?.1.session())?;
+        let (_, input) = ready(sessions, id, unsure)?;
+        let before = input.typing_count();
+        // A queue that is full means that the program does not read, so there is no waiting for it.
+        input.write_all(&paste(text), || false)?;
         std::thread::sleep(PASTE_PAUSE);
-        let (agent, _) = ready(sessions, id, unsure).map_err(|failure| Failure {
+        let unsent = |failure: Failure| Failure {
             message: format!("the text was typed but not submitted: {}", failure.message),
             ..failure
-        })?;
-        sessions.write(&session, b"\r")?;
+        };
+        let (agent, now) = ready(sessions, id, unsure).map_err(unsent)?;
+        if !now.is_same_run(&input) {
+            return Err(unsent(Failure::new(FailureKind::Conflict, "the terminal was restarted")));
+        }
+        input.write_all(b"\r", || false).map_err(unsent)?;
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
         let may_be_lost = agent.status.activity != Activity::Working && !text.trim_start().starts_with('/');
@@ -109,9 +119,9 @@ impl Prompts {
         while is_silent() && Instant::now() < until {
             std::thread::sleep(LOOK_AGAIN);
         }
-        // On an empty input line another Enter does nothing.
-        if is_silent() && ready(sessions, id, unsure).is_ok() {
-            sessions.write(&session, b"\r")?;
+        // On an empty input line another Enter does nothing. What somebody has typed since then is not ours to submit.
+        if is_silent() && ready(sessions, id, unsure).is_ok_and(|(_, now)| now.is_same_run(&input)) {
+            input.submit_untouched(before + OWN_WRITES)?;
         }
         Ok(())
     }
