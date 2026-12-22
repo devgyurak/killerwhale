@@ -19,7 +19,7 @@ use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::Prompts;
 use crate::sessions::{NewTerminal, Sessions, TerminalInput};
-use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
@@ -179,7 +179,7 @@ impl Engine {
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
         let known = self.owner_of(dir)?;
         let place = self.files.canonicalize_lossy(dir).ok().and_then(|real| self.git.locate(&real).ok());
-        let Some((top, main_root)) = place.and_then(|place| Some((place.toplevel?, place.main_root))) else {
+        let Some((top, place)) = place.and_then(|place| Some((place.toplevel.clone()?, place))) else {
             return Ok(known);
         };
         let view = self.view();
@@ -189,7 +189,7 @@ impl Engine {
         let stale = known.as_ref().filter(is_stale).map(|w| w.project.clone());
         // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
-        let found = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
+        let found = project_of(&*self.git, &view.projects, &place);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
         let outdated: BTreeSet<_> = stale.into_iter().chain(unlisted).collect();
         if outdated.is_empty() {

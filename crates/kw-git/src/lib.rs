@@ -108,18 +108,13 @@ impl SystemGit {
     }
 
     /// `listed` is what git lists first. For a submodule or a separated git directory that is the git directory.
-    fn main_root(&self, listed: &CanonicalPath, bare: bool) -> Result<CanonicalPath, GitError> {
+    fn main_root(&self, listed: &CanonicalPath, bare: bool) -> Result<Option<CanonicalPath>, GitError> {
         let dir = listed.as_path();
         if bare || dir.join(".git").symlink_metadata().is_ok() {
-            return Ok(listed.clone());
+            return Ok(Some(listed.clone()));
         }
         let set = self.call(Invocation::read(dir, &["config", "--get", "core.worktree"]))?;
-        if set.success {
-            return real(&dir.join(output_path(&set.stdout)));
-        }
-        Err(GitError::Refused(format!(
-            "the main folder of this repository cannot be found from here (its data is in {listed}); add that folder"
-        )))
+        if set.success { real(&dir.join(output_path(&set.stdout))).map(Some) } else { Ok(None) }
     }
 
     fn full_status(&self, worktree: &Path) -> Result<Vec<u8>, GitError> {
@@ -450,16 +445,17 @@ impl Git for SystemGit {
         } else {
             None
         };
-        let main_root = match self.main_toplevel(dir)? {
-            Some(root) => root,
-            None => {
+        let common_dir = real(&self.common_dir(dir)?)?;
+        let main_root = match &toplevel {
+            Some(root) if common_dir == real(&self.git_dir(dir)?)? => Some(root.clone()),
+            _ => {
                 let list =
                     parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
                 let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
                 self.main_root(&real(&first.path)?, first.bare)?
             }
         };
-        Ok(RepoLocation { toplevel, main_root })
+        Ok(RepoLocation { toplevel, main_root, common_dir })
     }
 
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {

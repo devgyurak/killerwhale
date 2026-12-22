@@ -480,6 +480,7 @@ dependencies = [
  "kw-store",
  "kw-term",
  "libc",
+ "rstest",
  "rustix",
  "serde",
  "serde_json",
@@ -576,6 +577,7 @@ version = "0.1.0"
 dependencies = [
  "kw-app",
  "kw-core",
+ "libc",
  "libghostty-vt",
  "rstest",
  "rustix",
