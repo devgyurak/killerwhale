@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
@@ -29,8 +29,11 @@ const FOREIGN: &[&str] = &[
     "TMUX",
     "ZELLIJ",
     "VSCODE_",
+    // Markers of the running agent. Its settings, such as CLAUDE_CODE_USE_BEDROCK, belong to the user and stay.
     "CLAUDECODE",
-    "CLAUDE_CODE_",
+    "CLAUDE_CODE_CHILD_",
+    "CLAUDE_CODE_SESSION_",
+    "CLAUDE_CODE_MESSAGING_",
 ];
 const FOREIGN_EXACT: &[&str] = &[
     "TERM_SESSION_ID",
@@ -41,7 +44,13 @@ const FOREIGN_EXACT: &[&str] = &[
     "WINDOWID",
     "COLUMNS",
     "LINES",
-    "NO_COLOR",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_PID",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "__CFBundleIdentifier",
 ];
 
 static SPAWN: Mutex<()> = Mutex::new(());
@@ -127,7 +136,7 @@ pub(crate) fn start(spec: &TerminalSpec) -> Result<Pty, TerminalError> {
     unsafe {
         command.pre_exec(|| {
             rustix::process::setsid()?;
-            rustix::process::ioctl_tiocsctty(io::stdin().as_fd())?;
+            rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
             Ok(())
         });
     }
@@ -142,13 +151,23 @@ mod tests {
     #[test]
     fn given_variables_of_other_apps_when_filtering_then_only_those_are_dropped() {
         // Given
-        let names =
-            ["ORCA_PANE_KEY", "TMUX_PANE", "TERM_PROGRAM", "CLAUDECODE", "PATH", "HOME", "TERM", "KILLERWHALE_HOME"];
+        let names = [
+            "ORCA_PANE_KEY",
+            "TMUX_PANE",
+            "TERM_PROGRAM",
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "PATH",
+            "HOME",
+            "TERM",
+            "KILLERWHALE_HOME",
+        ];
 
         // When
         let kept: Vec<_> = names.into_iter().filter(|name| !foreign(name)).collect();
 
         // Then
-        assert_eq!(kept, ["PATH", "HOME", "TERM"]);
+        assert_eq!(kept, ["CLAUDE_CODE_USE_BEDROCK", "PATH", "HOME", "TERM"]);
     }
 }

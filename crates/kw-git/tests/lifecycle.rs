@@ -87,8 +87,11 @@ fn given_option_like_base_when_creating_then_it_is_rejected() {
     let mut s = setup();
     let request = CreateWorktree { name: "x".into(), base: Some("--detach".into()), exact: false };
 
-    // When / Then
-    assert!(s.service.create_worktree(&s.project, &request).is_err());
+    // When
+    let result = s.service.create_worktree(&s.project, &request);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Name(_))), "{result:?}");
 }
 
 #[test]
@@ -362,4 +365,119 @@ fn given_tag_named_main_when_creating_without_base_then_current_branch_is_used()
 
     // Then
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "trunk"]));
+}
+
+#[test]
+fn given_only_live_terminals_confirmed_when_a_file_appears_then_deleting_does_not_take_it() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    s.world.set_sessions(Known::Yes(1));
+    s.world.after_inspection(move || write(&path.join("late.txt"), "late"));
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::LiveSessions]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(read(&s.world.path("worktrees/app/fix/late.txt")), "late");
+}
+
+#[test]
+fn given_repository_inside_an_ignored_folder_when_removing_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("node_modules/fork/a.txt"), "x");
+    git(&path.join("node_modules/fork"), &["init", "-q"]);
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::HiddenChanges]);
+}
+
+#[test]
+fn given_ignored_files_when_archiving_then_their_loss_is_reported() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.ignored_files, Some(Known::Yes(1)));
+}
+
+#[test]
+fn given_hook_that_leaves_a_process_running_when_creating_then_it_does_not_wait_for_it() {
+    // Given
+    let mut s = setup();
+    let hook = s.repo.join(".git/hooks/post-checkout");
+    let pid = s.world.path("pid");
+    write(&hook, &format!("#!/bin/sh\nsleep 30 &\necho $! > {}\n", pid.display()));
+    set_mode(&hook, 0o755);
+    let started = std::time::Instant::now();
+
+    // When
+    s.create("fix");
+
+    // Then
+    let took = started.elapsed();
+    std::process::Command::new("kill").arg(read(&pid).trim()).status().unwrap();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}
+
+#[test]
+fn given_worktrees_folder_behind_a_link_when_creating_again_then_the_archived_place_stays_free() {
+    // Given
+    let mut s = setup();
+    std::fs::create_dir(s.world.path("real")).unwrap();
+    std::os::unix::fs::symlink(s.world.path("real"), s.world.path("worktrees")).unwrap();
+    s.service = s.world.service();
+    let (id, path) = s.create("fix");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    git(&s.repo, &["branch", "-m", "fix", "renamed"]);
+
+    // When
+    let (_, second) = s.create("fix");
+
+    // Then
+    assert_ne!(second, path);
+    assert!(s.service.restore(&archive).is_ok());
+}
+
+#[test]
+fn given_two_projects_with_the_same_name_when_creating_then_both_get_the_name() {
+    // Given
+    let mut s = setup();
+    let other = s.world.monorepo("other/app");
+    let other = s.service.add_project(&other, false).unwrap();
+    let request = CreateWorktree { name: "feat/login".into(), exact: true, base: None };
+
+    // When
+    let first = s.service.create_worktree(&s.project, &request).unwrap();
+    let second = s.service.create_worktree(&other, &request).unwrap();
+
+    // Then
+    let branches = [first, second].map(|id| s.service.workspace(&id).unwrap().branch.clone());
+    assert_eq!(branches, [Some("feat/login".to_owned()), Some("feat/login".to_owned())]);
+}
+
+#[test]
+fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed() {
+    // Given
+    let mut s = setup();
+    let (id, _) = s.create("fix");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    std::fs::remove_dir_all(&s.repo).unwrap();
+
+    // When
+    s.service.discard_archive(&archive).unwrap();
+
+    // Then
+    assert!(s.service.archives().is_empty());
 }

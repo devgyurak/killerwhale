@@ -49,11 +49,18 @@ pub fn read(path: &Path) -> String {
 }
 
 /// Session count reported to the service, changeable from a test.
-pub struct FakeSessions(Mutex<Known<u32>>);
+pub struct FakeSessions {
+    count: Mutex<Known<u32>>,
+    /// Runs when the service asks for the count, which it does right after inspecting the worktree.
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl LiveSessions for FakeSessions {
     fn count_in(&self, _: &WorkspaceId) -> Known<u32> {
-        *self.0.lock().unwrap()
+        if let Some(then) = self.then.lock().unwrap().take() {
+            then();
+        }
+        *self.count.lock().unwrap()
     }
 }
 
@@ -64,12 +71,17 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
-        let sessions = Arc::new(FakeSessions(Mutex::new(Known::Yes(0))));
+        let sessions = Arc::new(FakeSessions { count: Mutex::new(Known::Yes(0)), then: Mutex::default() });
         Self { dir: tempfile::tempdir().unwrap(), sessions }
     }
 
     pub fn set_sessions(&self, count: Known<u32>) {
-        *self.sessions.0.lock().unwrap() = count;
+        *self.sessions.count.lock().unwrap() = count;
+    }
+
+    /// Something that happens between looking at a worktree and removing it.
+    pub fn after_inspection(&self, then: impl FnOnce() + Send + 'static) {
+        *self.sessions.then.lock().unwrap() = Some(Box::new(then));
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {

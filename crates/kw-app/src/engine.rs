@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use kw_core::archive::Archive;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::innermost;
-use kw_core::project::{Project, Workspace};
+use kw_core::project::{Project, ProjectKind, Workspace};
 use kw_core::session::{GridSize, Session};
 
 use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
 use crate::changes::Changes;
-use crate::ports::{Attachment, Files, GitError};
+use crate::ports::{Attachment, Files, Git, GitError};
 use crate::sessions::{NewTerminal, Sessions};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
 
@@ -29,6 +29,7 @@ pub struct Engine {
     view: RwLock<Arc<View>>,
     sessions: Arc<Sessions>,
     files: Arc<dyn Files>,
+    git: Arc<dyn Git>,
     changes: Arc<Changes>,
     version: String,
 }
@@ -55,11 +56,19 @@ impl Engine {
         workspaces: Workspaces,
         sessions: Arc<Sessions>,
         files: Arc<dyn Files>,
+        git: Arc<dyn Git>,
         changes: Arc<Changes>,
         version: String,
     ) -> Self {
-        let engine =
-            Self { workspaces: Mutex::new(workspaces), view: RwLock::default(), sessions, files, changes, version };
+        let engine = Self {
+            workspaces: Mutex::new(workspaces),
+            view: RwLock::default(),
+            sessions,
+            files,
+            git,
+            changes,
+            version,
+        };
         engine.publish(&engine.workspaces());
         engine
     }
@@ -118,6 +127,24 @@ impl Engine {
         Ok(innermost(&real, self.view().workspaces.iter().map(|w| (&w.path, w))).cloned())
     }
 
+    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
+    fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        let known = self.owner_of(dir)?;
+        let place = self.files.canonicalize_lossy(dir).ok().and_then(|real| self.git.locate(&real).ok());
+        let Some((top, main_root)) = place.and_then(|place| Some((place.toplevel?, place.main_root))) else {
+            return Ok(known);
+        };
+        let view = self.view();
+        let project = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
+        match project {
+            Some(project) if view.workspaces.iter().all(|w| w.path != top) => {
+                self.change(|w| w.refresh(&project.id))?;
+                self.owner_of(dir)
+            }
+            _ => Ok(known),
+        }
+    }
+
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
         let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
@@ -146,7 +173,7 @@ impl Engine {
             }
         };
         // The folder decides, so a terminal is never listed under a workspace it is not in.
-        let workspace = self.owner_of(&dir)?;
+        let workspace = self.current_owner_of(&dir)?;
         self.sessions.create(NewTerminal {
             workspace: workspace.as_ref(),
             dir,
@@ -164,7 +191,7 @@ impl Engine {
         Ok(match request {
             Request::Ping => Reply::Pong { version: self.version.clone(), pid: std::process::id() },
             Request::State => Reply::State(Box::new(self.state())),
-            Request::Resolve { dir } => Reply::Owner(self.owner_of(&dir)?),
+            Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
             Request::AddProject { path, as_folder } => {
                 Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
             }
@@ -192,7 +219,11 @@ impl Engine {
             Request::RemoveWorktree { workspace, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
-                Reply::Removed { archive: removed.archive, leftover: removed.leftover }
+                Reply::Removed {
+                    archive: removed.archive,
+                    leftover: removed.leftover,
+                    ignored_files: removed.ignored_files,
+                }
             }
             Request::RestoreArchive { archive } => {
                 Reply::Workspace(self.change(|w| w.restore(&archive).and_then(|id| w.workspace(&id).cloned()))?)
@@ -206,7 +237,7 @@ impl Engine {
                 let last = self.sessions.get(&session)?;
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
-                let workspace = self.owner_of(&dir)?;
+                let workspace = self.current_owner_of(&dir)?;
                 Reply::Session(self.sessions.restart(&session, dir, workspace.as_ref(), size)?)
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),

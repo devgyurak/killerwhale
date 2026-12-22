@@ -92,6 +92,21 @@ impl SystemGit {
         real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?)).map(Some)
     }
 
+    /// `listed` is what git lists first. For a submodule or a separated git directory that is the git directory.
+    fn main_root(&self, listed: &CanonicalPath, bare: bool) -> Result<CanonicalPath, GitError> {
+        let dir = listed.as_path();
+        if bare || dir.join(".git").symlink_metadata().is_ok() {
+            return Ok(listed.clone());
+        }
+        let set = self.call(Invocation::read(dir, &["config", "--get", "core.worktree"]))?;
+        if set.success {
+            return real(&dir.join(output_path(&set.stdout)));
+        }
+        Err(GitError::Refused(format!(
+            "the main folder of this repository cannot be found from here (its data is in {listed}); add that folder"
+        )))
+    }
+
     fn full_status(&self, worktree: &Path) -> Result<Status, GitError> {
         let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
         let call = Invocation::read(worktree, &args).arg("--ignored=matching");
@@ -190,6 +205,13 @@ fn counted(n: usize) -> Known<u32> {
     Known::Yes(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+/// git prints an ignored folder as one entry, also when somebody cloned repositories into it.
+fn holds_repository(folder: &Path) -> bool {
+    let is_repository = |dir: &Path| dir.join(".git").symlink_metadata().is_ok();
+    let entries = || std::fs::read_dir(folder).into_iter().flatten().flatten();
+    is_repository(folder) || entries().any(|entry| is_repository(&entry.path()))
+}
+
 /// status prints a nested repository as `folder/` instead of listing its files.
 fn is_nested_repository(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -219,7 +241,7 @@ impl Git for SystemGit {
                 let list =
                     parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
                 let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
-                real(&first.path)?
+                self.main_root(&real(&first.path)?, first.bare)?
             }
         };
         Ok(RepoLocation { toplevel, main_root })
@@ -283,9 +305,12 @@ impl Git for SystemGit {
         let dir = worktree.as_path();
         let status = self.full_status(dir);
         let ignored = |kind: &Option<ChangeKind>| *kind == Some(ChangeKind::Ignored);
-        let nested = status
-            .as_ref()
-            .is_ok_and(|s| s.changes.iter().any(|c| is_nested_repository(&c.path) && !ignored(&c.unstaged)));
+        let nested = status.as_ref().is_ok_and(|s| {
+            s.changes
+                .iter()
+                .filter(|c| is_nested_repository(&c.path))
+                .any(|c| !ignored(&c.unstaged) || holds_repository(&dir.join(&c.path)))
+        });
         let masked = self.has_masked_files(dir).map(|masked| masked || nested);
         let (uncommitted, ignored_files, detached, unborn) = match &status {
             Ok(s) => {

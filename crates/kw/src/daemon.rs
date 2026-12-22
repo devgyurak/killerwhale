@@ -17,7 +17,7 @@ use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
 use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles};
-use kw_ipc::{Client, ClientError, Endpoint};
+use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -54,16 +54,17 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         ids: Arc::new(RandomIds),
     };
     let sessions = Arc::new(Sessions::open(ports, changes.clone(), env)?);
+    let git = Arc::new(SystemGit::default());
     let ports = Ports {
         store,
-        git: Arc::new(SystemGit::default()),
+        git: git.clone(),
         files: files.clone(),
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
         sessions: sessions.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
-    Ok(Arc::new(Engine::new(workspaces, sessions, files, changes, VERSION.into())))
+    Ok(Arc::new(Engine::new(workspaces, sessions, files, git, changes, VERSION.into())))
 }
 
 /// Ends every terminal in an orderly way and leaves.
@@ -81,11 +82,26 @@ fn end(engine: &Engine) -> ! {
     std::process::exit(0);
 }
 
+/// The lock can be taken for a moment by a client that checks for a daemon, or by one that is still starting or ending.
+fn own(endpoint: &Endpoint) -> Result<Lock, Box<dyn Error>> {
+    let until = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Some(lock) = endpoint.lock()? {
+            return Ok(lock);
+        }
+        let running = !matches!(Client::connect(endpoint, Caller::default()), Err(ClientError::NotRunning));
+        if running || Instant::now() >= until {
+            return Err("a daemon is already running for this folder".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     // Leaves the terminal and session of whoever started us. Fails when we already lead a session, which is as good.
     let _ = rustix::process::setsid();
     let endpoint = Endpoint::new(home);
-    let Some(lock) = endpoint.lock()? else { return Err("a daemon is already running for this folder".into()) };
+    let lock = own(&endpoint)?;
     let engine = build(&endpoint)?;
     let listener = endpoint.listen(&lock)?;
 
@@ -111,8 +127,7 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
 
 /// Starts a daemon that outlives this process, and waits until it answers.
 pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Error>> {
-    // Creates the folder with the right permissions. A daemon starting at the same moment is fine: ours then gives way.
-    drop(endpoint.lock()?);
+    endpoint.prepare()?;
     let log = endpoint.home().join("daemon.log");
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;
     let mut child = Command::new(std::env::current_exe()?)

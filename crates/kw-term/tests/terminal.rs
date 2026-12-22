@@ -112,13 +112,19 @@ fn given_new_size_when_resizing_then_program_is_told() {
 #[test]
 fn given_output_in_progress_when_attaching_then_nothing_is_missing_or_repeated() {
     // Given
-    let (terminal, _notices) = start("i=0; while [ $i -lt 3000 ]; do echo \"line $i\"; i=$((i+1)); done");
-    shows(&*terminal, "line 50");
+    let count = "while [ $i -lt $end ]; do echo \"line $i\"; i=$((i+1)); done";
+    let script = format!("stty -echo; i=0; end=60; {count}; read -r go; end=3000; {count}; read -r go");
+    let (terminal, notices) = start(&script);
+    shows(&*terminal, "line 59");
+    terminal.write(b"\r").unwrap();
 
     // When
-    let seen = replay(&terminal.attach().unwrap());
+    let attachment = terminal.attach().unwrap();
+    terminal.write(b"\r").unwrap();
+    let seen = replay(&attachment);
 
     // Then
+    assert_eq!(exit_code(&notices), Some(0));
     let expected: Vec<_> = (0..3000).map(|i| format!("line {i}")).collect();
     assert_eq!(seen.lines().collect::<Vec<_>>(), expected);
 }

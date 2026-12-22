@@ -32,6 +32,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
+| Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
+| Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition

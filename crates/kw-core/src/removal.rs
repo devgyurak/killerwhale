@@ -49,6 +49,13 @@ pub enum Blocker {
 }
 
 impl Blocker {
+    /// git refuses to remove the worktree over this unless forced. Forcing also deletes what appears meanwhile, so it
+    /// is only done for a loss the user confirmed.
+    pub fn needs_force(self) -> bool {
+        use Blocker::*;
+        matches!(self, Uncommitted | OperationInProgress | Submodules | HiddenChanges)
+    }
+
     /// True when not even an explicit confirmation can override it.
     pub fn is_absolute(self) -> bool {
         use Blocker::*;

@@ -8,7 +8,7 @@ use kw_core::id::{ArchiveId, ProjectId, WorkspaceId};
 use kw_core::name::{self, NameError};
 use kw_core::path::{CanonicalPath, innermost};
 use kw_core::project::{self, Project, ProjectKind, SeenWorktree, Workspace};
-use kw_core::removal::{self, Blocker, RemovalFacts, RemovalMode};
+use kw_core::removal::{self, Blocker, Known, RemovalFacts, RemovalMode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -64,6 +64,8 @@ pub struct Removed {
     pub archive: Option<ArchiveId>,
     /// Folder that could not be deleted completely.
     pub leftover: Option<PathBuf>,
+    /// Files ignored by git, which an archive does not keep.
+    pub ignored_files: Option<Known<u32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +109,10 @@ impl Workspaces {
         let mut projects: Vec<Project> = load(store, PROJECT)?;
         projects.sort_by_key(|p| p.added_at);
         let (workspaces, archives) = (load(store, WORKSPACE)?, load(store, ARCHIVE)?);
+        // Compared with the canonical paths of archives.
+        let real = ports.files.canonicalize_lossy(&worktrees_dir);
+        let real = real.map_err(|source| WorkspaceError::Path { path: worktrees_dir, source })?;
+        let worktrees_dir = real.as_path().to_path_buf();
         Ok(Self { projects, workspaces, archives, ports, worktrees_dir })
     }
 
@@ -144,9 +150,13 @@ impl Workspaces {
             let inside = place.toplevel.as_ref().and_then(|top| dir.relative_to(top));
             (ProjectKind::Git, place.main_root, inside.filter(|p| !p.as_os_str().is_empty()))
         };
-        if let Some(at) = self.projects.iter().position(|p| p.root == root && p.kind == kind) {
-            if start_dir.is_some() && self.projects[at].start_dir != start_dir {
-                let updated = Project { start_dir, ..self.projects[at].clone() };
+        // One project per root, or its folders would have two owners.
+        if let Some(at) = self.projects.iter().position(|p| p.root == root) {
+            let old = &self.projects[at];
+            // A folder can become a repository, but a repository is never treated as less.
+            let kind = if old.kind == ProjectKind::Git { ProjectKind::Git } else { kind };
+            let updated = Project { start_dir: start_dir.or_else(|| old.start_dir.clone()), kind, ..old.clone() };
+            if updated != *old {
                 self.ports.store.commit(&[put(PROJECT, updated.id.as_str(), &updated)?])?;
                 self.projects[at] = updated;
             }
@@ -244,13 +254,17 @@ impl Workspaces {
         if project.kind == ProjectKind::Folder {
             return Err(WorkspaceError::FolderProject);
         }
-        let name = name::sanitize(&request.name)?;
+        let (name, branch_name) = (name::sanitize(&request.name)?, name::sanitize_branch(&request.name)?);
         let base = match request.base.as_ref().or(project.base_ref.as_ref()) {
             Some(base) if base.starts_with('-') => return Err(NameError::BadBranch(base.clone()).into()),
             Some(base) => base.clone(),
             None => self.ports.git.default_base(&project.root)?,
         };
-        let folder = name::sanitize(&project.name).unwrap_or_else(|_| project.id.to_string());
+        let mut folder = name::sanitize(&project.name).unwrap_or_else(|_| project.id.to_string());
+        if self.projects.iter().any(|p| p.name == project.name && p.id != project.id) {
+            // Two repositories called `app` must not fight over names.
+            folder = format!("{folder}-{}", project.id.as_str().rsplit('_').next().unwrap_or_default());
+        }
         let parent = self.worktrees_dir.join(folder);
         self.ports
             .files
@@ -258,8 +272,8 @@ impl Workspaces {
             .map_err(|source| WorkspaceError::Path { path: parent.clone(), source })?;
         let prefix = project.branch_prefix.as_deref().map(|p| p.trim_end_matches('/')).filter(|p| !p.is_empty());
         let attempts = if request.exact { 1 } else { NAME_ATTEMPTS };
-        for candidate in name::candidates(&name, attempts) {
-            let branch = prefix.map_or_else(|| candidate.clone(), |p| format!("{p}/{candidate}"));
+        for (candidate, branch) in name::candidates(&name, attempts).zip(name::candidates(&branch_name, attempts)) {
+            let branch = prefix.map_or_else(|| branch.clone(), |p| format!("{p}/{branch}"));
             name::check_branch(&branch)?;
             let path = parent.join(&candidate);
             // Archived locations stay reserved: restoring to the same path keeps the agents' history attached.
@@ -350,13 +364,14 @@ impl Workspaces {
         let removed = match mode {
             RemovalMode::Archive => self.archive(&root, workspace)?,
             RemovalMode::Delete => {
-                self.ports.git.remove(&root, &workspace.path, !plan.blockers.is_empty())?;
+                let force = plan.blockers.iter().any(|blocker| blocker.needs_force());
+                self.ports.git.remove(&root, &workspace.path, force)?;
                 Removed::default()
             }
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
         self.workspaces.retain(|w| w.id != *id);
-        Ok(removed)
+        Ok(Removed { ignored_files: Some(plan.facts.ignored_files), ..removed })
     }
 
     fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
@@ -370,7 +385,7 @@ impl Workspaces {
         match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
             Ok(leftover) => {
                 self.archives.push(archive);
-                Ok(Removed { archive: Some(id), leftover })
+                Ok(Removed { archive: Some(id), leftover, ignored_files: None })
             }
             // The worktree is not where it belongs, so the copy stays.
             Err(error @ GitError::Stranded { .. }) => {
@@ -419,7 +434,10 @@ impl Workspaces {
     pub fn discard_archive(&mut self, id: &ArchiveId) -> Result<(), WorkspaceError> {
         let archive = self.archives.iter().find(|a| a.id == *id).cloned();
         let archive = archive.ok_or_else(|| WorkspaceError::NotFound(id.to_string()))?;
-        self.ports.git.delete_ref(&archive.repo, &Archive::ref_name(id))?;
+        // The snapshot is gone along with its repository. Keeping the record would reserve the place forever.
+        if self.ports.files.may_exist(archive.repo.as_path()) {
+            self.ports.git.delete_ref(&archive.repo, &Archive::ref_name(id))?;
+        }
         self.ports.store.commit(&[Change::Delete { kind: ARCHIVE, id: id.to_string() }])?;
         self.archives.retain(|a| a.id != *id);
         Ok(())

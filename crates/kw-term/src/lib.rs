@@ -219,12 +219,17 @@ impl ScreenLoop {
     }
 
     fn resize(&mut self, size: GridSize) {
-        if size == self.size || self.screen.resize(size).is_err() {
+        // The program gets SIGWINCH from the kernel. The terminal goes first: a program must not draw for a size that
+        // was never set.
+        let set = |size| rustix::termios::tcsetwinsize(&self.shared.master, pty::winsize(size));
+        if size == self.size || set(size).is_err() {
+            return;
+        }
+        if self.screen.resize(size).is_err() {
+            let _ = set(self.size);
             return;
         }
         self.size = size;
-        // The program gets SIGWINCH from the kernel.
-        let _ = rustix::termios::tcsetwinsize(&self.shared.master, pty::winsize(size));
         self.broadcast(&TerminalEvent::Resized(size));
     }
 

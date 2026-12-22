@@ -41,8 +41,9 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 ## Workspaces
 
 - **Ownership.** `kw_core::path::innermost` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. See [subfolder recognition](orca-parity.md#subfolder-recognition).
-- **Removal.** Facts are gathered right before removing, and anything that could not be checked counts as present. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
-- **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then moves the worktree aside, compares it with the snapshot once more, and deletes it. Files that cannot be deleted are reported and the archive is kept. Restoring recreates both, and can be repeated if it was interrupted. Ignored files are not kept, and the caller is told how many there are. Nested repositories, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
+- **Freshness.** Agents create worktrees themselves. When git says that a folder belongs to a worktree of a known project that is not listed, the project is read again before the folder gets an owner.
+- **Removal.** Facts are gathered right before removing, and anything that could not be checked counts as present. git is forced only after the user confirmed a loss that needs it. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
+- **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then moves the worktree aside, compares it with the snapshot once more, and deletes it. Files that cannot be deleted are reported. A failed removal keeps the archive unless the worktree is back in its place. Restoring recreates both, and can be repeated if it was interrupted. Ignored files are not kept, and the caller is told how many there were. Nested repositories, also in ignored folders, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
 
 ## Terminals
 

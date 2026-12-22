@@ -345,3 +345,20 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     assert!(refused.contains("unreadable request"), "{refused}");
     assert!(pong.contains("pid"), "{pong}");
 }
+
+#[test]
+fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_then_it_belongs_there() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    let added = git.current_dir(world.path("app")).args(["worktree", "add", "-q", ".claude/worktrees/task"]).status();
+
+    // When
+    let current = world.kw("app/.claude/worktrees/task/packages/web", &["worktree", "current"]);
+
+    // Then
+    assert!(added.unwrap().success());
+    assert!(current.contains(".claude/worktrees/task"), "{current}");
+}

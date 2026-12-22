@@ -6,7 +6,7 @@ use kw_core::archive::Archive;
 use kw_core::id::{ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
-use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
+use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +159,8 @@ pub enum Reply {
         /// What could not be deleted. Everything in it is also in the archive, except ignored files.
         #[serde(default, with = "any_path::option")]
         leftover: Option<PathBuf>,
+        /// Files ignored by git. They are gone; an archive does not keep them.
+        ignored_files: Option<Known<u32>>,
     },
     Text(String),
     /// The snapshot follows as a binary frame, then output.

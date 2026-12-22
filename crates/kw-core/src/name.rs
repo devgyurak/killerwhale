@@ -13,12 +13,54 @@ pub enum NameError {
     BadBranch(String),
 }
 
-/// Makes a name usable for both the folder and the branch. Keeps Unicode letters and digits.
+/// Longer runs of accents are not text, and normalizing them takes quadratic time.
+const MAX_MARKS: usize = 30;
+
+/// Makes a folder name out of what the user typed. Keeps Unicode letters and digits.
 pub fn sanitize(raw: &str) -> Result<String, NameError> {
+    let name = segment(raw);
+    if name.chars().any(char::is_alphanumeric) {
+        Ok(name)
+    } else if raw.chars().any(|c| c > '\u{2000}') {
+        // Emoji only. Orca does the same.
+        Ok("workspace".into())
+    } else {
+        Err(NameError::Empty)
+    }
+}
+
+/// Makes a branch name. Unlike a folder name it keeps `/`.
+pub fn sanitize_branch(raw: &str) -> Result<String, NameError> {
+    let part = |part: &str| {
+        let part = segment(part);
+        // git refuses `.lock` at the end.
+        part.strip_suffix(".lock").map(|rest| format!("{}-lock", rest.trim_end_matches('-'))).unwrap_or(part)
+    };
+    let parts: Vec<_> = raw.split('/').map(part).filter(|part| !part.is_empty()).collect();
+    let name = cut(&parts.join("/")).trim_end_matches(['/', '-', '.']).to_owned();
+    if name.chars().any(char::is_alphanumeric) { Ok(name) } else { sanitize(raw) }
+}
+
+fn cut(text: &str) -> &str {
+    let mut end = text.len().min(MAX_NAME_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn segment(raw: &str) -> String {
+    let mut marks = 0;
+    let bounded = raw.chars().filter(|c| {
+        marks = if is_mark(*c) { marks + 1 } else { 0 };
+        marks <= MAX_MARKS
+    });
     let mut out = String::new();
-    for c in raw.nfc() {
-        let keep = c.is_alphanumeric() || matches!(c, '_' | '.') || is_mark(c);
-        if keep {
+    for c in bounded.nfc() {
+        if is_mark(c) && out.chars().next_back().is_none_or(|before| matches!(before, '.' | '_' | '-')) {
+            continue; // belongs to no letter
+        }
+        if c.is_alphanumeric() || matches!(c, '_' | '.') || is_mark(c) {
             out.push(c);
         } else if !out.ends_with('-') {
             out.push('-');
@@ -27,22 +69,7 @@ pub fn sanitize(raw: &str) -> Result<String, NameError> {
     while out.contains("..") {
         out = out.replace("..", ".");
     }
-    let mut cut = out.len().min(MAX_NAME_BYTES);
-    while !out.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    out.truncate(cut);
-    // Dropping `.lock` can expose another `.` or `-`, so repeat until nothing changes.
-    let mut name = out.as_str();
-    loop {
-        let next = name.trim_matches(['-', '.']);
-        let next = next.strip_suffix(".lock").unwrap_or(next);
-        if next == name {
-            break;
-        }
-        name = next;
-    }
-    if name.chars().any(char::is_alphanumeric) { Ok(name.to_owned()) } else { Err(NameError::Empty) }
+    cut(&out).trim_matches(['-', '.']).to_owned()
 }
 
 /// Combining marks (accents, Indic vowels) are part of a letter. Replacing them with `-` breaks the name.
@@ -81,8 +108,8 @@ mod tests {
     #[case::korean_decomposed("\u{1112}\u{1161}\u{11ab}글", "한글")]
     #[case::traversal("../../etc", "etc")]
     #[case::leading_dash("-rf", "rf")]
-    #[case::lock_suffix("topic.lock", "topic")]
-    #[case::repeated_lock("topic.lock.lock", "topic")]
+    #[case::lone_mark("\u{301}a", "a")]
+    #[case::emoji("🚀", "workspace")]
     #[case::slashes("feat/login", "feat-login")]
     #[case::inner_dots("v1..2", "v1.2")]
     #[case::combining_mark("हिन्दी", "हिन्दी")]
@@ -95,6 +122,25 @@ mod tests {
 
         // Then
         assert_eq!(name.as_deref(), Ok(expected));
+    }
+
+    #[rstest]
+    #[case::slashes("feat/log in", "feat/log-in")]
+    #[case::lock_suffix("topic.lock", "topic-lock")]
+    #[case::inner_lock("a.lock/b", "a-lock/b")]
+    #[case::empty_parts("/a//b/", "a/b")]
+    #[case::traversal("../../etc", "etc")]
+    #[case::option("--force", "force")]
+    fn given_raw_name_when_making_a_branch_then_git_accepts_it(#[case] raw: &str, #[case] expected: &str) {
+        // Given
+        let input = raw;
+
+        // When
+        let name = sanitize_branch(input).unwrap();
+
+        // Then
+        assert_eq!(name, expected);
+        assert_eq!(check_branch(&name), Ok(()));
     }
 
     #[rstest]

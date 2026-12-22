@@ -63,9 +63,14 @@ impl Endpoint {
         PathBuf::from(format!("/tmp/killerwhale-{}/{hash:016x}.sock", uid()))
     }
 
-    /// None when another daemon runs on the same folder.
+    /// Creates the data folder, closed to others.
+    pub fn prepare(&self) -> io::Result<()> {
+        private_dir(&self.home)
+    }
+
+    /// None when another daemon runs on the same folder, or somebody is just looking.
     pub fn lock(&self) -> io::Result<Option<Lock>> {
-        private_dir(&self.home)?;
+        self.prepare()?;
         let mut options = File::options();
         let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join("daemon.lock"))?;
         match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {

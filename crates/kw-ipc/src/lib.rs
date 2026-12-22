@@ -13,7 +13,7 @@ use kw_app::api::{Caller, Failure, Reply, StreamEvent};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError, Input, StateStream, TerminalMessage, TerminalStream};
-pub use endpoint::Endpoint;
+pub use endpoint::{Endpoint, Lock};
 pub use server::serve;
 
 #[derive(Debug, Serialize, Deserialize)]

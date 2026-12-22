@@ -11,7 +11,7 @@ use libghostty_vt::fmt::{Extras, Format, Formatter};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::{Error, Terminal};
 
-/// Same as Orca's desktop default would be 5,000. A line costs little here and agents print a lot.
+/// Orca's daemon keeps 1,000. A line costs little here and agents print a lot.
 const SCROLLBACK_LINES: usize = 10_000;
 /// Longest unfinished escape sequence that can be part of a snapshot.
 const CONTINUATION_BYTES: usize = 1 << 20;
