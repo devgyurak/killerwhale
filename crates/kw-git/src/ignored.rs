@@ -115,7 +115,8 @@ fn version(meta: &Metadata) -> (i64, i64, u64) {
     (meta.mtime(), meta.mtime_nsec(), meta.len())
 }
 
-/// Deletes a folder except what is kept, and what has changed since `seen`. False when something could not be deleted.
+/// Deletes a folder except what is kept, and what has changed since `seen`. False when anything else than what is kept
+/// stays: it could not be deleted, or was saved later.
 pub(crate) fn delete_except(folder: &Path, kept: &Kept, seen: &Seen) -> bool {
     let is_done = |result: Result<()>| !matches!(result, Err(e) if e.kind() != ErrorKind::NotFound);
     let Ok(entries) = std::fs::read_dir(folder) else { return false };
@@ -131,13 +132,13 @@ pub(crate) fn delete_except(folder: &Path, kept: &Kept, seen: &Seen) -> bool {
         clean &= match meta.is_dir() {
             true if kept.dropped.contains(&own) => is_done(std::fs::remove_dir_all(&path)),
             true => delete_except(&path, kept, seen),
-            false if seen.0.get(&own) != Some(&version(&meta)) => true,
+            false if seen.0.get(&own) != Some(&version(&meta)) => false,
             false => is_done(std::fs::remove_file(&path)),
         };
     }
     // It is not empty when something in it stays.
-    clean
-        && !matches!(std::fs::remove_dir(folder), Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty))
+    let gone = std::fs::remove_dir(folder);
+    clean && !matches!(gone, Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty))
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -203,7 +204,7 @@ mod tests {
             names.sort();
             names
         };
-        assert!(clean);
+        assert!(!clean);
         assert_eq!(left(&folder), ["packages"]);
         assert_eq!(left(&folder.join("packages/web")), ["new.ts", "saved.ts"]);
     }

@@ -16,6 +16,7 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, SessionState};
+use rstest::rstest;
 use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
 
 struct Setup {
@@ -111,14 +112,21 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
     assert_eq!(s.sessions.count_in(&place(&id, "/w/app")), working(1, 0));
 }
 
-#[test]
-fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_in_both() {
+/// Any program can print where it is, so only what the system tells counts.
+#[rstest]
+#[case::really_there("/w/fix/packages", working(1, 0))]
+#[case::only_says_so("/w/app", working(0, 0))]
+fn given_terminal_that_says_it_moved_when_counting_then_it_counts_where_its_programs_are(
+    #[case] folder: &str,
+    #[case] expected: Known<Working>,
+) {
     // Given
     let s = setup();
     let (first, second) = (WorkspaceId::new("ws_1"), WorkspaceId::new("ws_2"));
     *s.terminals.while_starting.lock().unwrap() =
         Some(Box::new(|notices| notices(TerminalNotice::Cwd("/w/fix/packages".into()))));
     s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", folder);
 
     // When
     s.sessions.assign(|dir| {
@@ -127,7 +135,33 @@ fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_
     });
 
     // Then
-    assert_eq!([&first, &second].map(|id| s.sessions.count_in(&place(id, "/w/none"))), [working(1, 0), working(1, 0)]);
+    assert_eq!(s.sessions.count_in(&place(&first, "/w/app")), working(1, 0));
+    assert_eq!(s.sessions.count_in(&place(&second, "/w/fix")), expected);
+}
+
+/// The user confirmed the end of those that were there.
+#[test]
+fn given_terminal_that_comes_while_others_end_when_ending_all_of_a_workspace_then_it_goes_on() {
+    // Given
+    let s = setup();
+    let id = WorkspaceId::new("ws_1");
+    let assign = |sessions: &Sessions| sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))));
+    s.sessions.create(terminal()).unwrap();
+    assign(&s.sessions);
+    let (sessions, terminated) = (s.sessions.clone(), s.terminals.terminated.clone());
+    let comes = std::thread::spawn(move || {
+        support::eventually(|| terminated.load(Ordering::SeqCst) == 1);
+        sessions.create(terminal()).unwrap();
+        assign(&sessions);
+    });
+
+    // When
+    let left = s.sessions.end_all_in(&place(&id, "/w/app"), std::time::Duration::from_secs(20));
+    comes.join().unwrap();
+
+    // Then
+    assert!(left.is_err());
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }
 
 #[test]

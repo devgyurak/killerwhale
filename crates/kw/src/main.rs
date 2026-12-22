@@ -421,8 +421,16 @@ impl App {
                 return self.show(&sessions, || sessions.iter().map(session_line).collect::<Vec<_>>().join("\n"));
             }
             TerminalCommand::Create { worktree, dir, name, command } => {
-                let workspace = worktree.map(|wanted| self.workspace(Some(&wanted)).map(|w| w.id)).transpose()?;
-                let dir = dir.map(absolute).transpose()?;
+                let workspace = worktree.as_deref().map(|wanted| self.workspace(Some(wanted))).transpose()?;
+                let mut dir = dir.map(absolute).transpose()?;
+                // A folder below the worktree is where to start. The worktree itself may have a start folder of its own.
+                if let (None, Some(workspace), Some(wanted)) =
+                    (&dir, &workspace, worktree.filter(|w| select::is_path(w)))
+                {
+                    let wanted = std::fs::canonicalize(absolute(wanted.into())?)?;
+                    dir = Some(wanted).filter(|wanted| wanted != workspace.path.as_path());
+                }
+                let workspace = workspace.map(|workspace| workspace.id);
                 Request::CreateSession(NewSession { dir, workspace, command, name, size: attach::window_size() })
             }
             TerminalCommand::Read { terminal, lines } => {

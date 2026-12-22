@@ -796,6 +796,33 @@ fn given_folder_that_became_a_worktree_while_no_daemon_ran_when_one_starts_then_
     assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], fix["id"]);
 }
 
+#[rstest]
+#[case::by_name("fix", "kw/worktrees/app/fix")]
+#[case::by_its_path("kw/worktrees/app/fix", "kw/worktrees/app/fix")]
+#[case::by_a_folder_below("kw/worktrees/app/fix/packages/web", "kw/worktrees/app/fix/packages/web")]
+fn given_worktree_named_in_some_way_when_creating_a_terminal_then_it_starts_in_the_folder_that_was_named(
+    #[case] named: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let named = if_path(&world, named);
+
+    // When
+    let terminal = world.id("", &["terminal", "create", "--worktree", &named, "--", "sleep", "60"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let real = world.path(expected).canonicalize().unwrap();
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["start_dir"].as_str(), real.to_str());
+}
+
+fn if_path(world: &World, named: &str) -> String {
+    if named.contains('/') { world.path(named).to_str().unwrap().to_owned() } else { named.to_owned() }
+}
+
 #[test]
 fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_ends() {
     // Given

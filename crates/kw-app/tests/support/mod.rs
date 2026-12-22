@@ -218,3 +218,12 @@ impl Terminal for FakeTerminal {
         self.terminated.fetch_add(1, Ordering::SeqCst);
     }
 }
+
+/// Waits until something another thread does has happened.
+pub fn eventually(mut happened: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !happened() {
+        assert!(std::time::Instant::now() < until, "it never happened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

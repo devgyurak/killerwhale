@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kw_app::ports::{Git, NewWorktree};
 use kw_app::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::{Blocker, Known, RemovalMode};
@@ -1160,6 +1161,47 @@ fn given_recreated_worktree_with_something_staged_when_restoring_then_it_is_left
     // Then
     assert!(restored.is_err());
     assert_eq!(git(&path, &["show", ":staged.txt"]), "only in the index");
+}
+
+#[test]
+fn given_removal_cut_off_before_git_forgot_the_worktree_when_restoring_then_it_is_back_as_it_was() {
+    // Given
+    let mut s = setup();
+    let (_, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    write(&path.join("staged.txt"), "staged");
+    git(&path, &["add", "staged.txt"]);
+    let (repo, place) = (CanonicalPath::new(&s.repo).unwrap(), CanonicalPath::new(&path).unwrap());
+    let snapshot = support::git_adapter().snapshot(&place, "refs/killerwhale/archive/x").unwrap();
+    std::fs::rename(&path, Archive::aside(&path, &snapshot).unwrap()).unwrap();
+
+    // When
+    support::git_adapter().restore(&repo, &path, Some("fix"), &snapshot).unwrap();
+
+    // Then
+    assert_eq!((read(&path.join(".env")).as_str(), status(&path).as_str()), ("KEY=1", "A  staged.txt"));
+    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 2);
+}
+
+/// The archive has a file that the rules ignore, and somebody has made another one of that name.
+#[test]
+fn given_ignored_file_made_after_an_interrupted_restore_when_restoring_again_then_it_is_not_replaced() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "archived");
+    git(&path, &["add", "-f", ".env"]);
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    cut_off_restore(&s, &path);
+    write(&path.join(".env"), "newer");
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert_eq!(read(&path.join(".env")), "newer");
 }
 
 #[test]
