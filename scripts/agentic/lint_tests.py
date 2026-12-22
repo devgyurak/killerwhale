@@ -18,7 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_text import comments, line_of, mask, matching_brace
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_ATTR_RE = re.compile(r"#\[\s*(?:cfg_attr\((?:[^()\]]|\((?:[^()]|\([^()]*\))*\))*,\s*)?(?:\w+::)*(?:test|rstest|test_case)\b")
+ATTR_RE = re.compile(r"#\[")
+TEST_RE = re.compile(r"\s*(?:\w+::)*(?:test|rstest|test_case)\b")
+CFG_ATTR_RE = re.compile(r"\s*cfg_attr\s*\(")
 FN_RE = re.compile(r"\bfn\s+(\w+)")
 NAME_RE = re.compile(r"^(?:test_)?given_\w+_when_\w+_then_\w+$")
 STEP_RE = re.compile(r"^\s*//\s*(Given|When / Then|When|Then)\b", re.MULTILINE)
@@ -26,6 +28,23 @@ CONTROL_RE = re.compile(r"\b(if|for|while|loop|match)\b(?!\s*<)")
 SLEEP_RE = re.compile(r"\bsleep(?:_ms|_until)?\s*\(")
 IGNORE_RE = re.compile(r"#\[\s*(?:ignore\b|cfg_attr\([^\]]*\bignore\b|cfg\(\s*(?:false|any\(\s*\))\s*\))")
 VALID_STEPS = (["Given", "When", "Then"], ["Given", "When / Then"])
+
+
+def makes_a_test(masked: str, start: int) -> bool:
+    """Does the attribute whose content starts here make its function a test? Looks into `cfg_attr`, also a nested one."""
+    if TEST_RE.match(masked, start):
+        return True
+    inner = CFG_ATTR_RE.match(masked, start)
+    if not inner:
+        return False
+    depth, applied = 0, []
+    for at in range(inner.end(), len(masked)):
+        if masked[at] in ")]" and depth == 0:
+            break
+        depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(masked[at], 0)
+        if masked[at] == "," and depth == 0:  # the first part is the condition
+            applied.append(at + 1)
+    return any(makes_a_test(masked, at) for at in applied)
 
 
 def attribute_block(masked: str, position: int) -> str:
@@ -52,7 +71,7 @@ def lint_source(source: str, label: str) -> list[str]:
     masked, notes = mask(source), comments(source)
     problems: list[str] = []
     seen: set[int] = set()
-    for attr in TEST_ATTR_RE.finditer(masked):
+    for attr in (found for found in ATTR_RE.finditer(masked) if makes_a_test(masked, found.end())):
         fn = FN_RE.search(masked, attr.end())
         if fn is None or fn.start() in seen:
             continue

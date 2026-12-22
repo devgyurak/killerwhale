@@ -558,6 +558,8 @@ class RustTestLint(unittest.TestCase):
             "#[ignore]\n    #[case(Point { x: 1 })]\n    #[rstest]",
             "#[test]\n    #[cfg(any())]",
             "#[cfg(false)]\n    #[test]",
+            '#[cfg_attr(all(not(any(miri, windows)), feature = "pty"), test)]\n    #[ignore]',
+            '#[cfg_attr(feature = "a", cfg_attr(feature = "b", test))]\n    #[ignore]',
         ):
             with self.subTest(attributes):
                 self.assertEqual(len(lint_tests.lint_source(GOOD_TEST.replace("#[test]", attributes), "a.rs")), 1)
@@ -618,6 +620,16 @@ class StopGateRunner(unittest.TestCase):
             agent.kill()
             agent.wait(10)
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
+
+    def test_given_agent_that_was_gone_before_the_first_command_when_running_then_it_ends_at_once(self) -> None:
+        with patch.object(stop_gate, "AGENT", 1), self.assertRaises(SystemExit):
+            stop_gate.run(["sleep", "60"], ROOT, timeout=60)
+
+    def test_given_hook_command_when_a_shell_runs_it_then_the_hook_takes_its_place(self) -> None:
+        for settings in (".claude/settings.json", ".codex/hooks.json"):
+            for groups in json.loads((ROOT / settings).read_text(encoding="utf-8"))["hooks"].values():
+                for hook in (hook for group in groups for hook in group["hooks"]):
+                    self.assertIn('|| exec python3 "$f"', hook["command"], settings)
 
     def test_given_silent_failure_when_running_then_it_is_not_a_pass(self) -> None:
         self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT, timeout=60) or "")
@@ -975,12 +987,16 @@ class ScratchRepo(unittest.TestCase):
     def test_given_doc_built_into_a_crate_when_it_changes_then_rust_counts_as_changed(self) -> None:
         source, doc = self.repo / "crates/x/src/lib.rs", self.repo / "docs/architecture.md"
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text('const GUIDE: &str = include_str!("../../../docs/architecture.md");\n', encoding="utf-8")
-        before = stop_gate.rust_fingerprint(self.repo)
-        (self.repo / "docs/agentic-workflow.md").write_text("x\n", encoding="utf-8")
-        self.assertEqual(stop_gate.rust_fingerprint(self.repo), before)
-        doc.unlink()
-        self.assertNotEqual(stop_gate.rust_fingerprint(self.repo), before)
+        for code in ('const GUIDE: &str = include_str!("../../../docs/architecture.md");\n', 'let guide = root.join("docs/architecture.md");\n'):
+            with self.subTest(code):
+                source.write_text(code, encoding="utf-8")
+                doc.write_text("old\n", encoding="utf-8")
+                before = stop_gate.rust_fingerprint(self.repo)
+                with (self.repo / "docs/agentic-workflow.md").open("a", encoding="utf-8") as other:
+                    other.write("x\n")
+                self.assertEqual(stop_gate.rust_fingerprint(self.repo), before)
+                doc.unlink()
+                self.assertNotEqual(stop_gate.rust_fingerprint(self.repo), before)
 
     def test_given_failure_count_that_cannot_be_removed_when_stopping_then_the_passed_checks_count(self) -> None:
         doc = self.repo / "docs/architecture.md"
@@ -1192,13 +1208,21 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_state_folder_that_cannot_be_written_when_generating_then_copies_are_still_updated(self) -> None:
         source, state = self.repo / ".claude/rules/rust.md", self.repo / ".git/agentic"
-        source.write_text("# changed\n", encoding="utf-8")
         state.mkdir(exist_ok=True)
-        state.chmod(0o500)
         self.addCleanup(state.chmod, 0o700)
-        out = self.script("scripts/agentic/sync_agent_assets.py")
-        self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "# changed\n")
-        self.assertEqual(out.returncode, 0, out.stderr)
+        for lock in (False, True):  # it is there after any earlier run
+            with self.subTest(lock):
+                source.write_text(f"# changed {lock}\n", encoding="utf-8")
+                state.chmod(0o700)
+                if lock:
+                    self.script("scripts/agentic/sync_agent_assets.py")
+                    self.git("add", ".agents")
+                    self.git("commit", "-qm", "copies")
+                    source.write_text("# changed again\n", encoding="utf-8")
+                state.chmod(0o500)
+                out = self.script("scripts/agentic/sync_agent_assets.py")
+                self.assertEqual((self.repo / ".agents/rules/rust.md").read_bytes(), source.read_bytes())
+                self.assertEqual((out.returncode, "cannot be written" in out.stderr), (0, True), out.stderr)
 
     def test_given_folder_of_somebody_else_called_like_one_of_a_killed_run_when_generating_then_it_stays(self) -> None:
         drafts = self.repo / ".agents/skills/.replacing-local"

@@ -52,7 +52,7 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 
 - Claude Code and Pi do not load the hooks of the repository when they are started in a subfolder. Only the tools can change that. The instructions, pre-commit, and CI still apply, and killerwhale's own hooks do not depend on it because they are installed per user.
 - A session on an unmerged branch is asked to repair what an earlier session committed there.
-- Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it.
+- Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it. A file inside them counts when a Rust source has its path in a string.
 - pre-commit sets changes that are not staged aside while its hooks run, so they check what is committed. Running `doc_sync.py check --staged` by hand checks links in the files on disk.
 - The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
 - When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` for 30 days, for a program that was still writing to it. When `.git` is on another file system it stays next to the new one in a `.replaced-*` folder, which nobody deletes: a folder of that name may be somebody else's. A `.replacing-*` folder is left by a run that was killed. Its content is never deleted by age, and the next run puts it back. Folders of that name without the mark of the generator are left alone.

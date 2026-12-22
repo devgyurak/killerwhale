@@ -42,6 +42,7 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
 
 # seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
 LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 360, "tests": 360}
+AGENT = os.getppid()  # as early as possible: it may be gone before the first command starts
 TAIL = 3000  # characters of a failure that are shown
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
@@ -54,7 +55,7 @@ CHANGED = "[Rust] The code was changed while it was being checked, so the result
 STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
 # Everything else may be read by a build script or a test
 NOT_RUST = ("docs/", "scripts/agentic/", "scripts/agent-hooks/", ".claude/", ".agents/", ".codex/", ".grok/", ".pi/", ".github/")
-_NAMED_RE = re.compile(r'"(?:[^"\n]*?/)?((?:' + "|".join(map(re.escape, NOT_RUST)) + r')[^"\n]*|[^"\n/]+\.md)"')
+_NAMED_RE = re.compile(r'"(?:[^"\n]*?/)??((?:' + "|".join(map(re.escape, NOT_RUST)) + r')[^"\n]*|[^"\n/]+\.md)"')
 
 
 def isolated_env(home: str) -> dict[str, str]:
@@ -100,9 +101,9 @@ def end_group(process: subprocess.Popen[bytes]) -> None:
 
 def ends_in_time(process: subprocess.Popen[bytes], timeout: float) -> bool:
     """Also ends this hook when the agent that waits for it is gone, however that happened."""
-    until, agent = time.monotonic() + timeout, os.getppid()
+    until = time.monotonic() + timeout
     while not has_exited(process, max(0.0, min(2.0, until - time.monotonic()))):
-        if os.getppid() != agent:
+        if os.getppid() != AGENT:
             sys.exit("the agent is gone")
         if time.monotonic() >= until:
             return False

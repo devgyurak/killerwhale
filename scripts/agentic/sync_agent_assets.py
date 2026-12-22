@@ -347,14 +347,16 @@ def _sync(is_alone: bool) -> SyncResult:
     for path in _stale_marked(expected):
         done = not _linked(path) and _replace(path, None, recorded)
         (result.written if done else result.conflicts).append(_rel(path))
-    if record_file and not is_alone:
-        print(f"{record_file.parent} cannot be written, so the next run takes what is generated now for edits, unless it is committed", file=sys.stderr)
-    elif record_file:
+    if record_file:
         kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
-        record_file.parent.mkdir(parents=True, exist_ok=True)
-        half = record_file.with_name(f"{record_file.name}.half")
-        half.write_text(json.dumps(kept, indent=1), encoding="utf-8")
-        half.replace(record_file)
+        try:
+            if not is_alone:
+                raise PermissionError
+            half = record_file.with_name(f"{record_file.name}.half")
+            half.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+            half.replace(record_file)
+        except OSError:
+            print(f"{record_file.parent} cannot be written, so the next run takes what is generated now for edits, unless it is committed", file=sys.stderr)
     return result
 
 
