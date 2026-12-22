@@ -178,10 +178,13 @@ def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str |
     for ref in (name, *([] if makes_one else [f"refs/remotes/origin/{name}"])):  # git makes a branch from the second one
         added = output("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--") if top else None
         if added is not None:
-            there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))][:100]
-            # not a file that git knows by another spelling, or a folder of such files
-            own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there) if there else None
-            return (own or "").split("\0")[0] or None
+            there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))]
+            for start in range(0, len(there), 500):  # as many as fit on a command line
+                # not a file that git knows by another spelling, or a folder of such files
+                own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500])
+                if own:
+                    return own.split("\0")[0]
+            return None
     return None
 
 

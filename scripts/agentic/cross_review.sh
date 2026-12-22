@@ -78,7 +78,7 @@ project = json.load(open(".claude/settings.json"))
 print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git * --out*)"]},
                   "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]},
                   "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-                              "autoAllowBashIfSandboxed": False, "filesystem": {"denyWrite": sys.argv[1:]}}}))
+                              "autoAllowBashIfSandboxed": True, "filesystem": {"denyWrite": sys.argv[1:]}}}))
 EOF
       claude -p --no-session-persistence --restricted --strict-mcp-config --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \

@@ -409,7 +409,12 @@ class GuardCommands(unittest.TestCase):
             git("commit", "-qm", "file")
             git("update-ref", "refs/remotes/origin/new", "theirs")
             git("switch", "-q", "main")
+            (repo / "local.toml").unlink()
+            git("switch", "-q", "theirs")
+            git("switch", "-q", "main")
+            (repo / "local.toml").write_text("mine", encoding="utf-8")
             for command, denied in (
+                ("checkout -", True),
                 ("switch flat", False),
                 ("switch -c new", False),
                 ("checkout --orphan new", False),
