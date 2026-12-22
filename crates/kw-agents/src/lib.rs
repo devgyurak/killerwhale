@@ -3,13 +3,11 @@
 
 mod codex;
 mod hooks;
-mod processes;
 mod programs;
 mod shell;
 mod status_line;
 
 pub use hooks::{HookError, HookState, Hooks};
-pub use processes::SystemProcesses;
 pub use programs::Programs;
 pub use shell::LoginShell;
 pub use status_line::user_status_line;

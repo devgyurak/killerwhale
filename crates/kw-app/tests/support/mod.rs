@@ -137,9 +137,11 @@ pub struct FakeTerminals {
     pub while_saving: Arc<Mutex<Option<Hook>>>,
     pub sinks: Arc<Mutex<Vec<NoticeSink>>>,
     pub started: Mutex<Vec<TerminalSpec>>,
+    /// How many were told to end.
+    pub terminated: Arc<AtomicU64>,
 }
 
-struct FakeTerminal(Arc<Mutex<Option<Hook>>>);
+struct FakeTerminal(Arc<Mutex<Option<Hook>>>, Arc<AtomicU64>);
 
 impl Terminals for FakeTerminals {
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError> {
@@ -148,7 +150,7 @@ impl Terminals for FakeTerminals {
             hook(&notices);
         }
         self.sinks.lock().unwrap().push(notices);
-        Ok(Arc::new(FakeTerminal(self.while_saving.clone())))
+        Ok(Arc::new(FakeTerminal(self.while_saving.clone(), self.terminated.clone())))
     }
 
     fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError> {
@@ -188,5 +190,7 @@ impl Terminal for FakeTerminal {
         Some(LEADER)
     }
 
-    fn terminate(&self) {}
+    fn terminate(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
 }

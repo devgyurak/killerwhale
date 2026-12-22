@@ -89,9 +89,11 @@ pub struct WorktreeInspection {
     pub operation_in_progress: Known<bool>,
     pub submodules: Known<bool>,
     pub hidden_changes: Known<bool>,
+    /// Differs when the list of changed and ignored files does.
+    pub digest: Option<u64>,
 }
 
-/// What is left of an archived worktree besides the snapshot.
+/// What is left of a removed worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Retired {
     /// Set when something could not be deleted.
@@ -120,7 +122,13 @@ pub trait Git: Send + Sync {
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
     ) -> Result<Retired, GitError>;
-    fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError>;
+    /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
+    fn remove(
+        &self,
+        repo: &CanonicalPath,
+        worktree: &CanonicalPath,
+        seen: &WorktreeInspection,
+    ) -> Result<Retired, GitError>;
     /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached, and puts the kept
     /// files back. Can be repeated after a failure.
     fn restore(
@@ -146,9 +154,9 @@ pub trait Files: Send + Sync {
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
 }
 
-/// Number of terminals and agents running in a workspace.
+/// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &WorkspaceId) -> Known<u32>;
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32>;
 }
 
 /// What to run in a new terminal.

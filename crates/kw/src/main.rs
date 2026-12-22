@@ -96,6 +96,10 @@ enum Loss {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
+    /// The folder is gone, and with it what git knew about its index.
+    MissingFolder,
+    /// Programs that work in the folder.
+    Running,
 }
 
 impl From<Loss> for Blocker {
@@ -107,6 +111,8 @@ impl From<Loss> for Blocker {
             Loss::Submodules => Self::Submodules,
             Loss::HiddenChanges => Self::HiddenChanges,
             Loss::IgnoredFiles => Self::IgnoredFiles,
+            Loss::MissingFolder => Self::MissingFolder,
+            Loss::Running => Self::LiveSessions,
         }
     }
 }
@@ -301,6 +307,7 @@ impl App {
                     if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
                 format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
+            Reply::Removed { leftover: Some(dir), .. } => format!("removed; could not delete all of {}", dir.display()),
             Reply::Text(text) => text.clone(),
             _ => "done".into(),
         })

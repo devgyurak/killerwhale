@@ -32,10 +32,17 @@ impl Default for WithoutQueries {
     }
 }
 
+fn is_number(text: &[u8]) -> bool {
+    text.iter().all(|byte| byte.is_ascii_digit() || *byte == b';')
+}
+
 fn is_question(sequence: &[u8]) -> bool {
     match sequence {
         [0x1b, b'[', middle @ .., last] => match last {
-            b'c' | b'n' | b'x' => true,
+            // `?6c` and `>4n` set something, and `*x` or `$x` draw.
+            b'c' => is_number(middle.strip_prefix(b">").or_else(|| middle.strip_prefix(b"=")).unwrap_or(middle)),
+            b'n' => is_number(middle.strip_prefix(b"?").unwrap_or(middle)),
+            b'x' => is_number(middle),
             b'p' => middle.ends_with(b"$"),
             b'q' => middle.starts_with(b">"),
             b'u' => middle.starts_with(b"?"),
@@ -46,6 +53,8 @@ fn is_question(sequence: &[u8]) -> bool {
             }
             _ => false,
         },
+        // Titles may be anything.
+        [0x1b, b']', b'0' | b'1' | b'2', b';', ..] => false,
         [0x1b, b']', body @ ..] => body.split(|byte| matches!(byte, b';' | 0x07 | 0x1b)).any(|part| part == b"?"),
         [0x1b, b'P', body @ ..] => body.starts_with(b"$q") || body.starts_with(b"+q"),
         [0x1b, b'_', b'G', body @ ..] => body.split(|byte| matches!(byte, b',' | b';')).any(|part| part == b"a=q"),
@@ -101,6 +110,8 @@ impl WithoutQueries {
                 self.held.push(byte);
                 self.pass(State::Text, shown);
             }
+            // Terminals act on these at once and go on with the sequence.
+            (State::Csi, 0x00..=0x17 | 0x19 | 0x1c..=0x1f) => shown.push(byte),
             (State::Csi, _) => {
                 self.held.push(byte);
                 match byte {
@@ -146,6 +157,8 @@ mod tests {
     #[case::title(b"\x1b]2;what?\x07a", b"\x1b]2;what?\x07a")]
     #[case::setting(b"\x1bP$qm\x1b\\a\x1bPq#0\x1b\\b", b"a\x1bPq#0\x1b\\b")]
     #[case::picture(b"\x1b_Gi=1,a=q;AAAA\x1b\\a\x1b_Ga=T;AAAA\x1b\\b", b"a\x1b_Ga=T;AAAA\x1b\\b")]
+    #[case::looks_like_one(b"\x1b[?6ca\x1b[>4nb\x1b[2*xc\x1b]2;?\x07", b"\x1b[?6ca\x1b[>4nb\x1b[2*xc\x1b]2;?\x07")]
+    #[case::newline_inside(b"a\x1b[6\nnb", b"a\nb")]
     #[case::interrupted(b"\x1b[3\x1b[6na\x1b7b", b"\x1b[3a\x1b7b")]
     #[case::text("é\u{1b}[31m한".as_bytes(), "é\u{1b}[31m한".as_bytes())]
     fn given_output_when_filtering_then_only_questions_are_gone(#[case] output: &[u8], #[case] expected: &[u8]) {

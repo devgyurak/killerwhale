@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kw_agents::{LoginShell, Programs, SystemProcesses};
+use kw_agents::{LoginShell, Programs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::changes::Changes;
@@ -18,9 +18,10 @@ use kw_app::engine::Engine;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::agent::{Agent, AgentKind};
+use kw_core::environment::{is_basic, is_for_git, own_path};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
-use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles};
+use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
@@ -62,6 +63,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         terminals: Arc::new(PtyTerminals),
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
+        processes: Arc::new(SystemProcesses),
     };
     let agents = AgentPorts {
         store: store.clone(),
@@ -188,6 +190,10 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
     let mut child = Command::new(std::env::current_exe()?)
         .arg0("killerwhale-daemon")
         .args(["daemon", "run"])
+        // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
+        .env_clear()
+        .envs(std::env::vars().filter(|(name, _)| is_basic(name) || is_for_git(name)))
+        .env("PATH", own_path(&std::env::var("PATH").unwrap_or_default()))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")

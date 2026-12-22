@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kw_agents::{LoginShell, Programs, SystemProcesses, user_status_line};
-use kw_app::ports::{AgentPrograms, Processes};
+use kw_agents::{LoginShell, Programs, user_status_line};
+use kw_app::ports::AgentPrograms;
 use kw_core::agent::AgentKind;
 use rstest::rstest;
 use serde_json::json;
@@ -147,27 +147,6 @@ fn given_pi_and_claude_when_starting_them_then_they_are_told_to_report() {
     assert!(std::fs::read_to_string(&pi[1]).unwrap().contains("const KW = \"/opt/kw\";"));
     let settings: serde_json::Value = serde_json::from_str(&claude[1]).unwrap();
     assert!(settings["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap().contains("hook claude"));
-}
-
-#[test]
-fn given_program_in_a_subfolder_when_listing_processes_then_its_folder_and_session_are_known() {
-    // Given
-    let home = Home::new();
-    let folder = home.path("app/packages/web");
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut child = Command::new("/bin/sleep").arg("60").current_dir(&folder).spawn().unwrap();
-
-    // When
-    let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());
-    let place = (SystemProcesses.cwd(child.id()), SystemProcesses.session_of(child.id()));
-    child.kill().unwrap();
-    child.wait().unwrap();
-
-    // Then
-    let listed = listed.unwrap();
-    assert_eq!((listed.parent, listed.command.as_str()), (std::process::id(), "/bin/sleep 60"));
-    assert_eq!(place, (Some(folder), SystemProcesses.session_of(std::process::id())));
-    assert_eq!(SystemProcesses.cwd(child.id()), None);
 }
 
 #[test]

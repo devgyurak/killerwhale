@@ -569,3 +569,43 @@ fn given_no_daemon_or_nonsense_when_a_hook_runs_then_it_succeeds_and_starts_noth
     assert_eq!(codes, [Some(0); 4]);
     assert_eq!(world.kw("", &["daemon", "status"]), "not running");
 }
+
+#[test]
+fn given_daemon_started_by_an_agent_when_git_runs_a_hook_then_the_hook_does_not_see_the_agents_settings() {
+    // Given
+    let world = World::new();
+    let hook = world.path("app/.git/hooks/post-checkout");
+    let seen = world.path("seen");
+    std::fs::write(&hook, format!("#!/bin/sh\nenv > {}\n", seen.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut add = world.command(&world.path("app"), &["project", "add"]);
+    let added = add.env("CODEX_HOME", "/orca/codex").env("ORCA_PANE", "1").status().unwrap();
+
+    // When
+    world.kw("app", &["worktree", "create", "fix"]);
+
+    // Then
+    let env = std::fs::read_to_string(&seen).unwrap();
+    assert!(added.success() && env.contains("HOME="), "{env}");
+    assert!(!env.contains("CODEX_HOME") && !env.contains("ORCA_PANE"), "{env}");
+}
+
+#[test]
+fn given_shell_that_moved_into_a_worktree_silently_when_removing_it_then_it_is_refused_until_confirmed() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let folder = world.path("kw/worktrees/app/fix/packages");
+    let script = format!("cd '{}' && echo moved; read x", folder.display());
+    let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_shown(&terminal, "moved");
+
+    // When
+    let refused = world.refusal("", &["worktree", "rm", "fix"]);
+    world.kw("", &["worktree", "rm", "fix", "--lose", "running"]);
+
+    // Then
+    assert!(refused.contains("LiveSessions"), "{refused}");
+    assert!(!folder.exists());
+}

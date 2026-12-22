@@ -100,9 +100,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     /// Every group of programs in the terminal session: the program, its foreground job, and jobs in the background, such
     /// as a server an agent started. Hangs them up.
-    fn hang_up(&self) -> Vec<Pid> {
+    fn hang_up(&self) -> Option<(Pid, Vec<Pid>)> {
         let child = lock(&self.child);
-        let Some(pid) = *child else { return Vec::new() };
+        let pid = (*child)?;
         let foreground = rustix::termios::tcgetpgrp(&self.master).ok().filter(|group| *group != pid);
         let mut groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
         // While the program is not reaped, its number cannot belong to another session.
@@ -119,7 +119,7 @@ impl Shared {
             // A stopped job cannot react to the hangup.
             let _ = rustix::process::kill_process_group(*group, Signal::CONT);
         }
-        groups
+        Some((pid, groups))
     }
 
     fn ask<T>(
@@ -318,7 +318,7 @@ impl Terminal for PtyTerminal {
         if self.0.terminating.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut groups = self.0.hang_up();
+        let Some((session, mut groups)) = self.0.hang_up() else { return };
         ENDING.fetch_add(1, Ordering::AcqRel);
         std::thread::spawn(move || {
             let until = Instant::now() + KILL_GRACE;
@@ -331,7 +331,11 @@ impl Terminal for PtyTerminal {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            for group in groups {
+            // A group may have ended just now and its number gone to somebody else, but then not in this session.
+            let ours = |member: &Pid| rustix::process::getsid(Some(*member)).is_ok_and(|own| own == session);
+            let left: Vec<_> = if groups.is_empty() { Vec::new() } else { processes::all() };
+            let left = left.into_iter().filter(ours).filter_map(|pid| rustix::process::getpgid(Some(pid)).ok());
+            for group in left.collect::<std::collections::HashSet<_>>().into_iter().filter(|g| groups.contains(g)) {
                 let _ = rustix::process::kill_process_group(group, Signal::KILL);
             }
             ENDING.fetch_sub(1, Ordering::AcqRel);

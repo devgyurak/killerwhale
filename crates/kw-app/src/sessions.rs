@@ -5,16 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::Known;
-use kw_core::session::{GridSize, Session, SessionState};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Ids, LiveSessions, Screens, Store, StoreError, Terminal, TerminalError, TerminalEvent,
-    TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Ids, LiveSessions, Processes, Screens, Store, StoreError, Terminal, TerminalError,
+    TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -26,6 +27,7 @@ pub struct SessionPorts {
     pub terminals: Arc<dyn Terminals>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
+    pub processes: Arc<dyn Processes>,
 }
 
 struct Live {
@@ -231,6 +233,10 @@ impl Sessions {
         let result = match started {
             Ok(terminal) => {
                 let session = table.records.get(&id).cloned().unwrap_or(session);
+                if table.shut {
+                    // The daemon began to end meanwhile and has not seen this one.
+                    terminal.terminate();
+                }
                 if session.is_running() {
                     table.live.insert(id, Live { terminal, saved_at: 0 });
                 }
@@ -505,18 +511,38 @@ impl Sessions {
 }
 
 impl LiveSessions for Sessions {
-    fn count_in(&self, workspace: &WorkspaceId) -> Known<u32> {
-        let table = self.table();
-        let here = |id: &&SessionId| {
-            let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
-            own == Some(workspace) || table.standing.get(*id) == Some(workspace)
+    /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
+    /// have outlived the terminal it was started in.
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32> {
+        let (mut terminals, leaders) = {
+            let table = self.table();
+            let here = |id: &&SessionId| {
+                let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
+                own == Some(workspace) || table.standing.get(*id) == Some(workspace)
+            };
+            let terminals: HashSet<_> = table.live.keys().chain(&table.starting).filter(here).cloned().collect();
+            let leaders = table.live.iter().filter_map(|(id, live)| Some((live.terminal.leader()?, id.clone())));
+            (terminals, leaders.collect::<HashMap<_, _>>())
         };
-        let here: HashSet<_> = table.live.keys().chain(&table.starting).filter(here).cloned().collect();
-        drop(table);
-        // Agents in other terminals, or in a terminal of ours that was started elsewhere.
-        match self.agents.count_in(workspace, &here) {
-            Known::Yes(more) => Known::Yes(u32::try_from(here.len()).unwrap_or(u32::MAX).saturating_add(more)),
-            Known::Unknown => Known::Unknown,
+        let processes = &self.ports.processes;
+        let Ok(running) = processes.list() else { return Known::Unknown };
+        let mut others = 0;
+        for process in running {
+            let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
+            let inside = processes.cwd(process.pid).map(|dir| dir.starts_with(path.as_path()));
+            match (terminal, inside) {
+                (Some(terminal), Some(true)) => drop(terminals.insert(terminal.clone())),
+                // Of another user, as after `sudo`. It may be anywhere, unless it is gone already.
+                (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
+                    terminals.insert(terminal.clone());
+                }
+                (None, Some(true)) if !is_bystander(&process.command) => others += 1,
+                _ => {}
+            }
         }
+        // Agents that report from here although their process was not found in the folder.
+        let Known::Yes(agents) = self.agents.count_in(workspace, &terminals) else { return Known::Unknown };
+        let others = others.max(usize::try_from(agents).unwrap_or(usize::MAX));
+        Known::Yes(u32::try_from(terminals.len().saturating_add(others)).unwrap_or(u32::MAX))
     }
 }

@@ -82,6 +82,16 @@ impl Session {
     }
 }
 
+/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
+pub fn is_bystander(command: &str) -> bool {
+    const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"];
+    let mut words = command.split_whitespace();
+    let name = words.next().unwrap_or_default().rsplit('/').next().unwrap_or_default().trim_start_matches('-');
+    // With an argument it runs a script.
+    name == "kw"
+        || (SHELLS.contains(&name) && words.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::ffi::OsStringExt;
@@ -141,5 +151,26 @@ mod tests {
 
         // Then
         assert_eq!(after, before);
+    }
+
+    #[rstest::rstest]
+    #[case("-zsh", true)]
+    #[case("/bin/bash -l", true)]
+    #[case("/usr/local/bin/kw worktree rm fix", true)]
+    #[case("bash build.sh", false)]
+    #[case("/bin/sh -c sleep 5", false)]
+    #[case("node server.js", false)]
+    fn given_command_when_its_folder_goes_away_then_only_waiting_shells_do_not_care(
+        #[case] command: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let running = command;
+
+        // When
+        let bystander = is_bystander(running);
+
+        // Then
+        assert_eq!(bystander, expected);
     }
 }

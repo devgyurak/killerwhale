@@ -16,6 +16,9 @@ pub struct RemovalFacts {
     pub is_main: bool,
     pub is_folder_project: bool,
     pub locked: bool,
+    /// The folder is not there: deleted, renamed, or on a disk that is not mounted. What it held cannot be checked.
+    #[serde(default)]
+    pub missing: bool,
     /// Another worktree or the repository itself lives inside this folder.
     pub contains_other_worktree: bool,
     pub live_sessions: Known<u32>,
@@ -48,18 +51,13 @@ pub enum Blocker {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
+    /// The folder is not there. If it comes back, git no longer knows what was staged in it.
+    MissingFolder,
     /// Something above could not be checked, so nobody can say what would be lost.
     Unverified,
 }
 
 impl Blocker {
-    /// git refuses to remove the worktree over this unless forced. Forcing also deletes what appears meanwhile, so it
-    /// is only done for a loss the user confirmed.
-    pub fn needs_force(self) -> bool {
-        use Blocker::*;
-        matches!(self, Uncommitted | OperationInProgress | Submodules | HiddenChanges)
-    }
-
     /// True when not even an explicit confirmation can override it.
     pub fn is_absolute(self) -> bool {
         use Blocker::*;
@@ -82,6 +80,9 @@ pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
     let deleting = mode == RemovalMode::Delete;
     let counts = [facts.live_sessions, facts.uncommitted, facts.orphan_commits, facts.ignored_files];
     let flags = [facts.operation_in_progress, facts.submodules, facts.hidden_changes];
+    // Of a missing folder only the sessions can be known, and the user confirms the rest.
+    let unverified = facts.live_sessions == Known::Unknown
+        || (!facts.missing && (counts.contains(&Known::Unknown) || flags.contains(&Known::Unknown)));
     [
         (facts.is_main, Blocker::MainWorktree),
         (facts.is_folder_project, Blocker::FolderProject),
@@ -94,7 +95,8 @@ pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
         (yes(facts.submodules), Blocker::Submodules),
         (yes(facts.hidden_changes), Blocker::HiddenChanges),
         (deleting && some(facts.ignored_files), Blocker::IgnoredFiles),
-        (counts.contains(&Known::Unknown) || flags.contains(&Known::Unknown), Blocker::Unverified),
+        (facts.missing, Blocker::MissingFolder),
+        (unverified, Blocker::Unverified),
     ]
     .into_iter()
     .filter_map(|(blocked, reason)| blocked.then_some(reason))
@@ -115,6 +117,7 @@ mod tests {
             is_main: false,
             is_folder_project: false,
             locked: false,
+            missing: false,
             contains_other_worktree: false,
             live_sessions: Known::Yes(0),
             uncommitted: Known::Yes(0),
@@ -125,6 +128,20 @@ mod tests {
             submodules: Known::Yes(false),
             hidden_changes: Known::Yes(false),
         }
+    }
+
+    #[test]
+    fn given_missing_folder_when_removing_then_the_user_confirms_it_and_nothing_is_called_clean() {
+        // Given
+        let facts = RemovalFacts { missing: true, uncommitted: Known::Unknown, ..clean() };
+
+        // When
+        let found = blockers(&facts, RemovalMode::Delete);
+        let uncounted = blockers(&RemovalFacts { live_sessions: Known::Unknown, ..facts }, RemovalMode::Delete);
+
+        // Then
+        assert_eq!(found, [Blocker::MissingFolder]);
+        assert_eq!(uncounted, [Blocker::MissingFolder, Blocker::Unverified]);
     }
 
     #[test]

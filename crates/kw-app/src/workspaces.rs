@@ -74,6 +74,7 @@ pub struct Removed {
 pub struct RemovalPlan {
     pub facts: RemovalFacts,
     pub blockers: Vec<Blocker>,
+    seen: WorktreeInspection,
 }
 
 #[derive(Clone)]
@@ -166,6 +167,10 @@ impl Workspaces {
             self.refresh(&id)?;
             return Ok(id);
         }
+        // A worktree of a known repository, added as if it were a plain folder.
+        if let Some(known) = self.workspaces.iter().find(|w| w.present && w.path == root) {
+            return Ok(known.project.clone());
+        }
         let name = root.as_path().file_name().map(|n| n.to_string_lossy().into_owned());
         let project = Project {
             id: ProjectId::new(format!("{}_{}", ProjectId::PREFIX, self.ports.ids.fresh())),
@@ -178,26 +183,49 @@ impl Workspaces {
             added_at: self.ports.clock.now(),
         };
         let found = self.scan(&project)?;
-        let mut changes = vec![put(PROJECT, project.id.as_str(), &project)?];
+        let taken = self.taken_over(&project.id, &found);
+        let mut changes = self.deleted(&taken);
+        changes.push(put(PROJECT, project.id.as_str(), &project)?);
         for workspace in &found {
             changes.push(put(WORKSPACE, workspace.id.as_str(), workspace)?);
         }
         self.ports.store.commit(&changes)?;
         let id = project.id.clone();
+        self.drop_projects(&taken);
         self.projects.push(project);
         self.workspaces.extend(found);
         Ok(id)
     }
 
+    /// Folders added as projects of their own that turn out to be worktrees of this one. A folder has one owner, and that is
+    /// its repository.
+    fn taken_over(&self, by: &ProjectId, found: &[Workspace]) -> Vec<ProjectId> {
+        let is_taken = |project: &&Project| {
+            project.id != *by
+                && project.kind == ProjectKind::Folder
+                && found.iter().any(|w| w.present && w.path == project.root)
+        };
+        self.projects.iter().filter(is_taken).map(|project| project.id.clone()).collect()
+    }
+
+    fn deleted(&self, projects: &[ProjectId]) -> Vec<Change> {
+        let mut changes: Vec<_> =
+            projects.iter().map(|id| Change::Delete { kind: PROJECT, id: id.to_string() }).collect();
+        let theirs = self.workspaces.iter().filter(|w| projects.contains(&w.project));
+        changes.extend(theirs.map(|w| Change::Delete { kind: WORKSPACE, id: w.id.to_string() }));
+        changes
+    }
+
+    fn drop_projects(&mut self, projects: &[ProjectId]) {
+        self.projects.retain(|p| !projects.contains(&p.id));
+        self.workspaces.retain(|w| !projects.contains(&w.project));
+    }
+
     /// Takes it off the list only. Files and worktrees are not touched.
     pub fn forget_project(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
-        self.project(id)?;
-        let mut changes = vec![Change::Delete { kind: PROJECT, id: id.to_string() }];
-        let ours = self.workspaces.iter().filter(|w| w.project == *id);
-        changes.extend(ours.map(|w| Change::Delete { kind: WORKSPACE, id: w.id.to_string() }));
-        self.ports.store.commit(&changes)?;
-        self.projects.retain(|p| p.id != *id);
-        self.workspaces.retain(|w| w.project != *id);
+        let gone = [self.project(id)?.id.clone()];
+        self.ports.store.commit(&self.deleted(&gone))?;
+        self.drop_projects(&gone);
         Ok(())
     }
 
@@ -206,7 +234,8 @@ impl Workspaces {
         let project = self.project(id)?.clone();
         let next = self.scan(&project)?;
         let before: Vec<_> = self.workspaces.iter().filter(|w| w.project == *id).cloned().collect();
-        let mut changes = Vec::new();
+        let taken = self.taken_over(id, &next);
+        let mut changes = self.deleted(&taken);
         for old in before.iter().filter(|old| next.iter().all(|w| w.id != old.id)) {
             changes.push(Change::Delete { kind: WORKSPACE, id: old.id.to_string() });
         }
@@ -216,6 +245,7 @@ impl Workspaces {
         if !changes.is_empty() {
             self.ports.store.commit(&changes)?;
         }
+        self.drop_projects(&taken);
         self.workspaces.retain(|w| w.project != *id);
         self.workspaces.extend(next);
         Ok(())
@@ -331,16 +361,18 @@ impl Workspaces {
     pub fn plan_removal(&self, id: &WorkspaceId, mode: RemovalMode) -> Result<RemovalPlan, WorkspaceError> {
         let workspace = self.workspace(id)?;
         let project = self.project(&workspace.project)?;
-        let seen = if self.is_gone(workspace) {
+        let missing = self.is_gone(workspace);
+        let seen = if missing {
             WorktreeInspection {
-                uncommitted: Known::Yes(0),
+                uncommitted: Known::Unknown,
                 // Without the folder there is no telling whether its last commit is on some branch.
                 orphan_commits: Known::Yes(u32::from(workspace.branch.is_none())),
                 unpushed_commits: Known::Unknown,
-                ignored_files: Known::Yes(0),
-                operation_in_progress: Known::Yes(false),
-                submodules: Known::Yes(false),
-                hidden_changes: Known::Yes(false),
+                ignored_files: Known::Unknown,
+                operation_in_progress: Known::Unknown,
+                submodules: Known::Unknown,
+                hidden_changes: Known::Unknown,
+                digest: None,
             }
         } else {
             self.ports.git.inspect(&workspace.path)
@@ -351,8 +383,9 @@ impl Workspaces {
             is_main: workspace.is_main,
             is_folder_project: project.kind == ProjectKind::Folder,
             locked: workspace.locked,
+            missing,
             contains_other_worktree: contains_other,
-            live_sessions: self.ports.sessions.count_in(id),
+            live_sessions: self.ports.sessions.count_in(id, &workspace.path),
             uncommitted: seen.uncommitted,
             orphan_commits: seen.orphan_commits,
             unpushed_commits: seen.unpushed_commits,
@@ -362,7 +395,7 @@ impl Workspaces {
             hidden_changes: seen.hidden_changes,
         };
         let blockers = removal::blockers(&facts, mode);
-        Ok(RemovalPlan { facts, blockers })
+        Ok(RemovalPlan { facts, blockers, seen })
     }
 
     /// `confirmed` holds the reasons the user confirmed one by one. State is read again right before removal.
@@ -386,9 +419,8 @@ impl Workspaces {
         let removed = match mode {
             RemovalMode::Archive => self.archive(&root, workspace)?,
             RemovalMode::Delete => {
-                let force = plan.blockers.iter().any(|blocker| blocker.needs_force());
-                self.ports.git.remove(&root, &workspace.path, force)?;
-                Removed::default()
+                let Retired { leftover, .. } = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
+                Removed { leftover, ..Removed::default() }
             }
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;

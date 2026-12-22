@@ -490,7 +490,6 @@ version = "0.1.0"
 dependencies = [
  "kw-app",
  "kw-core",
- "libc",
  "rstest",
  "rustix",
  "serde_json",
@@ -540,6 +539,8 @@ dependencies = [
  "getrandom 0.4.4",
  "kw-app",
  "kw-core",
+ "libc",
+ "rustix",
  "tempfile",
 ]
 

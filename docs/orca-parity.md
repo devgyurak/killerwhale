@@ -32,6 +32,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
+| Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
@@ -54,6 +55,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
+| A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |
 | Belongs to no workspace | Not discarded; shown as "unregistered" |
 
 Implementation constraints:

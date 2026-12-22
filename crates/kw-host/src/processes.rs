@@ -66,8 +66,8 @@ fn list() -> Result<Vec<Process>> {
     let mut ps = std::process::Command::new("/bin/ps");
     // No header, full width.
     ps.args(["-Awwo", "pid=,ppid=,stat=,tty=,command="]).env_clear();
-    let output = crate::shell::run(&mut ps, b"", std::time::Duration::from_secs(5))?;
-    Ok(String::from_utf8_lossy(&output).lines().filter_map(parse).collect())
+    let output = ps.stdin(std::process::Stdio::null()).output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(parse).collect())
 }
 
 #[cfg(target_os = "macos")]
