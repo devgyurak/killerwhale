@@ -77,13 +77,20 @@ impl Client {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => ClientError::NotRunning,
             _ => ClientError::Io(e),
         })?;
-        output.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut client = Self { input: BufReader::new(output.try_clone()?), output, daemon_version: String::new() };
-        // The socket of a daemon that was killed accepts connections until the system has taken it apart.
-        let welcome = frame::read(&mut client.input).and_then(frame::parse).map_err(|e| match e.kind() {
-            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => ClientError::NotRunning,
+        // The socket of a daemon that was killed accepts connections until the system has taken it apart. macOS reports
+        // even settings of a connection that was closed meanwhile as invalid.
+        let gone = |e: io::Error| match e.kind() {
+            ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+            | ErrorKind::InvalidInput => ClientError::NotRunning,
             _ => ClientError::Io(e),
-        })?;
+        };
+        output.set_read_timeout(Some(Duration::from_secs(10))).map_err(gone)?;
+        let input = BufReader::new(output.try_clone().map_err(gone)?);
+        let mut client = Self { input, output, daemon_version: String::new() };
+        let welcome = frame::read(&mut client.input).and_then(frame::parse).map_err(gone)?;
         Ok((client, welcome))
     }
 
