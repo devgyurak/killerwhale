@@ -16,10 +16,12 @@ Usage: sync_agent_assets.py [--check]    --check changes nothing and exits 1 if 
 from __future__ import annotations
 import os
 import tempfile
+import time
 
 import hashlib
 import itertools
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -155,10 +157,20 @@ def _keep(old: Path, path: Path) -> None:
         return
     folder = record.parent / "replaced"
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        os.replace(old, folder / _rel(path).replace("/", "__"))
+    _forget_old(folder)
+    try:  # a folder of its own each time, or the next regeneration would delete a file that is still being written to
+        os.replace(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / _rel(path).replace("/", "__"))
     except OSError:  # another file system, where the open file cannot be moved to
         _put_back(old, path.with_name(f"{path.name}.edited"))
+
+
+def _forget_old(folder: Path) -> None:
+    """Deletes what nobody has written to for a month."""
+    limit = time.time() - 30 * 24 * 60 * 60
+    for entry in folder.iterdir():
+        files = list(entry.iterdir()) if entry.is_dir() else [entry]
+        if all(file.stat().st_mtime < limit for file in [entry, *files]):
+            shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
 
 
 def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:

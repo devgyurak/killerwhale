@@ -12,7 +12,7 @@ function setup(hook) {
   return { handlers, messages };
 }
 
-const ctx = (id = "one") => ({ sessionManager: { getSessionId: () => id }, ui: { notify() {} } });
+const ctx = (id = "one") => ({ cwd: process.cwd(), sessionManager: { getSessionId: () => id }, ui: { notify() {} } });
 
 test("Given a denied hook When Pi calls a tool Then execution is blocked", async () => {
   // Given
@@ -134,4 +134,18 @@ test("Given another Pi session When it finishes Then the gate counts it separate
   await handlers.get("agent_end")({ messages: [] }, ctx("two"));
   // Then
   assert.deepEqual(sessions, ["pi-one", "pi-two"]);
+});
+
+test("Given a session in another worktree When Pi calls every hook Then each is told that folder", async () => {
+  // Given
+  const folders = [];
+  const { handlers } = setup(async (_script, input) => { folders.push(input.cwd); return {}; });
+  const elsewhere = { ...ctx(), cwd: "/tmp/linked/packages/app" };
+  // When
+  await handlers.get("session_start")({}, elsewhere);
+  await handlers.get("tool_call")({ toolName: "bash", input: { command: "pwd" } }, elsewhere);
+  await handlers.get("tool_result")({ toolName: "edit", input: { path: "a.rs" }, content: [], isError: false }, elsewhere);
+  await handlers.get("agent_end")({ messages: [] }, elsewhere);
+  // Then
+  assert.deepEqual(folders, Array(4).fill("/tmp/linked/packages/app"));
 });

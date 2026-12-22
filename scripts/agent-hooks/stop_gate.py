@@ -226,12 +226,15 @@ def main() -> None:
     digest = hashlib.sha256("\n".join(map(identity, problems)).encode()).hexdigest()
     count = state.get("count", 0) + 1 if state.get("digest") == digest else 1
     total = state.get("total", 0) + 1
-    state_file.parent.mkdir(exist_ok=True)
     release = count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS
     released = failed[0] if release and failed else state.get("released")
     record = {"digest": digest, "count": count, "total": total, "released": released}
-    state_file.write_text(json.dumps(record), encoding="utf-8")
     body = "\n\n".join(problems)[:8000]
+    try:
+        state_file.parent.mkdir(exist_ok=True)
+        state_file.write_text(json.dumps(record), encoding="utf-8")
+    except OSError as exc:  # it cannot count here
+        emit(block_a_few_times(payload, f"The stop gate cannot keep its state ({exc}), and it found problems:\n\n{body}"))
     if release:
         notice("The stop gate failed repeatedly on the same problem and allowed stopping. Commit hooks and CI will block it again.\n" + body)
     block("Resolve the following before finishing (docs/agentic-workflow.md#hooks):\n\n" + body)

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+// Where this extension is. The session may be in another worktree, which the hooks find through the cwd they are sent.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type HookOutput = {
   decision?: string;
@@ -70,9 +71,9 @@ export function toolPath(path: string, cwd: string): string {
 export default function workflow(pi: ExtensionAPI, hook = runHook) {
   let startContext = "";
   let hookFailures = 0;
-  pi.on("session_start", async () => {
+  pi.on("session_start", async (_event, ctx) => {
     hookFailures = 0;
-    try { startContext = message(await hook("session_start.py", { cwd: root })); }
+    try { startContext = message(await hook("session_start.py", { cwd: ctx.cwd })); }
     catch (error) { startContext = `Workflow start hook failed: ${String(error)}`; }
   });
   pi.on("before_agent_start", async () => ({
@@ -86,7 +87,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     const input = { ...event.input } as Record<string, unknown>;
     try {
       if (typeof input.path === "string") input.path = toolPath(input.path, ctx.cwd);
-      const output = await hook("guard.py", { cwd: root, tool_name: event.toolName, tool_input: input });
+      const output = await hook("guard.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input });
       if (output.hookSpecificOutput?.permissionDecision === "deny") {
         return { block: true, reason: message(output) };
       }
@@ -97,7 +98,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     const input = { ...event.input } as Record<string, unknown>;
     try {
       if (typeof input.path === "string") input.path = toolPath(input.path, ctx.cwd);
-      const output = await hook("post_edit.py", { cwd: root, tool_name: event.toolName, tool_input: input });
+      const output = await hook("post_edit.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input });
       const note = message(output);
       if (note) return {
         content: [...event.content, { type: "text" as const, text: note }],
@@ -112,7 +113,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     if (event.messages.some((entry) => entry.role === "assistant"
       && (entry.stopReason === "aborted" || entry.stopReason === "error"))) return;
     try {
-      const output = await hook("stop_gate.py", { cwd: root, session_id: `pi-${ctx.sessionManager.getSessionId()}` });
+      const output = await hook("stop_gate.py", { cwd: ctx.cwd, session_id: `pi-${ctx.sessionManager.getSessionId()}` });
       hookFailures = 0;
       if (output.decision === "block") pi.sendUserMessage(message(output), { deliverAs: "followUp" });
       else if (output.systemMessage) ctx.ui.notify(output.systemMessage, "warning");

@@ -184,7 +184,8 @@ class GuardCommands(unittest.TestCase):
             self.assertEqual(guard_reason("Bash", {"command": "git checkout docs"}), "")
 
     def test_given_checkout_in_another_folder_when_guarding_then_the_file_is_looked_for_there(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".git") as folder:
+        # otherwise everything is allowed in a temporary folder
+        with tempfile.TemporaryDirectory() as folder, patch.object(guard, "is_separate", return_value=False):
             other = Path(folder).resolve() / "other tree"
             (other / "sub").mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(other)], check=True)
@@ -847,12 +848,18 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_program_still_writing_to_a_generated_file_when_syncing_then_its_text_can_be_found(self) -> None:
         with (self.repo / ".agents/rules/rust.md").open("a") as editor:
-            with (self.repo / ".claude/rules/rust.md").open("a") as source:
-                source.write("\nMore.\n")
-            self.script("scripts/agentic/sync_agent_assets.py")
+            for _ in range(2):  # the second time must not delete what the first one kept
+                with (self.repo / ".claude/rules/rust.md").open("a") as source:
+                    source.write("\nMore.\n")
+                self.script("scripts/agentic/sync_agent_assets.py")
             editor.write("late text\n")
-        kept = self.repo / ".git/agentic/replaced/.agents__rules__rust.md"
-        self.assertIn("late text", kept.read_text(encoding="utf-8"))
+        stale = self.repo / ".git/agentic/replaced/old"
+        stale.mkdir()
+        os.utime(stale, (0, 0))
+        sync_agent_assets._forget_old(stale.parent)
+        self.assertFalse(stale.exists())
+        kept = [f.read_text(encoding="utf-8") for f in (self.repo / ".git/agentic/replaced").glob("*/.agents__rules__rust.md")]
+        self.assertEqual((len(kept), sum("late text" in text for text in kept)), (2, 1))
         self.assertIn("More.", (self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"))
 
     def test_given_git_folder_on_another_file_system_when_replacing_then_the_open_file_stays_beside(self) -> None:
@@ -908,7 +915,18 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_state_that_cannot_be_kept_when_stopping_then_it_says_that_nothing_was_checked(self) -> None:
         (self.repo / ".git/agentic").write_text("in the way", encoding="utf-8")
-        self.assertIn("Nothing was checked", self.stop(self.repo, "a")["systemMessage"])
+        self.assertIn("not everything is verified", self.stop(self.repo, "a")["systemMessage"])
+
+    def test_given_state_that_can_be_read_but_not_written_when_stopping_then_the_problems_are_still_reported(self) -> None:
+        (self.repo / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
+        self.stop(self.repo, "a")
+        folder = self.repo / ".git/agentic/stop-gate"
+        for file in [*folder.iterdir(), folder]:
+            file.chmod(0o500 if file == folder else 0o400)
+        self.addCleanup(folder.chmod, 0o700)
+        out = self.stop(self.repo, "a")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("missing.md", out["reason"])
 
     def test_given_source_linked_to_a_private_file_when_syncing_then_nothing_is_copied(self) -> None:
         private = self.base / "private.md"
