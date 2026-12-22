@@ -107,6 +107,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 _CHECKOUT_ONE_RE = re.compile(
     rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+(?:-[qfm]\b|--(?:quiet|force|merge|progress|no-progress)\b))*[ \t]+(?P<name>'[^']*'|\"[^\"]*\"|[^\s;&|<>()$`#-][^\s;&|<>()]*)[ \t]*(?=$|[;&|\n<>#)]|\d[<>])"
 )
+_SWITCH_RE = re.compile(rf"\bgit\s+(?P<options>{_OPTIONS})(?:checkout|switch)\b(?P<rest>{_SEG})")
 _CD_RE = re.compile(rf"(?:^|[;&|(\n])\s*(?:cd|pushd)\s+(?:--\s+)?(?P<dir>{_ARG})")
 
 
@@ -129,16 +130,64 @@ def _is_branch(name: str, cwd: Path, where: list[str]) -> bool:
 _PATHSPEC_RE = re.compile(r"^:|[*?\[]|\{[^}]*,")
 
 
+def _places(command: str, end: int, cwd: Path) -> list[Path]:
+    """Folders the shell may be in there. A `cd` may have failed or ended with its subshell, so every one counts."""
+    places = [cwd]
+    for moved in _CD_RE.finditer(command, 0, end):
+        if (words := _words(moved["dir"])) and is_dir(places[-1] / words[0]):
+            places.append(places[-1] / words[0])
+    return places
+
+
+def _where(options: list[str]) -> tuple[Path, list[str]]:
+    """The folder that git is sent to, and the options that do so."""
+    folder, where = Path(), []
+    for index, word in enumerate(options):
+        option, _, value = word.partition("=")
+        if word in ("-C", "--git-dir", "--work-tree"):
+            option, value = word, options[index + 1]
+        if option == "-C":
+            folder /= value
+        if option in ("-C", "--git-dir", "--work-tree"):
+            where += [option, value] if option == "-C" else [f"{option}={value}"]
+    return folder, where
+
+
+def _overwritten(command: str, cwd: Path) -> str | None:
+    """An ignored file that a switch would replace. git refuses only for files it does not ignore."""
+    for match in _SWITCH_RE.finditer(command):
+        options, words = _words(match["options"]), _words(match["rest"].split("#")[0].split("(")[0].rstrip(")"))
+        if options is None or words is None or "--no-overwrite-ignore" in words or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
+            continue
+        where = _where(options)[1]
+        for place in _places(command, match.start(), cwd):
+            for word in words:
+                if not word.startswith("-") or word == "-":
+                    if (file := _collision(["git", *where], place, "@{-1}" if word == "-" else word)) is not None:
+                        return file
+    return None
+
+
+def _collision(git: list[str], place: Path, name: str) -> str | None:
+    def output(*args: str) -> str | None:
+        done = subprocess.run([*git, *args], cwd=place, capture_output=True, text=True, check=False)
+        return done.stdout if done.returncode == 0 else None
+
+    top = (output("rev-parse", "--show-toplevel") or "").removesuffix("\n")
+    for ref in (name, f"refs/remotes/origin/{name}"):  # git makes a branch from the second one
+        added = output("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--") if top else None
+        if added is not None:
+            return next((file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))), None)
+    return None
+
+
 def _checks_out_a_file(command: str, cwd: Path) -> bool:
     """`git checkout name` switches the branch or, when there is none of that name, throws away the edits of a file."""
     for match in _CHECKOUT_ONE_RE.finditer(command):
         name = match["name"].strip("\"'")
         if _PATHSPEC_RE.search(re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`", "", name)):
             return True
-        places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
-        for moved in _CD_RE.finditer(command, 0, match.start()):
-            if (words := _words(moved["dir"])) and is_dir(places[-1] / words[0]):
-                places.append(places[-1] / words[0])
+        places = _places(command, match.start(), cwd)
         words = _words(match["options"])
         if words is None:  # some other folder. All worktrees share their branches
             if not _is_branch(name, cwd, []):
@@ -146,15 +195,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
             continue
         if words and words[-1] in ("-C", "--git-dir", "--work-tree"):
             continue  # git takes `checkout` for the folder, and reports an error
-        folder, where = Path(), []
-        for index, word in enumerate(words):
-            option, _, value = word.partition("=")
-            if word in ("-C", "--git-dir", "--work-tree"):
-                option, value = word, words[index + 1]
-            if option == "-C":
-                folder /= value
-            if option in ("-C", "--git-dir", "--work-tree"):
-                where += [option, value] if option == "-C" else [f"{option}={value}"]
+        folder, where = _where(words)
         for place in places:
             if (place / folder / name).exists() and not _is_branch(name, place, where):
                 return True
@@ -250,6 +291,8 @@ def main() -> None:
             deny(f"Blocked command: {reason}")
         if reason == _LOSES_WORK and _checks_out_a_file(text, cwd):
             deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {reason}")
+        if reason == _LOSES_WORK and (file := _overwritten(text, cwd)) is not None:
+            deny(f"Blocked command: the branch has `{file}`, and the one on disk is in no commit. Move it away first, or use --no-overwrite-ignore")
     if _wipes(full_command(payload), cwd):
         deny(f"Blocked command: {_WIPES}")
     allow()

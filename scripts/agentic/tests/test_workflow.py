@@ -373,6 +373,41 @@ class GuardCommands(unittest.TestCase):
                 with self.subTest(command):
                     self.assertEqual("git switch" in guard_reason("Bash", {"command": command}), denied)
 
+    def test_given_ignored_file_that_a_branch_has_when_switching_then_it_is_not_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, patch.object(guard, "is_separate", return_value=False):
+            repo = Path(folder).resolve() / "repo"
+            who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+            git = lambda *args: subprocess.run(["git", "-C", str(repo), *who, *args], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+            (repo / ".gitignore").write_text("local.toml\n", encoding="utf-8")
+            (repo / "sub").mkdir()
+            git("add", "-A")
+            git("commit", "-qm", "first")
+            git("branch", "same")
+            git("checkout", "-q", "-b", "theirs")
+            (repo / "local.toml").write_text("theirs", encoding="utf-8")
+            git("add", "-f", "local.toml")
+            git("commit", "-qm", "second")
+            git("checkout", "-q", "main")
+            for command in ("checkout theirs", "switch theirs", "switch -q theirs", "checkout -b new theirs", "switch --detach theirs", "checkout -"):
+                with self.subTest(command):
+                    self.assertEqual(guard_reason("Bash", {"command": f"git -C '{repo}' {command}"}), "")
+            (repo / "local.toml").write_text("mine", encoding="utf-8")
+            for command, denied in (
+                ("checkout theirs", True),
+                ("switch theirs", True),
+                ("checkout -b new theirs", True),
+                ("checkout -", True),
+                ("switch same", False),
+                ("checkout -b new", False),
+                ("switch --no-overwrite-ignore theirs", False),
+                ("switch nowhere", False),
+            ):
+                with self.subTest(command):
+                    self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"git -C '{repo}' {command}"}), denied)
+                    self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"cd '{repo}/sub' && git {command}"}), denied)
+
     def test_given_usual_ways_to_check_out_a_file_when_guarding_then_all_are_stopped(self) -> None:
         for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)"):
             with self.subTest(command):
@@ -528,6 +563,12 @@ fn helper() { for _ in 0..3 { if true {} } }
 class RustTestLint(unittest.TestCase):
     def test_given_valid_test_when_linting_then_there_are_no_problems(self) -> None:
         self.assertEqual(lint_tests.lint_source(GOOD_TEST, "a.rs"), [])
+
+    def test_given_condition_that_begins_with_a_type_when_linting_then_it_is_found(self) -> None:
+        for line, count in (("if <i32 as Default>::default() == 0 {}", 1), ("match <u8>::MAX { _ => {} }", 1), ("let f: &dyn for<'a> Fn(&'a str) = &|_| {};", 0)):
+            with self.subTest(line):
+                source = GOOD_TEST.replace("// When", f"{line}\n    // When", 1)
+                self.assertEqual(len(lint_tests.lint_source(source, "a.rs")), count)
 
     def test_given_each_violation_when_linting_then_it_is_reported(self) -> None:
         cases = {
@@ -732,6 +773,12 @@ class DocMarkers(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("99", problems[0])
 
+    def test_given_closing_tag_as_an_example_when_verifying_then_it_is_not_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
+            doc = Path(tmp) / "a.md"
+            doc.write_text("Use ``<!-- /sync -->`` or `<!-- /sync -->` here, and `` ` `` too.\n", encoding="utf-8")
+            self.assertEqual(doc_sync.verify_markers([doc]), [])
+
     def test_given_marker_closed_on_another_line_when_verifying_then_it_is_a_problem(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
             (Path(tmp) / "a.rs").write_text("const MAX: usize = 8;\n", encoding="utf-8")
@@ -740,6 +787,18 @@ class DocMarkers(unittest.TestCase):
             problems = doc_sync.verify_markers([doc])
         self.assertEqual(len(problems), 1)
         self.assertIn("a.md:3", problems[0])
+
+    def test_given_link_that_leads_outside_when_verifying_then_nothing_in_it_is_printed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside, patch.object(doc_sync, "ROOT", Path(tmp)):
+            (Path(outside) / "own.rs").write_text('const KEY: &str = "private";\n', encoding="utf-8")
+            (Path(outside) / "own.md").write_text("[private](nowhere.md)\n", encoding="utf-8")
+            (Path(tmp) / "docs").mkdir()
+            (Path(tmp) / "docs/linked.md").symlink_to(Path(outside) / "own.md")
+            (Path(tmp) / "a.rs").symlink_to(Path(outside) / "own.rs")
+            (Path(tmp) / "docs/a.md").write_text("<!-- sync: a.rs::KEY -->x<!-- /sync -->\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            problems = doc_sync.verify_markers(doc_sync.all_docs()) + doc_sync.verify_links(doc_sync.all_docs())
+        self.assertEqual(problems, ["docs/a.md:1: sync target is outside of the repository → a.rs"])
 
     def test_given_text_and_number_constants_when_verifying_then_only_numbers_may_have_separators(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):

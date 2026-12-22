@@ -21,6 +21,7 @@ from typing import Any, NoReturn
 for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "NAMESPACE", "PREFIX"):
     os.environ.pop(f"GIT_{_name}", None)
 
+AGENT = os.getppid()  # as early as possible: it may be gone before the first command starts
 OWN_ROOT = Path(__file__).resolve().parents[2]
 _HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}
@@ -122,7 +123,6 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     process = subprocess.Popen(
         [sys.executable, str(twin)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
-    agent = os.getppid()
     given: str | None = json.dumps(payload)
     try:
         while True:
@@ -131,7 +131,7 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 break
             except subprocess.TimeoutExpired:
                 given = None  # a later call goes on with the first one, and takes no input
-                if os.getppid() != agent:
+                if os.getppid() != AGENT:
                     sys.exit("the agent is gone")
     except BaseException:  # this hook was told to end. The other one has to end what it started before it is gone
         process.terminate()

@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
-from _hookio import OWN_ROOT, allow, block, block_a_few_times, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
+from _hookio import AGENT, OWN_ROOT, allow, block, block_a_few_times, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
 
 try:
     import doc_sync
@@ -42,7 +42,6 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
 
 # seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
 LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 360, "tests": 360}
-AGENT = os.getppid()  # as early as possible: it may be gone before the first command starts
 TAIL = 3000  # characters of a failure that are shown
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12

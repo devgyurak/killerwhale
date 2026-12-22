@@ -190,6 +190,7 @@ test("Given git variables of another repository When a real hook runs below a li
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "killerwhale-pi-")));
   const [main, linked] = [join(folder, "main"), join(folder, "linked")];
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  Object.assign(clean, { HOME: folder, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" });
   const git = (...args) => execFileSync("git", args, { env: clean, stdio: "ignore" });
   git("clone", "-q", process.cwd(), main);
   git("-C", main, "worktree", "add", "-q", "--detach", linked);

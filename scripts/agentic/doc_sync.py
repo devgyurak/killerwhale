@@ -51,7 +51,7 @@ DOC_MAP = ROOT / "docs" / "doc-map.toml"
 
 SYNC_RE = re.compile(r"<!--\s*sync:\s*(?P<path>[^\s:]+)::(?P<symbol>\w+)\s*-->(?:(?P<value>.*?)<!--\s*/sync\s*-->)?")
 CLOSING_RE = re.compile(r"<!--\s*/sync\s*-->")
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\((?P<target>[^)\s]+)\)")
 TRAILER_RE = re.compile(r"^Docs-Ack:\s*(?P<doc>\S+?):?\s+(?P<reason>.+)$", re.MULTILINE)
 
@@ -260,6 +260,11 @@ def literal_text(expression: str) -> str | None:
     return number if re.fullmatch(r"-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)", number) else None
 
 
+def _is_own(path: Path) -> bool:
+    """A link may lead to a private file, and what is in it would be printed."""
+    return path.resolve().is_relative_to(ROOT.resolve())
+
+
 def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
     problems: list[str] = []
     for doc in doc_paths:
@@ -277,7 +282,10 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
             for m in SYNC_RE.finditer(line):
                 where = f"{rel_doc}:{lineno}"
                 src = ROOT / m.group("path")
-                if not src.exists():
+                if not _is_own(src):
+                    problems.append(f"{where}: sync target is outside of the repository → {m.group('path')}")
+                    continue
+                if not src.is_file():
                     problems.append(f"{where}: sync target file not found → {m.group('path')}")
                     continue
                 symbols = rust_symbols(src.read_text(encoding="utf-8"))
@@ -315,7 +323,7 @@ def all_docs() -> list[Path]:
     """Docs git knows or would add. Walking the folders would also find other worktrees in .claude/worktrees."""
     roots = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", ".claude")
     listed = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots)
-    return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file()]
+    return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file() and _is_own(p)]
 
 
 def verify(doc_map: DocMap) -> list[str]:
