@@ -150,10 +150,10 @@ def range_changes(rev_range: str) -> list[str]:
     return sorted({p for p in out.split("\0") if p})
 
 
-def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
+def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> dict[str, str]:
     """Acks that cover every commit in the range that changed the mapped code: made in that commit or in a later one.
 
-    A merge counts as a change only for what was edited while merging (remerge).
+    A change of a doc in `updated` counts like an ack. A merge counts as a change only for what was edited while merging (remerge).
     """
     log = _git(
         "log", "-z", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
@@ -168,6 +168,8 @@ def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
         commit, *parents = ids.split()
         earlier[commit] = {commit}.union(*(earlier.get(p, set()) for p in parents))
         for path in (name.lstrip("\n") for name in files.split("\0")):
+            if path in updated:
+                acks.setdefault(path, []).append((commit, "updated"))
             for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
                 changes.setdefault(doc, set()).add(commit)
         for doc, reason in trailer_acks(trailers).items():
@@ -355,9 +357,9 @@ class Report:
         return "\n".join(lines)
 
 
-def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_fps: dict[str, str]) -> Report:
+def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_fps: dict[str, str], updated: set[str] | None = None) -> Report:
     report = Report()
-    changed_set = set(changed)
+    updated = set(changed) if updated is None else updated
     by_doc: dict[str, set[str]] = {}
     for path in changed:
         if not doc_map.is_watched(path):
@@ -368,7 +370,7 @@ def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_
         for d in docs:
             by_doc.setdefault(d, set()).add(path)
     for doc, codes in by_doc.items():
-        if doc in changed_set:
+        if doc in updated:
             continue
         if doc in acks and (doc not in ack_fps or ack_fps[doc] == _fingerprint(codes)):
             continue
@@ -385,10 +387,17 @@ def working_report(doc_map: DocMap | None = None) -> Report:
     return build_report(working_changes(), doc_map, acks, fps)
 
 
+def range_report(commits: str, doc_map: DocMap) -> Report:
+    """A doc has to be updated together with the code or later. An earlier edit was about something else."""
+    changed = set(range_changes(commits))
+    docs = changed & {doc for rule in doc_map.rules for doc in rule.docs}
+    return build_report(sorted(changed), doc_map, range_acks(commits, doc_map, docs), {}, updated=set())
+
+
 def branch_report(base: str) -> Report:
     """What the commits since `base` left undone. A doc that is being edited now is on its way."""
     doc_map, commits = load_map(), f"{base}..HEAD"
-    report = build_report(range_changes(commits), doc_map, range_acks(commits, doc_map), {})
+    report = range_report(commits, doc_map)
     report.committed = True
     for doc in working_changes():
         report.missing.pop(doc, None)
@@ -460,7 +469,7 @@ def main(argv: list[str]) -> int:
             report = build_report(staged_changes(), doc_map, acks, {})
         elif "--range" in rest:
             rng = rest[rest.index("--range") + 1]
-            report = build_report(range_changes(rng), doc_map, range_acks(rng, doc_map), {})
+            report = range_report(rng, doc_map)
         else:
             print("check requires one of --working | --staged | --range", file=sys.stderr)
             return 2

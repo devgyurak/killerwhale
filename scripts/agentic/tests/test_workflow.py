@@ -190,6 +190,14 @@ class GuardCommands(unittest.TestCase):
         with patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(guard_reason("Bash", {"command": "git checkout docs"}), "")
 
+    def test_given_pattern_when_checking_it_out_then_it_is_denied_although_no_file_has_that_name(self) -> None:
+        for pattern in ("'scripts/agent-hooks/*.py'", '"docs/agent?c.md"', "docs/*", "':(top)docs'", ":/docs", "\\*.py", "docs/{a,b}.md"):
+            with self.subTest(pattern):
+                self.assertTrue(guard_reason("Bash", {"command": f"git checkout {pattern}"}))
+        for name in ('"$BRANCH"', '"${BRANCHES[0]}"', "'feature/x'", "HEAD~1", "@{-1}"):
+            with self.subTest(name):
+                self.assertEqual(guard_reason("Bash", {"command": f"git checkout {name}"}), "")
+
     def test_given_checkout_in_another_folder_when_guarding_then_the_file_is_looked_for_there(self) -> None:
         # otherwise everything is allowed in a temporary folder
         with tempfile.TemporaryDirectory() as folder, patch.object(guard, "is_separate", return_value=False):
@@ -858,6 +866,36 @@ class ScratchRepo(unittest.TestCase):
             sync_agent_assets._replace(path, b"new", {})
         self.assertEqual(path.read_text(encoding="utf-8"), "edited")
 
+    def test_given_generator_killed_before_judging_an_edit_when_it_runs_again_then_the_edit_is_back(self) -> None:
+        edited, untouched = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
+        edited.write_text("edited by hand\n", encoding="utf-8")
+        for path in (edited, untouched):
+            aside = path.with_name(f".replacing-{path.stem}")
+            aside.mkdir()
+            path.rename(aside / path.name)
+            (aside / f"{path.name}.new").write_text("half", encoding="utf-8")
+            os.utime(aside / path.name, (0, 0))
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
+        self.assertEqual(untouched.read_bytes(), (self.repo / ".claude/rules/docs.md").read_bytes())
+        self.assertEqual(list((self.repo / ".agents/rules").glob(".repl*")), [])
+        self.assertIn(".agents/rules/rust.md", out.stdout)
+
+    def test_given_generator_killed_and_a_new_file_there_when_it_runs_again_then_both_versions_stay(self) -> None:
+        path = self.repo / ".agents/rules/rust.md"
+        (path.parent / ".replacing-x").mkdir()
+        (path.parent / ".replacing-x/rust.md").write_text("edited by hand\n", encoding="utf-8")
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(path.with_name("rust.md.edited").read_text(encoding="utf-8"), "edited by hand\n")
+        self.assertEqual(path.read_bytes(), (self.repo / ".claude/rules/rust.md").read_bytes())
+
+    def test_given_link_among_the_prompts_when_checking_then_it_is_not_followed(self) -> None:
+        for name in ("missing", "private"):
+            (self.repo / f".pi/prompts/{name}.md").symlink_to(self.base / name)
+        (self.base / "private").write_text(sync_agent_assets.GENERATED_MARK, encoding="utf-8")
+        out = self.script("scripts/agentic/sync_agent_assets.py", "--check")
+        self.assertEqual((out.returncode, out.stderr), (0, ""))
+
     def test_given_file_system_without_links_when_replacing_then_edits_are_kept_and_new_content_arrives(self) -> None:
         path = self.base / "a.md"
         with patch.object(os, "link", side_effect=OSError(95, "not supported")):
@@ -873,7 +911,7 @@ class ScratchRepo(unittest.TestCase):
         with patch.object(os, "link", side_effect=OSError(95, "")), patch.object(sync_agent_assets, "_ours", return_value=False), \
                 patch.object(sync_agent_assets, "_place", side_effect=OSError(28, "full")), self.assertRaises(OSError):  # fmt: skip
             sync_agent_assets._replace(path, b"new", {})
-        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/*")], ["edited"])
+        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replacing-*/*")], ["edited"])
 
     def test_given_editor_still_writing_when_an_edit_is_put_back_as_a_copy_then_its_text_can_be_found(self) -> None:
         path = self.base / "a.md"
@@ -1121,6 +1159,19 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(self.script(*check).returncode, 1)
         self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: checked")
         self.assertEqual(self.script(*check).returncode, 0)
+
+    def test_given_doc_edit_before_a_later_code_change_when_checking_range_then_it_does_not_count(self) -> None:
+        target, doc = self.repo / "scripts/agentic/orca_ref.sh", self.repo / "docs/agentic-workflow.md"
+        base = self.git("rev-parse", "HEAD").strip()
+        check = ("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD")
+        for message, code, returncode in (("feat: a", "# 1\n", 0), ("feat: b", "# 2\n", 1), ("docs: b", None, 0)):
+            if code:
+                target.write_text(code, encoding="utf-8")
+            if message != "feat: b":
+                doc.write_text(doc.read_text(encoding="utf-8") + f"\n{message}\n", encoding="utf-8")
+            self.commit(message)
+            with self.subTest(message):
+                self.assertEqual(self.script(*check).returncode, returncode)
 
 
 def hook_scripts(path: str) -> dict[str, str]:

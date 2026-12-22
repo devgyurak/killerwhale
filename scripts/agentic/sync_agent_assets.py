@@ -14,16 +14,19 @@ Usage: sync_agent_assets.py [--check]    --check changes nothing and exits 1 if 
 """
 
 from __future__ import annotations
-import os
-import tempfile
-import time
 
+import fcntl
 import hashlib
 import itertools
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +76,7 @@ def _source(path: Path) -> Path:
 
 
 KEPT_BESIDE = ".replaced-"
+UNJUDGED = ".replacing-"  # what is in it may be the only copy of an edit, so age never deletes it
 
 
 def expected_files() -> dict[Path, bytes]:
@@ -92,13 +96,14 @@ def expected_files() -> dict[Path, bytes]:
 def _stale_marked(expected: dict[Path, bytes]) -> list[Path]:
     """Generated files whose source is gone. Only marked files; personal prompts and agents are not touched."""
     found = [*(ROOT / ".codex/agents").glob("*.toml"), *(ROOT / ".pi/prompts").glob("*.md")]
-    return sorted(p for p in found if p not in expected and GENERATED_MARK in p.read_text(encoding="utf-8")[:1000])
+    # we never make links, and one could lead to a private file
+    return sorted(p for p in found if p not in expected and not _linked(p) and GENERATED_MARK in p.read_text(encoding="utf-8")[:1000])
 
 
 def _orphan_copies(expected: dict[Path, bytes]) -> list[Path]:
     """.agents/ holds unmarked copies, so who made a file is unknown. Report only, never delete."""
     found = [*(ROOT / ".agents/skills").rglob("*"), *(ROOT / ".agents/rules").rglob("*")]
-    return sorted(p for p in found if p.is_file() and p not in expected and p.name != ".DS_Store" and not p.parent.name.startswith(KEPT_BESIDE))
+    return sorted(p for p in found if p.is_file() and p not in expected and p.name != ".DS_Store" and not p.parent.name.startswith((KEPT_BESIDE, UNJUDGED)))
 
 
 def drift() -> list[str]:
@@ -198,7 +203,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     _forget_old(path.parent.glob(f"{KEPT_BESIDE}*"))
-    folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=KEPT_BESIDE))
+    folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=UNJUDGED))
     old, new = folder / path.name, folder / f"{path.name}.new"
     disposable = True  # the folder, once nothing in it is the only copy
     try:
@@ -229,7 +234,46 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
         if disposable:
             shutil.rmtree(folder, ignore_errors=True)
         else:
-            print(f"The previous content of {path} is in {old}", file=sys.stderr)
+            if path.exists():  # its content is there, or was not needed: only a program that has the old file open matters
+                folder = _let_age(folder)
+            print(f"The previous content of {path} is in {folder / path.name}", file=sys.stderr)
+
+
+def _let_age(folder: Path) -> Path:
+    return folder.rename(folder.with_name(folder.name.replace(UNJUDGED, KEPT_BESIDE, 1)))
+
+
+def _recover(recorded: dict[str, str]) -> None:
+    """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
+    for top in (".agents", ".codex", ".pi"):
+        for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
+            if _linked(folder) or not folder.is_dir():
+                continue
+            files = sorted(folder.iterdir())
+            for new in [f for f in files if len(files) > 1 and f.name.endswith(".new")][-1:]:
+                new.unlink()
+                files.remove(new)
+            if not files:
+                folder.rmdir()
+                continue
+            old, path = files[0], folder.parent / files[0].name
+            if (path.exists() and _ours(path, old.read_bytes(), recorded)) or not _put_back(old, path):
+                _let_age(folder)
+            else:
+                shutil.rmtree(folder)
+
+
+@contextmanager
+def _alone() -> Iterator[bool]:
+    """One run at a time. The lock ends with the process, however it ends. False when there is no place for it."""
+    record = _record_file()
+    if not record:
+        yield False
+        return
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with record.with_name("generate.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield True
 
 
 def _ours(path: Path, content: bytes, recorded: dict[str, str]) -> bool:
@@ -257,12 +301,19 @@ class SyncResult:
 
 
 def sync() -> SyncResult:
+    with _alone() as is_alone:
+        return _sync(is_alone)
+
+
+def _sync(is_alone: bool) -> SyncResult:
     expected = expected_files()
     record_file = _record_file()
     try:
         recorded = json.loads(record_file.read_text(encoding="utf-8")) if record_file else {}
     except (OSError, json.JSONDecodeError):
         recorded = {}
+    if is_alone:
+        _recover(recorded)
     result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
     for path, content in expected.items():
         if _linked(path):

@@ -102,7 +102,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 _CHECKOUT_ONE_RE = re.compile(
-    rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+(?:-[qfm]\b|--(?:quiet|force|merge|progress|no-progress)\b))*[ \t]+(?P<name>[^\s;&|<>()$`#-][^\s;&|<>()]*)[ \t]*(?=$|[;&|\n<>#)]|\d[<>])"
+    rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+(?:-[qfm]\b|--(?:quiet|force|merge|progress|no-progress)\b))*[ \t]+(?P<name>'[^']*'|\"[^\"]*\"|[^\s;&|<>()$`#-][^\s;&|<>()]*)[ \t]*(?=$|[;&|\n<>#)]|\d[<>])"
 )
 _CD_RE = re.compile(rf"(?:^|[;&|(\n])\s*(?:cd|pushd)\s+(?:--\s+)?(?P<dir>{_ARG})")
 
@@ -122,10 +122,16 @@ def _is_branch(name: str, cwd: Path, where: list[str]) -> bool:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, check=False).returncode == 0
 
 
+# `*?[` and a leading `:` never occur in a branch name. `{a,b}` becomes several words
+_PATHSPEC_RE = re.compile(r"^:|[*?\[]|\{[^}]*,")
+
+
 def _checks_out_a_file(command: str, cwd: Path) -> bool:
     """`git checkout name` switches the branch or, when there is none of that name, throws away the edits of a file."""
     for match in _CHECKOUT_ONE_RE.finditer(command):
         name = match["name"].strip("\"'")
+        if _PATHSPEC_RE.search(re.sub(r"\$\{[^}]*\}", "", name)):
+            return True
         places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
         for moved in _CD_RE.finditer(command, 0, match.start()):
             if (words := _words(moved["dir"])) and (places[-1] / words[0]).is_dir():
