@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fs::File;
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 /// Longer than the grace period of a terminal, so that killed programs are recorded too.
 const END_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// For a worktree that is being archived. Stopping in between loses nothing, but leaves folders to clean up.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// `KILLERWHALE_HOME`, or `~/.killerwhale`.
 pub fn home() -> Result<PathBuf, String> {
@@ -81,6 +85,7 @@ fn end(engine: &Engine) -> ! {
         std::thread::sleep(Duration::from_millis(20));
     }
     kw_term::wait_for_terminations(END_TIMEOUT);
+    engine.settle(SETTLE_TIMEOUT);
     std::process::exit(0);
 }
 
@@ -127,11 +132,25 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whoever started this program may have left files or locks open for it. The daemon would hold them for days.
+#[allow(unsafe_code, reason = "marking inherited descriptors, which no Rust value owns")]
+fn keep_descriptors() -> std::io::Result<()> {
+    let open: Vec<_> = std::fs::read_dir("/dev/fd")?.flatten().collect();
+    for number in open.iter().filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok()).filter(|n| *n > 2) {
+        // SAFETY: The descriptor is only borrowed for one call that sets a flag. If it was closed since it was listed,
+        // the call fails without an effect.
+        let descriptor = unsafe { BorrowedFd::borrow_raw(number) };
+        let _ = rustix::io::fcntl_setfd(descriptor, rustix::io::FdFlags::CLOEXEC);
+    }
+    Ok(())
+}
+
 /// Starts a daemon that outlives this process, and waits until it answers.
 pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Error>> {
     endpoint.prepare()?;
     let log = endpoint.home().join("daemon.log");
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;
+    keep_descriptors()?;
     let mut child = Command::new(std::env::current_exe()?)
         .arg0("killerwhale-daemon")
         .args(["daemon", "run"])

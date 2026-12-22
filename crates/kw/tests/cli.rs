@@ -327,6 +327,127 @@ fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_d
 }
 
 #[test]
+fn given_worktrees_with_slashes_in_their_branch_when_naming_one_then_the_current_folder_does_not_matter() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "feat/one"]);
+    world.kw("app", &["worktree", "create", "feat/two"]);
+    let list: serde_json::Value = serde_json::from_str(&world.kw("app", &["--json", "worktree", "list"])).unwrap();
+    let two = find(&list, |w| w["branch"] == "feat/two")["path"].as_str().unwrap().to_owned();
+    let one_id = find(&list, |w| w["branch"] == "feat/one")["id"].as_str().unwrap().to_owned();
+
+    // When
+    let unknown = world.refusal(&two, &["worktree", "rm", "feat/three"]);
+    let too_short = world.refusal(&two, &["worktree", "rm", &one_id[3..5]]);
+    world.kw(&two, &["worktree", "rm", "feat/one"]);
+
+    // Then
+    assert!(unknown.contains("no worktree matches"), "{unknown}");
+    assert!(too_short.contains("no worktree matches"), "{too_short}");
+    let left = world.kw("app", &["worktree", "list"]);
+    assert!(left.contains("feat/two") && !left.contains("feat/one"), "{left}");
+}
+
+#[test]
+fn given_empty_text_when_sending_with_enter_then_nothing_is_submitted() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x; echo got $x; sleep 600"]);
+    world.until_shown(&id, "ready");
+    world.kw("app", &["terminal", "send", &id, "typed"]);
+
+    // When
+    let refused = world.refusal("app", &["terminal", "send", &id, "", "--enter"]);
+    world.kw("app", &["terminal", "send", &id, " more", "--enter"]);
+
+    // Then
+    assert!(refused.contains("the text is empty"), "{refused}");
+    world.until_shown(&id, "got typed more");
+}
+
+#[test]
+fn given_terminal_that_attaches_to_itself_when_attaching_then_it_is_refused() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "sleep 600"]);
+    let caller = Caller { session: Some(SessionId::new(id.clone())), cwd: None };
+    let client = Client::connect(&Endpoint::new(world.path("kw")), caller).unwrap();
+
+    // When
+    let refused = client.attach(SessionId::new(id), None).err().unwrap();
+
+    // Then
+    assert!(refused.to_string().contains("cannot show itself"), "{refused}");
+}
+
+#[test]
+fn given_daemon_of_another_version_when_stopping_then_it_is_asked_in_its_own_version() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    let lock = endpoint.lock().unwrap().unwrap();
+    let listener = endpoint.listen(&lock).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        send(&mut socket, br#"{"protocol":7,"version":"9.9.9"}"#);
+        let heard = [receive(&mut socket), receive(&mut socket)];
+        send(&mut socket, br#"{"ok":{"reply":"done"}}"#);
+        drop(lock);
+        heard
+    });
+
+    // When
+    let said = world.kw("", &["daemon", "stop", "--force"]);
+
+    // Then
+    let [hello, request] = daemon.join().unwrap();
+    assert_eq!(said, "stopped");
+    assert!(hello.contains(r#""protocol":7"#), "{hello}");
+    assert_eq!(request, r#"{"do":"shutdown","force":true}"#);
+}
+
+#[test]
+fn given_daemon_whose_socket_was_deleted_when_stopping_then_its_process_is_named() {
+    // Given
+    let world = World::new();
+    let pid = {
+        world.kw("", &["daemon", "start"]);
+        world.daemon_pid()
+    };
+    let (socket, aside) = (Endpoint::new(world.path("kw")).socket(), world.path("aside.sock"));
+    std::fs::rename(&socket, &aside).unwrap();
+
+    // When
+    let refused = world.refusal("", &["daemon", "stop"]);
+    std::fs::rename(&aside, &socket).unwrap();
+
+    // Then
+    assert!(refused.contains(&format!("process {pid},")), "{refused}");
+}
+
+#[test]
+fn given_file_left_open_by_the_caller_when_the_daemon_starts_then_it_does_not_keep_it() {
+    // Given
+    let world = World::new();
+    let pipe = world.path("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (sender, closed) = std::sync::mpsc::channel();
+    let reading = pipe.clone();
+    std::thread::spawn(move || sender.send(std::fs::read(reading).unwrap()));
+
+    // When
+    let mut shell = Command::new("sh");
+    isolated(&mut shell, &world.path(""));
+    let script = format!("exec 7>'{}'; '{}' daemon start", pipe.display(), env!("CARGO_BIN_EXE_kw"));
+    assert!(shell.args(["-c", &script]).status().unwrap().success());
+
+    // Then
+    assert!(closed.recv_timeout(Duration::from_secs(10)).is_ok(), "the daemon holds the pipe open");
+    assert!(world.daemon_pid() > 0);
+}
+
+#[test]
 fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_stays_usable() {
     // Given
     let world = World::new();

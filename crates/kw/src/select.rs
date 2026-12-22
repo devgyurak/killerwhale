@@ -1,10 +1,11 @@
 //! Finds what a user means by a short name.
 
-use std::path::Path;
-
 use kw_app::api::State;
 use kw_core::project::{Project, Workspace};
 use kw_core::session::Session;
+
+/// Characters needed after `ws_` and the like.
+const SHORTEST_ID: usize = 4;
 
 /// The one item `wanted` names. Exact matches win over the beginning of an id.
 fn pick<'a, T>(
@@ -15,9 +16,9 @@ fn pick<'a, T>(
     names: impl Fn(&T) -> Vec<String>,
 ) -> Result<&'a T, String> {
     let exact: Vec<_> = items.iter().filter(|i| id(i) == wanted || names(i).iter().any(|n| n == wanted)).collect();
-    let short = |item: &&T| {
-        id(item).split_once('_').is_some_and(|(_, rest)| rest.starts_with(wanted)) || id(item).starts_with(wanted)
-    };
+    // Only what cannot be a mistyped name: a wrong guess could remove somebody's worktree.
+    let is_id = wanted.split_once('_').is_some_and(|(_, rest)| rest.len() >= SHORTEST_ID);
+    let short = |item: &&T| is_id && id(item).starts_with(wanted);
     let found = if exact.is_empty() { items.iter().filter(short).collect() } else { exact };
     match found.as_slice() {
         [one] => Ok(one),
@@ -46,7 +47,7 @@ pub fn session<'a>(state: &'a State, wanted: &str) -> Result<&'a Session, String
     pick("terminal", wanted, &state.sessions, |s| s.id.as_str(), |s| s.name.iter().cloned().collect())
 }
 
-/// Worth asking the daemon which workspace contains it.
+/// Written as a path. `feature/login` is not: it is a branch, whether there is one or not.
 pub fn is_path(wanted: &str) -> bool {
-    wanted.contains('/') || matches!(wanted, "." | "..") || Path::new(wanted).is_absolute()
+    matches!(wanted, "." | "..") || ["/", "./", "../"].iter().any(|start| wanted.starts_with(start))
 }

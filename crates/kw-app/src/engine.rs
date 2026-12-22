@@ -1,7 +1,8 @@
 //! Answers client requests. Holds everything the daemon knows.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use kw_core::archive::Archive;
 use kw_core::id::{SessionId, WorkspaceId};
@@ -107,6 +108,14 @@ impl Engine {
 
     pub fn changes(&self) -> &Changes {
         &self.changes
+    }
+
+    /// Waits until no worktree is being created or removed, but not forever.
+    pub fn settle(&self, timeout: Duration) {
+        let until = Instant::now() + timeout;
+        while matches!(self.workspaces.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn sessions(&self) -> &Arc<Sessions> {
@@ -220,11 +229,13 @@ impl Engine {
                 Reply::Workspace(self.change(create)?)
             }
             Request::PlanRemoval { workspace, mode } => {
+                self.assign();
                 let plan = self.workspaces().plan_removal(&workspace, mode)?;
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
             Request::RemoveWorktree { workspace, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
+                self.assign();
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
                 Reply::Removed {
                     archive: removed.archive,

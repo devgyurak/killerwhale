@@ -1,7 +1,7 @@
 //! Where the daemon listens, and how only one of them does.
 
 use std::fs::{File, Permissions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ pub struct Endpoint {
 }
 
 /// Held for the life of the daemon. The kernel releases it however the process ends.
-pub struct Lock(#[allow(dead_code, reason = "keeps the lock")] File);
+pub struct Lock(File);
 
 fn uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -80,8 +80,13 @@ impl Endpoint {
         }
     }
 
+    /// Process that listened last. Only the running daemon while the lock is taken.
+    pub fn owner(&self) -> Option<u32> {
+        std::fs::read_to_string(self.home.join("daemon.lock")).ok()?.trim().parse().ok()
+    }
+
     /// Takes the lock as proof that a socket left behind belongs to nobody.
-    pub fn listen(&self, _lock: &Lock) -> io::Result<UnixListener> {
+    pub fn listen(&self, lock: &Lock) -> io::Result<UnixListener> {
         let path = self.socket();
         path.parent().map_or(Ok(()), private_dir)?;
         match std::fs::remove_file(&path) {
@@ -90,6 +95,8 @@ impl Endpoint {
         }
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+        lock.0.set_len(0)?;
+        writeln!(&lock.0, "{}", std::process::id())?;
         Ok(listener)
     }
 

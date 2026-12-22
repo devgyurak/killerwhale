@@ -12,7 +12,7 @@ use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetat
 use signal_hook::consts::SIGWINCH;
 use signal_hook::iterator::Signals;
 
-/// Ctrl-\ twice detaches. Once is passed on, because programs use it.
+/// Ctrl-\ twice detaches. One is held back until the next key, because it ends many programs.
 const DETACH: u8 = 0x1c;
 
 /// Puts the terminal back as it was, also when something fails in between.
@@ -44,16 +44,28 @@ pub fn window_size() -> Option<GridSize> {
     Some(GridSize { cols: size.ws_col, rows: size.ws_row })
 }
 
+/// What to pass on, and whether to detach after it.
+fn typed(input: &[u8], held: &mut bool) -> (Vec<u8>, bool) {
+    let mut passed = Vec::with_capacity(input.len() + 1);
+    for byte in input {
+        match (*held, *byte == DETACH) {
+            (true, true) => return (passed, true),
+            (false, true) => *held = true,
+            (_, false) => {
+                passed.extend(std::mem::take(held).then_some(DETACH));
+                passed.push(*byte);
+            }
+        }
+    }
+    (passed, false)
+}
+
 fn forward_input(writer: &Input) {
     let mut buffer = [0; 4096];
-    let mut armed = false;
+    let mut held = false;
     while let Ok(size @ 1..) = std::io::stdin().read(&mut buffer) {
-        let mut detach = false;
-        for byte in &buffer[..size] {
-            detach |= armed && *byte == DETACH;
-            armed = *byte == DETACH;
-        }
-        if detach || writer.write(&buffer[..size]).is_err() {
+        let (typed, detach) = typed(&buffer[..size], &mut held);
+        if writer.write(&typed).is_err() || detach {
             break;
         }
     }
@@ -80,10 +92,11 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
             window_size().map(|size| resizer.resize(size));
         }
     });
+    let mut output = kw_term::WithoutQueries::default();
     let ended = loop {
         match stream.recv() {
             Ok(Some(TerminalMessage::Output(bytes))) => {
-                out.write_all(&bytes)?;
+                out.write_all(&output.feed(&bytes))?;
                 out.flush()?;
             }
             Ok(Some(TerminalMessage::Event(StreamEvent::Resized { .. }))) => {}
@@ -97,4 +110,23 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     drop(raw);
     eprintln!("[{ended}]");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_detach_key_when_typing_then_only_a_second_one_detaches_and_a_single_one_arrives_late() {
+        // Given
+        let mut held = false;
+
+        // When
+        let first = typed(b"a\x1c", &mut held);
+        let other = typed(b"b", &mut held);
+        let twice = typed(b"c\x1c\x1cd", &mut held);
+
+        // Then
+        assert_eq!([first, other, twice], [(b"a".to_vec(), false), (b"\x1cb".to_vec(), false), (b"c".to_vec(), true)]);
+    }
 }

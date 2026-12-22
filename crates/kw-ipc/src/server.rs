@@ -85,6 +85,11 @@ impl Connection {
                 }
             };
             match request {
+                Request::Attach { session, .. } if self.caller.session.as_ref() == Some(&session) => {
+                    // What it shows would be output of the terminal, which it would show again.
+                    let message = "a terminal cannot show itself";
+                    self.reply(Err(Failure::new(FailureKind::Invalid, message)))?;
+                }
                 Request::Attach { session, size } => match engine.attach(&session, size) {
                     Ok(attachment) => return self.stream_terminal(engine, session, &attachment),
                     Err(failure) => self.reply(Err(failure))?,

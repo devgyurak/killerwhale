@@ -60,7 +60,10 @@ pub(crate) fn winsize(size: GridSize) -> Winsize {
 }
 
 fn open(size: GridSize) -> io::Result<(OwnedFd, File)> {
-    let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenptFlags::CLOEXEC;
+    let master = rustix::pty::openpt(flags)?;
     // Not every system can set this while opening, so `start` holds SPAWN: two terminals opened at once would
     // otherwise keep each other's descriptor and never see the other end close.
     rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;

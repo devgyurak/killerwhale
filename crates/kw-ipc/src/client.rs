@@ -56,21 +56,38 @@ pub struct StateStream(Client);
 
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
+        let (mut client, welcome) = Self::greet(endpoint)?;
+        if welcome.protocol != PROTOCOL {
+            return Err(ClientError::OtherVersion(welcome.version));
+        }
+        client.introduce(PROTOCOL, caller)?;
+        client.daemon_version = welcome.version;
+        Ok(client)
+    }
+
+    /// Asks the daemon to end. Works with every version: the greeting, this request and its answer never change.
+    pub fn shut_down(endpoint: &Endpoint, caller: Caller, force: bool) -> Result<(), ClientError> {
+        let (mut client, welcome) = Self::greet(endpoint)?;
+        client.introduce(welcome.protocol, caller)?;
+        client.request(&Request::Shutdown { force }).map(drop)
+    }
+
+    fn greet(endpoint: &Endpoint) -> Result<(Self, Welcome), ClientError> {
         let output = endpoint.connect().map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => ClientError::NotRunning,
             _ => ClientError::Io(e),
         })?;
         output.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut client = Self { input: BufReader::new(output.try_clone()?), output, daemon_version: String::new() };
-        let welcome: Welcome = frame::parse(frame::read(&mut client.input)?)?;
-        if welcome.protocol != PROTOCOL {
-            return Err(ClientError::OtherVersion(welcome.version));
-        }
-        frame::write_json(&mut client.output, &Hello { protocol: PROTOCOL, caller })?;
+        let welcome = frame::parse(frame::read(&mut client.input)?)?;
+        Ok((client, welcome))
+    }
+
+    fn introduce(&mut self, protocol: u32, caller: Caller) -> Result<(), ClientError> {
+        frame::write_json(&mut self.output, &Hello { protocol, caller })?;
         // Creating a worktree can take minutes.
-        client.output.set_read_timeout(None)?;
-        client.daemon_version = welcome.version;
-        Ok(client)
+        self.output.set_read_timeout(None)?;
+        Ok(())
     }
 
     pub fn request(&mut self, request: &Request) -> Result<Reply, ClientError> {

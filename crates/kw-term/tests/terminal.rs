@@ -194,6 +194,36 @@ fn given_foreground_job_that_outlives_the_shell_when_terminating_then_it_is_kill
 }
 
 #[test]
+fn given_background_job_in_its_own_group_when_terminating_then_it_ends_too() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let (terminal, _notices) =
+        start(&format!("set -m; sleep 600 & echo $! > {}; echo ready; wait", pid_file.display()));
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.terminate();
+    kw_term::wait_for_terminations(PATIENCE);
+
+    // Then
+    eventually("job ends", || !alive(&pid_file));
+}
+
+#[test]
+fn given_folder_report_with_control_characters_when_received_then_only_the_plain_one_counts() {
+    // Given
+    let script = r"printf '\033]7;file:///x%%1b]0;evil%%07\007\033]7;file:///w/app\007'; sleep 600";
+
+    // When
+    let (_terminal, notices) = start(script);
+    let first = notices.iter().find(|notice| matches!(notice, TerminalNotice::Cwd(_)));
+
+    // Then
+    assert_eq!(first, Some(TerminalNotice::Cwd("/w/app".into())));
+}
+
+#[test]
 fn given_many_short_programs_when_they_end_then_no_thread_or_descriptor_is_left() {
     // Given
     let open = || std::fs::read_dir("/dev/fd").unwrap().count();

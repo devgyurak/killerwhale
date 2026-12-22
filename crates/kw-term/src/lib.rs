@@ -5,7 +5,9 @@
 //! screen. `waiter` reaps the program. Queues between them are bounded, so a flood of output slows the program down
 //! instead of filling memory.
 
+mod processes;
 mod pty;
+mod queries;
 mod screen;
 
 use std::os::fd::OwnedFd;
@@ -23,6 +25,7 @@ use kw_core::session::GridSize;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
+pub use queries::WithoutQueries;
 use screen::Screen;
 pub use screen::{decode, redraw};
 
@@ -95,12 +98,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// The program's group and the job it put in the foreground. Hangs them up.
+    /// Every group of programs in the terminal session: the program, its foreground job, and jobs in the background, such
+    /// as a server an agent started. Hangs them up.
     fn hang_up(&self) -> Vec<Pid> {
         let child = lock(&self.child);
         let Some(pid) = *child else { return Vec::new() };
         let foreground = rustix::termios::tcgetpgrp(&self.master).ok().filter(|group| *group != pid);
-        let groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
+        let mut groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
+        // While the program is not reaped, its number cannot belong to another session.
+        for member in processes::all() {
+            if rustix::process::getsid(Some(member)).is_ok_and(|session| session == pid)
+                && let Ok(group) = rustix::process::getpgid(Some(member))
+                && !groups.contains(&group)
+            {
+                groups.push(group);
+            }
+        }
         for group in &groups {
             let _ = rustix::process::kill_process_group(*group, Signal::HUP);
             // A stopped job cannot react to the hangup.

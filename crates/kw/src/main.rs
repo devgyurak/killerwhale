@@ -5,7 +5,7 @@ mod daemon;
 mod select;
 
 use std::error::Error;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -153,7 +153,7 @@ enum TerminalCommand {
         #[arg(long)]
         lines: Option<usize>,
     },
-    /// Type text. Reads standard input when no text is given.
+    /// Type text. Reads standard input when no text is given. In a terminal, --enter alone presses Enter.
     Send {
         terminal: String,
         text: Option<String>,
@@ -263,7 +263,8 @@ impl App {
         if self.json {
             print(&serde_json::to_string_pretty(value)?);
         } else {
-            print(&text());
+            // Folder names and the like come from programs, and could otherwise control this terminal.
+            print(&text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"));
         }
         Ok(())
     }
@@ -401,13 +402,21 @@ impl App {
             }
             TerminalCommand::Send { terminal, text, enter } => {
                 let session = self.session(&terminal)?.id;
-                let text = text.map_or_else(
-                    || {
+                let mut stdin = std::io::stdin();
+                let only_enter = enter && text.is_none() && stdin.is_terminal();
+                let text = match text {
+                    Some(text) => text,
+                    None if only_enter => String::new(),
+                    None => {
                         let mut piped = String::new();
-                        std::io::stdin().read_to_string(&mut piped).map(|_| piped)
-                    },
-                    Ok,
-                )?;
+                        stdin.read_to_string(&mut piped)?;
+                        piped
+                    }
+                };
+                if text.is_empty() && !only_enter {
+                    // An empty variable in a script would otherwise submit what somebody else has typed there.
+                    return Err("nothing to send: the text is empty".into());
+                }
                 Request::WriteSession { session, text, submit: enter }
             }
             TerminalCommand::Stop { terminal } => Request::StopSession { session: self.session(&terminal)?.id },
@@ -460,11 +469,23 @@ impl App {
 }
 
 fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
-    let mut client = match Client::connect(endpoint, caller()) {
-        Err(ClientError::NotRunning) => return Ok(false),
+    match Client::shut_down(endpoint, caller(), force) {
+        Err(ClientError::NotRunning) => {
+            // A client that only looks holds the lock for a moment.
+            let until = Instant::now() + Duration::from_secs(1);
+            while endpoint.lock()?.is_none() {
+                if Instant::now() > until {
+                    let pid = endpoint.owner().map_or_else(|| "unknown".into(), |pid| pid.to_string());
+                    return Err(
+                        format!("the daemon runs as process {pid}, but its socket is gone; end that process").into()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return Ok(false);
+        }
         other => other?,
-    };
-    client.request(&Request::Shutdown { force })?;
+    }
     // The lock is free once the process is really gone.
     let until = Instant::now() + Duration::from_secs(15);
     while endpoint.lock()?.is_none() {

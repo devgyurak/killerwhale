@@ -557,6 +557,7 @@ dependencies = [
  "kw-app",
  "kw-core",
  "libghostty-vt",
+ "rstest",
  "rustix",
  "tempfile",
 ]

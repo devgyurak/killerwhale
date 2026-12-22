@@ -37,6 +37,8 @@ struct Live {
 struct Table {
     records: BTreeMap<SessionId, Session>,
     live: HashMap<SessionId, Live>,
+    /// Workspace of the folder each terminal has moved to, as of the last `assign`. Removing it would pull the folder away.
+    standing: HashMap<SessionId, WorkspaceId>,
     /// Terminals being started. They have a record and count as live already.
     starting: HashSet<SessionId>,
     /// Workspaces being removed. No terminal may start there.
@@ -385,7 +387,13 @@ impl Sessions {
     pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
         let mut table = self.table();
         let mut updates = Vec::new();
-        for session in table.records.values_mut() {
+        let Table { records, standing, .. } = &mut *table;
+        for session in records.values_mut() {
+            match owner(&session.cwd) {
+                Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
+                Some(None) => drop(standing.remove(&session.id)),
+                None => {}
+            }
             let Some(workspace) = owner(&session.start_dir) else { continue };
             if session.workspace != workspace {
                 session.workspace = workspace;
@@ -418,6 +426,7 @@ impl Sessions {
         let gone = Change::Delete { kind: SESSION, id: id.to_string() };
         self.ports.store.commit(&[gone]).map_err(stored)?;
         table.records.remove(id);
+        table.standing.remove(id);
         drop(table);
         // A leftover file is harmless and never shown.
         let _ = self.ports.screens.delete(id);
@@ -466,7 +475,10 @@ impl Sessions {
 impl LiveSessions for Sessions {
     fn count_in(&self, workspace: &WorkspaceId) -> Known<u32> {
         let table = self.table();
-        let here = |id: &&SessionId| table.records.get(*id).is_some_and(|s| s.workspace.as_ref() == Some(workspace));
+        let here = |id: &&SessionId| {
+            let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
+            own == Some(workspace) || table.standing.get(*id) == Some(workspace)
+        };
         let count = table.live.keys().chain(&table.starting).filter(here).count();
         Known::Yes(u32::try_from(count).unwrap_or(u32::MAX))
     }

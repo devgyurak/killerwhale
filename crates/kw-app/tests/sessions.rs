@@ -80,6 +80,25 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
 }
 
 #[test]
+fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_in_both() {
+    // Given
+    let s = setup();
+    let (first, second) = (WorkspaceId::new("ws_1"), WorkspaceId::new("ws_2"));
+    *s.terminals.while_starting.lock().unwrap() =
+        Some(Box::new(|notices| notices(TerminalNotice::Cwd("/w/fix/packages".into()))));
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    s.sessions.assign(|dir| {
+        let moved = dir.starts_with("/w/fix").then(|| second.clone());
+        Some(moved.or_else(|| Some(first.clone())))
+    });
+
+    // Then
+    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id)), [Known::Yes(1), Known::Yes(1)]);
+}
+
+#[test]
 fn given_program_that_ends_during_a_checkpoint_when_reading_then_its_last_screen_is_shown() {
     // Given
     let s = setup();

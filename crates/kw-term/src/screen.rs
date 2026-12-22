@@ -13,6 +13,7 @@ use libghostty_vt::{Error, Terminal};
 
 /// Orca's daemon keeps 1,000. A line costs little here and agents print a lot.
 const SCROLLBACK_LINES: usize = 10_000;
+const LONGEST_PATH: usize = 4096;
 /// Longest unfinished escape sequence that can be part of a snapshot.
 const CONTINUATION_BYTES: usize = 1 << 20;
 
@@ -76,6 +77,13 @@ fn printable(text: &str) -> String {
 
 /// Folder in an OSC 7 report such as `file://host/a%20b`. Folders on another machine are not ours.
 fn local_path(report: &str) -> Option<PathBuf> {
+    let path = reported_path(report)?;
+    // Shown to the user. Real folders have no such names.
+    let plain = path.as_os_str().len() <= LONGEST_PATH && !path.to_str()?.chars().any(char::is_control);
+    plain.then_some(path)
+}
+
+fn reported_path(report: &str) -> Option<PathBuf> {
     let Some(rest) = report.strip_prefix("file://").or_else(|| report.strip_prefix("kitty-shell-cwd://")) else {
         return report.starts_with('/').then(|| report.into());
     };
@@ -85,7 +93,7 @@ fn local_path(report: &str) -> Option<PathBuf> {
     if !(host.is_empty() || host == "localhost" || host.eq_ignore_ascii_case(&own)) {
         return None;
     }
-    Some(PathBuf::from(percent_decoded(path)?))
+    Some(percent_decoded(path)?.into())
 }
 
 fn percent_decoded(text: &str) -> Option<String> {

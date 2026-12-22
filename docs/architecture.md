@@ -32,7 +32,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - **Start.** Clients start it when it is not running. It leaves the session of whoever started it, runs in `/`, and writes errors to `daemon.log`. It never writes terminal output or prompts there.
 - **End.** `kw daemon stop` is refused while terminals run, unless forced. A forced stop or a signal saves every screen and ends every program first.
 - **Crash.** Screens that changed are saved every 30 seconds. After a crash, sessions that were running are marked `Interrupted` and can be restarted in their last folder, with the old output above. <!-- sync: crates/kw-core/src/session.rs::SessionState -->
-- **Connections.** Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=1 --> so a client of another version is told what to do. After that it carries requests one at a time, or one stream: a terminal, or the state after every change.
+- **Connections.** Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=1 --> so a client of another version is told what to do. The greeting and the request to end never change, so every version of `kw` can end every daemon. After that it carries requests one at a time, or one stream: a terminal, or the state after every change.
 - **Access.** The folder is `0700` and the socket `0600`. On Linux the user of the peer is checked too. A path too long for a socket moves it to `/tmp/killerwhale-<uid>/`.
 - **Reads never wait for git.** Changes to workspaces happen one at a time; readers see the state as of the last one.
 
@@ -42,14 +42,15 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 
 - **Ownership.** `kw_core::path::innermost` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. See [subfolder recognition](orca-parity.md#subfolder-recognition).
 - **Freshness.** Agents create worktrees themselves. When git says that a folder belongs to a worktree of a known project that is not listed, the project is read again before the folder gets an owner.
-- **Removal.** Facts are gathered right before removing, and when something could not be checked, removal is refused and no confirmation helps. git is forced only after the user confirmed a loss that needs it. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
+- **Removal.** Facts are gathered right before removing, and when something could not be checked, removal is refused and no confirmation helps. A terminal counts in the workspace it was started in and in the one it has moved to. git is forced only after the user confirmed a loss that needs it. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
 - **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then moves the worktree aside, compares it with the snapshot once more, and deletes it. Ignored files such as `.env` stay on disk in that folder, `.<name>.archived-<hash>` next to the original place. Ignored folders that can be rebuilt (`node_modules`, `target`) are deleted and reported, unless somebody cloned a repository into them. Files that cannot be deleted are reported. A failed removal keeps the archive unless the worktree is back in its place. Restoring recreates both, and can be repeated if it was interrupted. A file that already exists again gets the kept one next to it as `name.archived`. Nested repositories that are not ignored, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
 
 ## Terminals
 
 - `kw-term` runs four threads per terminal: reader, screen, writer, waiter. Queues are bounded, so output that arrives faster than it is processed slows the program instead of filling memory.
 - The daemon's libghostty state is authoritative and answers the queries programs send. A client gets a snapshot of that state and then the same bytes, with no gap between them. A client that falls too far behind is cut off and attaches again.
-- Ending a terminal sends a hangup to the program and to the foreground job, and kills what remains after 3 seconds.
+- Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds. Programs that left the session (`setsid`) are not touched.
+- `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`). The terminal around it would answer them a second time. Folders a program reports are dropped when they contain control characters.
 - Children start with the variables a desktop gives every application (`kw_core::environment`), and the login shell adds the rest. What the terminal or agent that happened to start the daemon had set, Orca included, does not reach them.
 - A session belongs to the workspace that contains the folder it was started in. This is worked out again after every change, so a terminal started before its project was added is not lost.
 - No terminal can start in a workspace that is being removed, and one that is starting already blocks the removal.
