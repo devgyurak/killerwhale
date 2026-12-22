@@ -79,6 +79,30 @@ class GuardCommands(unittest.TestCase):
             "rm -rf -- *",
             "rm -rf target .",
             "find . -delete",
+            "find . -mindepth 1 -delete",
+            "find -type f -delete",
+            "find . -mindepth 1 -exec rm -rf {} +",
+            f"find {ROOT} -delete",
+            'rm -rf "$PWD"',
+            "rm -rf -- ${PWD}/*",
+            "rm -rf $(pwd)",
+            'rm -rf "$(git rev-parse --show-toplevel)"',
+            f"rm -rf {ROOT}",
+            f"rm -rf '{ROOT}/'",
+            f"cd docs && rm -rf ../../{ROOT.name}",
+            f"rm -rf {ROOT.parent}",
+            "rm -rf .git",
+            "sudo rm -rf .",
+            "/bin/rm -rf .",
+            "bash -c 'cd docs; rm -rf *'",
+            'echo "$(rm -rf .)"',
+            "true && (rm -rf .)",
+            "rm -rf ~/*",
+            'rm -rf "$HOME"',
+            "git read-tree --reset -u HEAD",
+            "git read-tree -u --reset HEAD",
+            "git read-tree -mu HEAD",
+            "git checkout-index -af",
             "git clean --force -d",
             "git -C . push --force",
             "git -C 'a b' push -f",
@@ -162,6 +186,17 @@ class GuardCommands(unittest.TestCase):
             "rm -rf ./target",
             "rm -rf ../wt/target .cache",
             "rm notes.txt && ls .",
+            "git rm -r --cached .",
+            "rm -rf $(find . -name __pycache__)",
+            "docker build --rm --build-arg A=b -t x .",
+            "docker run --rm -v \"$PWD\":/work x ls -R .",
+            "find . -name '*.tmp' -exec rm -rf {} +",
+            "find target -mindepth 1 -delete",
+            'rm -rf "$tmp"',
+            'rm -rf "$PWD/target"',
+            "rm -rf docs/generated/*",
+            "echo 'never run rm -rf .'",
+            "git read-tree HEAD",
             "find . -name '*.pyc' -delete",
             "git rm AGENTS.md",
             "git rm -r --cached -f target",
@@ -923,6 +958,22 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(list((self.repo / ".agents/rules").glob(".repl*")), [])
         self.assertIn(".agents/rules/rust.md", out.stdout)
 
+    def test_given_generator_killed_with_a_file_called_new_when_it_runs_again_then_the_file_is_back(self) -> None:
+        source = self.repo / ".claude/skills/feature/layout.new"
+        source.write_text("text\n", encoding="utf-8")
+        self.script("scripts/agentic/sync_agent_assets.py")
+        path = self.repo / ".agents/skills/feature/layout.new"
+        aside = path.with_name(".replacing-layout")
+        for staged in ((), ("layout.new.new",)):
+            with self.subTest(staged):
+                path.write_text("edited by hand\n", encoding="utf-8")
+                aside.mkdir()
+                path.rename(aside / path.name)
+                for name in staged:
+                    (aside / name).write_text("half", encoding="utf-8")
+                self.script("scripts/agentic/sync_agent_assets.py")
+                self.assertEqual(path.read_text(encoding="utf-8"), "edited by hand\n")
+
     def test_given_generator_killed_with_nothing_left_to_put_back_when_it_runs_again_then_no_extra_file_appears(self) -> None:
         path, other = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
         for name in ("x", "y"):
@@ -1260,6 +1311,11 @@ class HarnessConfig(unittest.TestCase):
         hooks = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
         self.assertLessEqual({"Bash", "Read", "Glob", "Grep", "LS", "Edit", "Write", "NotebookEdit"}, matcher)
+
+    def test_given_codex_hooks_when_reading_then_every_name_of_its_shell_reaches_the_guard(self) -> None:
+        hooks = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
+        self.assertLessEqual({"Bash", "shell", "local_shell", "exec_command", "apply_patch"}, matcher)
 
 
 if __name__ == "__main__":

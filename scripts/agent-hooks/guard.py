@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import allow, deny, extract_command, is_read, is_separate, read_payload, targets, tool_input, tool_name
+from _hookio import OWN_ROOT, allow, deny, extract_command, is_read, is_separate, read_payload, targets, tool_input, tool_name
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
 _ENV = r"\.env(?:\.(?!example\b)[\w.-]+)?"
@@ -74,6 +74,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
+            rf"{_GIT}read-tree\b{_SEG}\s-(?:-\S+\s+-)?[a-zA-Z]*u|{_GIT}checkout-index\b{_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}branch\b{_SEG}\s(?:-[a-zA-Z]*[DMCf]|--force\b)|"
             rf"{_GIT}switch\b{_SEG}\s(?:-[a-zA-Z]*C|--force-create\b)|{_GIT}(?:checkout|worktree\s+add)\b{_SEG}\s-[a-zA-Z]*B"  # moves a branch
         ),
@@ -85,11 +86,6 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         "Killing processes by name also kills the user's terminals and agents — terminate only PIDs you started",
     ),
     (re.compile(r"\btmux\s+kill-server\b"), "All of the user's tmux sessions would be lost"),
-    (re.compile(r"\brm\s+(?:-\S+\s+)*-\S*[rR]\S*\s+(?:-\S+\s+)*[\"']?(?:/|~/?|\$HOME/?|\$\{HOME\}/?)[\"']?(?:\s|$)"), "Deleting root or home is forbidden"),
-    (
-        re.compile(rf"\brm\s+(?=(?:{_SEG}\s)?-\S*[rR]|(?:{_SEG}\s)?--recursive\b){_SEG}(?<=\s)[\"']?(?:(?:\.{{1,2}}/?)+|(?:\.{{1,2}}/)*\*)[\"']?(?=[\s;&|)]|$)|\bfind\s+(?:\.{{1,2}}/?\s+)*-delete\b"),
-        "This deletes everything in the folder the shell is in, whichever that is — name what to delete",
-    ),
     (re.compile(r"\bcargo\s+publish\b(?![^;&|\n]*--dry-run)"), "Publishing to crates.io cannot be undone — a person does it"),
     (
         re.compile(
@@ -164,6 +160,96 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
     return False
 
 
+_WIPES = "This deletes a whole folder of work: the one the shell is in, a work tree or .git of this repository, or home. Name what to delete inside of it"
+_RUNS_ANOTHER = {"sudo", "env", "command", "exec", "nice", "nohup", "time", "xargs", "builtin", "then", "do", "else", "if", "while", "until", "!", "{"}
+_FIND_SELECTS_ALL = {"-mindepth", "-maxdepth", "-depth", "-xdev", "-mount", "-type", "-print", "-print0", "-delete"}
+_EVERYTHING = {"*", "**", ".*", ".[!.]*", "{*,.*}", "{.*,*}", "{,.}*"}
+
+
+def _commands_in(text: str) -> list[list[str]]:
+    """The words of every simple command, also of those in `$(…)`, `sh -c`, and `eval`."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    try:
+        words = list(lexer)
+    except ValueError:  # quotes that do not match. The shell may still run the lines before them
+        words = re.sub(r"([;&|()<>\n])", r" \1 ", text).replace("\n", ";").split()
+    found: list[list[str]] = [[]]
+    for word in words:
+        if not word.strip(";&|()<>\n"):
+            found.append([])
+            continue
+        found[-1].append(word)
+        if "$(" in word and word != text:
+            found[:0] = _commands_in(word[word.index("$(") + 1 :])
+    for command in list(found):
+        while command and (command[0] in _RUNS_ANOTHER or re.match(r"\w+=|-", command[0])):
+            del command[0]
+        program = os.path.basename(command[0]) if command else ""
+        script = next((i for i, word in enumerate(command) if re.fullmatch(r"-\w*c", word)), None)
+        if program == "eval":
+            found += _commands_in(" ".join(command[1:]))
+        elif program in ("sh", "bash", "zsh", "dash", "fish") and script is not None:
+            found += _commands_in(" ".join(command[script + 1 : script + 2]))
+    return [command for command in found if command]
+
+
+def _deleted_by(command: list[str]) -> list[str]:
+    """What it deletes with everything inside."""
+    program, words = os.path.basename(command[0]), command[1:]
+    if program == "rm":
+        options = [word for word in words if word.startswith("-")]
+        is_recursive = any(re.match(r"-\w*[rR]|--r", option) for option in options)
+        return [word for word in words if not word.startswith("-")] if is_recursive else []
+    if program != "find":
+        return []
+    acts = next((i for i, word in enumerate(words) if word in ("-exec", "-execdir")), len(words))
+    deletes = "-delete" in words[:acts] or any(os.path.basename(word) == "rm" for word in words[acts + 1 : acts + 2])
+    while words and words[0] in ("-H", "-L", "-P", "-E", "-X"):
+        del words[0]
+        acts -= 1
+    first = next((i for i, word in enumerate(words) if word.startswith(("-", "!"))), len(words))
+    selects = [word for word in words[first:acts] if word.startswith(("-", "!")) and word not in _FIND_SELECTS_ALL]
+    return (words[:first] or ["."]) if deletes and not selects else []
+
+
+def _trees() -> list[Path]:
+    """Work trees of this repository, and where it keeps its commits."""
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=OWN_ROOT, capture_output=True, check=False)
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=OWN_ROOT, capture_output=True, check=False)
+    roots = [Path(os.fsdecode(line[9:])) for line in listed.stdout.split(b"\0") if line.startswith(b"worktree ")]
+    kept = [Path(os.fsdecode(common.stdout.removesuffix(b"\n")))] if common.returncode == 0 else []
+    return [*kept, *(place for root in [OWN_ROOT, *roots] for place in (root, root / ".git"))]
+
+
+def _wipes(command: str, cwd: Path) -> bool:
+    """Would it delete a whole folder of work? What only the shell knows, such as the value of `$x`, is let through."""
+    text = re.sub(r"`([^`]*)`", r"$(\1)", command)
+    text = re.sub(r"\$\(\s*pwd(?:\s+-\w)?\s*\)|\$\{PWD\}|\$PWD\b", ".", text)
+    text = re.sub(r"\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)", lambda _: shlex.quote(str(OWN_ROOT)).strip("'"), text)
+    text = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), text)
+    commands = _commands_in(text)
+    deleted = [os.path.expanduser(target) for one in commands for target in _deleted_by(one)]
+    if not deleted:
+        return False
+    places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
+    for one in commands:
+        if one[0] in ("cd", "pushd") and len(one) > 1 and (moved := places[-1] / os.path.expanduser(one[-1])).is_dir():
+            places.append(moved)
+    precious = [place.resolve() for place in (Path.home(), *_trees()) if place.exists()]
+    around = [folder for place in precious for folder in (place, *place.parents)]
+    for target in deleted:
+        folder, _, last = target.rstrip("/").rpartition("/")
+        if last in _EVERYTHING:
+            target = (folder or ("/" if target.startswith("/") else "."))
+        if re.fullmatch(r"(?:\.{1,2}/*)+", target):
+            return True
+        found = [path for place in places if "$" not in target and (path := place / target).exists()]
+        if any(path.samefile(folder) for path in found for folder in around):
+            return True
+    return False
+
+
 def _unless_ours(match: re.Match[str]) -> str:
     """A worktree of this repository in a temporary folder still shares its branches and stash."""
     if re.search(r"[$`]|\\[\"']$", match["dir"]):  # cannot tell which folder that is
@@ -206,6 +292,8 @@ def main() -> None:
             deny(f"Blocked command: {reason}")
         if reason == _LOSES_WORK and _checks_out_a_file(text, cwd):
             deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {reason}")
+    if _wipes(command, cwd):
+        deny(f"Blocked command: {_WIPES}")
     allow()
 
 

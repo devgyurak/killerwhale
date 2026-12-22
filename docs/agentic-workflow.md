@@ -32,7 +32,7 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 | When | Script | What it does |
 | --- | --- | --- |
 | Session start | `session_start.py` | Reports the working conventions and remaining doc debt |
-| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings, git hook bypass, force push and deletion of remote branches, git commands that discard uncommitted work or branches, deleting everything in the current folder, killing processes by name, and `cargo publish` |
+| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings, git hook bypass, force push and deletion of remote branches, git commands that discard uncommitted work or branches, deleting the current folder, a work tree or `.git` of this repository, or home, killing processes by name, and `cargo publish` |
 | After an edit | `post_edit.py` | Checks test rules, crate layers, and doc markers, and regenerates generated files. Does not rewrite the edited file or run slow checks |
 | Before stopping | `stop_gate.py` | If there are changes, or commits that are not in `develop`, checks docs, test rules, layers, language, and generated files. If the Rust code is not what last passed in this worktree, committed or not, also runs fmt, clippy, and tests |
 
@@ -57,6 +57,7 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 - The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
 - When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` for 30 days, for a program that was still writing to it. When `.git` is on another file system it stays next to the new one in a `.replaced-*` folder, also for 30 days. A `.replacing-*` folder is left by a run that was killed. Its content is never deleted by age, and the next run puts it back.
 - `git checkout <name>` is stopped when a file has that name and no branch does, in the folder that `-C` or `cd` leads to. When only the shell knows the folder (`-C "$x"`), it is stopped unless the name is a branch here. `git switch` is always possible. In a temporary folder (`/var/folders`, or `/tmp/` with `tmp`, `claude`, `codex`, or `killerwhale` in front) a repository that is not this one is taken for scratch, and work in it is not protected.
+- The guard judges a deletion by the folder it names, after `~`, `$HOME`, `$PWD`, and `cd`. Variables only the shell knows, scripts, other programs that delete, and parts of `.git` are let through. More spellings of the same mistake are not findings unless an agent is likely to write them.
 - When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state. A program that keeps writing a file that is not ignored does the same; the message names the file. A process that a finished test left running is ended with `cargo test`, but not with nextest, which gives every test a group of its own. Only code that was really tested can be exempt after repeated failures.
 
 ## Language

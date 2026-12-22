@@ -47,6 +47,7 @@ head_ref="$(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)
 {
   awk 'f>=2{print; next} /^---$/{f++}' .claude/agents/adversarial-reviewer.md
   printf '\nReview scope: %s\nRepository root: %s\nCopy of the change list and diff: %s\n' "$scope" "$root" "$tmp/changes.diff"
+  printf 'Wait for every command you start, and write the report once, at the very end.\n'
   printf 'Do not modify files. Answer in English, exactly in the report format of the instructions.\n'
 } > "$tmp/prompt.md"
 
@@ -66,7 +67,7 @@ run_reviewer() { # <name> <result file>. ${a[@]+...} handles empty arrays with s
     grok)
       # the .grok/sandbox.toml profile blocks writes and secret reads in the kernel, so check commands run without approval
       grok --prompt-file "$tmp/prompt.md" --cwd "$root" --sandbox killerwhale-review --always-approve \
-        --disable-web-search --no-memory --no-subagents --output-format plain ${model_args[@]+"${model_args[@]}"} \
+        --disable-web-search --no-memory --no-subagents --no-wait-for-background --output-format plain ${model_args[@]+"${model_args[@]}"} \
         > "$2" 2> "$tmp/log" ;;
     claude)
       # no sandbox blocks writes, so commands that execute the changed code (cargo, python) are not allowed. The project

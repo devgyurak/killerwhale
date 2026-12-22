@@ -250,9 +250,12 @@ def _recover(recorded: dict[str, str]) -> None:
             if _linked(folder) or not folder.is_dir():
                 continue
             files = sorted(folder.iterdir())
+            names = {f.name for f in files}
             for new in [f for f in files if f.name.endswith(".new")]:  # staged, and maybe only half of it
-                new.unlink()
-                files.remove(new)
+                is_known = _rel(folder.parent / new.name) in recorded  # a file that is called like that
+                if new.name.removesuffix(".new") in names or (len(names) == 1 and not is_known):
+                    new.unlink()
+                    files.remove(new)
             if not files:
                 folder.rmdir()
                 continue
