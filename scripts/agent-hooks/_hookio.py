@@ -65,9 +65,11 @@ def hand_over(payload: dict[str, Any]) -> Path:
     훅은 세션을 시작한 작업 트리에서 불리므로, 넘기지 않으면 옮겨 간 워크트리가 검사에서 빠진다.
     """
     root = repo_root(payload)
-    twin = root / "scripts/agent-hooks" / Path(sys.argv[0]).name
-    if root == OWN_ROOT or not twin.is_file():
+    if root == OWN_ROOT:
         return OWN_ROOT
+    twin = root / "scripts/agent-hooks" / Path(sys.argv[0]).name
+    if not twin.is_file():  # 훅을 도입하기 전 브랜치. 시작한 작업 트리를 대신 검사하고 통과로 보고하지 않는다
+        notice(f"{root} 에는 이 저장소의 훅이 없어 {twin.name} 검사를 하지 못했다.")
     out = subprocess.run([sys.executable, str(twin)], input=json.dumps(payload), stdout=subprocess.PIPE, text=True, check=False)
     print(out.stdout, end="")
     sys.exit(out.returncode)

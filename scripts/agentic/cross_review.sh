@@ -67,9 +67,9 @@ run_reviewer() { # <이름> <결과 파일>. ${a[@]+...} 는 bash 3.2 의 빈 �
         --disable-web-search --no-memory --no-subagents --output-format plain ${model_args[@]+"${model_args[@]}"} \
         > "$2" 2> "$tmp/log" ;;
     claude)
+      # 쓰기를 막는 샌드박스가 없으므로 변경된 코드를 실행하는 명령(cargo, python)은 허용하지 않는다
       claude -p --no-session-persistence --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
-          "Bash(cargo test:*)" "Bash(cargo nextest:*)" "Bash(cargo clippy:*)" "Bash(python3 scripts/agentic/doc_sync.py:*)" \
         < "$tmp/prompt.md" > "$2" 2> "$tmp/log" ;;
     pi)
       pi -p --no-session --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
@@ -78,7 +78,7 @@ run_reviewer() { # <이름> <결과 파일>. ${a[@]+...} 는 bash 3.2 의 빈 �
 }
 
 review() {
-  out="$out_dir/$1-$(date +%Y%m%d-%H%M%S).md"
+  out="$out_dir/$1-$(date +%Y%m%d-%H%M%S)-$$.md"   # 같은 초에 시작한 실행끼리 섞이지 않게
   run_reviewer "$1" "$out" && is_review "$out"
 }
 

@@ -14,8 +14,11 @@ Grok 은 .claude/ 의 훅·스킬·에이전트·규칙을 직접 읽으므로 �
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,19 +88,80 @@ def _orphan_copies(expected: dict[Path, bytes]) -> list[Path]:
 def drift() -> list[str]:
     expected = expected_files()
     changed = [p for p, content in expected.items() if not p.is_file() or p.read_bytes() != content]
-    return [p.relative_to(ROOT).as_posix() for p in [*changed, *_stale_marked(expected), *_orphan_copies(expected)]]
+    return [_rel(p) for p in [*changed, *_stale_marked(expected), *_orphan_copies(expected)]]
 
 
-def sync() -> list[str]:
-    changed = drift()
+def _rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _git(*args: str) -> str | None:
+    out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    return out.stdout if out.returncode == 0 else None
+
+
+def _record_file() -> Path | None:
+    """마지막으로 생성한 내용의 해시. 작업 트리마다 따로 둔다."""
+    out = _git("rev-parse", "--path-format=absolute", "--git-path", "agentic/generated.json")
+    return Path(out.strip()) if out else None
+
+
+def _ours(path: Path, recorded: dict[str, str]) -> bool:
+    """덮어쓰거나 지워도 잃을 것이 없는가. 우리가 마지막으로 쓴 내용 그대로이거나, 커밋된 내용 그대로다."""
+    if recorded.get(_rel(path)) == _digest(path.read_bytes()):
+        return True
+    tracked = _git("ls-files", "--error-unmatch", "--", _rel(path)) is not None
+    return tracked and _git("status", "--porcelain", "--", _rel(path)) == ""
+
+
+@dataclass
+class SyncResult:
+    written: list[str]
+    conflicts: list[str]
+    orphans: list[str]
+
+    def render_left(self) -> str:
+        parts = []
+        if self.conflicts:
+            parts.append("직접 고친 내용이 있어 덮어쓰지 않은 생성물 (정본으로 옮긴 뒤 파일을 지우고 다시 실행하라):")
+            parts += self.conflicts
+        if self.orphans:
+            parts += ["정본이 없는 파일 (필요 없으면 지우고, 필요하면 .claude/ 로 옮겨라):", *self.orphans]
+        return "\n".join(parts)
+
+
+def sync() -> SyncResult:
     expected = expected_files()
+    record_file = _record_file()
+    try:
+        recorded = json.loads(record_file.read_text(encoding="utf-8")) if record_file else {}
+    except (OSError, json.JSONDecodeError):
+        recorded = {}
+    result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
     for path, content in expected.items():
-        if not path.is_file() or path.read_bytes() != content:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
+        if path.is_file() and path.read_bytes() == content:
+            continue
+        if path.exists() and not (path.is_file() and _ours(path, recorded)):
+            result.conflicts.append(_rel(path))
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        result.written.append(_rel(path))
     for path in _stale_marked(expected):
-        path.unlink()
-    return changed
+        if _ours(path, recorded):
+            path.unlink()
+            result.written.append(_rel(path))
+        else:
+            result.conflicts.append(_rel(path))
+    if record_file:
+        kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
+        record_file.parent.mkdir(parents=True, exist_ok=True)
+        record_file.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+    return result
 
 
 def main(argv: list[str]) -> int:
@@ -105,10 +169,11 @@ def main(argv: list[str]) -> int:
         found = drift()
         print("\n".join(["정본과 다른 생성물 (sync_agent_assets.py 를 실행하라):", *found]) if found else "생성물이 최신이다")
         return 1 if found else 0
-    print(f"생성물 {len(sync())}개 갱신")
-    if orphans := drift():
-        print("\n".join(["정본이 없는 파일 (필요 없으면 지우고, 필요하면 .claude/ 로 옮겨라):", *orphans]))
-    return 1 if orphans else 0
+    result = sync()
+    print(f"생성물 {len(result.written)}개 갱신")
+    if left := result.render_left():
+        print(left)
+    return 1 if left else 0
 
 
 if __name__ == "__main__":

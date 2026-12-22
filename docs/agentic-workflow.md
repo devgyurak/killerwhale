@@ -12,7 +12,7 @@ Claude Code · Codex · Grok · Pi 가 같은 규칙, 스킬, 검사를 쓴다. 
 | 서브에이전트 | `.claude/agents/` | `.codex/agents/*.toml` | `.claude/agents/` | 없음. `.pi/prompts/` 를 현재 세션에서 실행 |
 | 훅 | `.claude/settings.json` | `.codex/hooks.json` | `.claude/settings.json` | `.pi/extensions/workflow.ts` |
 
-`.agents/`, `.codex/agents/`, `.pi/` 는 `sync_agent_assets.py` 가 만드는 생성물이다. 정본이 사라진 생성물은 생성 표시가 있을 때만 지우고, 표시 없는 `.agents/` 파일은 알리기만 한다. 직접 고치면 가드가 막고, 정본과 다르면 Stop 게이트 · pre-commit · CI 가 잡는다.
+`.agents/`, `.codex/agents/`, `.pi/` 는 `sync_agent_assets.py` 가 만드는 생성물이다. 생성기는 자기가 마지막에 쓴 내용이거나 커밋된 내용 그대로인 파일만 덮어쓰거나 지운다. 직접 고친 파일과 정본이 없는 `.agents/` 파일은 남기고 알린다. 직접 고치면 가드가 막고, 정본과 다르면 Stop 게이트 · pre-commit · CI 가 잡는다.
 
 Grok 은 Claude 호환 기능으로 `.claude/` 를 직접 읽는다. `.grok/hooks/` 에 같은 훅을 또 두면 관리할 곳만 늘어나므로 두지 않는다. `~/.grok/config.toml` 에서 `[compat.claude]` 를 껐다면 훅이 돌지 않는다. `.grok/` 에는 교차 리뷰용 샌드박스만 있다.
 
@@ -33,12 +33,12 @@ python3 scripts/agentic/sync_agent_assets.py   # 생성물 확인
 | --- | --- | --- |
 | 세션 시작 | `session_start.py` | 작업 규약과 남은 문서 부채를 알려 준다 |
 | 도구 실행 전 | `guard.py` | 비밀 · 자격 증명 접근, 생성물과 Orca 참조본 수정, 사용자의 실제 에이전트 · Ghostty 설정 수정, git 훅 우회, force push, 강제 워크트리 삭제, 이름으로 프로세스 종료, `cargo publish` 를 막는다 |
-| 편집 후 | `post_edit.py` | rustfmt, 테스트 규칙, 크레이트 계층, 문서 마커를 검사하고 생성물을 다시 만든다. 느린 검사는 하지 않는다 |
+| 편집 후 | `post_edit.py` | 테스트 규칙, 크레이트 계층, 문서 마커를 검사하고 생성물을 다시 만든다. 편집한 파일을 고쳐 쓰거나 느린 검사를 하지는 않는다 |
 | 종료 전 | `stop_gate.py` | 변경이 있으면 문서 · 테스트 규칙 · 계층 · 생성물을 검사한다. Rust 가 바뀌었으면 fmt, clippy, 테스트도 돌린다 |
 
 - 가드는 실수를 막는 장치이지 보안 경계가 아니다. 셸로 우회할 수 있다. heredoc 으로 파일에 쓰는 본문은 명령으로 보지 않는다. 폴더 전체 검색은 막지 않고 `.gitignore` 가 `.env` 를 거르는 데 기댄다.
 - 종료 게이트는 같은 문제로 3번 연속 막은 뒤에는 경고하고 놓아준다. 같은 문제는 pre-commit 과 CI 에서 다시 걸린다. clippy 와 테스트는 pre-commit 에 넣지 않았다.
-- 에이전트가 같은 저장소의 다른 워크트리로 옮겨 가면 편집 · 종료 훅은 그 워크트리의 스크립트에 검사를 넘긴다. 연속 차단 횟수는 세션마다 따로 센다.
+- 에이전트가 같은 저장소의 다른 워크트리로 옮겨 가면 편집 · 종료 훅은 그 워크트리의 스크립트에 검사를 넘긴다. 그 브랜치에 훅이 없으면 검사하지 못했다고 알린다. 연속 차단 횟수는 세션마다 따로 센다.
 - 훅 스크립트가 비정상 종료하면 Claude Code · Codex · Grok 은 도구를 그대로 실행하고 Pi 는 막는다.
 - Pi 의 종료 게이트는 이미 끝난 답변을 취소하지 못하고 후속 메시지로 수정을 이어 간다. 사용자가 취소했거나 모델 오류로 끝나면 돌지 않는다.
 - 훅을 고치면 `python3 -m unittest discover -s scripts/agentic/tests` 와 `node --test scripts/agentic/tests/pi-workflow.test.mjs` 를 돌린다.

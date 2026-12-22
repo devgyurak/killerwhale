@@ -27,7 +27,6 @@ import doc_sync  # noqa: E402
 import guard  # noqa: E402
 import lint_crates  # noqa: E402
 import lint_tests  # noqa: E402
-import post_edit  # noqa: E402
 import sync_agent_assets  # noqa: E402
 from rust_text import mask  # noqa: E402
 
@@ -299,6 +298,30 @@ class ScratchRepo(unittest.TestCase):
         self.assertIn("missing.md", self.stop(worktree / "scripts/agentic", "a")["reason"])
         self.assertEqual(self.stop(self.repo, "a"), {})
 
+    def test_given_worktree_without_hooks_when_stopping_then_the_gap_is_reported(self) -> None:
+        worktree = self.base / "old"
+        self.git("worktree", "add", "-q", str(worktree))
+        shutil.rmtree(worktree / "scripts")
+        self.assertIn("검사를 하지 못했다", self.stop(worktree / "docs", "a")["systemMessage"])
+
+    def test_given_hand_edited_outputs_when_syncing_then_they_are_kept_and_reported(self) -> None:
+        edited = self.repo / ".agents/rules/rust.md"
+        taken = self.repo / ".pi/prompts/mine.md"
+        edited.write_text("직접 고침\n", encoding="utf-8")
+        taken.write_text("내 프롬프트\n", encoding="utf-8")
+        shutil.copy(self.repo / ".claude/agents/orca-scout.md", self.repo / ".claude/agents/mine.md")
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(edited.read_text(encoding="utf-8"), "직접 고침\n")
+        self.assertEqual(taken.read_text(encoding="utf-8"), "내 프롬프트\n")
+        self.assertIn(".agents/rules/rust.md", out.stdout)
+
+    def test_given_uncommitted_generated_output_when_source_changes_again_then_it_is_updated(self) -> None:
+        source = self.repo / ".claude/rules/rust.md"
+        for text in ("하나\n", "둘\n"):
+            source.write_text(text, encoding="utf-8")
+            self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "둘\n")
+
     def test_given_two_sessions_when_one_is_released_then_the_other_is_still_blocked(self) -> None:
         (self.repo / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
         first = [self.stop(self.repo, "a") for _ in range(4)]
@@ -335,21 +358,6 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(self.script(*check).returncode, 1)
         self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: 확인함")
         self.assertEqual(self.script(*check).returncode, 0)
-
-
-class Formatting(unittest.TestCase):
-    def test_given_file_saved_during_formatting_when_formatting_then_the_new_edit_survives(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "a.rs"
-            path.write_text("fn a(){}", encoding="utf-8")
-
-            def slow_rustfmt(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-                path.write_text("fn newer(){}", encoding="utf-8")
-                return subprocess.CompletedProcess([], 0, b"fn a() {}\n", b"")
-
-            with patch.object(post_edit.subprocess, "run", slow_rustfmt):
-                self.assertIn("바뀌어", post_edit.rustfmt(Path(tmp), path) or "")
-            self.assertEqual(path.read_text(encoding="utf-8"), "fn newer(){}")
 
 
 def hook_scripts(path: str) -> dict[str, str]:
