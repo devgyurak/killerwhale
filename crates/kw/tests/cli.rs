@@ -694,6 +694,28 @@ fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
+/// Codex has no hooks unless the user installs them.
+#[test]
+fn given_agent_that_never_told_its_conversation_when_restarting_its_terminal_then_it_starts_again() {
+    // Given
+    let world = World::with_agent();
+    let silent = |text: &str| format!("#!/bin/sh\necho \"{text}\"\nread -r line\n");
+    std::fs::rename(world.path("tools/claude"), world.path("tools/codex")).unwrap();
+    std::fs::write(world.path("tools/codex"), silent("first run")).unwrap();
+    let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
+    world.until_shown(&terminal, "first run");
+    world.until_listed("codex");
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    std::fs::write(world.path("tools/codex"), silent("second run in $(pwd)")).unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "second run in");
+}
+
 #[test]
 fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversation_goes_on() {
     // Given
