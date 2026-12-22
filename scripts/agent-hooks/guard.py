@@ -13,11 +13,12 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import allow, deny, extract_command, is_read, own_tree, read_payload, targets, tool_input
+from _hookio import allow, deny, extract_command, is_read, is_separate, read_payload, targets, tool_input
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
 _ENV = r"\.env(?:\.(?!example\b)[\w.-]+)?"
@@ -98,12 +99,26 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_CHECKOUT_ONE_RE = re.compile(rf"{_GIT}checkout(?:[ \t]+-[qfm]\b)*[ \t]+(?P<name>[^\s;&|<>$`#-][^\s;&|<>]*)[ \t]*(?=$|[;&|\n<>#])")
+
+
+def _checks_out_a_file(command: str, cwd: Path) -> bool:
+    """`git checkout name` switches the branch or, when there is none of that name, throws away the edits of a file."""
+    for match in _CHECKOUT_ONE_RE.finditer(command):
+        name = match["name"].strip("\"'")
+        if (cwd / name).exists():
+            found = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{name}"], cwd=cwd, capture_output=True, check=False)
+            if found.returncode != 0:
+                return True
+    return False
+
+
 def _unless_ours(match: re.Match[str]) -> str:
     """A worktree of this repository in a temporary folder still shares its branches and stash."""
     if re.search(r"[$`]|\\[\"']$", match["dir"]):  # cannot tell which folder that is
         return match.group()
     folder = Path(shlex.split(match["dir"])[0])
-    return match.group() if folder.is_dir() and own_tree(folder) else ""
+    return "" if not folder.is_dir() or is_separate(folder) else match.group()
 
 
 def main() -> None:
@@ -126,6 +141,8 @@ def main() -> None:
     if isinstance(pattern_glob, str) and SECRET_PATH_RE.search(pattern_glob.rstrip(".*")):
         deny(f"Blocked a search for secret files: {pattern_glob}")
     command = extract_command(payload)
+    cwd = Path(str(payload.get("cwd") or "."))
+    cwd = cwd if cwd.is_dir() else Path(".")
     if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):
         deny("Reviewers do not write files")
     for pattern, reason in COMMANDS:
@@ -134,7 +151,7 @@ def main() -> None:
             text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         elif reason == _REAL_SETTINGS and _HOME_REPLACED_RE.search(text):
             text = _HOME_RE.sub("/temporary/", text)
-        if pattern.search(text):
+        if pattern.search(text) or (reason == _LOSES_WORK and _checks_out_a_file(text, cwd)):
             deny(f"Blocked command: {reason}")
     allow()
 

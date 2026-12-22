@@ -158,7 +158,7 @@ def _keep(old: Path, path: Path) -> None:
     try:
         os.replace(old, folder / _rel(path).replace("/", "__"))
     except OSError:  # another file system, where the open file cannot be moved to
-        return
+        _put_back(old, path.with_name(f"{path.name}.edited"))
 
 
 def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:

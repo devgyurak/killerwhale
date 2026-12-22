@@ -55,7 +55,9 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 - Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it.
 - pre-commit sets changes that are not staged aside while its hooks run, so they check what is committed. Running `doc_sync.py check --staged` by hand checks links in the files on disk.
 - The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
-- When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` (one per file), for a program that was still writing to it.
+- When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` (one per file), for a program that was still writing to it. When `.git` is on another file system it stays next to the new one as `<name>.edited`.
+- `git checkout <name>` is stopped when a file has that name and no branch does.
+- When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state.
 
 ## Language
 

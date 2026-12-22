@@ -177,6 +177,19 @@ class GuardCommands(unittest.TestCase):
             with self.subTest(command):
                 self.assertEqual(guard_reason("Bash", {"command": command}), "")
 
+    def test_given_name_of_a_file_when_checking_it_out_then_only_a_branch_of_that_name_is_allowed(self) -> None:
+        self.assertTrue(guard_reason("Bash", {"command": "git checkout README.md || git checkout AGENTS.md"}))
+        self.assertTrue(guard_reason("Bash", {"command": "cd x && git checkout -q docs"}))
+        with patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(guard_reason("Bash", {"command": "git checkout docs"}), "")
+
+    def test_given_temporary_worktree_git_cannot_describe_when_guarding_then_it_is_not_exempt(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            command = {"command": f"git -C {folder} reset --hard"}
+            self.assertEqual(guard_reason("Bash", command), "")
+            (Path(folder) / ".git").write_text("gitdir: /unreadable\n", encoding="utf-8")
+            self.assertTrue(guard_reason("Bash", command))
+
     def test_given_grok_shell_tool_when_guarding_then_the_command_is_checked(self) -> None:
         self.assertTrue(guard_reason("run_terminal_command", {"command": "git push --force"}))
 
@@ -525,7 +538,7 @@ class ScratchRepo(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
 
     def script(self, path: str, *args: str, payload: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = {k: v for k, v in os.environ.items() if k != "KILLERWHALE_REVIEW"}
+        env = {k: v for k, v in os.environ.items() if k != "KILLERWHALE_REVIEW"} | {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         return subprocess.run(
             [sys.executable, "-B", str(self.repo / path), *args],
             input=json.dumps(payload or {}), cwd=self.repo, env=env, capture_output=True, text=True, check=False,
@@ -817,6 +830,17 @@ class ScratchRepo(unittest.TestCase):
         self.assertIn("late text", kept.read_text(encoding="utf-8"))
         self.assertIn("More.", (self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"))
 
+    def test_given_git_folder_on_another_file_system_when_replacing_then_the_open_file_stays_beside(self) -> None:
+        path = self.base / "a.md"
+        path.write_text("old", encoding="utf-8")
+        with path.open("a") as editor, patch.object(sync_agent_assets, "_ours", return_value=True), \
+                patch.object(sync_agent_assets, "_record_file", return_value=self.base / "x/generated.json"), \
+                patch.object(sync_agent_assets, "_rel", return_value="a.md"), patch.object(os, "replace", side_effect=OSError(18, "")):  # fmt: skip
+            self.assertTrue(sync_agent_assets._replace(path, b"new", {}))
+            editor.write(" late")
+        self.assertEqual(path.read_text(encoding="utf-8"), "new")
+        self.assertEqual((self.base / "a.md.edited").read_text(encoding="utf-8"), "old late")
+
     def test_given_code_that_was_switched_during_the_checks_when_they_pass_then_it_is_checked_again(self) -> None:
         source = self.repo / "crates/kw-core/src/lib.rs"
         source.parent.mkdir(parents=True, exist_ok=True)
@@ -830,7 +854,7 @@ class ScratchRepo(unittest.TestCase):
 
         with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(stop_gate, "rust_problems", side_effect=switched) as run:
             for _ in range(2):
-                self.assertEqual(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"]), [])
+                self.assertIn("was changed", "".join(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"])))
         self.assertEqual(run.call_count, 2)
 
     def test_given_sources_behind_a_link_when_syncing_then_nothing_is_copied(self) -> None:

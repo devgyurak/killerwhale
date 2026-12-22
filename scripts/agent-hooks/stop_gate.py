@@ -137,7 +137,9 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None) -> 
         return [STILL_FAILING]
     before = last_change(root)
     problems = rust_problems(root)
-    if not problems and last_change(root) == before and rust_fingerprint(root) == current:  # nobody switched the code meanwhile
+    if not problems and (last_change(root) != before or rust_fingerprint(root) != current):
+        return ["[Rust] The code was changed while it was being checked, so the result says nothing. Stop again to check it"]
+    if not problems:
         passed.parent.mkdir(exist_ok=True)
         passed.write_text(current, encoding="utf-8")
     return problems

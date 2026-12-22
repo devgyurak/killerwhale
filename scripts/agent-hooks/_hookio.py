@@ -66,6 +66,14 @@ def own_tree(folder: Path) -> Path | None:
     return here[0] if here and own and here[1] == own[1] else None
 
 
+def is_separate(folder: Path) -> bool:
+    """Is it certain that the folder has nothing to do with this repository?"""
+    here, own = _git_dirs(folder), _git_dirs(OWN_ROOT)
+    if here and own:
+        return here[1] != own[1]
+    return not any((parent / ".git").exists() for parent in [folder, *folder.parents])
+
+
 def _tree_of(path: Path) -> Path | None:
     """Same for a file that may not exist yet."""
     folder = next((p for p in path.parents if p.is_dir()), None)
