@@ -51,7 +51,7 @@ _SEG = r"[^;&|\n]*"  # options count only within the same command segment
 _LOSES_WORK = "Uncommitted work would be lost — check what would be deleted and ask the user"
 _REAL_SETTINGS = "These are the user's real settings. Develop and test with a temporary HOME"
 _TEMPORARY_REPO_RE = re.compile(
-    rf"\bgit\s+-C\s+(?=[\"']?(?:/private)?/(?:tmp|var/folders)/)(?P<dir>\"[^\"]*\"|'[^']*'|(?:\\.|[^\s;&|\\\"'])+)(?=\s){_SEG}"
+    rf"\bgit\s+-C\s+(?=[\"']?(?:/private)?/(?:tmp/(?:tmp|claude|codex|killerwhale)|var/folders/))(?P<dir>\"[^\"]*\"|'[^']*'|(?:\\.|[^\s;&|\\\"'])+)(?=\s){_SEG}"
 )
 _HOME_REPLACED_RE = re.compile(r"(?:^|[;&|\n]\s*|\bexport\s+)HOME=[^\s;&|]+[ \t]*(?:$|[;&\n])")
 _HOME_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/")
@@ -101,7 +101,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 _CHECKOUT_ONE_RE = re.compile(
-    rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+-[qfm]\b)*[ \t]+(?P<name>[^\s;&|<>$`#-][^\s;&|<>]*)[ \t]*(?=$|[;&|\n<>#])"
+    rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+(?:-[qfm]\b|--(?:quiet|force|merge|progress|no-progress)\b))*[ \t]+(?P<name>[^\s;&|<>()$`#-][^\s;&|<>()]*)[ \t]*(?=$|[;&|\n<>#)]|\d[<>])"
 )
 _CD_RE = re.compile(rf"(?:^|[;&|(\n])\s*(?:cd|pushd)\s+(?:--\s+)?(?P<dir>{_ARG})")
 
@@ -134,6 +134,8 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
             if not _is_branch(name, cwd, []):
                 return True
             continue
+        if words and words[-1] in ("-C", "--git-dir", "--work-tree"):
+            continue  # git takes `checkout` for the folder, and reports an error
         folder, where = Path(), []
         for index, word in enumerate(words):
             option, _, value = word.partition("=")

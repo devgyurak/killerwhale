@@ -4,6 +4,8 @@
 #   scripts/agentic/orca_ref.sh ls src/main/daemon                  # file list only (no contents fetched)
 #   scripts/agentic/orca_ref.sh get src/main/daemon src/shared/pty  # fetch directories (earlier ones are kept)
 set -euo pipefail
+# an inherited GIT_DIR and the like would point every git command below at another repository
+unset $(git rev-parse --local-env-vars)
 
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 pin="$root/docs/orca-upstream.toml"

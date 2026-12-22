@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rust_text import line_of, mask, matching_brace
+from rust_text import comments, line_of, mask, matching_brace
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_ATTR_RE = re.compile(r"#\[\s*(?:\w+::)*(?:test|rstest|test_case)\b")
@@ -49,7 +49,7 @@ def attribute_block(masked: str, position: int) -> str:
 
 
 def lint_source(source: str, label: str) -> list[str]:
-    masked = mask(source)
+    masked, notes = mask(source), comments(source)
     problems: list[str] = []
     seen: set[int] = set()
     for attr in TEST_ATTR_RE.finditer(masked):
@@ -65,7 +65,7 @@ def lint_source(source: str, label: str) -> list[str]:
         where = f"{label}:{line_of(source, fn.start())} {name}"
         if not NAME_RE.match(name):
             problems.append(f"{where}: name must be given_…_when_…_then_…")
-        steps = STEP_RE.findall(source[open_index:end])
+        steps = STEP_RE.findall(notes[open_index:end])
         if steps not in VALID_STEPS:
             problems.append(f"{where}: // Given → // When → // Then comments must appear once each, in order (found: {steps})")
         problems += [

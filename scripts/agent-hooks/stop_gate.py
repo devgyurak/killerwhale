@@ -45,7 +45,7 @@ INHERITED = re.compile(
     r"PATH|TMPDIR|TERM|LANG|LC_\w+|USER|LOGNAME|SHELL|DEVELOPER_DIR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CXX|LIBRARY_PATH|"
     r"PKG_CONFIG_PATH|(?i:https?_proxy|all_proxy|no_proxy)|SSL_CERT_\w+|CARGO_(?:HOME|TARGET_DIR|BUILD_\w+|NET_\w+)|RUST\w*|ZIG|LIBGHOSTTY\w*"
 )
-CHANGED = "[Rust] The code was changed while it was being checked, so the result says nothing about it now. Stop again to check it"
+CHANGED = "[Rust] The code was changed while it was being checked, so the result says nothing about it now. Stop again to check it. Changed: "
 STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
 # Everything else may be read by a build script or a test
 NOT_RUST = ("docs/", "scripts/agentic/", "scripts/agent-hooks/", ".claude/", ".agents/", ".codex/", ".grok/", ".pi/", ".github/")
@@ -60,6 +60,16 @@ def isolated_env(home: str) -> dict[str, str]:
     return env | {"HOME": home, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 
+def end_group(process: subprocess.Popen[bytes]) -> None:
+    """Asks first: nextest runs every test in a group of its own, which only nextest can end."""
+    os.killpg(process.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(5)
+    with contextlib.suppress(OSError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
 def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
     """None on success, the tail of the output on failure."""
     with tempfile.TemporaryDirectory(prefix="killerwhale-gate-", ignore_cleanup_errors=True) as home, tempfile.TemporaryFile() as log:
@@ -71,11 +81,10 @@ def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
         try:
             code = process.wait(timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            end_group(process)
             return f"Timed out ({timeout}s): {' '.join(cmd)}"
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
-            os.killpg(process.pid, signal.SIGKILL)
+            end_group(process)
             raise
         with contextlib.suppress(OSError):  # helpers a test left running
             os.killpg(process.pid, signal.SIGKILL)
@@ -141,8 +150,10 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None, fai
     if current == released:
         return [STILL_FAILING]
     problems = rust_problems(root)
-    if last_change(root) != before or rust_fingerprint(root) != current:
-        return [*problems, CHANGED]
+    current = rust_fingerprint(root)
+    # cargo updates the lock file by itself, and then builds with it
+    if touched := sorted({name for name, _ in set(before) ^ set(last_change(root))} - {"Cargo.lock"}):
+        return [*problems, CHANGED + ", ".join(touched[:5])]
     if problems:
         if failed is not None:
             failed.append(current)

@@ -155,7 +155,7 @@ def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
     A merge counts as a change only for what was edited while merging (remerge).
     """
     log = _git(
-        "log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
+        "log", "-z", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
         "--format=%x01%H %P%n%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
     earlier: dict[str, set[str]] = {}  # each commit with the ones before it
@@ -166,7 +166,7 @@ def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
         ids, _, trailers = head.partition("\n")
         commit, *parents = ids.split()
         earlier[commit] = {commit}.union(*(earlier.get(p, set()) for p in parents))
-        for path in files.splitlines():
+        for path in (name.lstrip("\n") for name in files.split("\0")):
             for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
                 changes.setdefault(doc, set()).add(commit)
         for doc, reason in trailer_acks(trailers).items():

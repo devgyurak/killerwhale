@@ -72,6 +72,9 @@ def _source(path: Path) -> Path:
     return path
 
 
+KEPT_BESIDE = ".replaced-"
+
+
 def expected_files() -> dict[Path, bytes]:
     out = {path: text.encode() for path, text in PI_FILES.items()}
     for src in sorted((CLAUDE / "agents").glob("*.md")):
@@ -95,7 +98,7 @@ def _stale_marked(expected: dict[Path, bytes]) -> list[Path]:
 def _orphan_copies(expected: dict[Path, bytes]) -> list[Path]:
     """.agents/ holds unmarked copies, so who made a file is unknown. Report only, never delete."""
     found = [*(ROOT / ".agents/skills").rglob("*"), *(ROOT / ".agents/rules").rglob("*")]
-    return sorted(p for p in found if p.is_file() and p not in expected and p.name != ".DS_Store")
+    return sorted(p for p in found if p.is_file() and p not in expected and p.name != ".DS_Store" and not p.parent.name.startswith(KEPT_BESIDE))
 
 
 def drift() -> list[str]:
@@ -155,13 +158,14 @@ def _keep(old: Path, path: Path) -> None:
     record = _record_file()
     if not record:
         return
-    folder = record.parent / "replaced"
-    folder.mkdir(parents=True, exist_ok=True)
-    _forget_old(folder)
+    name = _rel(path).replace("/", "__")
     try:  # a folder of its own each time, or the next regeneration would delete a file that is still being written to
-        os.replace(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / _rel(path).replace("/", "__"))
-    except OSError:  # another file system, where the open file cannot be moved to
-        _put_back(old, path.with_name(f"{path.name}.edited"))
+        folder = record.parent / "replaced"
+        folder.mkdir(parents=True, exist_ok=True)
+        _forget_old(folder)
+        os.rename(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / name)
+    except OSError:  # read-only, or another file system, where the open file cannot be moved to
+        os.rename(old, Path(tempfile.mkdtemp(dir=path.parent, prefix=KEPT_BESIDE)) / name)
 
 
 def _forget_old(folder: Path) -> None:

@@ -17,6 +17,8 @@ case "$reviewer" in
   *) echo "usage: $0 codex|claude|grok|pi [BASE]" >&2; exit 2 ;;
 esac
 
+# an inherited GIT_DIR and the like would point every git command below at another repository
+unset $(git rev-parse --local-env-vars)
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 out_dir="$(git rev-parse --path-format=absolute --git-path agentic)/reviews"

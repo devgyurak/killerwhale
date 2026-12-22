@@ -165,7 +165,7 @@ class GuardCommands(unittest.TestCase):
             'grep -rn "git reset --hard" scripts/',
             "rg -n 'git worktree remove --force' .upstream/orca/src",
             'gh pr create --title x --body "explains git push --force"',
-            "git -C /private/tmp/clone worktree remove --force ../wt",
+            "git -C /private/tmp/claude-501/clone worktree remove --force ../wt",
             "git config --global --get user.name",
             "git config core.hooksPath",
             "git clean -nfd",
@@ -201,6 +201,16 @@ class GuardCommands(unittest.TestCase):
             ):
                 with self.subTest(command):
                     self.assertEqual("git switch" in guard_reason("Bash", {"command": command}), denied)
+
+    def test_given_usual_ways_to_check_out_a_file_when_guarding_then_all_are_stopped(self) -> None:
+        for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)"):
+            with self.subTest(command):
+                self.assertTrue(guard_reason("Bash", {"command": command}))
+        self.assertEqual(guard_reason("Bash", {"command": "git -C checkout docs"}), "")
+
+    def test_given_repository_a_user_put_in_a_temporary_folder_when_guarding_then_its_work_is_protected(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="my-project-") as folder:
+            self.assertTrue(guard_reason("Bash", {"command": f"git -C {folder} reset --hard"}))
 
     def test_given_temporary_worktree_git_cannot_describe_when_guarding_then_it_is_not_exempt(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as folder:
@@ -332,6 +342,10 @@ class RustTestLint(unittest.TestCase):
                 problems = lint_tests.lint_source(source, "a.rs")
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(expected, problems[0])
+
+    def test_given_steps_only_inside_a_string_when_linting_then_they_do_not_count(self) -> None:
+        source = '#[test]\nfn given_a_when_b_then_c() {\n    let x = r"\n// Given\n// When\n// Then\n";\n}\n'
+        self.assertIn("found: []", "".join(lint_tests.lint_source(source, "a.rs")))
 
     def test_given_ignore_before_async_test_attribute_when_linting_then_it_is_reported(self) -> None:
         source = GOOD_TEST.replace("#[test]\n", '#[ignore = "slow"]\n    #[tokio::test]\n').replace("fn given", "async fn given")
@@ -865,13 +879,21 @@ class ScratchRepo(unittest.TestCase):
     def test_given_git_folder_on_another_file_system_when_replacing_then_the_open_file_stays_beside(self) -> None:
         path = self.base / "a.md"
         path.write_text("old", encoding="utf-8")
+        rename = os.rename
+
+        def elsewhere(old: Path, new: Path) -> None:
+            if new.is_relative_to(self.base / "x"):
+                raise OSError(18, "")
+            rename(old, new)
+
         with path.open("a") as editor, patch.object(sync_agent_assets, "_ours", return_value=True), \
                 patch.object(sync_agent_assets, "_record_file", return_value=self.base / "x/generated.json"), \
-                patch.object(sync_agent_assets, "_rel", return_value="a.md"), patch.object(os, "replace", side_effect=OSError(18, "")):  # fmt: skip
+                patch.object(sync_agent_assets, "_rel", return_value="a.md"), patch.object(os, "rename", side_effect=elsewhere):  # fmt: skip
             self.assertTrue(sync_agent_assets._replace(path, b"new", {}))
             editor.write(" late")
         self.assertEqual(path.read_text(encoding="utf-8"), "new")
-        self.assertEqual((self.base / "a.md.edited").read_text(encoding="utf-8"), "old late")
+        kept = [f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/a.md")]
+        self.assertEqual(kept, ["old late"])
 
     def test_given_code_that_was_switched_during_the_checks_when_they_pass_then_it_is_checked_again(self) -> None:
         source = self.repo / "crates/kw-core/src/lib.rs"
@@ -889,6 +911,18 @@ class ScratchRepo(unittest.TestCase):
                 self.assertIn("was changed", "".join(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"])))
         self.assertEqual(run.call_count, 2)
 
+    def test_given_cargo_that_updates_its_lock_file_when_the_checks_pass_then_the_new_state_passed(self) -> None:
+        (self.repo / "crates/kw-core").mkdir(parents=True, exist_ok=True)
+        (self.repo / "crates/kw-core/Cargo.toml").write_text("", encoding="utf-8")
+
+        def locked(_: Path) -> list[str]:
+            (self.repo / "Cargo.lock").write_text("new", encoding="utf-8")
+            return []
+
+        with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(stop_gate, "rust_problems", side_effect=locked) as run:
+            self.assertEqual([stop_gate.rust_checks(self.repo, ["Cargo.toml"]) for _ in range(2)], [[], []])
+        self.assertEqual(run.call_count, 1)
+
     def test_given_code_that_changed_while_it_failed_when_released_then_the_new_code_is_not_exempt(self) -> None:
         source = self.repo / "crates/kw-core/src/lib.rs"
         source.parent.mkdir(parents=True, exist_ok=True)
@@ -903,7 +937,7 @@ class ScratchRepo(unittest.TestCase):
         with patch.object(doc_sync, "state_dir", return_value=self.base):
             with patch.object(stop_gate, "rust_problems", side_effect=edited):
                 found = stop_gate.rust_checks(self.repo, ["Cargo.toml"], None, failed)
-            self.assertEqual((found, failed), (["[tests] broken", stop_gate.CHANGED], []))
+            self.assertEqual((found, failed), (["[tests] broken", stop_gate.CHANGED + "crates/kw-core/src/lib.rs"], []))
             with patch.object(stop_gate, "rust_problems", return_value=["[tests] broken"]):
                 stop_gate.rust_checks(self.repo, ["Cargo.toml"], None, failed)
             self.assertEqual(failed, [stop_gate.rust_fingerprint(self.repo)])
@@ -976,6 +1010,13 @@ class ScratchRepo(unittest.TestCase):
         self.assertFalse((self.repo / ".pi/prompts/orca-scout.md").exists())
         self.assertFalse((self.repo / ".codex/agents/orca_scout.toml").exists())
         self.assertIn(".agents/skills/mine/SKILL.md", out.stdout)
+
+    def test_given_unusual_file_name_when_it_changes_after_an_ack_then_the_ack_expires(self) -> None:
+        self.git("branch", "-f", "develop")
+        for text in ("one\n\nDocs-Ack: docs/agentic-workflow.md: test", "two"):
+            (self.repo / "scripts/agent-hooks/a\tb.py").write_text(text, encoding="utf-8")
+            self.commit(text)
+        self.assertIn("agentic-workflow.md", self.script("scripts/agentic/doc_sync.py", "check", "--range", "develop..HEAD").stdout)
 
     def test_given_ack_before_a_later_code_change_when_checking_range_then_it_expires(self) -> None:
         target = self.repo / "scripts/agentic/orca_ref.sh"
