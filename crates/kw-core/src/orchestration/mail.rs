@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use super::board::{Board, BoardError, Key, Now};
-use super::{Address, Mail, MailKind};
+use super::{Address, MAX_SPEC, Mail, MailKind};
 use crate::id::{MailId, RunId, SessionId, WorkerId};
 use crate::project::Millis;
 
 /// Mail of a run that is kept once it was read.
 const KEPT: usize = 2_000;
-/// Longest message.
-const MAX_BODY: usize = 64 * 1024;
+/// Most unread messages in a mailbox. Reports and alerts are always taken, since there are only as many as workers.
+const MAX_UNREAD: usize = 1_000;
+/// Longest message: a question and its answer, and who says it.
+const MAX_BODY: usize = 2 * MAX_SPEC + 1024;
 /// Most messages handed out at once.
 const BATCH: usize = 50;
 
@@ -24,12 +26,16 @@ pub struct Letter {
     pub reply_to: Option<MailId>,
 }
 
+fn names(ids: &[MailId]) -> String {
+    ids.iter().take(10).map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
 impl Board {
-    fn run_of(&self, address: &Address) -> Option<RunId> {
+    pub fn run_of(&self, address: &Address) -> Option<RunId> {
         match address {
             Address::Run(run) => self.runs.contains_key(run).then(|| run.clone()),
             Address::Worker(worker) => self.workers.get(worker).map(|worker| worker.run.clone()),
-            Address::User | Address::System => None,
+            Address::Agent(_) | Address::User | Address::System => None,
         }
     }
 
@@ -53,6 +59,12 @@ impl Board {
             && !self.worker(id)?.state.is_active()
         {
             return Err(BoardError::WorkerEnded(id.clone()));
+        }
+        let is_text = matches!(letter.kind, MailKind::Note | MailKind::Question);
+        if is_text
+            && self.mail.values().filter(|mail| mail.read_at.is_none() && mail.to == letter.to).count() >= MAX_UNREAD
+        {
+            return Err(BoardError::Full(letter.to.to_string()));
         }
         let id = MailId::new(now.id(MailId::PREFIX));
         let number = self.mail.values().map(|mail| mail.number).max().unwrap_or(0) + 1;
@@ -101,17 +113,36 @@ impl Board {
         unread
     }
 
-    /// Same, and they count as read. At most `BATCH`; the rest stays unread.
-    pub fn take_mail(&mut self, boxes: &[Address], now: Millis) -> Vec<Arc<Mail>> {
-        let mut taken = self.unread(boxes);
-        taken.truncate(BATCH);
-        for mail in &taken {
-            if let Some(mail) = self.mail.get_mut(&mail.id) {
+    /// What is handed out at once. It stays unread until the reader says that it has arrived.
+    pub fn next_mail(&self, boxes: &[Address]) -> Vec<Arc<Mail>> {
+        let mut next = self.unread(boxes);
+        next.truncate(BATCH);
+        next
+    }
+
+    /// Mail in these mailboxes has arrived. Others keep theirs.
+    pub fn mark_read(&mut self, ids: &[MailId], boxes: &[Address], now: Millis) {
+        for id in ids {
+            if let Some(mail) = self.mail.get_mut(id).filter(|mail| mail.read_at.is_none() && boxes.contains(&mail.to))
+            {
                 Arc::make_mut(mail).read_at = Some(now);
+                self.touch(Key::Mail(id.clone()));
             }
-            self.touch(Key::Mail(mail.id.clone()));
         }
-        taken
+    }
+
+    /// Nobody reads the mail of a worker that has ended. Its coordinator may count on it.
+    pub(super) fn return_mail(&mut self, worker: &WorkerId, now: Now<'_>) {
+        let own = [Address::Worker(worker.clone())];
+        let unread: Vec<_> = self.unread(&own).iter().map(|mail| mail.id.clone()).collect();
+        let Some(run) = self.worker(worker).ok().map(|worker| worker.run.clone()).filter(|_| !unread.is_empty()) else {
+            return;
+        };
+        self.mark_read(&unread, &own, now.time);
+        let count = unread.len();
+        let body = format!("Worker {worker} ended before it read {count} of your messages: {}", names(&unread));
+        // The text is short and the run exists.
+        let _ = self.alert(&run, body, now);
     }
 
     pub fn ask(&mut self, worker: &WorkerId, question: String, now: Now<'_>) -> Result<MailId, BoardError> {
@@ -149,20 +180,12 @@ impl Board {
         Ok(())
     }
 
-    /// The answer to a question, if there is one. The letter that brings it counts as read then.
-    pub fn take_answer(&mut self, id: &MailId, now: Millis) -> Result<Option<String>, BoardError> {
-        let question = self.mail(id)?;
-        if question.kind != MailKind::Question {
+    /// The letter that answers a question, if there is one.
+    pub fn answer_to(&self, id: &MailId) -> Result<Option<&Arc<Mail>>, BoardError> {
+        if self.mail(id)?.kind != MailKind::Question {
             return Err(BoardError::NoQuestion(id.clone()));
         }
-        let Some(answer) = question.answer.clone() else { return Ok(None) };
-        let letter = self.mail.values_mut().find(|mail| mail.reply_to.as_ref() == Some(id) && mail.read_at.is_none());
-        if let Some(letter) = letter {
-            Arc::make_mut(letter).read_at = Some(now);
-            let key = Key::Mail(letter.id.clone());
-            self.touch(key);
-        }
-        Ok(Some(answer))
+        Ok(self.mail.values().find(|mail| mail.kind == MailKind::Answer && mail.reply_to.as_ref() == Some(id)))
     }
 
     pub fn mail(&self, id: &MailId) -> Result<&Arc<Mail>, BoardError> {

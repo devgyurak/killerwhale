@@ -104,6 +104,11 @@ impl FakeProcesses {
         self.0.lock().unwrap().get_or_insert_default().push(made);
     }
 
+    /// Puts a program into the process group of another one, as a script without job control does.
+    pub fn join(&self, pid: u32, group: u32) {
+        self.change(pid, |made| made.group = group);
+    }
+
     fn change(&self, pid: u32, change: impl Fn(&mut Made)) {
         self.0.lock().unwrap().iter_mut().flatten().filter(|made| made.process.pid == pid).for_each(change);
     }
@@ -241,7 +246,9 @@ impl Terminal for FakeTerminal {
             return Err(TerminalError::InputFull);
         }
         self.typed.lock().unwrap().extend_from_slice(bytes);
-        if let Some(hook) = self.after_typing.lock().unwrap().take() {
+        // It may type, too, so the lock is not held meanwhile.
+        let hook = self.after_typing.lock().unwrap().take();
+        if let Some(hook) = hook {
             hook();
         }
         Ok(())

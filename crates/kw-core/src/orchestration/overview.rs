@@ -32,19 +32,36 @@ fn short(text: &str) -> String {
     line(text, SHOWN)
 }
 
+/// Copied field by field, because the long texts would be copied otherwise only to be thrown away.
+fn shown(task: &Task) -> Task {
+    Task {
+        id: task.id.clone(),
+        run: task.run.clone(),
+        parent: task.parent.clone(),
+        title: task.title.clone(),
+        spec: short(&task.spec),
+        after: task.after.clone(),
+        state: task.state,
+        result: task.result.as_deref().map(short),
+        losses: task.losses,
+        created_at: task.created_at,
+        updated_at: task.updated_at,
+    }
+}
+
 impl Board {
     pub fn overview(&self) -> Overview {
         let is_open = |id| self.run(id).is_ok_and(Run::is_open);
         let mut runs: Vec<_> = self.runs().filter(|run| run.is_open()).cloned().collect();
-        let mut tasks: Vec<_> = self.tasks().filter(|task| is_open(&task.run)).cloned().collect();
+        let mut tasks: Vec<_> = self.tasks().filter(|task| is_open(&task.run)).map(shown).collect();
         let mut workers: Vec<_> = self.workers().filter(|worker| is_open(&worker.run)).cloned().collect();
         let open = self.decisions().filter(|decision| decision.answer.is_none() && is_open(&decision.run));
         let mut decisions: Vec<_> = open.cloned().collect();
+        for decision in &mut decisions {
+            decision.question = short(&decision.question);
+        }
         for run in &mut runs {
             run.objective = short(&run.objective);
-        }
-        for task in &mut tasks {
-            (task.spec, task.result) = (short(&task.spec), task.result.as_deref().map(short));
         }
         for worker in &mut workers {
             worker.outcome = worker.outcome.as_deref().map(short);

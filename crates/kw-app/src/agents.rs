@@ -174,7 +174,7 @@ fn tops(places: &[Place]) -> HashSet<u32> {
 
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
 /// whoever started killerwhale, which may be an agent too.
-fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
+fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
     let mut chain = Vec::new();
     let mut next = processes.get(&pid);
     while let Some(process) = next.filter(|_| chain.len() < ANCESTORS) {
@@ -182,15 +182,21 @@ fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) 
         next =
             processes.get(&process.parent).filter(|_| !leaders.contains(&process.pid) && process.parent != process.pid);
     }
-    // Agents installed as a script start their real program as a child, which is the same agent.
-    let same = chain.chunk_by(|(_, kind), (_, above)| kind == above);
+    // Agents installed as a script start their real program as a child, which is the same agent. One that an agent starts
+    // for a task gets a process group of its own.
+    let is_same = |(pid, kind): &(u32, Option<AgentKind>), (above, kind_above): &(u32, Option<AgentKind>)| {
+        let groups = || host.group_of(*pid).zip(host.group_of(*above));
+        kind == kind_above && (kind.is_none() || groups().is_none_or(|(own, above)| own == above))
+    };
+    let same = chain.chunk_by(is_same);
     let agents: Vec<_> = same.filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
     match agents.as_slice() {
         [] => Family::None,
         [(pid, kind)] => Family::Of(*pid, *kind),
         [(pid, kind), above @ .., (root, _)] => {
-            let parent = above.first().map(|(pid, _)| *pid);
-            Family::Nested { root: *root, program: Program { pid: *pid, parent, kind: kind.label() } }
+            let parent = above.first().map(|(pid, _)| (*pid, host.started(*pid)));
+            let program = Program { pid: *pid, started: host.started(*pid), parent, kind: kind.label() };
+            Family::Nested { root: *root, program }
         }
     }
 }
@@ -297,7 +303,7 @@ impl Agents {
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
         let leaders = tops(&places);
-        let (root, kind) = match family(&by_pid, &leaders, pid) {
+        let (root, kind) = match family(self.ports.processes.as_ref(), &by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
             // Somebody tries the hook by hand. The shell may still become an agent.
             Family::None if by_pid.get(&pid).is_some_and(|process| is_shell(&process.arguments)) => return false,
@@ -462,7 +468,7 @@ impl Agents {
         self.settle_in(&places);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
-            let found = match family(&by_pid, &leaders, process.pid) {
+            let found = match family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid) {
                 Family::Of(root, kind) => by_pid.get(&root).map(|root| (*root, kind)),
                 Family::Nested { .. } | Family::None => None,
             };
@@ -484,7 +490,9 @@ impl Agents {
 
         let mut nested: HashMap<_, Vec<_>> = HashMap::new();
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
-            if let Family::Nested { root, program } = family(&by_pid, &leaders, process.pid) {
+            if let Family::Nested { root, program } =
+                family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid)
+            {
                 let programs = nested.entry(root).or_default();
                 if !programs.contains(&program) {
                     programs.push(program);

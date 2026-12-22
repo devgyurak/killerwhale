@@ -1,6 +1,7 @@
 # Working with other agents in killerwhale
 
-`kw` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`.
+`kw` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`. For a text of several lines,
+pass `-` and write it to standard input.
 
 ## Coordinate
 
@@ -16,6 +17,7 @@
 7. `kw run close <run>` when everything is done.
 
 Questions only the user can answer: `kw decision ask <task> "<question>" --option a --option b`. The task waits.
+The user answers outside of the terminals of the run; do not answer for them.
 
 ## Look
 
@@ -34,6 +36,9 @@ Questions only the user can answer: `kw decision ask <task> "<question>" --optio
 
 ## As a worker
 
-- `kw worker done "<report>"` when finished, `--failed` when you cannot finish. Always do one of them.
-- `kw ask "<question>"` asks the coordinator. End your turn; the answer is your next prompt.
+- `kw worker done --worker <your id> "<report>"` when finished, `--failed` when you cannot finish. Always do one of them.
+- `kw ask "<question>"` asks the coordinator. End your turn; you are told when the answer is there, and
+  `kw mail check` shows it.
 - `kw worker note "<where you are>"` during long work.
+- You may split your task with `kw task add` and start workers for the parts. Other tasks and workers are not yours to
+  stop, settle, or answer for.

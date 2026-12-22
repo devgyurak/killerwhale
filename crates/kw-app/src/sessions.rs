@@ -9,7 +9,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt, leaves_draft};
+use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -46,7 +46,7 @@ struct Table {
     /// Terminals being started. They have a record and count as live already.
     starting: HashSet<SessionId>,
     /// Terminals in which somebody has typed text and not submitted it.
-    drafts: HashSet<SessionId>,
+    drafts: HashMap<SessionId, Draft>,
     /// Workspaces being removed. No terminal may start there.
     closing: HashSet<WorkspaceId>,
     /// The daemon is ending. No terminal may start any more.
@@ -442,17 +442,30 @@ impl Sessions {
         // What answers a question is no draft.
         let is_answer = self.agents.is_asking(id);
         let mut table = self.table();
-        let before = table.drafts.contains(id);
-        match leaves_draft(bytes, before) {
-            true if !before && !is_answer => drop(table.drafts.insert(id.clone())),
-            false if before => drop(table.drafts.remove(id)),
-            _ => {}
+        let draft = table.drafts.entry(id.clone()).or_default();
+        let was_empty = draft.is_empty();
+        draft.type_in(bytes);
+        if was_empty && is_answer {
+            draft.forget_text();
+        }
+        if *draft == Draft::default() {
+            table.drafts.remove(id);
         }
     }
 
     /// Text typed now would be mixed with what somebody is writing.
     pub fn has_draft(&self, id: &SessionId) -> bool {
-        self.table().drafts.contains(id)
+        self.draft_length(id) > 0
+    }
+
+    /// How many characters wait on the input line, as far as we know.
+    pub(crate) fn draft_length(&self, id: &SessionId) -> usize {
+        self.table().drafts.get(id).map_or(0, Draft::len)
+    }
+
+    /// The daemon is ending, and its terminals end because of that.
+    pub fn is_shut(&self) -> bool {
+        self.table().shut
     }
 
     pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {

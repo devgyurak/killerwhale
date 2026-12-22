@@ -383,7 +383,7 @@ mod tests {
         let mut board = Board::default();
         let run = board.create_run("ship it".into(), None, None, NOW).unwrap();
         hire(&mut board, &run, "nobody", "one");
-        board.report(&ses("one"), true, "done".into(), NOW).unwrap();
+        board.report(&ses("one"), None, true, "done".into(), NOW).unwrap();
 
         // When
         let trees = forest(&[agent("one", Crew::default())], &board.overview());

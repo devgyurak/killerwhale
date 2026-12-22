@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
 use kw_app::changes::Changes;
-use kw_app::prompts::Prompts;
+use kw_app::prompts::{Manner, Prompts};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
@@ -71,7 +71,9 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
 
 impl Setup {
     fn send(&self, unsure: bool) -> Result<(), String> {
-        Prompts::default().send(&self.sessions, &self.agent, "fix `it`", unsure).map_err(|e| Failure::from(e).message)
+        Prompts::default()
+            .send(&self.sessions, &self.agent, "fix `it`", if unsure { Manner::Unsure } else { Manner::Careful })
+            .map_err(|e| Failure::from(e).message)
     }
 
     fn typed(&self) -> String {
@@ -226,7 +228,7 @@ fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated() {
     let s = setup("codex", Some("SessionStart"));
 
     // When
-    let sent = Prompts::default().send(&s.sessions, &s.agent, "/model", false);
+    let sent = Prompts::default().send(&s.sessions, &s.agent, "/model", Manner::Careful);
 
     // Then
     assert!(sent.is_ok());

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
-use kw_core::id::{ProjectId, SessionId, WorkerId, WorkspaceId};
-use kw_core::orchestration::{Hired, Mail, Worker, WorkerState, brief};
+use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
@@ -21,7 +21,7 @@ use crate::api::{
 };
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
-use crate::prompts::Prompts;
+use crate::prompts::{Manner, Prompts};
 use crate::sessions::{NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
@@ -88,6 +88,10 @@ impl From<WorkspaceError> for Failure {
 
 fn listed<'a>(pids: impl IntoIterator<Item = &'a u32>) -> String {
     pids.into_iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+fn manner(unsure: bool) -> Manner {
+    if unsure { Manner::Unsure } else { Manner::Careful }
 }
 
 impl Engine {
@@ -298,15 +302,34 @@ impl Engine {
         self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
     }
 
+    fn check_task(&self, caller: &Caller, task: &TaskId) -> Result<(), Failure> {
+        let run = self.teams.board().task(task)?.run.clone();
+        self.teams.check_in_charge(caller.session.as_ref(), &run, Charge::Task(task))
+    }
+
+    fn check_worker(&self, caller: &Caller, worker: &WorkerId) -> Result<(), Failure> {
+        let run = self.teams.worker(worker)?.run;
+        self.teams.check_in_charge(caller.session.as_ref(), &run, Charge::Worker(worker))
+    }
+
+    /// Who somebody is that has no part in a run: an agent in one of our terminals, or the user.
+    fn speaker(&self, caller: &Caller) -> Address {
+        let agents = self.sessions.agents().all();
+        let is_agent =
+            |session: &&SessionId| agents.iter().any(|a| a.is_alive() && a.session.as_ref() == Some(session));
+        caller.session.as_ref().filter(is_agent).cloned().map_or(Address::User, Address::Agent)
+    }
+
     /// Gives a task to an agent.
     fn start_worker(&self, caller: &Caller, new: NewWorker) -> Result<Worker, Failure> {
         let NewWorker { task, who, retry } = new;
+        self.check_task(caller, &task)?;
         let by = caller.session.clone();
         let id = match who {
             Candidate::Running { agent, unsure } => {
                 let found = self.sessions.agents().get(&agent)?;
                 // Nothing has happened yet, so nothing has to be taken back.
-                self.prompts.check(&self.sessions, &agent, unsure)?;
+                self.prompts.check(&self.sessions, &agent, manner(unsure))?;
                 let session = found.session.ok_or_else(|| {
                     Failure::new(FailureKind::Conflict, "the agent runs in another terminal application")
                 })?;
@@ -314,7 +337,7 @@ impl Engine {
                 let hired = Hired { kind, session, own_terminal, by, workspace, retry };
                 let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
                 let text = self.brief(&id)?;
-                if let Err(unsent) = self.prompts.send(&self.sessions, &agent, &text, unsure) {
+                if let Err(unsent) = self.prompts.send(&self.sessions, &agent, &text, manner(unsure)) {
                     let is_typed = unsent.typed;
                     let failure = Failure::from(unsent);
                     self.teams.change(|board, now| {
@@ -336,7 +359,8 @@ impl Engine {
                 let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
                 let started = self.open_worker(caller, &id, session, kind, model, place);
                 if let Err(failure) = started {
-                    self.teams.change(|board, now| board.start_failed(&id, &failure.message, now))?;
+                    // Refused when it was given up meanwhile. Why it did not start matters more.
+                    let _ = self.teams.change(|board, now| board.start_failed(&id, &failure.message, now));
                     return Err(failure);
                 }
                 id
@@ -380,16 +404,13 @@ impl Engine {
             size: None,
         };
         let opened = self.start_agent(caller, new, Some(session))?;
-        // A quick agent may have finished by now, or somebody may have given it up.
-        let worker = self.teams.worker(id)?;
-        if worker.state.is_active() {
-            self.teams.change(|board, _| board.opened(id, opened.workspace))?;
-        }
-        if matches!(worker.state, WorkerState::Stopping | WorkerState::Abandoned) {
-            // It was asked to stop before it had a terminal.
+        let wanted = self.teams.change(|board, now| Ok(board.opened(id, opened.workspace, now.time)));
+        if !matches!(wanted, Ok(true)) {
+            // It was stopped or given up before it had a terminal, so nobody else ends this one. An error means that it
+            // has ended already.
             let _ = self.sessions.stop(&opened.id);
         }
-        Ok(())
+        wanted.map(drop)
     }
 
     /// Owner for a list of agents. Without git the last known one must do.
@@ -553,7 +574,7 @@ impl Engine {
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
             Request::PromptAgent { agent, text, unsure } => {
-                self.prompts.send(&self.sessions, &agent, &text, unsure)?;
+                self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
                 Reply::Done
             }
             Request::SeeAgent { agent } => {
@@ -591,10 +612,12 @@ impl Engine {
                 Reply::Run(self.teams.board().run(&run)?.clone())
             }
             Request::CloseRun { run } => {
+                self.teams.check_in_charge(caller.session.as_ref(), &run, Charge::Run)?;
                 self.teams.change(|board, now| board.close_run(&run, now.time))?;
                 Reply::Done
             }
             Request::ForgetRun { run } => {
+                self.teams.check_in_charge(caller.session.as_ref(), &run, Charge::Run)?;
                 self.teams.change(|board, _| board.forget_run(&run))?;
                 Reply::Done
             }
@@ -602,34 +625,43 @@ impl Engine {
             Request::ShowRun { run } => {
                 Reply::RunDetails(Box::new(self.teams.details(&self.teams.run_of(caller.session.as_ref(), run)?)?))
             }
-            Request::AddTask { run, task } => {
+            Request::AddTask { run, mut task } => {
                 let run = self.teams.run_of(caller.session.as_ref(), run)?;
+                // A worker is in charge of what it splits off from its own task.
+                let own = self.teams.own_worker(caller.session.as_ref()).ok().filter(|worker| worker.run == run);
+                task.parent = task.parent.or(own.map(|worker| worker.task));
                 let id = self.teams.change(|board, now| board.add_task(&run, task, now))?;
                 Reply::Task(self.teams.board().task(&id)?.clone())
             }
             Request::SettleTask { task, succeeded, result } => {
+                self.check_task(caller, &task)?;
                 self.teams.change(|board, now| board.settle_task(&task, succeeded, result, now.time))?;
                 Reply::Task(self.teams.board().task(&task)?.clone())
             }
             Request::ReopenTask { task } => {
+                self.check_task(caller, &task)?;
                 self.teams.change(|board, now| board.reopen_task(&task, now.time))?;
                 Reply::Task(self.teams.board().task(&task)?.clone())
             }
             Request::StartWorker(new) => Reply::Worker(self.start_worker(caller, new)?),
             Request::StopWorker { worker } => {
+                self.check_worker(caller, &worker)?;
                 let session = self.teams.change(|board, _| board.stop(&worker))?;
                 // Without a terminal it is just starting, and whoever starts it ends it then.
                 let _ = self.sessions.stop(&session);
                 Reply::Worker(self.teams.worker(&worker)?)
             }
             Request::AbandonWorker { worker } => {
-                self.teams.change(|board, now| board.abandon(&worker, now.time))?;
+                self.check_worker(caller, &worker)?;
+                self.teams.change(|board, now| board.abandon(&worker, now))?;
                 Reply::Worker(self.teams.worker(&worker)?)
             }
-            Request::ReportWork { succeeded, report } => {
+            Request::ReportWork { worker, succeeded, report } => {
                 let session = self.teams.reporter(caller.session.as_ref())?;
-                let (worker, _) = self.teams.change(|board, now| board.report(session, succeeded, report, now))?;
-                Reply::Worker(self.teams.worker(&worker)?)
+                let named = worker.as_ref();
+                let (worker, reported) =
+                    self.teams.change(|board, now| board.report(session, named, succeeded, report, now))?;
+                Reply::Reported { worker: self.teams.worker(&worker)?, late: reported == Reported::TooLate }
             }
             Request::NoteWork { note } => {
                 let worker = self.teams.own_worker(caller.session.as_ref())?;
@@ -643,14 +675,20 @@ impl Engine {
                     (_, run) => run,
                 };
                 let run = self.teams.run_of(caller.session.as_ref(), named)?;
-                if self.teams.send(caller.session.as_ref(), &run, &to, &body)? == 0 {
+                if self.teams.send(caller.session.as_ref(), self.speaker(caller), &run, &to, &body)? == 0 {
                     return Err(Failure::new(FailureKind::NotFound, "there is nobody else to send it to"));
                 }
                 Reply::Done
             }
-            Request::TakeMail => {
-                let mail = caller.session.as_ref().map(|session| self.teams.take_mail(session)).transpose()?;
+            Request::NextMail => {
+                let mail = caller.session.as_ref().map(|session| self.teams.next_mail(session));
                 Reply::Mail(mail.unwrap_or_default().iter().map(|mail| Mail::clone(mail)).collect())
+            }
+            Request::ReadMail { mail } => {
+                if let Some(session) = &caller.session {
+                    self.teams.mark_read(session, &mail)?;
+                }
+                Reply::Done
             }
             Request::Ask { question } => {
                 let worker = self.teams.own_worker(caller.session.as_ref())?;
@@ -658,17 +696,20 @@ impl Engine {
                 Reply::Mail(vec![Mail::clone(self.teams.board().mail(&id)?)])
             }
             Request::Answer { mail, text } => {
-                self.teams.answer(caller.session.as_ref(), &mail, text)?;
+                self.teams.answer(caller.session.as_ref(), self.speaker(caller), &mail, text)?;
                 Reply::Done
             }
-            Request::TakeAnswer { mail } => {
-                Reply::Answer(self.teams.change(|board, now| board.take_answer(&mail, now.time))?)
+            Request::AnswerTo { mail } => {
+                let answer = self.teams.answer_to(caller.session.as_ref(), &mail)?;
+                Reply::Mail(answer.iter().map(|mail| Mail::clone(mail)).collect())
             }
             Request::AskUser { task, question, options } => {
+                self.check_task(caller, &task)?;
                 let id = self.teams.change(|board, now| board.ask_user(&task, question, options, now))?;
                 Reply::Decision(self.teams.board().decision(&id)?.clone())
             }
             Request::Decide { decision, answer } => {
+                self.teams.check_may_decide(caller.session.as_ref(), &decision)?;
                 self.teams.change(|board, now| board.decide(&decision, answer, now))?;
                 Reply::Decision(self.teams.board().decision(&decision)?.clone())
             }

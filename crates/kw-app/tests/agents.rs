@@ -154,6 +154,7 @@ fn given_agent_with_a_launcher_that_starts_another_agent_when_looking_then_it_is
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "node /opt/bin/codex", "/w/app/packages");
     s.processes.run(201, 200, LEADER, "/opt/lib/codex-aarch64-apple-darwin", "/w/app/packages");
+    s.processes.join(201, 200);
     s.processes.run(202, 201, LEADER, "/bin/zsh -c claude", "/w/app");
     s.processes.run(203, 202, LEADER, "claude", "/w/app");
 
@@ -465,4 +466,22 @@ fn given_nobody_has_looked_yet_when_asking_who_works_in_a_workspace_then_it_is_u
 
     // Then
     assert_eq!((before, after), (Known::Unknown, Known::Yes(Vec::new())));
+}
+
+#[test]
+fn given_agent_that_starts_one_of_its_own_kind_for_a_task_when_looking_then_that_is_its_subagent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "claude -p check", "/w/app");
+
+    // When
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    let nested: Vec<_> = agent.crew.members().iter().map(|member| member.id.as_str().to_owned()).collect();
+    assert_eq!(agent.pid, Some(200));
+    assert_eq!(nested.len(), 1);
+    assert!(nested[0].starts_with("pid:201@"), "{nested:?}");
 }

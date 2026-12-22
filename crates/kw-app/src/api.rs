@@ -14,7 +14,7 @@ use kw_core::session::{GridSize, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Raised on every incompatible change of the types below or of the framing.
+/// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
 
 /// Who is asking, from the environment of the client process.
@@ -262,6 +262,9 @@ pub enum Request {
     },
     /// The worker in the terminal of the caller is finished.
     ReportWork {
+        /// Who it says it is. One terminal can have had several tasks.
+        #[serde(default)]
+        worker: Option<WorkerId>,
         succeeded: bool,
         report: String,
     },
@@ -274,8 +277,12 @@ pub enum Request {
         to: Recipient,
         body: String,
     },
-    /// Unread mail of the terminal of the caller, which counts as read then.
-    TakeMail,
+    /// The next unread mail of the terminal of the caller. It stays unread until `ReadMail`, so that a client that dies
+    /// loses none.
+    NextMail,
+    ReadMail {
+        mail: Vec<MailId>,
+    },
     /// The worker in the terminal of the caller asks its coordinator.
     Ask {
         question: String,
@@ -284,8 +291,8 @@ pub enum Request {
         mail: MailId,
         text: String,
     },
-    /// The answer to a question, or nothing yet.
-    TakeAnswer {
+    /// The letter that answers a question of the worker in the terminal of the caller, or nothing yet.
+    AnswerTo {
         mail: MailId,
     },
     /// Asks the user. The task waits until they have decided.
@@ -376,8 +383,11 @@ pub enum Reply {
     Task(Task),
     Worker(Worker),
     Mail(Vec<Mail>),
-    /// None when there is no answer yet.
-    Answer(Option<String>),
+    Reported {
+        worker: Worker,
+        /// The task had moved on, so the coordinator got only a message.
+        late: bool,
+    },
     Decision(Decision),
     /// The snapshot follows as a binary frame, then output.
     Attached {

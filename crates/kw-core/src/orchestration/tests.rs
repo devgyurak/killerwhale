@@ -50,7 +50,7 @@ impl Setup {
     /// A worker that works in a terminal of this name.
     fn worker(&mut self, task: &TaskId, terminal: &str) -> WorkerId {
         let id = self.board.hire(task, hired(terminal), at(3)).unwrap();
-        self.board.opened(&id, None).unwrap();
+        self.board.opened(&id, None, 3);
         self.board.confirmed(&id);
         id
     }
@@ -81,7 +81,7 @@ impl Setup {
     }
 
     fn report(&mut self, terminal: &str, succeeded: bool) -> Result<Reported, BoardError> {
-        self.board.report(&ses(terminal), succeeded, "the report".into(), at(5)).map(|(_, reported)| reported)
+        self.board.report(&ses(terminal), None, succeeded, "the report".into(), at(5)).map(|(_, reported)| reported)
     }
 }
 
@@ -210,7 +210,7 @@ fn given_worker_that_vanished_when_its_report_arrives_late_then_it_counts() {
 }
 
 #[test]
-fn given_task_with_a_new_worker_when_the_lost_one_reports_then_it_is_refused() {
+fn given_task_with_a_new_worker_when_the_lost_one_reports_then_it_is_only_a_message() {
     // Given
     let mut s = setup();
     let task = s.task("a", &[]);
@@ -222,8 +222,8 @@ fn given_task_with_a_new_worker_when_the_lost_one_reports_then_it_is_refused() {
     let late = s.report("a", true);
 
     // Then
-    assert_eq!(late, Err(BoardError::Overtaken(task.clone())));
-    assert_eq!(s.state(&task), TaskState::Running);
+    assert_eq!((late, s.state(&task)), (Ok(Reported::TooLate), TaskState::Running));
+    assert_eq!(s.mail(), [MailKind::Alert, MailKind::Note]);
 }
 
 // Source: Orca O/db/dispatch-context/dispatch-circuit-breaker.ts
@@ -284,7 +284,7 @@ fn given_agent_of_the_user_when_stopping_the_worker_then_it_is_not_ended() {
 
     // When
     let refused = s.board.stop(&worker);
-    s.board.abandon(&worker, 4).unwrap();
+    s.board.abandon(&worker, at(4)).unwrap();
 
     // Then
     assert_eq!(refused, Err(BoardError::NotOurs(worker.clone())));
@@ -331,12 +331,12 @@ fn given_question_of_a_worker_when_it_is_answered_twice_then_the_first_answer_st
     // Then
     assert_eq!(again, Err(BoardError::Answered(question.to_string())));
     assert_eq!((waiting, s.board.is_asking(&worker)), (true, false));
-    let mail = s.board.take_mail(&[Address::Worker(worker)], 7);
+    let mail = s.board.next_mail(&[Address::Worker(worker)]);
     assert_eq!(mail.iter().map(|mail| mail.body.as_str()).collect::<Vec<_>>(), ["spaces"]);
 }
 
 #[test]
-fn given_mail_when_it_is_taken_then_it_comes_in_order_and_only_once() {
+fn given_mail_when_it_was_read_then_it_came_in_order_and_does_not_come_again() {
     // Given
     let mut s = setup();
     let task = s.task("a", &[]);
@@ -353,12 +353,17 @@ fn given_mail_when_it_is_taken_then_it_comes_in_order_and_only_once() {
     let boxes = s.board.mailboxes(&ses("boss"));
 
     // When
-    let first = s.board.take_mail(&boxes, 5);
-    let second = s.board.take_mail(&boxes, 6);
+    let first = s.board.next_mail(&boxes);
+    let not_read = s.board.next_mail(&boxes);
+    let ids: Vec<_> = first.iter().map(|mail| mail.id.clone()).collect();
+    s.board.mark_read(&ids, &[Address::User], 5);
+    let of_others = s.board.next_mail(&boxes);
+    s.board.mark_read(&ids, &boxes, 5);
+    let read = s.board.next_mail(&boxes);
 
     // Then
     assert_eq!(first.iter().map(|mail| mail.body.as_str()).collect::<Vec<_>>(), ["one", "two"]);
-    assert!(second.is_empty());
+    assert_eq!([not_read.len(), of_others.len(), read.len()], [2, 2, 0]);
 }
 
 #[test]
@@ -496,7 +501,7 @@ fn given_long_text_without_a_title_when_adding_a_task_then_the_first_line_names_
 }
 
 #[test]
-fn given_answered_question_when_the_worker_waited_for_it_then_it_is_not_told_again() {
+fn given_question_when_it_is_answered_then_its_letter_is_found_before_and_after_it_was_read() {
     // Given
     let mut s = setup();
     let task = s.task("a", &[]);
@@ -504,14 +509,184 @@ fn given_answered_question_when_the_worker_waited_for_it_then_it_is_not_told_aga
     let question = s.board.ask(&worker, "which?".into(), at(4)).unwrap();
 
     // When
-    let early = s.board.take_answer(&question, 5).unwrap();
+    let early = s.board.answer_to(&question).unwrap().cloned();
     s.board.answer(&question, Address::User, "that one".into(), at(6)).unwrap();
-    let answer = s.board.take_answer(&question, 7).unwrap();
-    let again = s.board.take_answer(&question, 8).unwrap();
+    let letter = s.board.answer_to(&question).unwrap().unwrap().clone();
+    s.board.mark_read(std::slice::from_ref(&letter.id), &s.board.mailboxes(&ses("a")), 7);
 
     // Then
-    assert_eq!((early, answer.as_deref(), again.as_deref()), (None, Some("that one"), Some("that one")));
+    assert_eq!((early, letter.body.as_str()), (None, "that one"));
+    assert_eq!(s.board.answer_to(&question).unwrap().unwrap().body, "that one");
     assert!(s.board.unread(&s.board.mailboxes(&ses("a"))).is_empty());
+}
+
+#[test]
+fn given_agent_with_its_second_task_when_it_repeats_the_first_report_then_the_second_goes_on() {
+    // Given
+    let mut s = setup();
+    let (a, b) = (s.task("a", &[]), s.task("b", &[]));
+    let first = s.worker(&a, "a");
+    s.report("a", true).unwrap();
+    s.worker(&b, "a");
+
+    // When
+    let repeated = s.board.report(&ses("a"), Some(&first), true, "the report".into(), at(6)).unwrap();
+
+    // Then
+    assert_eq!(repeated, (first, Reported::Again));
+    assert_eq!(s.state(&b), TaskState::Running);
+}
+
+/// A worker, a task it split off with a worker of its own, and a task of somebody else.
+#[rstest]
+#[case::the_run("a", "run", false)]
+#[case::its_own_task("a", "own", false)]
+#[case::a_part_of_its_task("a", "part", true)]
+#[case::a_part_of_that_part("a", "part of part", true)]
+#[case::a_task_of_another("a", "other", false)]
+#[case::the_worker_it_started("a", "helper", true)]
+#[case::another_worker("b", "helper", false)]
+#[case::the_coordinator("boss", "other", true)]
+#[case::the_coordinator_for_the_run("boss", "run", true)]
+#[case::somebody_else("stranger", "other", true)]
+fn given_nested_work_when_somebody_decides_about_it_then_a_worker_may_only_do_that_below_its_own(
+    #[case] who: &str,
+    #[case] what: &str,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let (own, other) = (s.task("own", &[]), s.task("other", &[]));
+    s.worker(&own, "a");
+    s.worker(&other, "b");
+    let run = s.run.clone();
+    let under = |parent: &TaskId| NewTask { spec: "part".into(), parent: Some(parent.clone()), ..NewTask::default() };
+    let part = s.board.add_task(&run, under(&own), at(4)).unwrap();
+    let deep = s.board.add_task(&run, under(&part), at(4)).unwrap();
+    let helper = s.board.hire(&part, Hired { by: Some(ses("a")), ..hired("c") }, at(5)).unwrap();
+    let all = [
+        ("run", Charge::Run),
+        ("own", Charge::Task(&own)),
+        ("other", Charge::Task(&other)),
+        ("part", Charge::Task(&part)),
+        ("part of part", Charge::Task(&deep)),
+        ("helper", Charge::Worker(&helper)),
+    ];
+
+    // When
+    let charge = all.iter().find(|(name, _)| *name == what).unwrap().1;
+    let allowed = s.board.check_in_charge(Some(&ses(who)), &run, charge);
+
+    // Then
+    assert_eq!(allowed.is_ok(), expected, "{allowed:?}");
+}
+
+#[test]
+fn given_worker_that_is_stopped_before_it_has_a_terminal_when_that_opens_then_nobody_wants_it() {
+    // Given
+    let mut s = setup();
+    let tasks = [s.task("a", &[]), s.task("b", &[]), s.task("c", &[])];
+    let hire = |s: &mut Setup, at_task: usize, name: &str| s.board.hire(&tasks[at_task], hired(name), at(3)).unwrap();
+    let (stopped, given_up, quick) = (hire(&mut s, 0, "a"), hire(&mut s, 1, "b"), hire(&mut s, 2, "c"));
+    s.board.stop(&stopped).unwrap();
+    s.board.abandon(&given_up, at(4)).unwrap();
+    s.report("c", true).unwrap();
+
+    // When
+    let wanted = [&stopped, &given_up, &quick].map(|id| s.board.opened(id, None, 9));
+    s.vanish(&stopped);
+
+    // Then
+    assert_eq!(wanted, [false, false, true]);
+    assert_eq!(s.worker_state(&stopped), WorkerState::Stopped);
+}
+
+#[test]
+fn given_stopped_worker_when_it_cannot_start_then_the_task_is_free_and_did_not_fail() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    let worker = s.board.hire(&task, hired("a"), at(3)).unwrap();
+    s.board.stop(&worker).unwrap();
+
+    // When
+    s.board.start_failed(&worker, "no such branch", at(4)).unwrap();
+
+    // Then
+    assert_eq!((s.worker_state(&worker), s.state(&task)), (WorkerState::Stopped, TaskState::Ready));
+}
+
+#[test]
+fn given_worker_with_unread_mail_when_it_ends_then_the_coordinator_hears_which() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    let worker = s.worker(&task, "a");
+    let (from, to) = (Address::Run(s.run.clone()), Address::Worker(worker));
+    let letter = Letter { from, to: to.clone(), kind: MailKind::Note, body: "wait".into(), reply_to: None };
+    let id = s.board.send(letter, at(4)).unwrap();
+
+    // When
+    s.report("a", true).unwrap();
+
+    // Then
+    let told = s.board.unread(&s.board.mailboxes(&ses("boss")));
+    let alert = told.iter().find(|mail| mail.kind == MailKind::Alert).unwrap();
+    assert!(alert.body.contains(&format!("before it read 1 of your messages: {id}")), "{}", alert.body);
+    assert!(s.board.unread(&[to]).is_empty());
+}
+
+#[test]
+fn given_mailbox_nobody_reads_when_it_is_full_then_notes_are_refused_and_reports_are_not() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    s.worker(&task, "a");
+    let to = Address::Run(s.run.clone());
+    let note =
+        || Letter { from: Address::User, to: to.clone(), kind: MailKind::Note, body: "x".into(), reply_to: None };
+    (0..1_000).for_each(|_| drop(s.board.send(note(), at(4)).unwrap()));
+
+    // When
+    let refused = s.board.send(note(), at(5));
+    let report = s.report("a", true);
+
+    // Then
+    assert_eq!((refused, report), (Err(BoardError::Full(to.to_string())), Ok(Reported::Accepted)));
+}
+
+#[test]
+fn given_longest_texts_when_asking_and_reporting_then_they_are_not_refused_for_what_is_added() {
+    // Given
+    let mut s = setup();
+    let (a, b) = (s.task("a", &[]), s.task("b", &[]));
+    s.worker(&a, "a");
+    let long = "x".repeat(65_536);
+
+    // When
+    let question = s.board.ask_user(&b, long.clone(), Vec::new(), at(4)).unwrap();
+    let decided = s.board.decide(&question, long.clone(), at(5));
+    let reported = s.board.report(&ses("a"), None, true, long, at(6));
+
+    // Then
+    assert!(decided.is_ok() && reported.is_ok(), "{decided:?}, {reported:?}");
+}
+
+#[test]
+fn given_completed_task_when_asking_the_user_about_it_then_its_result_stays() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    s.worker(&task, "a");
+    s.report("a", true).unwrap();
+
+    // When
+    let refused = s.board.ask_user(&task, "sure?".into(), Vec::new(), at(6));
+    let too_many = s.board.ask_user(&task, "which?".into(), vec!["x".into(); 21], at(6));
+
+    // Then
+    assert_eq!((refused, too_many), (Err(BoardError::Finished(task.clone())), Err(BoardError::TooManyOptions)));
+    assert_eq!(s.board.task(&task).unwrap().result.as_deref(), Some("the report"));
 }
 
 #[test]

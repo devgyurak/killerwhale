@@ -20,6 +20,9 @@ const MAX_LOSSES: u32 = 3;
 const MAX_DEPTH: u32 = 4;
 const MAX_TITLE: usize = 80;
 const MAX_NOTE: usize = 500;
+/// Most answers a decision offers, and the longest one.
+const MAX_OPTIONS: usize = 20;
+const MAX_OPTION: usize = 500;
 
 /// Time and identifiers, which the core cannot make itself.
 #[derive(Clone, Copy)]
@@ -58,6 +61,14 @@ pub enum BoardError {
     Busy(WorkerId),
     #[error("a coordinator cannot be its own worker")]
     OwnWorker,
+    #[error("task {0} is completed; reopen it first")]
+    Finished(TaskId),
+    #[error("worker {0} may do that only for the tasks and workers below its own; ask the coordinator with `kw ask`")]
+    NotInCharge(WorkerId),
+    #[error("{0} has more unread mail than anybody can read")]
+    Full(String),
+    #[error("a decision can offer at most {MAX_OPTIONS} answers")]
+    TooManyOptions,
     #[error("workers may start workers only {MAX_DEPTH} levels deep")]
     TooDeep,
     #[error("worker {0} has ended")]
@@ -66,8 +77,6 @@ pub enum BoardError {
     NotOurs(WorkerId),
     #[error("worker {0} has already reported something else")]
     Reported(WorkerId),
-    #[error("task {0} has moved on without this worker")]
-    Overtaken(TaskId),
     #[error("task {0} waits for a decision of the user")]
     Undecided(TaskId),
     #[error("{0} is already answered")]
@@ -106,11 +115,21 @@ pub struct Hired {
     pub retry: bool,
 }
 
+/// What somebody wants to decide about.
+#[derive(Debug, Clone, Copy)]
+pub enum Charge<'a> {
+    Run,
+    Task(&'a TaskId),
+    Worker(&'a WorkerId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reported {
     Accepted,
     /// It said the same before.
     Again,
+    /// The task has moved on without it. The coordinator got the report as a message.
+    TooLate,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -194,6 +213,29 @@ impl Board {
     /// The worker whose task a terminal has now.
     pub fn worker_in(&self, session: &SessionId) -> Option<&Worker> {
         self.workers().find(|worker| worker.state.is_active() && worker.session == *session)
+    }
+
+    /// Workers may not decide about what is not theirs: a mistake of one would undo the work of the others. Everybody
+    /// else acts for the user.
+    pub fn check_in_charge(&self, session: Option<&SessionId>, run: &RunId, of: Charge<'_>) -> Result<(), BoardError> {
+        let own = session.and_then(|session| self.worker_in(session)).filter(|worker| worker.run == *run);
+        let Some(own) = own else { return Ok(()) };
+        let mut above = match of {
+            Charge::Run => None,
+            Charge::Task(id) => self.task(id)?.parent.as_ref().map(|task| (Some(task), None)),
+            Charge::Worker(id) => self.worker(id)?.parent.as_ref().map(|worker| (None, Some(worker))),
+        };
+        // Neither tasks nor workers can be nested deeper than there are of them.
+        for _ in 0..=self.tasks.len().max(self.workers.len()) {
+            above = match above {
+                Some((Some(task), _)) if *task == own.task => return Ok(()),
+                Some((_, Some(worker))) if *worker == own.id => return Ok(()),
+                Some((Some(task), _)) => self.task(task)?.parent.as_ref().map(|task| (Some(task), None)),
+                Some((_, Some(worker))) => self.worker(worker)?.parent.as_ref().map(|worker| (None, Some(worker))),
+                _ => break,
+            };
+        }
+        Err(BoardError::NotInCharge(own.id.clone()))
     }
 
     pub fn coordinated_by(&self, session: &SessionId) -> Option<&Run> {
@@ -402,7 +444,7 @@ impl Board {
         Ok(())
     }
 
-    /// Asks the user. The task waits, and a worker that has it is done with it.
+    /// Asks the user. The task waits, and nobody can work on it meanwhile.
     pub fn ask_user(
         &mut self,
         task: &TaskId,
@@ -411,7 +453,14 @@ impl Board {
         now: Now<'_>,
     ) -> Result<DecisionId, BoardError> {
         let question = text(question, MAX_SPEC)?;
+        if options.len() > MAX_OPTIONS {
+            return Err(BoardError::TooManyOptions);
+        }
+        let options = options.into_iter().map(|option| text(option, MAX_OPTION)).collect::<Result<Vec<_>, _>>()?;
         self.check_free(task)?;
+        if self.task(task)?.state == TaskState::Completed {
+            return Err(BoardError::Finished(task.clone()));
+        }
         let run = self.task(task)?.run.clone();
         let id = DecisionId::new(now.id(DecisionId::PREFIX));
         let (answer, asked_at, answered_at) = (None, now.time, None);
@@ -494,6 +543,7 @@ impl Board {
             unheard: false,
             stalled: false,
             started_at: now.time,
+            opened_at: (!hired.own_terminal).then_some(now.time),
             ended_at: None,
         };
         self.workers.insert(id.clone(), Arc::new(worker));
@@ -505,24 +555,37 @@ impl Board {
         Ok(id)
     }
 
-    /// The terminal of the worker exists.
-    pub fn opened(&mut self, id: &WorkerId, workspace: Option<WorkspaceId>) -> Result<(), BoardError> {
-        self.active(id)?;
-        self.change_worker(id, |worker| worker.workspace = workspace);
-        Ok(())
+    /// The terminal of the worker exists. False when nobody wants it any more, so that it has to be ended.
+    pub fn opened(&mut self, id: &WorkerId, workspace: Option<WorkspaceId>, now: Millis) -> bool {
+        let Ok(worker) = self.worker(id) else { return false };
+        // A quick one may have reported by now.
+        let is_wanted = match worker.state {
+            WorkerState::Succeeded | WorkerState::Failed => true,
+            WorkerState::Stopping => false,
+            state => state.is_active(),
+        };
+        self.change_worker(id, |worker| (worker.workspace, worker.opened_at) = (workspace, Some(now)));
+        is_wanted
     }
 
-    fn end(&mut self, id: &WorkerId, state: WorkerState, outcome: Option<String>, unheard: bool, now: Millis) {
+    fn end(&mut self, id: &WorkerId, state: WorkerState, outcome: Option<String>, unheard: bool, now: Now<'_>) {
         self.change_worker(id, |worker| {
             (worker.state, worker.outcome, worker.unheard) = (state, outcome, unheard);
-            (worker.note, worker.ended_at) = (None, Some(now));
+            (worker.note, worker.ended_at) = (None, Some(now.time));
         });
+        self.return_mail(id, now);
     }
 
     /// It could not even be started, which trying again rarely changes.
     pub fn start_failed(&mut self, id: &WorkerId, reason: &str, now: Now<'_>) -> Result<(), BoardError> {
-        let task = self.active(id)?.task.clone();
-        self.end(id, WorkerState::Failed, Some(reason.to_owned()), false, now.time);
+        let worker = self.active(id)?;
+        let (task, was_stopped) = (worker.task.clone(), worker.state == WorkerState::Stopping);
+        if was_stopped {
+            self.end(id, WorkerState::Stopped, None, false, now);
+            self.reopen(&task, now.time);
+            return Ok(());
+        }
+        self.end(id, WorkerState::Failed, Some(reason.to_owned()), false, now);
         self.finish(&task, TaskState::Failed, Some(format!("the worker could not start: {reason}")), now.time);
         Ok(())
     }
@@ -567,16 +630,18 @@ impl Board {
         Ok(())
     }
 
-    /// The worker says how it went. Only its own terminal can say that.
+    /// The worker says how it went. Only its own terminal can say that. `named` is who it says it is: an agent that has
+    /// had several tasks may repeat an earlier report.
     pub fn report(
         &mut self,
         session: &SessionId,
+        named: Option<&WorkerId>,
         succeeded: bool,
         report: String,
         now: Now<'_>,
     ) -> Result<(WorkerId, Reported), BoardError> {
         let report = text(report, MAX_SPEC)?;
-        let own = self.workers().filter(|worker| worker.session == *session);
+        let own = self.workers().filter(|w| w.session == *session && named.is_none_or(|named| w.id == *named));
         let last = own.max_by_key(|worker| (worker.state.is_active(), worker.started_at, worker.id.clone()));
         let worker = last.cloned().ok_or_else(|| BoardError::NotFound("task of this terminal".into()))?;
         let state = if succeeded { WorkerState::Succeeded } else { WorkerState::Failed };
@@ -587,13 +652,17 @@ impl Board {
         }
         let task = self.task(&worker.task)?;
         if !worker.state.is_active() && (self.worker_on(&task.id).is_some() || task.state == TaskState::Completed) {
-            return Err(BoardError::Overtaken(worker.task));
+            let body = format!("Worker {id} reported late on task {}, which has moved on:\n{report}", worker.task);
+            let (from, to) = (Address::Worker(id.clone()), Address::Run(worker.run.clone()));
+            self.send(Letter { from, to, kind: MailKind::Note, body, reply_to: None }, now)?;
+            self.change_worker(&id, |worker| worker.unheard = false);
+            return Ok((id, Reported::TooLate));
         }
         let verb = if succeeded { "finished" } else { "could not finish" };
         let body = format!("Worker {id} {verb} task {} ({}):\n{report}", worker.task, task.title);
         let (from, to) = (Address::Worker(id.clone()), Address::Run(worker.run.clone()));
         self.send(Letter { from, to, kind: MailKind::Report, body, reply_to: None }, now)?;
-        self.end(&id, state, Some(report.clone()), false, now.time);
+        self.end(&id, state, Some(report.clone()), false, now);
         self.change_task(&worker.task, now.time, |task| task.losses = 0);
         let outcome = if succeeded { TaskState::Completed } else { TaskState::Failed };
         self.finish(&worker.task, outcome, Some(report), now.time);
@@ -604,11 +673,11 @@ impl Board {
     pub fn vanished(&mut self, id: &WorkerId, now: Now<'_>) -> Result<(), BoardError> {
         let worker = self.active(id)?.clone();
         if worker.state == WorkerState::Stopping {
-            self.end(id, WorkerState::Stopped, None, false, now.time);
+            self.end(id, WorkerState::Stopped, None, false, now);
             self.reopen(&worker.task, now.time);
             return Ok(());
         }
-        self.end(id, WorkerState::Abandoned, Some("the agent ended without a report".into()), true, now.time);
+        self.end(id, WorkerState::Abandoned, Some("the agent ended without a report".into()), true, now);
         let losses = self.task(&worker.task)?.losses + 1;
         self.change_task(&worker.task, now.time, |task| task.losses = losses);
         let next = if losses >= MAX_LOSSES {
@@ -634,10 +703,10 @@ impl Board {
     }
 
     /// Takes the task away without ending the agent.
-    pub fn abandon(&mut self, id: &WorkerId, now: Millis) -> Result<(), BoardError> {
+    pub fn abandon(&mut self, id: &WorkerId, now: Now<'_>) -> Result<(), BoardError> {
         let task = self.active(id)?.task.clone();
         self.end(id, WorkerState::Abandoned, Some("given up by the coordinator".into()), false, now);
-        self.reopen(&task, now);
+        self.reopen(&task, now.time);
         Ok(())
     }
 
@@ -659,7 +728,7 @@ impl Board {
                 }
                 // It never got its terminal, or that was removed.
                 (_, false) => {
-                    self.end(&worker.id, WorkerState::Abandoned, Some("its terminal is gone".into()), false, now.time);
+                    self.end(&worker.id, WorkerState::Abandoned, Some("its terminal is gone".into()), false, now);
                     self.reopen(&worker.task, now.time);
                 }
             }

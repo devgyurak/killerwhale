@@ -15,7 +15,7 @@ use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
 use kw_core::agent::AgentKind;
 use kw_core::id::{RunId, SessionId, WorkerId};
-use kw_core::orchestration::{Hired, NewTask, TaskState, WorkerState};
+use kw_core::orchestration::{Address, Hired, NewTask, TaskState, WorkerState};
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
 use rstest::rstest;
@@ -91,7 +91,9 @@ fn setup() -> Setup {
     let worker = teams
         .change(|board, now| {
             let task = board.add_task(&run, new, now)?;
-            board.hire(&task, hired, now)
+            let worker = board.hire(&task, hired, now)?;
+            board.opened(&worker, None, now.time);
+            Ok(worker)
         })
         .unwrap();
     let setup = Setup { store, ids, clock, terminals, processes, sessions, teams, terminal, run, worker };
@@ -125,7 +127,7 @@ impl Setup {
     }
 
     fn write_to_worker(&self) {
-        self.teams.send(None, &self.run, &Recipient::Workers, "look at the tests, too").unwrap();
+        self.teams.send(None, Address::User, &self.run, &Recipient::Workers, "look at the tests, too").unwrap();
     }
 
     /// How many times something was submitted in the terminal.
@@ -209,7 +211,7 @@ fn given_agent_that_ends_without_a_report_when_looking_then_the_task_is_free_and
     // When
     s.teams.observe(&s.sessions);
     let gone = s.state();
-    s.teams.change(|board, now| board.report(&s.terminal, true, "done".into(), now)).unwrap();
+    s.teams.change(|board, now| board.report(&s.terminal, None, true, "done".into(), now)).unwrap();
 
     // Then
     assert_eq!(gone, (WorkerState::Abandoned, false, TaskState::Ready));
@@ -249,7 +251,7 @@ fn given_daemon_that_starts_again_when_a_worker_was_busy_then_it_is_cut_off_and_
     assert_eq!(s.state(), (WorkerState::CutOff, false, TaskState::Running));
     assert_eq!(s.told().len(), 2);
     assert!(s.told()[1].contains("Restart its terminal to go on"), "{:?}", s.told());
-    assert_eq!(s.teams.take_mail(&s.terminal).unwrap()[0].body, "look at the tests, too");
+    assert_eq!(s.teams.next_mail(&s.terminal)[0].body, "look at the tests, too");
 }
 
 #[rstest]
@@ -290,10 +292,121 @@ fn given_agent_that_was_told_when_it_does_not_read_its_mail_then_it_is_told_agai
     let late = s.prompts();
     s.write_to_worker();
     let newer = s.prompts();
-    s.teams.take_mail(&s.terminal).unwrap();
+    let mail: Vec<_> = s.teams.next_mail(&s.terminal).iter().map(|mail| mail.id.clone()).collect();
+    s.teams.mark_read(&s.terminal, &mail).unwrap();
     s.at(30 * MINUTE);
     let read = s.prompts();
 
     // Then
     assert_eq!([first, soon, late, newer, read], [1, 1, 2, 3, 3]);
+}
+
+#[test]
+fn given_daemon_that_ends_when_its_terminals_end_first_then_no_worker_counts_as_lost() {
+    // Given
+    let s = setup();
+    s.says("UserPromptSubmit");
+    s.teams.observe(&s.sessions);
+    s.sessions.shut(true).unwrap();
+    s.processes.end(AGENT);
+    s.scan();
+
+    // When
+    s.teams.observe(&s.sessions);
+
+    // Then
+    assert_eq!(s.state(), (WorkerState::Working, false, TaskState::Running));
+    assert_eq!(s.told(), Vec::<String>::new());
+}
+
+#[test]
+fn given_worker_whose_worktree_takes_minutes_when_it_has_no_terminal_yet_then_nobody_is_alarmed() {
+    // Given
+    let s = setup();
+    let hired = Hired {
+        kind: AgentKind::Claude,
+        session: SessionId::new("ses_later"),
+        own_terminal: true,
+        by: None,
+        workspace: None,
+        retry: false,
+    };
+    let new = NewTask { spec: "slow".into(), ..NewTask::default() };
+    let slow = s.teams.change(|board, now| {
+        let task = board.add_task(&s.run, new, now)?;
+        board.hire(&task, hired, now)
+    });
+
+    // When
+    s.at(10 * MINUTE);
+    s.teams.observe(&s.sessions);
+
+    // Then
+    assert_eq!(s.teams.worker(&slow.unwrap()).unwrap().state, WorkerState::Starting);
+}
+
+#[test]
+fn given_worker_with_a_quick_first_turn_when_it_ended_between_two_looks_then_it_has_taken_its_task() {
+    // Given
+    let s = setup();
+    s.says("UserPromptSubmit");
+    s.says("Stop");
+
+    // When
+    s.teams.observe(&s.sessions);
+    let first = s.state();
+    s.at(MINUTE);
+    s.teams.observe(&s.sessions);
+
+    // Then
+    assert_eq!(first, (WorkerState::Working, false, TaskState::Running));
+    assert_eq!(s.state(), (WorkerState::Working, true, TaskState::Running));
+}
+
+#[test]
+fn given_worker_that_was_cut_off_when_its_agent_rests_in_the_terminal_again_then_it_is_a_resting_worker() {
+    // Given
+    let mut s = setup();
+    s.says("UserPromptSubmit");
+    s.teams.observe(&s.sessions);
+    s.processes.clear();
+    (s.sessions, s.teams) = open((&s.store, &s.clock, &s.ids), &s.terminals, &s.processes);
+    s.sessions.restart(&s.terminal, "/w/app".into(), None, None, None).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(AGENT, LEADER, LEADER, "claude", "/w/app/packages");
+    s.scan();
+    s.says("SessionStart");
+
+    // When
+    s.teams.observe(&s.sessions);
+    let back = s.state();
+    s.at(MINUTE);
+    s.teams.observe(&s.sessions);
+
+    // Then
+    assert_eq!(back, (WorkerState::Working, false, TaskState::Running));
+    assert_eq!(s.state(), (WorkerState::Working, true, TaskState::Running));
+}
+
+/// What happens while the pointer to the mail is being typed.
+#[rstest]
+#[case::nothing("", 1)]
+#[case::somebody_types("wait", 0)]
+fn given_resting_agent_when_somebody_types_during_the_delivery_then_their_text_is_not_submitted(
+    #[case] keys: &'static str,
+    #[case] expected: usize,
+) {
+    // Given
+    let s = setup();
+    s.says("Stop");
+    s.write_to_worker();
+    let input = s.sessions.input(&s.terminal).unwrap();
+    let types = move || input.write_all(keys.as_bytes(), || true).unwrap();
+    *s.terminals.after_typing.lock().unwrap() = Some(Box::new(types));
+
+    // When
+    let prompts = s.prompts();
+
+    // Then
+    assert_eq!(prompts, expected);
 }

@@ -17,6 +17,7 @@ tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$
 work() {
     case "$1" in
     *"TASK: build"*) "$kw" worker note "compiling"; "$kw" worker done "built in $(pwd)" ;;
+    *"TASK: query"*) "$kw" worker done "used $("$kw" ask "which port?" --wait 60)" ;;
     *"TASK: ask"*) "$kw" ask "which port?" ;;
     *"TASK: give up"*) "$kw" worker done --failed "no compiler" ;;
     *"mail check"*)
@@ -58,9 +59,18 @@ impl Team {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.command_in(&self.coordinator, args)
+    }
+
+    /// What somebody in another terminal would run.
+    fn command_in(&self, terminal: &str, args: &[&str]) -> Command {
         let mut command = self.world.command(&self.world.path("app/packages/web"), args);
-        command.env("KILLERWHALE_SESSION", &self.coordinator);
+        command.env("KILLERWHALE_SESSION", terminal);
         command
+    }
+
+    fn terminal_of(&self, worker: &str) -> String {
+        self.json(&["worker", "show", worker])["session"].as_str().unwrap().to_owned()
     }
 
     /// What the coordinator gets from a command that must succeed.
@@ -248,4 +258,155 @@ fn given_command_outside_of_a_terminal_when_it_reports_then_it_is_refused() {
     // Then
     assert!(!out.status.success());
     assert!(String::from_utf8(out.stderr).unwrap().contains("this is no terminal of a worker"));
+}
+
+#[test]
+fn given_worker_that_waits_for_the_answer_when_it_comes_then_the_command_prints_it() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("query");
+    let worker = team.id(&["worker", "start", &task, "--agent", "claude"]);
+    let question = team.kw(&["mail", "check", "--wait", "60"]);
+
+    // When
+    team.kw(&["mail", "answer", question.split_whitespace().next().unwrap(), "-8080"]);
+    let report = team.kw(&["mail", "check", "--wait", "60"]);
+
+    // Then
+    assert!(report.contains(&format!("report from {worker}")) && report.contains("used -8080"), "{report}");
+}
+
+#[test]
+fn given_question_for_the_user_when_agents_of_the_run_answer_it_then_they_are_refused_and_the_user_is_not() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let (task, other) = (team.task("build"), team.task("wait"));
+    let worker = team.id(&["worker", "start", &other, "--agent", "claude"]);
+    let ask = ["decision", "ask", &task, "- which one?", "--option", "a", "--option", "b"];
+    let decision = team.id(&ask);
+    let answer = ["decision", "answer", &decision, "a"];
+
+    // When
+    let blocked = team.states().0;
+    let by_coordinator = team.refusal(&answer);
+    let by_worker = team.command_in(&team.terminal_of(&worker), &answer).output().unwrap();
+    team.world.kw("app", &answer);
+
+    // Then
+    assert!(by_coordinator.contains("this question is for the user"), "{by_coordinator}");
+    assert!(!by_worker.status.success());
+    assert_eq!(
+        (blocked, team.states().0),
+        (vec!["blocked".to_owned(), "running".to_owned()], vec!["ready".to_owned(), "running".to_owned()])
+    );
+}
+
+#[test]
+fn given_worker_when_it_touches_what_is_not_its_own_then_it_is_refused() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let (own, other) = (team.task("wait"), team.task("wait, too"));
+    let worker = team.id(&["worker", "start", &own, "--agent", "claude"]);
+    let neighbour = team.id(&["worker", "start", &other, "--agent", "claude"]);
+    let run = team.json(&["run", "show"])["run"]["id"].as_str().unwrap().to_owned();
+    let terminal = team.terminal_of(&worker);
+    let tries: [&[&str]; 5] = [
+        &["worker", "stop", &neighbour],
+        &["worker", "abandon", &worker],
+        &["task", "done", &other],
+        &["run", "close", &run],
+        &["run", "forget", &run],
+    ];
+
+    // When
+    let refusals = tries.map(|args| team.command_in(&terminal, args).output().unwrap().stderr);
+    let part = team.command_in(&terminal, &["task", "add", "- a part"]).output().unwrap();
+
+    // Then
+    let is_refused = |text: &Vec<u8>| String::from_utf8_lossy(text).contains("only for the tasks and workers below");
+    assert_eq!(refusals.each_ref().map(is_refused), [true; 5], "{refusals:?}");
+    assert!(part.status.success());
+    let tasks = team.json(&["task", "list"]);
+    assert_eq!(tasks[2]["parent"], own.as_str());
+}
+
+#[test]
+fn given_run_when_another_terminal_takes_it_over_then_it_can_give_up_the_worker_and_end_the_run() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("wait");
+    let worker = team.id(&["worker", "start", &task, "--agent", "claude"]);
+    let run = team.json(&["run", "show"])["run"]["id"].as_str().unwrap().to_owned();
+    let other = team.world.id("app", &["terminal", "create"]);
+    let by_other = |args: &[&str]| team.command_in(&other, args).output().unwrap().status.success();
+
+    // When
+    let taken = by_other(&["run", "use", &run]);
+    let early = by_other(&["run", "close", &run]);
+    let given_up = by_other(&["worker", "abandon", &worker]);
+    let closed = by_other(&["run", "close", &run]);
+    let forgotten = by_other(&["run", "forget", &run]);
+
+    // Then
+    assert_eq!([taken, early, given_up, closed, forgotten], [true, false, true, true, true]);
+    assert_eq!(team.json(&["run", "list"]).as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn given_worker_whose_worktree_is_being_made_when_it_is_stopped_then_no_agent_is_left_running() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("wait");
+    let hook = team.world.path("app/.git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let go = team.world.path("go");
+    std::fs::write(&hook, format!("#!/bin/sh\nuntil [ -e '{}' ]; do sleep 0.05; done\n", go.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let start = ["worker", "start", &task, "--agent", "claude", "--new-worktree", "slow"];
+
+    // When
+    std::thread::scope(|scope| {
+        let starting = scope.spawn(|| team.command(&start).output().unwrap());
+        team.world.until("the worker is starting", || team.states().1 == ["starting"]);
+        let workers = team.json(&["worker", "list"]);
+        team.kw(&["worker", "stop", workers[0]["id"].as_str().unwrap()]);
+        std::fs::write(&go, "").unwrap();
+        starting.join().unwrap()
+    });
+
+    // Then
+    team.world
+        .until("the worker is stopped", || team.states() == (vec!["ready".to_owned()], vec!["stopped".to_owned()]));
+    let terminals = team.json(&["terminal", "list"]);
+    let running: Vec<_> = terminals.as_array().unwrap().iter().filter(|t| t["state"] == "running").collect();
+    assert_eq!(running.len(), 1, "{terminals}");
+}
+
+#[test]
+fn given_workers_when_the_daemon_is_stopped_by_force_then_they_are_cut_off_and_not_lost() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("wait");
+    team.kw(&["worker", "start", &task, "--agent", "claude"]);
+    team.world.until("the worker has its task", || team.states().1 == ["working"]);
+
+    // When
+    team.kw(&["daemon", "stop", "--force"]);
+
+    // Then
+    assert_eq!(team.states(), (vec!["running".to_owned()], vec!["cut_off".to_owned()]));
+}
+
+#[test]
+fn given_huge_time_when_waiting_for_mail_then_it_waits() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("give up");
+    team.kw(&["worker", "start", &task, "--agent", "claude"]);
+
+    // When
+    let mail = team.kw(&["mail", "check", "--wait", "18446744073709551615"]);
+
+    // Then
+    assert!(mail.contains("no compiler"), "{mail}");
 }

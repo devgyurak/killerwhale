@@ -98,8 +98,10 @@ struct Call {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub pid: u32,
+    /// When it began, because numbers of processes are used again.
+    pub started: Option<u64>,
     /// The program that started it, when that is one of these, too.
-    pub parent: Option<u32>,
+    pub parent: Option<(u32, Option<u64>)>,
     pub kind: &'static str,
 }
 
@@ -233,7 +235,8 @@ impl Crew {
                     true
                 }
                 Some(_) => false,
-                None => self.start(&id, kind, now),
+                // Its start was missed, so nobody knows who called it.
+                None => self.add(&id, Parent::Unknown, kind, None, now),
             },
             CrewEvent::Ended { id } => match self.find(&id) {
                 Some(member) if member.is_alive() => {
@@ -271,26 +274,22 @@ impl Crew {
 
     /// Applies which programs run now. True when something changed.
     pub fn programs(&mut self, running: &[Program], now: Millis) -> bool {
-        let id = |pid: u32| format!("{PROGRAM}{pid}");
+        let id = |pid: u32, started: Option<u64>| format!("{PROGRAM}{pid}@{}", started.unwrap_or_default());
         let mut changed = false;
         for member in self.members.iter_mut().filter(|member| member.is_alive()) {
-            let is_gone = member.id.starts_with(PROGRAM) && !running.iter().any(|program| id(program.pid) == member.id);
+            let is_gone = member.id.starts_with(PROGRAM) && !running.iter().any(|p| id(p.pid, p.started) == member.id);
             if is_gone {
                 member.ended_at = Some(now);
                 changed = true;
             }
         }
         for program in running {
-            let own = id(program.pid);
-            let parent = program.parent.map_or(Parent::Agent, |pid| Parent::Subagent(id(pid)));
+            let own = id(program.pid, program.started);
+            let parent = program.parent.map_or(Parent::Agent, |(pid, started)| Parent::Subagent(id(pid, started)));
             changed |= match self.find(&own) {
                 Some(member) if member.is_alive() => false,
-                // Another program has the number now.
-                Some(member) => {
-                    let kind = Some(program.kind.to_owned());
-                    *member = Subagent { id: own, parent, kind, task: None, started_at: now, ended_at: None };
-                    true
-                }
+                // It was not seen for a moment.
+                Some(member) => member.ended_at.take().is_some(),
                 None => self.add(&own, parent, Some(program.kind.to_owned()), None, now),
             };
         }
@@ -478,19 +477,25 @@ mod tests {
     fn given_programs_when_one_ends_and_its_number_returns_then_it_is_a_new_subagent() {
         // Given
         let mut crew = Crew::default();
-        let codex = Program { pid: 7, parent: None, kind: "codex" };
-        let below = Program { pid: 8, parent: Some(7), kind: "claude" };
-        crew.programs(&[codex.clone(), below], 1);
+        let program = |pid, started, parent, kind| Program { pid, started: Some(started), parent, kind };
+        let codex = program(7, 1, None, "codex");
+        let below = program(8, 1, Some((7, Some(1))), "claude");
+        crew.programs(&[codex.clone(), below.clone()], 1);
 
         // When
-        crew.programs(&[codex], 2);
+        crew.programs(std::slice::from_ref(&codex), 2);
         let after_end = alive(&crew).len();
-        crew.programs(&[Program { pid: 8, parent: None, kind: "grok" }], 3);
+        crew.programs(&[codex, below], 3);
+        let seen_again = alive(&crew).len();
+        crew.programs(&[program(8, 3, None, "grok")], 4);
 
         // Then
-        assert_eq!((after_end, alive(&crew)), (1, vec!["pid:8"]));
-        assert_eq!(crew.members()[1].kind.as_deref(), Some("grok"));
-        assert_eq!(crew.members()[1].parent, Parent::Agent);
+        assert_eq!((after_end, seen_again, alive(&crew)), (1, 2, vec!["pid:8@3"]));
+        assert_eq!(
+            crew.members().iter().map(|m| m.kind.as_deref().unwrap()).collect::<Vec<_>>(),
+            ["codex", "claude", "grok"]
+        );
+        assert_eq!(crew.members()[1].parent, Parent::Subagent("pid:7@1".into()));
     }
 
     #[test]

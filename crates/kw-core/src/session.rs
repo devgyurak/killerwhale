@@ -110,43 +110,100 @@ pub fn is_interrupt(typed: &[u8]) -> bool {
 }
 
 /// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
-/// program.
-fn sequence(typed: &[u8]) -> usize {
-    let until = |start: usize, is_end: fn(&u8) -> bool| {
-        typed.iter().skip(start).position(is_end).map_or(typed.len(), |at| start + at + 1)
-    };
-    match typed.get(1) {
+/// program. None when the rest of it has not arrived.
+fn sequence(typed: &[u8]) -> Option<usize> {
+    let until =
+        |start: usize, is_end: fn(&u8) -> bool| typed.iter().skip(start).position(is_end).map(|at| start + at + 1);
+    let exactly = |length: usize| (typed.len() >= length).then_some(length);
+    match typed.get(1)? {
         // A click in the oldest form: three more bytes, which can be anything.
-        Some(b'[') if typed.get(2) == Some(&b'M') => typed.len().min(6),
-        Some(b'[') => until(2, |byte| (0x40..=0x7e).contains(byte)),
-        Some(b'O') => typed.len().min(3),
-        Some(b']' | b'P' | b'_') => until(2, |byte| matches!(byte, 0x07 | b'\\')),
-        Some(0x1b) | None => 1,
-        Some(_) => 2,
+        b'[' if typed.get(2) == Some(&b'M') => exactly(6),
+        b'[' => until(2, |byte| (0x40..=0x7e).contains(byte)),
+        b'O' => exactly(3),
+        b']' | b'P' | b'_' => until(2, |byte| matches!(byte, 0x07 | b'\\')),
+        0x1b => Some(1),
+        _ => Some(2),
     }
 }
 
-/// Is there text on the input line that was not submitted, after this was typed? Only a guess: what a program does with a
-/// key is not known.
-pub fn leaves_draft(typed: &[u8], before: bool) -> bool {
-    let (mut draft, mut rest) = (before, typed);
-    while let Some(first) = rest.first() {
-        let length = match first {
-            0x1b => sequence(rest),
-            // Enter, Ctrl-C and Ctrl-U.
-            b'\r' | 0x03 | 0x15 => {
-                draft = false;
-                1
-            }
-            0x20..=0x7e | 0x80.. => {
-                draft = true;
-                1
-            }
-            _ => 1,
-        };
-        rest = rest.get(length..).unwrap_or_default();
+/// Longest start of a sequence that is remembered.
+const MAX_HALF: usize = 4096;
+/// Longest draft whose words are told apart.
+const MAX_DRAFT: usize = 4096;
+
+/// Text on an input line that was not submitted. Only a guess: what a program does with a key is not known. The text
+/// itself is not kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    /// For each character whether it is blank.
+    blanks: Vec<bool>,
+    /// Start of an escape sequence whose rest comes with the next keys.
+    half: Vec<u8>,
+    /// Inside of a paste, where Enter is a part of the text.
+    pasting: bool,
+}
+
+impl Draft {
+    pub fn is_empty(&self) -> bool {
+        self.blanks.is_empty()
     }
-    draft
+
+    pub fn len(&self) -> usize {
+        self.blanks.len()
+    }
+
+    pub fn forget_text(&mut self) {
+        self.blanks.clear();
+    }
+
+    fn add(&mut self, is_blank: bool) {
+        if self.blanks.len() < MAX_DRAFT {
+            self.blanks.push(is_blank);
+        }
+    }
+
+    fn erase_word(&mut self) {
+        while self.blanks.pop_if(|is_blank| *is_blank).is_some() {}
+        while self.blanks.pop_if(|is_blank| !*is_blank).is_some() {}
+    }
+
+    pub fn type_in(&mut self, typed: &[u8]) {
+        // A lone Escape is a key. Only these go on.
+        let goes_on = self.half.len() > 1 || matches!(typed.first(), Some(b'[' | b'O' | b']' | b'P' | b'_'));
+        let mut all = if goes_on { std::mem::take(&mut self.half) } else { Vec::new() };
+        self.half.clear();
+        all.extend_from_slice(typed);
+        let mut rest = all.as_slice();
+        while let Some(first) = rest.first() {
+            let mut length = 1;
+            match first {
+                0x1b => {
+                    let Some(known) = sequence(rest) else {
+                        self.half = rest.iter().copied().take(MAX_HALF).collect();
+                        return;
+                    };
+                    length = known;
+                    match rest.get(..length) {
+                        Some(b"\x1b[200~") => self.pasting = true,
+                        Some(b"\x1b[201~") => self.pasting = false,
+                        // Alt and Backspace.
+                        Some(b"\x1b\x7f") => self.erase_word(),
+                        _ => {}
+                    }
+                }
+                b'\r' | b'\n' | b'\t' | b' ' if self.pasting => self.add(true),
+                // Enter, Ctrl-C and Ctrl-U.
+                b'\r' | 0x03 | 0x15 => self.blanks.clear(),
+                0x7f | 0x08 => drop(self.blanks.pop()),
+                0x17 => self.erase_word(),
+                b' ' => self.add(true),
+                // The first byte of a character stands for all of it.
+                0x21..=0x7e | 0xc0.. => self.add(false),
+                _ => {}
+            }
+            rest = rest.get(length..).unwrap_or_default();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -270,30 +327,39 @@ mod tests {
         assert_eq!(interrupts, expected);
     }
 
+    /// `|` stands between what comes separately.
     #[rstest]
-    #[case::text(b"fix", false, true)]
-    #[case::submitted(b"fix it\r", true, false)]
-    #[case::text_after_enter(b"\rnext", false, true)]
-    #[case::other_letters("고".as_bytes(), false, true)] // lang-ok
-    #[case::paste(b"\x1b[200~fix\x1b[201~", false, true)]
-    #[case::arrow(b"\x1b[A\x1bOB", false, false)]
-    #[case::mouse(b"\x1b[<0;12;4M\x1b[M !!", false, false)]
-    #[case::answer_to_the_program(b"\x1b]11;rgb:00/00/00\x07\x1b[?62c", false, false)]
-    #[case::alone(b"\x1b", true, true)]
-    #[case::cleared(b"\x15", true, false)]
-    #[case::tab(b"\t", false, false)]
+    #[case::text("fix", true)]
+    #[case::submitted("fix it\r", false)]
+    #[case::text_after_enter("\rnext", true)]
+    #[case::other_letters("고", true)] // lang-ok
+    #[case::other_letters_erased("고|\x7f", false)] // lang-ok
+    #[case::paste("\x1b[200~fix\rit\r\x1b[201~", true)]
+    #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
+    #[case::arrow("\x1b[A\x1bOB", false)]
+    #[case::arrow_in_two_pieces("\x1b|[A", false)]
+    #[case::arrow_in_three_pieces("\x1b[|1;5|A", false)]
+    #[case::text_after_escape("\x1b|fix", true)]
+    #[case::mouse("\x1b[<0;12;4M\x1b[M !!", false)]
+    #[case::answer_to_the_program("\x1b]11;rgb:00/00/00\x07\x1b[?62c", false)]
+    #[case::escape_after_text("fix|\x1b", true)]
+    #[case::cleared("fix|\x15", false)]
+    #[case::erased("wait|\x7f\x7f\x7f\x7f", false)]
+    #[case::erased_in_part("wait|\x7f", true)]
+    #[case::words_erased("wait for me |\x17\x17\x1b\x7f", false)]
+    #[case::one_word_erased("wait for|\x17", true)]
+    #[case::tab("\t", false)]
     fn given_keys_when_typed_then_only_text_that_was_not_submitted_is_a_draft(
-        #[case] typed: &[u8],
-        #[case] before: bool,
+        #[case] typed: &str,
         #[case] expected: bool,
     ) {
         // Given
-        let bytes = typed;
+        let mut draft = Draft::default();
 
         // When
-        let draft = leaves_draft(bytes, before);
+        typed.split('|').for_each(|keys| draft.type_in(keys.as_bytes()));
 
         // Then
-        assert_eq!(draft, expected);
+        assert_eq!(!draft.is_empty(), expected);
     }
 }

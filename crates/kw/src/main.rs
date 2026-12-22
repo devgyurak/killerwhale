@@ -68,6 +68,8 @@ enum Command {
     Mail(team::MailCommand),
     /// For workers: ask your coordinator.
     Ask {
+        /// `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         question: String,
         /// Wait for the answer, at most this many seconds. Exits with 75 when the time is up.
         #[arg(long, num_args = 0..=1, default_missing_value = "600")]

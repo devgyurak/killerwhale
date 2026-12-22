@@ -18,6 +18,9 @@ use crate::{App, Result, TIMED_OUT, absolute, caller, print, select};
 /// What an agent needs to know to work with others.
 const GUIDE: &str = include_str!("guide.md");
 
+/// Longest time anybody waits, in seconds. A larger number would not fit into a point in time.
+const MAX_WAIT: u64 = 365 * 24 * 3600;
+
 #[derive(Subcommand)]
 pub enum RunCommand {
     /// Start a run and coordinate it from this terminal.
@@ -49,6 +52,7 @@ pub enum TaskCommand {
     /// Add a task. Its text is all a worker gets, so it has to say everything.
     Add {
         /// `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         spec: String,
         #[arg(long)]
         title: Option<String>,
@@ -70,6 +74,7 @@ pub enum TaskCommand {
     /// Finish a task without a worker.
     Done {
         task: String,
+        #[arg(allow_hyphen_values = true)]
         result: Option<String>,
         /// Give it up instead.
         #[arg(long)]
@@ -130,13 +135,18 @@ pub enum WorkerCommand {
     /// For workers: report that the task is finished.
     Done {
         /// What was done and how it was checked. `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         report: String,
+        /// Your worker id. Without it, the task this terminal has now or had last.
+        #[arg(long)]
+        worker: Option<String>,
         /// The task could not be finished.
         #[arg(long)]
         failed: bool,
     },
     /// For workers: say in one line where you are.
     Note {
+        #[arg(allow_hyphen_values = true)]
         note: String,
     },
 }
@@ -146,6 +156,7 @@ pub enum MailCommand {
     /// Send a message. A worker writes to its coordinator, unless told otherwise.
     Send {
         /// `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// `coordinator`, `all` workers, or the id of a worker.
         #[arg(long, default_value = "coordinator")]
@@ -165,7 +176,11 @@ pub enum MailCommand {
         run: Option<String>,
     },
     /// Answer a question.
-    Answer { mail: String, text: String },
+    Answer {
+        mail: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -173,12 +188,17 @@ pub enum DecisionCommand {
     /// Ask the user. The task waits until they have decided.
     Ask {
         task: String,
+        #[arg(allow_hyphen_values = true)]
         question: String,
         #[arg(long = "option")]
         options: Vec<String>,
     },
     /// Decide.
-    Answer { decision: String, answer: String },
+    Answer {
+        decision: String,
+        #[arg(allow_hyphen_values = true)]
+        answer: String,
+    },
     List {
         #[arg(long)]
         run: Option<String>,
@@ -332,6 +352,13 @@ impl App {
             Reply::Run(run) => run_line(run),
             Reply::Task(task) => task_line(task),
             Reply::Worker(worker) => worker_line(worker),
+            Reply::Reported { worker, late: false } => worker_line(worker),
+            Reply::Reported { worker, late: true } => {
+                format!(
+                    "{}\nThe task had moved on, so the coordinator got the report as a message.",
+                    worker_line(worker)
+                )
+            }
             Reply::Decision(decision) => decision_line(decision),
             Reply::Mail(mail) => mail.iter().map(mail_text).collect::<Vec<_>>().join("\n\n"),
             _ => "done".into(),
@@ -431,8 +458,8 @@ impl App {
             }
             WorkerCommand::Stop { worker } => Request::StopWorker { worker: worker_id(&state, &worker) },
             WorkerCommand::Abandon { worker } => Request::AbandonWorker { worker: worker_id(&state, &worker) },
-            WorkerCommand::Done { report, failed } => {
-                Request::ReportWork { succeeded: !failed, report: text_of(report)? }
+            WorkerCommand::Done { report, worker, failed } => {
+                Request::ReportWork { worker: worker.map(WorkerId::new), succeeded: !failed, report: text_of(report)? }
             }
             WorkerCommand::Note { note } => Request::NoteWork { note },
         };
@@ -452,7 +479,7 @@ impl App {
                 self.tell(&Request::SendMail { run, to, body: text_of(text)? })?;
             }
             MailCommand::Check { wait } => {
-                let request = Request::TakeMail;
+                let request = Request::NextMail;
                 let found = self.until(wait, &request, |reply| match reply {
                     Reply::Mail(mail) if !mail.is_empty() => Some(mail),
                     _ => None,
@@ -466,6 +493,7 @@ impl App {
                     let texts: Vec<_> = mail.iter().map(mail_text).collect();
                     if texts.is_empty() { "no new mail".into() } else { texts.join("\n\n") }
                 })?;
+                self.has_read(&mail)?;
             }
             MailCommand::List { run } => {
                 let mail = self.details(run.as_deref())?.mail;
@@ -487,7 +515,7 @@ impl App {
         found: impl Fn(Reply) -> Option<T>,
     ) -> Result<Option<T>> {
         let Some(seconds) = wait else { return Ok(found(self.ask(request)?)) };
-        let until = Instant::now() + Duration::from_secs(seconds);
+        let until = Instant::now() + Duration::from_secs(seconds.min(MAX_WAIT));
         let endpoint = kw_ipc::Endpoint::new(crate::daemon::home()?);
         // Listens before it asks, so nothing that happens in between is missed.
         let mut states = Client::connect(&endpoint, caller())?.subscribe()?;
@@ -519,19 +547,30 @@ impl App {
         let question = asked.first().ok_or("unexpected answer")?;
         if wait.is_none() {
             self.show(question, || {
-                format!("{}  asked. End your turn now; the answer arrives as your next prompt.", question.id)
+                format!("{}  asked. End your turn now; you are told when the answer is there.", question.id)
             })?;
             return Ok(ExitCode::SUCCESS);
         }
-        let request = Request::TakeAnswer { mail: question.id.clone() };
-        let answer =
-            self.until(wait, &request, |reply| if let Reply::Answer(answer) = reply { answer } else { None })?;
+        let request = Request::AnswerTo { mail: question.id.clone() };
+        let answer = self.until(wait, &request, |reply| match reply {
+            Reply::Mail(mail) => mail.into_iter().next(),
+            _ => None,
+        })?;
         let Some(answer) = answer else {
-            eprintln!("no answer yet; it will arrive as your next prompt");
+            eprintln!("no answer yet; end your turn, and you are told when it is there");
             return Ok(ExitCode::from(TIMED_OUT));
         };
-        self.show(&answer, || answer.clone())?;
+        self.show(&answer, || answer.body.clone())?;
+        self.has_read(&[answer])?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    /// Mail counts as read only after it was printed.
+    fn has_read(&mut self, mail: &[Mail]) -> Result<()> {
+        if !mail.is_empty() {
+            self.ask(&Request::ReadMail { mail: mail.iter().map(|mail| mail.id.clone()).collect() })?;
+        }
+        Ok(())
     }
 
     pub fn decision_command(&mut self, command: DecisionCommand) -> Result<()> {

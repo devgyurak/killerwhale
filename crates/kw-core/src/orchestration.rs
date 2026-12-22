@@ -8,7 +8,7 @@ mod overview;
 
 use serde::{Deserialize, Serialize};
 
-pub use board::{Board, BoardError, Hired, Key, NewTask, Now, Reported};
+pub use board::{Board, BoardError, Charge, Hired, Key, NewTask, Now, Reported};
 pub use brief::{MAX_SPEC, brief, pointer};
 pub use mail::Letter;
 pub use overview::{Overview, Unread};
@@ -120,6 +120,9 @@ pub struct Worker {
     #[serde(default)]
     pub stalled: bool,
     pub started_at: Millis,
+    /// When its terminal was there. Making a worktree for it can take minutes.
+    #[serde(default)]
+    pub opened_at: Option<Millis>,
     pub ended_at: Option<Millis>,
 }
 
@@ -130,6 +133,8 @@ pub enum Address {
     /// The coordinator of a run, whoever that is at the moment.
     Run(RunId),
     Worker(WorkerId),
+    /// An agent in this terminal that has nothing to do with the run.
+    Agent(SessionId),
     /// The person at the computer.
     User,
     /// killerwhale itself.
@@ -141,6 +146,7 @@ impl std::fmt::Display for Address {
         match self {
             Self::Run(id) => id.fmt(f),
             Self::Worker(id) => id.fmt(f),
+            Self::Agent(id) => write!(f, "agent in {id}"),
             Self::User => f.write_str("user"),
             Self::System => f.write_str("killerwhale"),
         }

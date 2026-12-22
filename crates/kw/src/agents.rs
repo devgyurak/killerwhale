@@ -59,6 +59,7 @@ pub enum AgentCommand {
     Start {
         kind: Kind,
         /// First prompt. `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         prompt: Option<String>,
         /// Id, branch, folder name or path of a worktree.
         #[arg(long)]
@@ -78,6 +79,7 @@ pub enum AgentCommand {
     Send {
         /// Id of the agent or its terminal, name of the terminal, or the kind when only one runs.
         agent: String,
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]

@@ -2,13 +2,13 @@
 //!
 //! The board only changes together with the store, so nobody is told about something a restart would forget.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{Activity, Agent};
-use kw_core::id::{MailId, RunId, SessionId, WorkerId};
+use kw_core::id::{DecisionId, MailId, RunId, SessionId, WorkerId};
 use kw_core::orchestration::{
-    Address, Board, BoardError, Key, Letter, Mail, MailKind, Now, Overview, Run, Worker, WorkerState, pointer,
+    Address, Board, BoardError, Charge, Key, Letter, Mail, MailKind, Now, Overview, Run, Worker, WorkerState, pointer,
 };
 use kw_core::project::Millis;
 use serde::Serialize;
@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use crate::api::{Failure, FailureKind, Recipient, RunDetails};
 use crate::changes::Changes;
 use crate::ports::{Change, Clock, Ids, Store, StoreError};
-use crate::prompts::Prompts;
+use crate::prompts::{Manner, Prompts};
 use crate::sessions::Sessions;
 
 const RUN: &str = "run";
@@ -42,8 +42,7 @@ pub struct TeamPorts {
 
 /// What an agent was told about its mail.
 struct Told {
-    /// Number of the newest message at that time.
-    newest: u64,
+    mail: HashSet<MailId>,
     at: Millis,
 }
 
@@ -59,7 +58,9 @@ impl From<BoardError> for Failure {
         use BoardError as E;
         let kind = match &e {
             E::NotFound(_) => FailureKind::NotFound,
-            E::NoQuestion(_) | E::OtherRun | E::Empty | E::TooLong { .. } | E::TooDeep => FailureKind::Invalid,
+            E::NoQuestion(_) | E::OtherRun | E::Empty | E::TooLong { .. } | E::TooDeep | E::TooManyOptions => {
+                FailureKind::Invalid
+            }
             _ => FailureKind::Conflict,
         };
         Self::new(kind, e.to_string())
@@ -104,7 +105,11 @@ enum Seen {
     Works,
     Rests {
         since: Millis,
+        /// It has finished a turn.
+        done: bool,
     },
+    /// Its agent is there, and does not tell more.
+    Alive,
     /// Nothing that proves anything.
     Nothing,
 }
@@ -119,15 +124,16 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
         Ok(session) if session.is_running() => {}
         Ok(_) => return Seen::Gone,
         // Whoever starts the worker is about to make it.
-        Err(_) if worker.state == WorkerState::Starting && worker.own_terminal => return Seen::Nothing,
+        Err(_) if worker.own_terminal && worker.opened_at.is_none() => return Seen::Nothing,
         Err(_) => return Seen::Removed,
     }
     match own.max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
         Some(agent) if !agent.is_alive() => Seen::Gone,
         Some(agent) => match agent.status.activity {
             Activity::Working => Seen::Works,
-            Activity::Done(_) => Seen::Rests { since: agent.status.since },
-            Activity::Idle | Activity::NeedsYou(_) | Activity::Unknown => Seen::Nothing,
+            Activity::Done(_) => Seen::Rests { since: agent.status.since, done: true },
+            Activity::Idle => Seen::Rests { since: agent.status.since, done: false },
+            Activity::NeedsYou(_) | Activity::Unknown => Seen::Alive,
         },
         None => Seen::Nothing,
     }
@@ -191,16 +197,30 @@ impl Teams {
         for worker in active {
             let id = &worker.id;
             let seen = look(sessions, &agents, worker);
+            let confirm = || {
+                self.change(|board, _| {
+                    board.confirmed(id);
+                    Ok(())
+                })
+            };
+            let is_new = matches!(worker.state, WorkerState::Starting | WorkerState::Unconfirmed);
+            // Asked after looking. All terminals end with the daemon, and those workers are cut off, not lost.
+            if sessions.is_shut() {
+                return;
+            }
             // Whoever changed it meanwhile knows better, so a refused change is not repeated here.
             let _ = match seen {
                 // Its terminal ended together with the daemon, and can be started again.
                 Seen::Gone if worker.state == WorkerState::CutOff => Ok(()),
                 Seen::Gone | Seen::Removed => self.change(|board, now| board.vanished(id, now)),
-                Seen::Works if worker.stalled || worker.state != WorkerState::Working => self.change(|board, _| {
-                    board.confirmed(id);
-                    Ok(())
-                }),
-                Seen::Rests { since }
+                Seen::Works if worker.stalled || worker.state != WorkerState::Working => confirm(),
+                // Its terminal was restarted.
+                Seen::Rests { .. } | Seen::Alive if worker.state == WorkerState::CutOff => confirm(),
+                // A quick turn can begin and end between two looks. One of an agent that ran before may be older.
+                Seen::Rests { since, done: true } if is_new && (worker.own_terminal || since >= worker.started_at) => {
+                    confirm()
+                }
+                Seen::Rests { since, .. }
                     if worker.state == WorkerState::Working
                         && !worker.stalled
                         && now.saturating_sub(since) >= REST
@@ -208,8 +228,8 @@ impl Teams {
                 {
                     self.change(|board, now| board.stalled(id, now))
                 }
-                Seen::Rests { .. } | Seen::Nothing | Seen::Works => {
-                    let late = now.saturating_sub(worker.started_at) >= START_PATIENCE;
+                Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works => {
+                    let late = worker.opened_at.is_some_and(|opened| now.saturating_sub(opened) >= START_PATIENCE);
                     if late && worker.state == WorkerState::Starting {
                         self.change(|board, now| board.unconfirmed(id, now))
                     } else {
@@ -221,7 +241,7 @@ impl Teams {
     }
 
     /// Agents that rest and have mail they were not told about.
-    fn due(&self, sessions: &Sessions) -> Vec<(Agent, SessionId, u64, usize)> {
+    fn due(&self, sessions: &Sessions) -> Vec<(Agent, SessionId, HashSet<MailId>)> {
         let board = self.board();
         let now = self.ports.clock.now();
         let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
@@ -230,10 +250,11 @@ impl Teams {
         for agent in sessions.agents().all().into_iter().filter(|agent| agent.is_alive() && is_resting(agent)) {
             let Some(session) = agent.session.clone() else { continue };
             let unread = board.unread(&board.mailboxes(&session));
-            let Some(newest) = unread.last().map(|mail| mail.number) else { continue };
-            let is_told = |told: &Told| told.newest >= newest && now.saturating_sub(told.at) < REMIND;
-            if !told.get(&session).is_some_and(is_told) && !sessions.has_draft(&session) {
-                due.push((agent, session, newest, unread.len()));
+            let is_told = |told: &Told| {
+                now.saturating_sub(told.at) < REMIND && unread.iter().all(|mail| told.mail.contains(&mail.id))
+            };
+            if !unread.is_empty() && !told.get(&session).is_some_and(is_told) && !sessions.has_draft(&session) {
+                due.push((agent, session, unread.iter().map(|mail| mail.id.clone()).collect()));
             }
         }
         due
@@ -241,10 +262,13 @@ impl Teams {
 
     /// Wakes resting agents that have mail. Can take a while, because it waits for the agents to react.
     pub fn deliver(&self, sessions: &Sessions, prompts: &Prompts) {
-        for (agent, session, newest, count) in self.due(sessions) {
+        for (agent, session, mail) in self.due(sessions) {
+            if sessions.is_shut() {
+                return;
+            }
             // An agent that cannot be reached now is tried again on the next call. Its mail stays unread.
-            if prompts.send(sessions, &agent.id, &pointer(count), false).is_ok() {
-                let told = Told { newest, at: self.ports.clock.now() };
+            if prompts.send(sessions, &agent.id, &pointer(mail.len()), Manner::Resting).is_ok() {
+                let told = Told { mail, at: self.ports.clock.now() };
                 self.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session, told);
             }
         }
@@ -252,9 +276,46 @@ impl Teams {
         told.retain(|session, _| sessions.get(session).is_ok());
     }
 
-    /// Everything in the mailboxes of a terminal, which counts as read from now on.
-    pub fn take_mail(&self, session: &SessionId) -> Result<Vec<Arc<Mail>>, Failure> {
-        self.change(|board, now| Ok(board.take_mail(&board.mailboxes(session), now.time)))
+    /// What waits in the mailboxes of a terminal, at most as much as is read at once.
+    pub fn next_mail(&self, session: &SessionId) -> Vec<Arc<Mail>> {
+        let board = self.board();
+        board.next_mail(&board.mailboxes(session))
+    }
+
+    /// The reader in a terminal has got these.
+    pub fn mark_read(&self, session: &SessionId, mail: &[MailId]) -> Result<(), Failure> {
+        self.change(|board, now| {
+            board.mark_read(mail, &board.mailboxes(session), now.time);
+            Ok(())
+        })
+    }
+
+    /// The answer to a question of the worker in a terminal, if there is one.
+    pub fn answer_to(&self, session: Option<&SessionId>, question: &MailId) -> Result<Option<Arc<Mail>>, Failure> {
+        let own = self.own_worker(session)?;
+        let board = self.board();
+        if board.mail(question)?.from != Address::Worker(own.id) {
+            return Err(Failure::new(FailureKind::Conflict, "another worker asked that"));
+        }
+        Ok(board.answer_to(question)?.cloned())
+    }
+
+    /// Refuses what the worker in a terminal may not decide.
+    pub fn check_in_charge(&self, session: Option<&SessionId>, run: &RunId, of: Charge<'_>) -> Result<(), Failure> {
+        Ok(self.board().check_in_charge(session, run, of)?)
+    }
+
+    /// Agents of a run may not answer for the user.
+    pub fn check_may_decide(&self, session: Option<&SessionId>, decision: &DecisionId) -> Result<(), Failure> {
+        let board = self.board();
+        let run = &board.decision(decision)?.run;
+        let own = session.map(|session| board.mailboxes(session)).unwrap_or_default();
+        let is_of_run = own.iter().any(|address| board.run_of(address).as_ref() == Some(run));
+        if is_of_run {
+            let message = "this question is for the user, who answers it outside of the terminals of this run";
+            return Err(Failure::new(FailureKind::Conflict, message));
+        }
+        Ok(())
     }
 
     /// The run a caller means: the one named, or the one it coordinates or works for.
@@ -303,21 +364,23 @@ impl Teams {
         own.ok_or_else(|| Failure::new(FailureKind::Invalid, "this terminal has no task of a run"))
     }
 
-    /// Who somebody in this terminal is to a run.
-    fn sender(board: &Board, session: Option<&SessionId>, run: &RunId) -> Address {
+    /// Who somebody in this terminal is to a run. `other` is who it is when it has nothing to do with it.
+    fn sender(board: &Board, session: Option<&SessionId>, run: &RunId, other: Address) -> Address {
         let boxes = session.map(|session| board.mailboxes(session)).unwrap_or_default();
-        let of_run = |address: &Address| match address {
-            Address::Run(own) => own == run,
-            Address::Worker(id) => board.worker(id).is_ok_and(|worker| worker.run == *run),
-            Address::User | Address::System => false,
-        };
-        boxes.into_iter().find(of_run).unwrap_or(Address::User)
+        boxes.into_iter().find(|address| board.run_of(address).as_ref() == Some(run)).unwrap_or(other)
     }
 
     /// Returns to how many.
-    pub fn send(&self, session: Option<&SessionId>, run: &RunId, to: &Recipient, body: &str) -> Result<usize, Failure> {
+    pub fn send(
+        &self,
+        session: Option<&SessionId>,
+        other: Address,
+        run: &RunId,
+        to: &Recipient,
+        body: &str,
+    ) -> Result<usize, Failure> {
         self.change(|board, now| {
-            let from = Self::sender(board, session, run);
+            let from = Self::sender(board, session, run, other);
             let all: Vec<_> = match to {
                 Recipient::Coordinator => vec![Address::Run(board.run(run)?.id.clone())],
                 Recipient::Worker(id) => vec![Address::Worker(id.clone())],
@@ -335,10 +398,17 @@ impl Teams {
         })
     }
 
-    pub fn answer(&self, session: Option<&SessionId>, id: &MailId, text: String) -> Result<(), Failure> {
+    pub fn answer(
+        &self,
+        session: Option<&SessionId>,
+        other: Address,
+        id: &MailId,
+        text: String,
+    ) -> Result<(), Failure> {
         self.change(|board, now| {
             let run = board.mail(id)?.run.clone();
-            board.answer(id, Self::sender(board, session, &run), text, now)
+            board.check_in_charge(session, &run, Charge::Run)?;
+            board.answer(id, Self::sender(board, session, &run, other), text, now)
         })
     }
 
