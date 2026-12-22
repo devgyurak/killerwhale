@@ -70,6 +70,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
 /// Ends every terminal in an orderly way and leaves.
 fn end(engine: &Engine) -> ! {
     let sessions = engine.sessions();
+    // Never refused when forced.
+    let _ = sessions.shut(true);
     sessions.checkpoint();
     for session in sessions.all().iter().filter(|session| session.state == SessionState::Running) {
         let _ = sessions.stop(&session.id);

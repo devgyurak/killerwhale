@@ -91,8 +91,7 @@ impl Connection {
                 },
                 Request::Subscribe => return self.stream_state(engine),
                 Request::Shutdown { force } => {
-                    let running = engine.sessions().running();
-                    if running > 0 && !force {
+                    if let Err(running) = engine.sessions().shut(force) {
                         let message = format!("{running} terminals are still running and would end");
                         self.reply(Err(Failure::new(FailureKind::Conflict, message)))?;
                         continue;

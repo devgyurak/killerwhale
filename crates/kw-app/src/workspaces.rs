@@ -12,7 +12,9 @@ use kw_core::removal::{self, Blocker, Known, RemovalFacts, RemovalMode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::ports::{Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, Store, StoreError};
+use crate::ports::{
+    Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, Retired, Store, StoreError, WorktreeInspection,
+};
 
 const PROJECT: &str = "project";
 const WORKSPACE: &str = "workspace";
@@ -64,8 +66,8 @@ pub struct Removed {
     pub archive: Option<ArchiveId>,
     /// Folder that could not be deleted completely.
     pub leftover: Option<PathBuf>,
-    /// Files ignored by git, which an archive does not keep.
-    pub ignored_files: Option<Known<u32>>,
+    /// Ignored folders the archive does not have, such as `node_modules`.
+    pub dropped: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -321,10 +323,28 @@ impl Workspaces {
         Ok(self.workspaces[at].id.clone())
     }
 
+    /// The user deleted the folder, and git only remembers it.
+    fn is_gone(&self, workspace: &Workspace) -> bool {
+        !workspace.present && !self.ports.files.may_exist(workspace.path.as_path())
+    }
+
     pub fn plan_removal(&self, id: &WorkspaceId, mode: RemovalMode) -> Result<RemovalPlan, WorkspaceError> {
         let workspace = self.workspace(id)?;
         let project = self.project(&workspace.project)?;
-        let seen = self.ports.git.inspect(&workspace.path);
+        let seen = if self.is_gone(workspace) {
+            WorktreeInspection {
+                uncommitted: Known::Yes(0),
+                // Without the folder there is no telling whether its last commit is on some branch.
+                orphan_commits: Known::Yes(u32::from(workspace.branch.is_none())),
+                unpushed_commits: Known::Unknown,
+                ignored_files: Known::Yes(0),
+                operation_in_progress: Known::Yes(false),
+                submodules: Known::Yes(false),
+                hidden_changes: Known::Yes(false),
+            }
+        } else {
+            self.ports.git.inspect(&workspace.path)
+        };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
             || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
         let facts = RemovalFacts {
@@ -354,6 +374,8 @@ impl Workspaces {
     ) -> Result<Removed, WorkspaceError> {
         let project = self.workspace(id)?.project.clone();
         self.refresh(&project)?;
+        // There is nothing left to archive.
+        let mode = if self.is_gone(self.workspace(id)?) { RemovalMode::Delete } else { mode };
         let plan = self.plan_removal(id, mode)?;
         let left = removal::unresolved(&plan.blockers, confirmed);
         if !left.is_empty() {
@@ -371,7 +393,7 @@ impl Workspaces {
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
         self.workspaces.retain(|w| w.id != *id);
-        Ok(Removed { ignored_files: Some(plan.facts.ignored_files), ..removed })
+        Ok(removed)
     }
 
     fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
@@ -383,9 +405,9 @@ impl Workspaces {
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
         match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
-            Ok(leftover) => {
+            Ok(Retired { leftover, dropped }) => {
                 self.archives.push(archive);
-                Ok(Removed { archive: Some(id), leftover, ignored_files: None })
+                Ok(Removed { archive: Some(id), leftover, dropped })
             }
             // The worktree is not where it belongs, so the copy stays.
             Err(error @ GitError::Stranded { .. }) => {
@@ -409,12 +431,7 @@ impl Workspaces {
         let owner = self.projects.iter().find(|p| p.root == root && p.kind == ProjectKind::Git);
         let owner = owner.ok_or_else(|| WorkspaceError::NotFound(format!("project {root}")))?;
         let old = Workspace { project: owner.id.clone(), ..archive.workspace };
-        // An earlier attempt may have restored the files and then failed to record it.
-        let done = self.ports.files.may_exist(old.path.as_path())
-            && self.ports.git.matches(&old.path, &archive.snapshot).unwrap_or(false);
-        if !done {
-            self.ports.git.restore(&root, old.path.as_path(), old.branch.as_deref(), &archive.snapshot)?;
-        }
+        self.ports.git.restore(&root, old.path.as_path(), old.branch.as_deref(), &archive.snapshot)?;
         let mut changes = vec![Change::Delete { kind: ARCHIVE, id: id.to_string() }];
         changes.push(put(WORKSPACE, old.id.as_str(), &old)?);
         // A refresh in between has registered the folder under a new id. The old one keeps its history.
@@ -438,6 +455,7 @@ impl Workspaces {
         if self.ports.files.may_exist(archive.repo.as_path()) {
             self.ports.git.delete_ref(&archive.repo, &Archive::ref_name(id))?;
         }
+        self.ports.git.discard_kept(&archive.workspace.path, &archive.snapshot)?;
         self.ports.store.commit(&[Change::Delete { kind: ARCHIVE, id: id.to_string() }])?;
         self.archives.retain(|a| a.id != *id);
         Ok(())

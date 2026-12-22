@@ -45,6 +45,12 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
 }
 
+/// Number of hidden entries, such as what an archive keeps.
+fn hidden(dir: &Path) -> usize {
+    let entries = std::fs::read_dir(dir).unwrap();
+    entries.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count()
+}
+
 fn status(dir: &Path) -> String {
     git(dir, &["status", "--porcelain", "-uall"])
 }
@@ -158,7 +164,7 @@ fn given_live_or_unknown_sessions_when_archiving_then_it_is_refused() {
 
     // Then
     assert_eq!(blocked(live), [Blocker::LiveSessions]);
-    assert_eq!(blocked(unknown), [Blocker::LiveSessions]);
+    assert_eq!(blocked(unknown), [Blocker::Unverified]);
     assert!(path.exists());
 }
 
@@ -384,32 +390,130 @@ fn given_only_live_terminals_confirmed_when_a_file_appears_then_deleting_does_no
 }
 
 #[test]
-fn given_repository_inside_an_ignored_folder_when_removing_then_it_is_refused() {
+fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_after_restoring() {
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
-    write(&path.join("node_modules/fork/a.txt"), "x");
-    git(&path.join("node_modules/fork"), &["init", "-q"]);
+    write(&path.join("packages/web/.env"), "KEY=1");
+    write(&path.join("node_modules/a/index.js"), "x");
 
     // When
-    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    let gone = !path.exists();
+    s.service.restore(&removed.archive.unwrap()).unwrap();
 
     // Then
-    assert_eq!(blocked(result), [Blocker::HiddenChanges]);
+    assert!(gone);
+    assert_eq!((removed.dropped, removed.leftover), (vec!["node_modules/".into()], None));
+    assert_eq!(read(&path.join("packages/web/.env")), "KEY=1");
+    assert_eq!(read(&path.join("packages/web/src/main.ts")), "one\n");
+    assert!(!path.join("node_modules").exists());
+    assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }
 
 #[test]
-fn given_ignored_files_when_archiving_then_their_loss_is_reported() {
+fn given_repository_deep_in_an_ignored_folder_when_archiving_then_the_folder_is_kept() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let fork = path.join("node_modules/vendor/fork");
+    write(&fork.join("a.txt"), "only here");
+    git(&fork, &["init", "-q"]);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    s.service.restore(&removed.archive.unwrap()).unwrap();
+
+    // Then
+    assert_eq!(removed.dropped, Vec::<PathBuf>::new());
+    assert_eq!(read(&fork.join("a.txt")), "only here");
+    assert_eq!(git(&fork, &["rev-parse", "--show-toplevel"]), fork.to_str().unwrap());
+}
+
+#[test]
+fn given_fresh_ignored_file_when_restoring_then_both_versions_remain() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "mine");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let hook = s.repo.join(".git/hooks/post-checkout");
+    write(&hook, "#!/bin/sh\necho fresh > .env\n");
+    set_mode(&hook, 0o755);
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!((read(&path.join(".env")), read(&path.join(".env.archived"))), ("fresh\n".into(), "mine".into()));
+}
+
+#[test]
+fn given_ignored_files_when_deleting_then_their_loss_must_be_confirmed() {
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
     write(&path.join(".env"), "KEY=1");
 
     // When
+    let refused = s.service.remove(&id, RemovalMode::Delete, &[]);
+    let confirmed = s.service.remove(&id, RemovalMode::Delete, &[Blocker::IgnoredFiles]);
+
+    // Then
+    assert_eq!(blocked(refused), [Blocker::IgnoredFiles]);
+    assert!(confirmed.is_ok());
+    assert!(!path.exists());
+}
+
+#[test]
+fn given_unreadable_status_when_deleting_with_every_confirmation_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let index = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(&index).join("index"), "broken").unwrap();
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::Uncommitted, Blocker::Unverified]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::Unverified]);
+    assert!(path.exists());
+}
+
+#[test]
+fn given_failing_checkout_hook_when_creating_and_restoring_then_both_work() {
+    // Given
+    let mut s = setup();
+    let hook = s.repo.join(".git/hooks/post-checkout");
+    write(&hook, "#!/bin/sh\nexit 1\n");
+    set_mode(&hook, 0o755);
+
+    // When
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert_eq!(restored.unwrap(), id);
+    assert_eq!(read(&path.join("draft.txt")), "draft");
+}
+
+#[test]
+fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    std::fs::remove_dir_all(&path).unwrap();
+
+    // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
 
     // Then
-    assert_eq!(removed.ignored_files, Some(Known::Yes(1)));
+    assert_eq!(removed.archive, None);
+    assert_eq!(s.service.all().len(), 1);
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
 }
 
 #[test]
@@ -471,7 +575,8 @@ fn given_two_projects_with_the_same_name_when_creating_then_both_get_the_name() 
 fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed() {
     // Given
     let mut s = setup();
-    let (id, _) = s.create("fix");
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
     std::fs::remove_dir_all(&s.repo).unwrap();
 
@@ -480,4 +585,5 @@ fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed
 
     // Then
     assert!(s.service.archives().is_empty());
+    assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }

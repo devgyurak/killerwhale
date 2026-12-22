@@ -24,6 +24,7 @@ pub struct RemovalFacts {
     /// Commits on no branch or tag, which would disappear with the worktree.
     pub orphan_commits: Known<u32>,
     pub unpushed_commits: Known<u32>,
+    /// Files and folders git ignores, without what can be rebuilt, such as `node_modules`.
     pub ignored_files: Known<u32>,
     /// A merge, rebase or similar is under way.
     pub operation_in_progress: Known<bool>,
@@ -46,6 +47,9 @@ pub enum Blocker {
     OperationInProgress,
     Submodules,
     HiddenChanges,
+    IgnoredFiles,
+    /// Something above could not be checked, so nobody can say what would be lost.
+    Unverified,
 }
 
 impl Blocker {
@@ -59,7 +63,7 @@ impl Blocker {
     /// True when not even an explicit confirmation can override it.
     pub fn is_absolute(self) -> bool {
         use Blocker::*;
-        matches!(self, MainWorktree | FolderProject | Locked | ContainsOtherWorktree)
+        matches!(self, MainWorktree | FolderProject | Locked | ContainsOtherWorktree | Unverified)
     }
 }
 
@@ -71,24 +75,26 @@ pub enum RemovalMode {
     Delete,
 }
 
-/// Reasons to stop. What a snapshot preserves does not block archiving.
+/// Reasons to stop. What an archive preserves does not block archiving.
 pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
-    let some = |count: Known<u32>| count != Known::Yes(0);
-    let maybe = |flag: Known<bool>| flag != Known::Yes(false);
+    let some = |count: Known<u32>| !matches!(count, Known::Yes(0) | Known::Unknown);
+    let yes = |flag: Known<bool>| flag == Known::Yes(true);
     let deleting = mode == RemovalMode::Delete;
-    // Unknown blocks archiving too: a snapshot of a tree we cannot read is not trustworthy.
-    let lost = |count: Known<u32>| some(count) && (deleting || count == Known::Unknown);
+    let counts = [facts.live_sessions, facts.uncommitted, facts.orphan_commits, facts.ignored_files];
+    let flags = [facts.operation_in_progress, facts.submodules, facts.hidden_changes];
     [
         (facts.is_main, Blocker::MainWorktree),
         (facts.is_folder_project, Blocker::FolderProject),
         (facts.locked, Blocker::Locked),
         (facts.contains_other_worktree, Blocker::ContainsOtherWorktree),
         (some(facts.live_sessions), Blocker::LiveSessions),
-        (lost(facts.uncommitted), Blocker::Uncommitted),
-        (lost(facts.orphan_commits), Blocker::OrphanCommits),
-        (maybe(facts.operation_in_progress), Blocker::OperationInProgress),
-        (maybe(facts.submodules), Blocker::Submodules),
-        (maybe(facts.hidden_changes), Blocker::HiddenChanges),
+        (deleting && some(facts.uncommitted), Blocker::Uncommitted),
+        (deleting && some(facts.orphan_commits), Blocker::OrphanCommits),
+        (yes(facts.operation_in_progress), Blocker::OperationInProgress),
+        (yes(facts.submodules), Blocker::Submodules),
+        (yes(facts.hidden_changes), Blocker::HiddenChanges),
+        (deleting && some(facts.ignored_files), Blocker::IgnoredFiles),
+        (counts.contains(&Known::Unknown) || flags.contains(&Known::Unknown), Blocker::Unverified),
     ]
     .into_iter()
     .filter_map(|(blocked, reason)| blocked.then_some(reason))
@@ -148,20 +154,26 @@ mod tests {
     }
 
     #[test]
-    fn given_unknown_facts_when_archiving_then_unknown_is_not_treated_as_clean() {
+    fn given_check_that_failed_when_everything_is_confirmed_then_it_still_blocks() {
         // Given
-        let facts = RemovalFacts {
-            uncommitted: Known::Unknown,
-            live_sessions: Known::Unknown,
-            submodules: Known::Unknown,
-            ..clean()
-        };
+        let facts = RemovalFacts { uncommitted: Known::Unknown, ..clean() };
 
         // When
-        let found = blockers(&facts, RemovalMode::Archive);
+        let found = blockers(&facts, RemovalMode::Delete);
 
         // Then
-        assert_eq!(found, [Blocker::LiveSessions, Blocker::Uncommitted, Blocker::Submodules]);
+        assert_eq!(found, [Blocker::Unverified]);
+        assert_eq!(unresolved(&found, &[Blocker::Uncommitted, Blocker::Unverified]), [Blocker::Unverified]);
+    }
+
+    #[test]
+    fn given_ignored_files_when_removing_then_only_deletion_is_blocked() {
+        // Given
+        let facts = RemovalFacts { ignored_files: Known::Yes(1), ..clean() };
+
+        // When / Then
+        assert_eq!(blockers(&facts, RemovalMode::Delete), [Blocker::IgnoredFiles]);
+        assert_eq!(blockers(&facts, RemovalMode::Archive), []);
     }
 
     #[test]

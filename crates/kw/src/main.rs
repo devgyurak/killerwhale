@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::id::SessionId;
 use kw_core::project::Workspace;
-use kw_core::removal::{Blocker, Known, RemovalMode};
+use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
 use kw_ipc::{Client, ClientError, Endpoint};
 use serde::Serialize;
@@ -80,7 +80,7 @@ enum Loss {
     OperationInProgress,
     Submodules,
     HiddenChanges,
-    Locked,
+    IgnoredFiles,
 }
 
 impl From<Loss> for Blocker {
@@ -91,7 +91,7 @@ impl From<Loss> for Blocker {
             Loss::OperationInProgress => Self::OperationInProgress,
             Loss::Submodules => Self::Submodules,
             Loss::HiddenChanges => Self::HiddenChanges,
-            Loss::Locked => Self::Locked,
+            Loss::IgnoredFiles => Self::IgnoredFiles,
         }
     }
 }
@@ -275,13 +275,11 @@ impl App {
             Reply::Project(project) => format!("{}  {}", project.id, project.root),
             Reply::Workspace(workspace) => workspace_line(workspace),
             Reply::Session(session) => session_line(session),
-            Reply::Removed { archive: Some(id), leftover, ignored_files } => {
+            Reply::Removed { archive: Some(id), leftover, dropped } => {
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
-                let ignored = match ignored_files {
-                    Some(Known::Yes(0)) | None => "",
-                    _ => ", without the files git ignores",
-                };
-                format!("removed; `kw worktree restore {id}` brings it back{ignored}{}", rest.unwrap_or_default())
+                let without =
+                    if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
+                format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
             Reply::Text(text) => text.clone(),
             _ => "done".into(),

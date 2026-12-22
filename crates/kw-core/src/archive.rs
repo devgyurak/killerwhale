@@ -1,5 +1,8 @@
 //! Workspaces that were removed but can be restored.
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::ArchiveId;
@@ -28,5 +31,14 @@ impl Archive {
     /// The ref that keeps the snapshot from being pruned. It does not show up in branch lists.
     pub fn ref_name(id: &ArchiveId) -> String {
         format!("refs/killerwhale/archive/{id}")
+    }
+
+    /// Where a worktree is moved when it is archived. Ignored files that nothing can rebuild stay there. It is next to
+    /// the original, so moving never copies.
+    pub fn aside(worktree: &Path, snapshot: &Snapshot) -> Option<PathBuf> {
+        let mut name = OsString::from(".");
+        name.push(worktree.file_name()?);
+        name.push(format!(".archived-{}", snapshot.work.get(..8)?));
+        Some(worktree.with_file_name(name))
     }
 }

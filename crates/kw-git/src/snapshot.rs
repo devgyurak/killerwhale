@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{Git, GitError};
-use kw_core::archive::Snapshot;
+use kw_core::archive::{Archive, Snapshot};
 use kw_core::path::CanonicalPath;
 
+use crate::ignored::merge;
 use crate::run::Invocation;
 use crate::{SystemGit, text};
 
@@ -96,9 +97,25 @@ impl SystemGit {
         branch: Option<&str>,
         snapshot: &Snapshot,
     ) -> Result<(), GitError> {
-        if path.symlink_metadata().is_ok() {
+        if path.symlink_metadata().is_err() {
+            self.check_out(repo, path, branch, snapshot)?;
+        } else if !self.matches_snapshot(path, snapshot).unwrap_or(false) {
+            // It does match when an earlier attempt got this far.
             return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
         }
+        match Archive::aside(path, snapshot).map(|aside| merge(&aside, path)) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_out(
+        &self,
+        repo: &CanonicalPath,
+        path: &Path,
+        branch: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<(), GitError> {
         let in_use = self.worktrees(repo)?;
         let unchanged = |name: &&str| {
             let tip = self.commit_of(repo.as_path(), &format!("refs/heads/{name}"));
@@ -111,13 +128,19 @@ impl SystemGit {
                 Invocation::write(repo.as_path(), &["worktree", "add", "--detach", "--"]).arg(path).arg(&snapshot.head)
             }
         };
-        self.ok(add)?;
+        if let Err(error) = self.ok(add) {
+            // A failing post-checkout hook leaves a complete worktree.
+            if !matches!(error, GitError::Failed { .. }) || !self.is_worktree(repo, path) {
+                self.roll_back(repo, path);
+                return Err(error);
+            }
+        }
         let filled = self
             .ok(Invocation::write(path, &["read-tree", "--reset", "-u", &snapshot.work]))
             .and_then(|_| self.ok(Invocation::write(path, &["read-tree", &snapshot.index])));
         if let Err(error) = filled {
             // We just created this worktree and the snapshot is intact, so remove it and let the user retry.
-            self.ok(Invocation::write(repo.as_path(), &["worktree", "remove", "--force", "--"]).arg(path))?;
+            self.roll_back(repo, path);
             return Err(error);
         }
         // Only refreshes file times. It exits with 1 when files differ, so the result is ignored.

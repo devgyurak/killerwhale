@@ -37,10 +37,12 @@ struct Live {
 struct Table {
     records: BTreeMap<SessionId, Session>,
     live: HashMap<SessionId, Live>,
-    /// Terminals being started, by workspace. They count as live already.
-    starting: HashMap<SessionId, Option<WorkspaceId>>,
+    /// Terminals being started. They have a record and count as live already.
+    starting: HashSet<SessionId>,
     /// Workspaces being removed. No terminal may start there.
     closing: HashSet<WorkspaceId>,
+    /// The daemon is ending. No terminal may start any more.
+    shut: bool,
 }
 
 pub struct Sessions {
@@ -192,29 +194,57 @@ impl Sessions {
         previous: Option<Vec<u8>>,
     ) -> Result<Session, Failure> {
         let id = session.id.clone();
-        self.reserve(&session)?;
+        // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
+        // and its folder may get another owner.
+        let before = self.reserve(session.clone())?;
         let started = self.spawn(&session, workspace, previous);
         let mut table = self.table();
         table.starting.remove(&id);
-        let terminal = started?;
-        // It may have ended already. The notice then waits for this lock and finds the record.
-        table.live.insert(id.clone(), Live { terminal, saved_at: 0 });
-        table.records.insert(id, session.clone());
+        let result = match started {
+            Ok(terminal) => {
+                let session = table.records.get(&id).cloned().unwrap_or(session);
+                if session.is_running() {
+                    table.live.insert(id, Live { terminal, saved_at: 0 });
+                }
+                Ok(session)
+            }
+            Err(failure) => {
+                // A terminal that never ran leaves no trace.
+                let undo = match before {
+                    Some(before) => {
+                        let undo = record(&before).ok();
+                        table.records.insert(id, before);
+                        undo
+                    }
+                    None => {
+                        table.records.remove(&id);
+                        Some(Change::Delete { kind: SESSION, id: id.to_string() })
+                    }
+                };
+                // At worst the next daemon shows it as interrupted.
+                let _ = self.ports.store.commit(undo.as_slice());
+                Err(failure)
+            }
+        };
         drop(table);
         self.changes.announce();
-        Ok(session)
+        result
     }
 
-    fn reserve(&self, session: &Session) -> Result<(), Failure> {
+    /// Puts the record in place and returns the one it replaces.
+    fn reserve(&self, session: Session) -> Result<Option<Session>, Failure> {
         let mut table = self.table();
+        if table.shut {
+            return Err(Failure::new(FailureKind::Conflict, "the daemon is ending"));
+        }
         if session.workspace.as_ref().is_some_and(|w| table.closing.contains(w)) {
             return Err(Failure::new(FailureKind::Conflict, "the workspace is being removed"));
         }
-        if table.live.contains_key(&session.id) || table.starting.contains_key(&session.id) {
+        if table.live.contains_key(&session.id) || table.starting.contains(&session.id) {
             return Err(Failure::new(FailureKind::Conflict, format!("session {} is still running", session.id)));
         }
-        table.starting.insert(session.id.clone(), session.workspace.clone());
-        Ok(())
+        table.starting.insert(session.id.clone());
+        Ok(table.records.insert(session.id.clone(), session))
     }
 
     fn spawn(
@@ -247,27 +277,17 @@ impl Sessions {
                 sessions.notice(&id, notice);
             }
         });
-        self.ports.terminals.spawn(&spec, sink).map_err(|e| {
-            let mut failed = session.clone();
-            failed.state = SessionState::Exited { code: None, at: self.ports.clock.now() };
-            // Keeps an earlier record truthful; a new one that never ran is of no use.
-            let undo = if self.table().records.contains_key(&session.id) {
-                record(&failed).ok()
-            } else {
-                Some(Change::Delete { kind: SESSION, id: session.id.to_string() })
-            };
-            let _ = self.ports.store.commit(undo.as_slice());
-            terminal_failure(e)
-        })
+        self.ports.terminals.spawn(&spec, sink).map_err(terminal_failure)
     }
 
     fn notice(&self, id: &SessionId, notice: TerminalNotice) {
         let now = self.ports.clock.now();
+        let mut table = self.table();
         if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
-            // Without it the ended session shows its last checkpoint.
+            // Under the lock, or a checkpoint taken earlier could be written over it. Without it the ended session shows
+            // its last checkpoint.
             let _ = self.ports.screens.save(id, screen);
         }
-        let mut table = self.table();
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
@@ -389,7 +409,7 @@ impl Sessions {
 
     pub fn forget(&self, id: &SessionId) -> Result<(), Failure> {
         let mut table = self.table();
-        if table.live.contains_key(id) || table.starting.contains_key(id) {
+        if table.live.contains_key(id) || table.starting.contains(id) {
             return Err(Failure::new(FailureKind::Conflict, format!("session {id} is still running; stop it first")));
         }
         if !table.records.contains_key(id) {
@@ -410,6 +430,17 @@ impl Sessions {
         table.live.len() + table.starting.len()
     }
 
+    /// Lets no new terminal start, for good. Refused with the number of terminals that would end, unless forced.
+    pub fn shut(&self, force: bool) -> Result<(), usize> {
+        let mut table = self.table();
+        let running = table.live.len() + table.starting.len();
+        if running > 0 && !force {
+            return Err(running);
+        }
+        table.shut = true;
+        Ok(())
+    }
+
     /// Saves the screens that changed since the last call, for a daemon that dies without warning.
     pub fn checkpoint(&self) {
         let due: Vec<_> = {
@@ -421,8 +452,9 @@ impl Sessions {
             let count = terminal.output_count();
             let Ok(screen) = terminal.snapshot() else { continue };
             let mut table = self.table();
-            // The final screen is saved after the record leaves `live`; never replace it with an older one.
+            // It may have ended or been restarted meanwhile, and then has a newer screen.
             if let Some(live) = table.live.get_mut(&id)
+                && Arc::ptr_eq(&live.terminal, &terminal)
                 && self.ports.screens.save(&id, &screen).is_ok()
             {
                 live.saved_at = count;
@@ -434,11 +466,8 @@ impl Sessions {
 impl LiveSessions for Sessions {
     fn count_in(&self, workspace: &WorkspaceId) -> Known<u32> {
         let table = self.table();
-        let running = table
-            .live
-            .keys()
-            .filter(|id| table.records.get(id).is_some_and(|session| session.workspace.as_ref() == Some(workspace)));
-        let starting = table.starting.values().filter(|w| w.as_ref() == Some(workspace));
-        Known::Yes(u32::try_from(running.count() + starting.count()).unwrap_or(u32::MAX))
+        let here = |id: &&SessionId| table.records.get(*id).is_some_and(|s| s.workspace.as_ref() == Some(workspace));
+        let count = table.live.keys().chain(&table.starting).filter(here).count();
+        Known::Yes(u32::try_from(count).unwrap_or(u32::MAX))
     }
 }

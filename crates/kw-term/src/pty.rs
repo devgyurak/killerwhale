@@ -11,57 +11,17 @@ use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
 
 use kw_app::ports::{TerminalError, TerminalSpec};
+use kw_core::environment::{is_basic, own_path};
 use kw_core::session::GridSize;
 use rustix::fs::{Mode, OFlags};
 use rustix::pty::OpenptFlags;
 use rustix::termios::Winsize;
-
-/// Variables of the terminal or tool killerwhale was started from. A child that saw them would report to the
-/// wrong application. `ORCA_` in particular must not leak: Orca's hooks would claim our agents.
-/// Our own are dropped too: a daemon started inside a terminal would pass that terminal's identity to all others.
-const FOREIGN: &[&str] = &[
-    "ORCA_",
-    "KILLERWHALE_",
-    "GHOSTTY_",
-    "KITTY_",
-    "WEZTERM_",
-    "ITERM_",
-    "TMUX",
-    "ZELLIJ",
-    "VSCODE_",
-    // Markers of the running agent. Its settings, such as CLAUDE_CODE_USE_BEDROCK, belong to the user and stay.
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_",
-    "CLAUDE_CODE_SESSION_",
-    "CLAUDE_CODE_MESSAGING_",
-];
-const FOREIGN_EXACT: &[&str] = &[
-    "TERM_SESSION_ID",
-    "TERM_PROGRAM",
-    "TERM_PROGRAM_VERSION",
-    "TERMINFO",
-    "STY",
-    "WINDOWID",
-    "COLUMNS",
-    "LINES",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_PID",
-    "LC_TERMINAL",
-    "LC_TERMINAL_VERSION",
-    "__CFBundleIdentifier",
-];
 
 static SPAWN: Mutex<()> = Mutex::new(());
 
 pub(crate) struct Pty {
     pub(crate) master: OwnedFd,
     pub(crate) child: Child,
-}
-
-fn foreign(name: &str) -> bool {
-    FOREIGN_EXACT.contains(&name) || FOREIGN.iter().any(|prefix| name.starts_with(prefix))
 }
 
 fn login_shell() -> OsString {
@@ -81,10 +41,9 @@ fn command(spec: &TerminalSpec) -> Command {
             command
         }
     };
-    for (name, _) in std::env::vars_os() {
-        if foreign(&name.to_string_lossy()) {
-            command.env_remove(name);
-        }
+    command.env_clear().envs(std::env::vars().filter(|(name, _)| is_basic(name)));
+    if let Ok(path) = std::env::var("PATH") {
+        command.env("PATH", own_path(&path));
     }
     command
         .current_dir(&spec.cwd)
@@ -142,32 +101,4 @@ pub(crate) fn start(spec: &TerminalSpec) -> Result<Pty, TerminalError> {
     }
     let child = command.spawn().map_err(|e| spawn(e.to_string()))?;
     Ok(Pty { master, child })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn given_variables_of_other_apps_when_filtering_then_only_those_are_dropped() {
-        // Given
-        let names = [
-            "ORCA_PANE_KEY",
-            "TMUX_PANE",
-            "TERM_PROGRAM",
-            "CLAUDECODE",
-            "CLAUDE_CODE_SESSION_ID",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "PATH",
-            "HOME",
-            "TERM",
-            "KILLERWHALE_HOME",
-        ];
-
-        // When
-        let kept: Vec<_> = names.into_iter().filter(|name| !foreign(name)).collect();
-
-        // Then
-        assert_eq!(kept, ["CLAUDE_CODE_USE_BEDROCK", "PATH", "HOME", "TERM"]);
-    }
 }

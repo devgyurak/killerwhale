@@ -82,10 +82,20 @@ pub struct WorktreeInspection {
     pub uncommitted: Known<u32>,
     pub orphan_commits: Known<u32>,
     pub unpushed_commits: Known<u32>,
+    /// Without what can be rebuilt.
     pub ignored_files: Known<u32>,
     pub operation_in_progress: Known<bool>,
     pub submodules: Known<bool>,
     pub hidden_changes: Known<bool>,
+}
+
+/// What is left of an archived worktree besides the snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Retired {
+    /// Set when something could not be deleted.
+    pub leftover: Option<PathBuf>,
+    /// Ignored folders that were deleted because they can be rebuilt.
+    pub dropped: Vec<PathBuf>,
 }
 
 pub trait Git: Send + Sync {
@@ -100,18 +110,17 @@ pub trait Git: Send + Sync {
     fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection;
     /// Saves the working tree and index as commits held by `ref_name`. Does not change the working tree.
     fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
-    /// Removes only if nothing changed since the snapshot. Returns what could not be deleted. After an error other than
-    /// `Stranded` the worktree is in its place and complete.
+    /// Removes only if nothing changed since the snapshot. Ignored files that cannot be rebuilt are kept in
+    /// `Archive::aside`. After an error other than `Stranded` the worktree is in its place and complete.
     fn remove_snapshotted(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
-    ) -> Result<Option<PathBuf>, GitError>;
-    /// Does the worktree hold exactly what the snapshot does?
-    fn matches(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<bool, GitError>;
+    ) -> Result<Retired, GitError>;
     fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError>;
-    /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached.
+    /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached, and puts the kept
+    /// files back. Can be repeated after a failure.
     fn restore(
         &self,
         repo: &CanonicalPath,
@@ -120,6 +129,8 @@ pub trait Git: Send + Sync {
         snapshot: &Snapshot,
     ) -> Result<(), GitError>;
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError>;
+    /// Deletes the files kept for an archive.
+    fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
 }
 
 pub trait Files: Send + Sync {

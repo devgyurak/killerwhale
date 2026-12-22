@@ -89,8 +89,12 @@ impl Engine {
         };
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
         // A terminal may have been started before its project was added, or outlive its workspace.
-        self.sessions.assign(|dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        self.assign();
         self.changes.announce();
+    }
+
+    fn assign(&self) {
+        self.sessions.assign(|dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -174,13 +178,16 @@ impl Engine {
         };
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
-        self.sessions.create(NewTerminal {
+        let session = self.sessions.create(NewTerminal {
             workspace: workspace.as_ref(),
             dir,
             command: new.command,
             name: new.name,
             size: new.size.unwrap_or(GridSize::DEFAULT),
-        })
+        })?;
+        // The owner may have changed between looking it up and creating the record.
+        self.assign();
+        self.sessions.get(&session.id)
     }
 
     pub fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
@@ -222,7 +229,7 @@ impl Engine {
                 Reply::Removed {
                     archive: removed.archive,
                     leftover: removed.leftover,
-                    ignored_files: removed.ignored_files,
+                    dropped: removed.dropped.iter().map(|dir| dir.display().to_string()).collect(),
                 }
             }
             Request::RestoreArchive { archive } => {
@@ -238,7 +245,9 @@ impl Engine {
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
                 let workspace = self.current_owner_of(&dir)?;
-                Reply::Session(self.sessions.restart(&session, dir, workspace.as_ref(), size)?)
+                self.sessions.restart(&session, dir, workspace.as_ref(), size)?;
+                self.assign();
+                Reply::Session(self.sessions.get(&session)?)
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
             Request::WriteSession { session, text, submit } => {
