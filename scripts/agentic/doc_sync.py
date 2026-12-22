@@ -29,6 +29,7 @@ Docs-Ack trailer format (last paragraph of the commit message):
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
@@ -406,14 +407,18 @@ def cmd_ack(doc: str, reason: str) -> int:
     if not codes:
         print(f"No changed code is mapped to {doc} — nothing to ack", file=sys.stderr)
         return 2
-    acks = load_acks()
-    acks[doc] = {
+    ack = {
         "reason": reason.strip(),
         "fingerprint": _fingerprint(codes),
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "files": ", ".join(sorted(codes)),
     }
-    _acks_file().write_text(json.dumps(acks, ensure_ascii=False, indent=2), encoding="utf-8")
+    store = _acks_file()
+    with store.with_name(f"{store.name}.lock").open("w") as lock:  # another session may ack another doc right now
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fresh = store.with_name(f"{store.name}.new")
+        fresh.write_text(json.dumps(load_acks() | {doc: ack}, ensure_ascii=False, indent=2), encoding="utf-8")
+        fresh.replace(store)
     print(f"Recorded ack: {doc} ({len(codes)} files). It becomes invalid if that code changes again.")
     return 0
 

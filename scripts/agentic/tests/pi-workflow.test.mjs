@@ -102,6 +102,7 @@ test("Given an at-prefixed generated path When Pi calls write Then the real guar
   const result = await handlers.get("tool_call")({ toolName: "write", input: { path: "@.pi/settings.json" } }, { cwd: process.cwd() });
   // Then
   assert.equal(result?.block, true);
+  assert.match(result.reason, /is a generated file/);
 });
 
 test("Given a file URL to a generated path When Pi calls write Then the real guard blocks it", async () => {
@@ -111,6 +112,7 @@ test("Given a file URL to a generated path When Pi calls write Then the real gua
   const result = await handlers.get("tool_call")({ toolName: "write", input: { path: new URL("../../../.pi/settings.json", import.meta.url).href } }, { cwd: process.cwd() });
   // Then
   assert.equal(result?.block, true);
+  assert.match(result.reason, /is a generated file/);
 });
 
 

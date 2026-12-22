@@ -175,17 +175,17 @@ def _keep(old: Path, path: Path) -> bool:
     try:  # a folder of its own each time, or the next regeneration would delete a file that is still being written to
         folder = record.parent / "replaced"
         folder.mkdir(parents=True, exist_ok=True)
-        _forget_old(folder)
+        _forget_old(folder.iterdir())
         os.rename(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / _rel(path).replace("/", "__"))
     except OSError:  # read-only, or another file system, where the open file cannot be moved to
         return False
     return True
 
 
-def _forget_old(folder: Path) -> None:
+def _forget_old(entries: Iterable[Path]) -> None:
     """Deletes what nobody has written to for a month."""
     limit = time.time() - 30 * 24 * 60 * 60
-    for entry in folder.iterdir():
+    for entry in entries:
         files = list(entry.iterdir()) if entry.is_dir() else [entry]
         if all(file.stat().st_mtime < limit for file in [entry, *files]):
             shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
@@ -197,8 +197,9 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     The old file is moved aside before it is judged, so an edit saved in between is judged too and not overwritten.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    _forget_old(path.parent.glob(f"{KEPT_BESIDE}*"))
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=KEPT_BESIDE))
-    old, new = folder / path.name, folder / "new"
+    old, new = folder / path.name, folder / f"{path.name}.new"
     disposable = True  # the folder, once nothing in it is the only copy
     try:
         if content is not None:

@@ -14,8 +14,10 @@ import time
 import tomllib
 import unittest
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -384,7 +386,7 @@ class StopGateRunner(unittest.TestCase):
     def test_given_timeout_when_running_then_grandchildren_are_ended_too(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "pid"
-            failure = stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], ROOT, timeout=1)
+            failure = stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], ROOT, timeout=5)
             self.assertIn("Timed out", failure or "")
             state = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text().strip()], capture_output=True, text=True)
             self.assertIn(state.stdout.strip()[:1], {"", "Z"})
@@ -912,11 +914,55 @@ class ScratchRepo(unittest.TestCase):
         stale = self.repo / ".git/agentic/replaced/old"
         stale.mkdir()
         os.utime(stale, (0, 0))
-        sync_agent_assets._forget_old(stale.parent)
+        sync_agent_assets._forget_old(stale.parent.iterdir())
         self.assertFalse(stale.exists())
         kept = [f.read_text(encoding="utf-8") for f in (self.repo / ".git/agentic/replaced").glob("*/.agents__rules__rust.md")]
         self.assertEqual((len(kept), sum("late text" in text for text in kept)), (2, 1))
         self.assertIn("More.", (self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"))
+
+    def test_given_generated_file_called_new_when_replacing_then_the_open_file_is_not_deleted(self) -> None:
+        path = self.base / "new"
+        path.write_text("old", encoding="utf-8")
+        with path.open("a") as editor, patch.object(sync_agent_assets, "_ours", return_value=True), patch.object(sync_agent_assets, "_keep", return_value=False):
+            self.assertTrue(sync_agent_assets._replace(path, b"fresh", {}))
+            editor.write(" late")
+        self.assertEqual(path.read_text(encoding="utf-8"), "fresh")
+        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/new")], ["old late"])
+
+    def test_given_old_folder_kept_beside_when_replacing_again_then_it_is_cleaned_up(self) -> None:
+        stale = self.base / ".replaced-old"
+        stale.mkdir()
+        os.utime(stale, (0, 0))
+        with patch.object(sync_agent_assets, "_ours", return_value=True):
+            sync_agent_assets._replace(self.base / "a.md", b"new", {})
+        self.assertFalse(stale.exists())
+
+    def test_given_two_sessions_when_both_ack_a_doc_then_neither_ack_is_lost(self) -> None:
+        docs = ["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"]
+        everything = SimpleNamespace(docs_for=lambda _: docs)
+        read = doc_sync.load_acks
+
+        def slowly() -> dict[str, dict[str, str]]:
+            acks = read()
+            time.sleep(0.05)
+            return acks
+
+        with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(doc_sync, "load_map", return_value=everything), \
+                patch.object(doc_sync, "working_changes", return_value={"x.rs": None}), patch.object(doc_sync, "_fingerprint", return_value="f"), \
+                patch.object(doc_sync, "load_acks", side_effect=slowly), ThreadPoolExecutor() as pool:  # fmt: skip
+            self.assertEqual(list(pool.map(doc_sync.cmd_ack, docs, ["same"] * 4)), [0] * 4)
+        self.assertEqual(sorted(json.loads((self.base / "doc-acks.json").read_text(encoding="utf-8"))), docs)
+
+    def test_given_noisy_failure_when_reporting_then_only_the_end_of_the_output_is_read(self) -> None:
+        noisy = [sys.executable, "-c", "import sys; print('x' * 5_000_000); print('the end'); sys.exit(1)"]
+        with patch.object(stop_gate, "TAIL", 20):
+            self.assertEqual(stop_gate.run(noisy, self.repo, 60), "x" * 12 + "\nthe end")
+
+    def test_given_program_that_ended_already_when_waiting_then_its_exit_code_can_still_be_read(self) -> None:
+        process = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+        self.assertTrue(stop_gate.has_exited(process, 60))
+        self.assertTrue(stop_gate.has_exited(process, 0))
+        self.assertEqual(process.wait(), 3)
 
     def test_given_git_folder_on_another_file_system_when_replacing_then_the_open_file_stays_beside(self) -> None:
         path = self.base / "a.md"

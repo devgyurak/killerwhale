@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,7 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
 
 # seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
 LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 360, "tests": 360}
+TAIL = 3000  # characters of a failure that are shown
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
 # everything else could point a test at a personal profile (CODEX_HOME, XDG_CONFIG_HOME) or hold a token
@@ -65,6 +67,13 @@ def isolated_env(home: str) -> dict[str, str]:
 
 def has_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
     """Waits without collecting the exit code: until then nobody else can get this number, and it is safe to signal."""
+    if hasattr(select, "kqueue"):  # macOS has no os.waitid before Python 3.13
+        with contextlib.closing(select.kqueue()) as queue:
+            exit_of = select.kevent(process.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+            try:
+                return bool(queue.control([exit_of], 1, timeout))
+            except ProcessLookupError:  # it exited before we asked
+                return True
     until = time.monotonic() + timeout
     while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
         if time.monotonic() >= until:
@@ -105,8 +114,9 @@ def run(cmd: list[str], root: Path, timeout: int) -> str | None:
             end_group(process)
             return f"Timed out ({timeout}s): {' '.join(cmd)}"
         code = end_rest(process)
-        log.seek(0)
-        return (log.read().decode(errors="replace").strip()[-3000:] or f"Exit code {code} without output") if code else None
+        # a failing test can print more than fits in memory
+        log.seek(max(0, log.seek(0, os.SEEK_END) - 4 * TAIL))
+        return (log.read(4 * TAIL).decode(errors="replace").strip()[-TAIL:] or f"Exit code {code} without output") if code else None
 
 
 def rust_problems(root: Path) -> list[str]:
