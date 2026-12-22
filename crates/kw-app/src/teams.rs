@@ -6,13 +6,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{Activity, Agent};
-use kw_core::id::{RunId, SessionId, WorkerId};
-use kw_core::orchestration::{Board, BoardError, Key, Mail, Now, Overview, Worker, WorkerState, pointer};
+use kw_core::id::{MailId, RunId, SessionId, WorkerId};
+use kw_core::orchestration::{
+    Address, Board, BoardError, Key, Letter, Mail, MailKind, Now, Overview, Run, Worker, WorkerState, pointer,
+};
 use kw_core::project::Millis;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::api::{Failure, FailureKind};
+use crate::api::{Failure, FailureKind, Recipient, RunDetails};
 use crate::changes::Changes;
 use crate::ports::{Change, Clock, Ids, Store, StoreError};
 use crate::prompts::Prompts;
@@ -95,22 +97,30 @@ fn update(board: &Board, key: &Key) -> Result<Change, Failure> {
 
 /// What the terminal of a worker shows about it.
 enum Seen {
+    /// The terminal was removed.
+    Removed,
     /// Its agent, or its terminal, has ended.
     Gone,
     Works,
-    Rests { since: Millis },
+    Rests {
+        since: Millis,
+    },
     /// Nothing that proves anything.
     Nothing,
 }
 
-fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker, session: &SessionId) -> Seen {
+fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
+    let session = &worker.session;
     // Agents that ended before belong to an earlier use of the terminal.
     let own = agents.iter().filter(|agent| {
         agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= worker.started_at)
     });
-    // A terminal that is not there any more was removed, which only ended ones can be.
-    if !sessions.get(session).is_ok_and(|session| session.is_running()) {
-        return Seen::Gone;
+    match sessions.get(session) {
+        Ok(session) if session.is_running() => {}
+        Ok(_) => return Seen::Gone,
+        // Whoever starts the worker is about to make it.
+        Err(_) if worker.state == WorkerState::Starting && worker.own_terminal => return Seen::Nothing,
+        Err(_) => return Seen::Removed,
     }
     match own.max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
         Some(agent) if !agent.is_alive() => Seen::Gone,
@@ -125,7 +135,7 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker, session: &Sessio
 
 impl Teams {
     /// Workers of an earlier daemon are cut off: their terminals are gone.
-    pub fn open(ports: TeamPorts, changes: Arc<Changes>) -> Result<Self, Failure> {
+    pub fn open(ports: TeamPorts, changes: Arc<Changes>, sessions: &Sessions) -> Result<Self, Failure> {
         let store = ports.store.as_ref();
         let board = Board::load(
             load(store, RUN)?,
@@ -135,7 +145,7 @@ impl Teams {
             load(store, DECISION)?,
         );
         let teams = Self { ports, changes, board: Mutex::new(Arc::new(board)), told: Mutex::default() };
-        teams.change(Board::cut_off)?;
+        teams.change(|board, now| board.cut_off(|session| sessions.get(session).is_ok(), now))?;
         Ok(teams)
     }
 
@@ -179,20 +189,17 @@ impl Teams {
         }
         let agents = sessions.agents().all();
         for worker in active {
-            let Some(session) = &worker.session else { continue };
             let id = &worker.id;
-            let seen = look(sessions, &agents, worker, session);
+            let seen = look(sessions, &agents, worker);
             // Whoever changed it meanwhile knows better, so a refused change is not repeated here.
             let _ = match seen {
                 // Its terminal ended together with the daemon, and can be started again.
                 Seen::Gone if worker.state == WorkerState::CutOff => Ok(()),
-                Seen::Gone => self.change(|board, now| board.vanished(id, now)),
-                Seen::Works if worker.stalled || worker.state != WorkerState::Working => {
-                    self.change(|board, _| {
-                        board.confirmed(id);
-                        Ok(())
-                    })
-                }
+                Seen::Gone | Seen::Removed => self.change(|board, now| board.vanished(id, now)),
+                Seen::Works if worker.stalled || worker.state != WorkerState::Working => self.change(|board, _| {
+                    board.confirmed(id);
+                    Ok(())
+                }),
                 Seen::Rests { since }
                     if worker.state == WorkerState::Working
                         && !worker.stalled
@@ -263,6 +270,76 @@ impl Teams {
         let mut open = board.runs().filter(|run| run.is_open());
         let only = open.next().filter(|_| open.next().is_none()).map(|run| run.id.clone());
         own.or(only).ok_or_else(|| Failure::new(FailureKind::Invalid, "this terminal has no run; name one with --run"))
+    }
+
+    pub fn details(&self, id: &RunId) -> Result<RunDetails, Failure> {
+        let board = self.board();
+        let run = board.run(id)?.clone();
+        let mut tasks: Vec<_> = board.tasks().filter(|task| task.run == *id).cloned().collect();
+        let mut workers: Vec<_> = board.workers().filter(|worker| worker.run == *id).cloned().collect();
+        let mut decisions: Vec<_> = board.decisions().filter(|decision| decision.run == *id).cloned().collect();
+        tasks.sort_by_key(|task| task.created_at);
+        workers.sort_by_key(|worker| worker.started_at);
+        decisions.sort_by_key(|decision| decision.asked_at);
+        let mail = board.mail_of(id).iter().map(|mail| Mail::clone(mail)).collect();
+        Ok(RunDetails { run, tasks, workers, decisions, mail })
+    }
+
+    pub fn runs(&self) -> Vec<Run> {
+        let mut runs: Vec<_> = self.board().runs().cloned().collect();
+        runs.sort_by_key(|run| run.created_at);
+        runs
+    }
+
+    /// The terminal that reports. Its worker may be over already, so only the board can judge that.
+    pub fn reporter<'a>(&self, session: Option<&'a SessionId>) -> Result<&'a SessionId, Failure> {
+        session.ok_or_else(|| Failure::new(FailureKind::Invalid, "this is no terminal of a worker"))
+    }
+
+    /// The worker whose task the terminal of the caller has.
+    pub fn own_worker(&self, session: Option<&SessionId>) -> Result<Worker, Failure> {
+        let board = self.board();
+        let own = session.and_then(|session| board.worker_in(session)).cloned();
+        own.ok_or_else(|| Failure::new(FailureKind::Invalid, "this terminal has no task of a run"))
+    }
+
+    /// Who somebody in this terminal is to a run.
+    fn sender(board: &Board, session: Option<&SessionId>, run: &RunId) -> Address {
+        let boxes = session.map(|session| board.mailboxes(session)).unwrap_or_default();
+        let of_run = |address: &Address| match address {
+            Address::Run(own) => own == run,
+            Address::Worker(id) => board.worker(id).is_ok_and(|worker| worker.run == *run),
+            Address::User | Address::System => false,
+        };
+        boxes.into_iter().find(of_run).unwrap_or(Address::User)
+    }
+
+    /// Returns to how many.
+    pub fn send(&self, session: Option<&SessionId>, run: &RunId, to: &Recipient, body: &str) -> Result<usize, Failure> {
+        self.change(|board, now| {
+            let from = Self::sender(board, session, run);
+            let all: Vec<_> = match to {
+                Recipient::Coordinator => vec![Address::Run(board.run(run)?.id.clone())],
+                Recipient::Worker(id) => vec![Address::Worker(id.clone())],
+                Recipient::Workers => {
+                    let active = board.workers().filter(|worker| worker.run == *run && worker.state.is_active());
+                    active.map(|worker| Address::Worker(worker.id.clone())).collect()
+                }
+            };
+            let others: Vec<_> = all.into_iter().filter(|to| *to != from).collect();
+            for to in &others {
+                let (from, to, body) = (from.clone(), to.clone(), body.to_owned());
+                board.send(Letter { from, to, kind: MailKind::Note, body, reply_to: None }, now)?;
+            }
+            Ok(others.len())
+        })
+    }
+
+    pub fn answer(&self, session: Option<&SessionId>, id: &MailId, text: String) -> Result<(), Failure> {
+        self.change(|board, now| {
+            let run = board.mail(id)?.run.clone();
+            board.answer(id, Self::sender(board, session, &run), text, now)
+        })
     }
 
     pub fn worker(&self, id: &WorkerId) -> Result<Worker, Failure> {

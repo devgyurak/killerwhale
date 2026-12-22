@@ -52,6 +52,7 @@ fn root(path: &str) -> CanonicalPath {
 
 fn terminal() -> NewTerminal<'static> {
     NewTerminal {
+        id: None,
         workspace: None,
         dir: "/w/app/packages/web".into(),
         command: Vec::new(),

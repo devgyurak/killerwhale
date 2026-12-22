@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use kw_app::agents::AgentPorts;
+use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::prompts::Prompts;
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
@@ -50,6 +51,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
     let agents = AgentPorts { store, clock: clock.clone(), ids, processes: processes.clone() };
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     let new = NewTerminal {
+        id: None,
         workspace: None,
         dir: "/w/app".into(),
         command: Vec::new(),
@@ -69,7 +71,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
 
 impl Setup {
     fn send(&self, unsure: bool) -> Result<(), String> {
-        Prompts::default().send(&self.sessions, &self.agent, "fix `it`", unsure).map_err(|e| e.message)
+        Prompts::default().send(&self.sessions, &self.agent, "fix `it`", unsure).map_err(|e| Failure::from(e).message)
     }
 
     fn typed(&self) -> String {

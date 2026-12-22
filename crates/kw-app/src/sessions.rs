@@ -9,7 +9,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt, leaves_draft};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -45,6 +45,8 @@ struct Table {
     standing: HashMap<SessionId, WorkspaceId>,
     /// Terminals being started. They have a record and count as live already.
     starting: HashSet<SessionId>,
+    /// Terminals in which somebody has typed text and not submitted it.
+    drafts: HashSet<SessionId>,
     /// Workspaces being removed. No terminal may start there.
     closing: HashSet<WorkspaceId>,
     /// The daemon is ending. No terminal may start any more.
@@ -95,6 +97,8 @@ impl Drop for Closing<'_> {
 }
 
 pub struct NewTerminal<'a> {
+    /// None makes a new one.
+    pub id: Option<SessionId>,
     pub workspace: Option<&'a Workspace>,
     pub dir: PathBuf,
     pub command: Vec<String>,
@@ -201,10 +205,14 @@ impl Sessions {
         Ok(Closing { sessions: self, workspace: workspace.clone() })
     }
 
+    /// A name for a new terminal.
+    pub fn fresh_id(&self) -> SessionId {
+        SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()))
+    }
+
     pub fn create(self: &Arc<Self>, new: NewTerminal<'_>) -> Result<Session, Failure> {
-        let id = SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()));
         let session = Session {
-            id,
+            id: new.id.unwrap_or_else(|| self.fresh_id()),
             workspace: new.workspace.map(|w| w.id.clone()),
             start_dir: new.dir.clone(),
             cwd: new.dir,
@@ -372,6 +380,7 @@ impl Sessions {
         let session = session.clone();
         if !session.is_running() {
             table.live.remove(id);
+            table.drafts.remove(id);
         }
         // Stored under the lock, so an older state cannot be written over a newer one.
         if keep && let Ok(change) = record(&session) {
@@ -430,6 +439,20 @@ impl Sessions {
         if is_interrupt(bytes) {
             self.agents.interrupted(id);
         }
+        // What answers a question is no draft.
+        let is_answer = self.agents.is_asking(id);
+        let mut table = self.table();
+        let before = table.drafts.contains(id);
+        match leaves_draft(bytes, before) {
+            true if !before && !is_answer => drop(table.drafts.insert(id.clone())),
+            false if before => drop(table.drafts.remove(id)),
+            _ => {}
+        }
+    }
+
+    /// Text typed now would be mixed with what somebody is writing.
+    pub fn has_draft(&self, id: &SessionId) -> bool {
+        self.table().drafts.contains(id)
     }
 
     pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {

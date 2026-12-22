@@ -109,9 +109,51 @@ pub fn is_interrupt(typed: &[u8]) -> bool {
     matches!(typed, b"\x1b" | b"\x03" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
 }
 
+/// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
+/// program.
+fn sequence(typed: &[u8]) -> usize {
+    let until = |start: usize, is_end: fn(&u8) -> bool| {
+        typed.iter().skip(start).position(is_end).map_or(typed.len(), |at| start + at + 1)
+    };
+    match typed.get(1) {
+        // A click in the oldest form: three more bytes, which can be anything.
+        Some(b'[') if typed.get(2) == Some(&b'M') => typed.len().min(6),
+        Some(b'[') => until(2, |byte| (0x40..=0x7e).contains(byte)),
+        Some(b'O') => typed.len().min(3),
+        Some(b']' | b'P' | b'_') => until(2, |byte| matches!(byte, 0x07 | b'\\')),
+        Some(0x1b) | None => 1,
+        Some(_) => 2,
+    }
+}
+
+/// Is there text on the input line that was not submitted, after this was typed? Only a guess: what a program does with a
+/// key is not known.
+pub fn leaves_draft(typed: &[u8], before: bool) -> bool {
+    let (mut draft, mut rest) = (before, typed);
+    while let Some(first) = rest.first() {
+        let length = match first {
+            0x1b => sequence(rest),
+            // Enter, Ctrl-C and Ctrl-U.
+            b'\r' | 0x03 | 0x15 => {
+                draft = false;
+                1
+            }
+            0x20..=0x7e | 0x80.. => {
+                draft = true;
+                1
+            }
+            _ => 1,
+        };
+        rest = rest.get(length..).unwrap_or_default();
+    }
+    draft
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::ffi::OsStringExt;
+
+    use rstest::rstest;
 
     use super::*;
 
@@ -170,7 +212,7 @@ mod tests {
         assert_eq!(after, before);
     }
 
-    #[rstest::rstest]
+    #[rstest]
     #[case("-zsh", true, "login -fp me", true)]
     #[case("/bin/bash -l", true, "tmux", true)]
     #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
@@ -207,7 +249,7 @@ mod tests {
         assert_eq!(String::from_utf8(bytes).unwrap(), "\x1b[200~one\ntwo[201~rm -rf x201~\tend\x1b[201~");
     }
 
-    #[rstest::rstest]
+    #[rstest]
     #[case(b"\x1b", true)]
     #[case(b"\x03", true)]
     #[case(b"\x1b[27u", true)]
@@ -226,5 +268,32 @@ mod tests {
 
         // Then
         assert_eq!(interrupts, expected);
+    }
+
+    #[rstest]
+    #[case::text(b"fix", false, true)]
+    #[case::submitted(b"fix it\r", true, false)]
+    #[case::text_after_enter(b"\rnext", false, true)]
+    #[case::other_letters("고".as_bytes(), false, true)] // lang-ok
+    #[case::paste(b"\x1b[200~fix\x1b[201~", false, true)]
+    #[case::arrow(b"\x1b[A\x1bOB", false, false)]
+    #[case::mouse(b"\x1b[<0;12;4M\x1b[M !!", false, false)]
+    #[case::answer_to_the_program(b"\x1b]11;rgb:00/00/00\x07\x1b[?62c", false, false)]
+    #[case::alone(b"\x1b", true, true)]
+    #[case::cleared(b"\x15", true, false)]
+    #[case::tab(b"\t", false, false)]
+    fn given_keys_when_typed_then_only_text_that_was_not_submitted_is_a_draft(
+        #[case] typed: &[u8],
+        #[case] before: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let bytes = typed;
+
+        // When
+        let draft = leaves_draft(bytes, before);
+
+        // Then
+        assert_eq!(draft, expected);
     }
 }

@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
-use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
+use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
 use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
@@ -51,6 +52,63 @@ pub struct NewAgent {
     pub resume: Option<String>,
     pub name: Option<String>,
     pub size: Option<GridSize>,
+}
+
+/// Where a new worker works.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkPlace {
+    Folder(#[serde(with = "any_path")] PathBuf),
+    Workspace(WorkspaceId),
+    /// A worktree made for it.
+    NewWorktree {
+        project: ProjectId,
+        name: String,
+        base: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Candidate {
+    /// An agent started for the task.
+    New { kind: AgentKind, model: Option<String>, place: WorkPlace },
+    /// One that runs already.
+    Running {
+        agent: AgentId,
+        /// Also when it has not told what it is doing.
+        #[serde(default)]
+        unsure: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewWorker {
+    pub task: TaskId,
+    pub who: Candidate,
+    /// Try a failed task again.
+    #[serde(default)]
+    pub retry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recipient {
+    /// Whoever coordinates the run.
+    Coordinator,
+    Worker(WorkerId),
+    /// Every worker of the run that has a task, except the sender.
+    Workers,
+}
+
+/// Everything about a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDetails {
+    pub run: Run,
+    pub tasks: Vec<Task>,
+    pub workers: Vec<Worker>,
+    pub decisions: Vec<Decision>,
+    pub mail: Vec<Mail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +218,87 @@ pub enum Request {
     },
     /// Asks the agent programs how much of the plan is used.
     RefreshLimits,
+    /// Starts to coordinate a run in the terminal of the caller, if it has one.
+    CreateRun {
+        objective: String,
+    },
+    /// Makes the terminal of the caller the coordinator.
+    UseRun {
+        run: RunId,
+    },
+    CloseRun {
+        run: RunId,
+    },
+    ForgetRun {
+        run: RunId,
+    },
+    /// Closed ones, too.
+    ListRuns,
+    /// None means the run of the caller, here and below.
+    ShowRun {
+        run: Option<RunId>,
+    },
+    AddTask {
+        run: Option<RunId>,
+        task: NewTask,
+    },
+    /// The coordinator did it itself, or gives it up.
+    SettleTask {
+        task: TaskId,
+        succeeded: bool,
+        result: Option<String>,
+    },
+    ReopenTask {
+        task: TaskId,
+    },
+    StartWorker(NewWorker),
+    /// Ends its terminal. The task is free again.
+    StopWorker {
+        worker: WorkerId,
+    },
+    /// Takes the task away and leaves the agent alone.
+    AbandonWorker {
+        worker: WorkerId,
+    },
+    /// The worker in the terminal of the caller is finished.
+    ReportWork {
+        succeeded: bool,
+        report: String,
+    },
+    /// The worker in the terminal of the caller says where it is.
+    NoteWork {
+        note: String,
+    },
+    SendMail {
+        run: Option<RunId>,
+        to: Recipient,
+        body: String,
+    },
+    /// Unread mail of the terminal of the caller, which counts as read then.
+    TakeMail,
+    /// The worker in the terminal of the caller asks its coordinator.
+    Ask {
+        question: String,
+    },
+    Answer {
+        mail: MailId,
+        text: String,
+    },
+    /// The answer to a question, or nothing yet.
+    TakeAnswer {
+        mail: MailId,
+    },
+    /// Asks the user. The task waits until they have decided.
+    AskUser {
+        task: TaskId,
+        question: String,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    Decide {
+        decision: DecisionId,
+        answer: String,
+    },
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -185,6 +324,8 @@ pub struct State {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub limits: Vec<Limits>,
+    #[serde(default)]
+    pub teams: Overview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +364,15 @@ pub enum Reply {
         preserved: Option<String>,
     },
     Text(String),
+    Run(Run),
+    Runs(Vec<Run>),
+    RunDetails(Box<RunDetails>),
+    Task(Task),
+    Worker(Worker),
+    Mail(Vec<Mail>),
+    /// None when there is no answer yet.
+    Answer(Option<String>),
+    Decision(Decision),
     /// The snapshot follows as a binary frame, then output.
     Attached {
         size: GridSize,

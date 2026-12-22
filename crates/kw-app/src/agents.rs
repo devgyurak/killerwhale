@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::{Agent, AgentKind, Signal, Source, Status, read_hook, read_title, recognize};
+use kw_core::agent::{
+    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, read_hook, read_title, recognize,
+};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
@@ -145,9 +147,9 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
     Some(Change::Put { kind, id: id.to_owned(), json: serde_json::to_string(value).ok()? })
 }
 
-/// Without the prompt, which stays in memory.
+/// Without the prompts, which stay in memory.
 fn record(agent: &Agent) -> Option<Change> {
-    put(AGENT, agent.id.as_str(), &Agent { task: None, ..agent.clone() })
+    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), ..agent.clone() })
 }
 
 /// What a process has to do with agents.
@@ -156,7 +158,11 @@ enum Family {
     /// It belongs to the agent with this process.
     Of(u32, AgentKind),
     /// It belongs to an agent that another agent started.
-    Nested,
+    Nested {
+        /// The agent at the top.
+        root: u32,
+        program: Program,
+    },
     None,
 }
 
@@ -176,14 +182,16 @@ fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) 
         next =
             processes.get(&process.parent).filter(|_| !leaders.contains(&process.pid) && process.parent != process.pid);
     }
-    let Some(first) = chain.iter().position(|(_, kind)| kind.is_some()) else { return Family::None };
-    let kind = chain[first].1;
     // Agents installed as a script start their real program as a child, which is the same agent.
-    let same = chain[first..].iter().take_while(|(_, other)| *other == kind).count();
-    let top = first + same - 1;
-    match kind {
-        Some(kind) if chain[top + 1..].iter().all(|(_, other)| other.is_none()) => Family::Of(chain[top].0, kind),
-        _ => Family::Nested,
+    let same = chain.chunk_by(|(_, kind), (_, above)| kind == above);
+    let agents: Vec<_> = same.filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
+    match agents.as_slice() {
+        [] => Family::None,
+        [(pid, kind)] => Family::Of(*pid, *kind),
+        [(pid, kind), above @ .., (root, _)] => {
+            let parent = above.first().map(|(pid, _)| *pid);
+            Family::Nested { root: *root, program: Program { pid: *pid, parent, kind: kind.label() } }
+        }
     }
 }
 
@@ -267,6 +275,9 @@ impl Agents {
         if let Some(signal) = report.signal {
             changed |= agent.status.apply(signal, Source::Hook, now);
         }
+        if let Some(event) = report.crew {
+            changed |= agent.crew.apply(event, now);
+        }
         let update = record(agent).filter(|_| moved);
         self.save(update);
         drop(table);
@@ -295,7 +306,7 @@ impl Agents {
             Family::None if by_pid.get(&pid).is_some_and(|process| is_shell(&process.arguments)) => return false,
             // Started through a program we do not know. It has our hook, so it is the agent it says it is.
             Family::None => (pid, kind),
-            Family::Nested => {
+            Family::Nested { .. } => {
                 self.table().seen.insert(pid, Seen { started, root: None });
                 return false;
             }
@@ -360,6 +371,7 @@ impl Agents {
             started_at: now,
             ended_at: None,
             cut_off: false,
+            crew: Crew::default(),
         };
         let mut table = self.table();
         if table.by_pid(process.pid).is_some() {
@@ -458,7 +470,7 @@ impl Agents {
             let started = self.ports.processes.started(process.pid);
             let found = match family(&by_pid, &leaders, process.pid) {
                 Family::Of(root, kind) => by_pid.get(&root).map(|root| (*root, kind)),
-                Family::Nested | Family::None => None,
+                Family::Nested { .. } | Family::None => None,
             };
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
@@ -468,6 +480,16 @@ impl Agents {
             self.remember(process.pid, started, met, found.map_or(process.pid, |(root, _)| root.pid));
         }
 
+        let mut nested: HashMap<_, Vec<_>> = HashMap::new();
+        for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
+            if let Family::Nested { root, program } = family(&by_pid, &leaders, process.pid) {
+                let programs = nested.entry(root).or_default();
+                if !programs.contains(&program) {
+                    programs.push(program);
+                }
+            }
+        }
+
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
@@ -475,6 +497,8 @@ impl Agents {
         let mut settled = false;
         for agent in table.records.values_mut().filter(|agent| agent.is_alive()) {
             settled |= agent.status.settle(now, agent.session.is_some());
+            let programs = agent.pid.and_then(|pid| nested.remove(&pid)).unwrap_or_default();
+            settled |= agent.crew.programs(&programs, now);
         }
         drop(table);
         if settled {
@@ -493,6 +517,7 @@ impl Agents {
             match table.records.get_mut(id) {
                 Some(agent) if agent.session.is_some() => {
                     agent.ended_at = Some(now);
+                    agent.crew.close(now);
                     changes.extend(record(agent));
                 }
                 // Outside our terminals there is nothing to start again.
@@ -537,6 +562,11 @@ impl Agents {
         if changed {
             self.changes.announce();
         }
+    }
+
+    /// Does the agent in this terminal wait for an answer?
+    pub fn is_asking(&self, session: &SessionId) -> bool {
+        self.table().in_session(session).is_some_and(|agent| matches!(agent.status.activity, Activity::NeedsYou(_)))
     }
 
     pub fn titled(&self, session: &SessionId, title: &str) {

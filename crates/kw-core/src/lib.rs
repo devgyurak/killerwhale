@@ -4,6 +4,7 @@ pub mod agent;
 pub mod archive;
 pub mod environment;
 pub mod git;
+pub mod graph;
 pub mod id;
 pub mod limits;
 pub mod name;

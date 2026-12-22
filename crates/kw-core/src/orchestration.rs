@@ -4,12 +4,14 @@
 mod board;
 mod brief;
 mod mail;
+mod overview;
 
 use serde::{Deserialize, Serialize};
 
-pub use board::{Board, BoardError, Hired, Key, NewTask, Now, Opening, Reported};
+pub use board::{Board, BoardError, Hired, Key, NewTask, Now, Reported};
 pub use brief::{MAX_SPEC, brief, pointer};
 pub use mail::Letter;
+pub use overview::{Overview, Unread};
 
 use crate::agent::AgentKind;
 use crate::id::{DecisionId, MailId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
@@ -96,11 +98,14 @@ pub struct Worker {
     pub run: RunId,
     pub task: TaskId,
     pub kind: AgentKind,
-    /// None until its terminal exists.
-    pub session: Option<SessionId>,
+    /// Its terminal. While the worker is starting there may be none by this name yet.
+    pub session: SessionId,
     pub workspace: Option<WorkspaceId>,
     /// False for an agent that ran before it got the task. It is never ended together with the task.
     pub own_terminal: bool,
+    /// The worker that started it. None when the coordinator of the run did.
+    #[serde(default)]
+    pub parent: Option<WorkerId>,
     /// 1 for a worker of a coordinator that is no worker itself.
     pub depth: u32,
     pub state: WorkerState,

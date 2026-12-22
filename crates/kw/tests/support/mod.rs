@@ -1,0 +1,124 @@
+//! A temporary home with one monorepo, and the program in it.
+
+#![allow(dead_code, reason = "every test file uses a part of it")]
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use kw_app::api::Caller;
+use kw_ipc::{Client, Endpoint};
+
+pub struct World {
+    dir: tempfile::TempDir,
+}
+
+pub fn isolated(command: &mut Command, home: &Path) {
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", home)
+        .env("SHELL", "/bin/sh")
+        .env("KILLERWHALE_HOME", home.join("kw"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+}
+
+impl World {
+    /// A home with one monorepo in it.
+    pub fn new() -> Self {
+        let world = Self { dir: tempfile::tempdir().unwrap() };
+        let app = world.path("app/packages/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("main.ts"), "one\n").unwrap();
+        let commands: [&[&str]; 3] = [
+            &["init", "-q", "-b", "main"],
+            &["add", "-A"],
+            &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"],
+        ];
+        for args in commands {
+            let mut git = Command::new("git");
+            isolated(&mut git, &world.path(""));
+            assert!(git.current_dir(world.path("app")).args(args).status().unwrap().success());
+        }
+        world
+    }
+
+    pub fn path(&self, relative: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(relative)
+    }
+
+    pub fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
+        isolated(&mut command, &self.path(""));
+        command.current_dir(dir).args(args);
+        command
+    }
+
+    pub fn run(&self, dir: &str, args: &[&str]) -> Output {
+        self.command(&self.path(dir), args).output().unwrap()
+    }
+
+    /// Standard output of a command that must succeed.
+    pub fn kw(&self, dir: &str, args: &[&str]) -> String {
+        let out = self.run(dir, args);
+        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    pub fn refusal(&self, dir: &str, args: &[&str]) -> String {
+        let out = self.run(dir, args);
+        assert!(!out.status.success(), "kw {args:?} succeeded");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    /// Id at the start of the printed line.
+    pub fn id(&self, dir: &str, args: &[&str]) -> String {
+        self.kw(dir, args).split_whitespace().next().unwrap().to_owned()
+    }
+
+    pub fn until_shown(&self, terminal: &str, text: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !self.kw("", &["terminal", "read", terminal]).contains(text) {
+            assert!(Instant::now() < until, "{terminal} never showed {text}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    pub fn client(&self) -> Client {
+        Client::connect(&Endpoint::new(self.path("kw")), Caller { session: None, cwd: None }).unwrap()
+    }
+
+    pub fn daemon_pid(&self) -> i32 {
+        let text = self.kw("", &["daemon", "status"]);
+        text.rsplit(' ').next().unwrap().parse().unwrap()
+    }
+
+    /// A program on the PATH of every login shell.
+    pub fn tool(&self, name: &str, script: &str) {
+        std::fs::create_dir_all(self.path("tools")).unwrap();
+        std::fs::write(self.path("tools").join(name), script).unwrap();
+        std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(self.path("tools").join(name), executable).unwrap();
+    }
+
+    pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !is_so() {
+            assert!(Instant::now() < until, "never: {what}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    pub fn until_listed(&self, text: &str) {
+        self.until(text, || self.kw("", &["agent", "list"]).contains(text));
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.command(&self.path(""), &["daemon", "stop", "--force"]).output();
+    }
+}

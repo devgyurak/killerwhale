@@ -149,6 +149,22 @@ impl Board {
         Ok(())
     }
 
+    /// The answer to a question, if there is one. The letter that brings it counts as read then.
+    pub fn take_answer(&mut self, id: &MailId, now: Millis) -> Result<Option<String>, BoardError> {
+        let question = self.mail(id)?;
+        if question.kind != MailKind::Question {
+            return Err(BoardError::NoQuestion(id.clone()));
+        }
+        let Some(answer) = question.answer.clone() else { return Ok(None) };
+        let letter = self.mail.values_mut().find(|mail| mail.reply_to.as_ref() == Some(id) && mail.read_at.is_none());
+        if let Some(letter) = letter {
+            Arc::make_mut(letter).read_at = Some(now);
+            let key = Key::Mail(letter.id.clone());
+            self.touch(key);
+        }
+        Ok(Some(answer))
+    }
+
     pub fn mail(&self, id: &MailId) -> Result<&Arc<Mail>, BoardError> {
         self.mail.get(id).ok_or_else(|| BoardError::NotFound(id.to_string()))
     }

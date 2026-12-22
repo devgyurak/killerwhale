@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::brief::MAX_SPEC;
 use super::{Address, Decision, Letter, Mail, MailKind, Run, Task, TaskState, Worker, WorkerState};
 use crate::agent::AgentKind;
@@ -80,7 +82,7 @@ pub enum BoardError {
     TooLong { limit: usize },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewTask {
     pub title: Option<String>,
     pub spec: String,
@@ -92,19 +94,16 @@ pub struct NewTask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hired {
     pub kind: AgentKind,
-    /// Terminal of an agent that already runs. None when one will be started.
-    pub session: Option<SessionId>,
+    /// Its terminal.
+    pub session: SessionId,
+    /// The terminal and its agent are started for the task. False for an agent that runs already.
+    pub own_terminal: bool,
     /// Terminal of whoever starts the worker.
     pub by: Option<SessionId>,
+    /// Workspace of an agent that runs already.
+    pub workspace: Option<WorkspaceId>,
     /// Try a failed task again.
     pub retry: bool,
-}
-
-/// Where a started worker is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opening {
-    pub session: SessionId,
-    pub workspace: Option<WorkspaceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +132,7 @@ fn text(value: String, limit: usize) -> Result<String, BoardError> {
 }
 
 /// One line of at most `limit` characters.
-fn line(value: &str, limit: usize) -> String {
+pub(super) fn line(value: &str, limit: usize) -> String {
     value.split_whitespace().flat_map(|word| [" ", word]).skip(1).flat_map(str::chars).take(limit).collect()
 }
 
@@ -194,7 +193,7 @@ impl Board {
 
     /// The worker whose task a terminal has now.
     pub fn worker_in(&self, session: &SessionId) -> Option<&Worker> {
-        self.workers().find(|worker| worker.state.is_active() && worker.session.as_ref() == Some(session))
+        self.workers().find(|worker| worker.state.is_active() && worker.session == *session)
     }
 
     pub fn coordinated_by(&self, session: &SessionId) -> Option<&Run> {
@@ -465,15 +464,16 @@ impl Board {
         if !may_start || (hired.retry && self.waiting_state(task) != TaskState::Ready) {
             return Err(BoardError::NotReady { task: task.clone(), state: found.state });
         }
-        if let Some(session) = &hired.session {
-            if let Some(other) = self.worker_in(session) {
-                return Err(BoardError::Busy(other.id.clone()));
-            }
-            if self.run(&found.run)?.coordinator.as_ref() == Some(session) {
-                return Err(BoardError::OwnWorker);
-            }
+        if let Some(other) = self.worker_in(&hired.session) {
+            return Err(BoardError::Busy(other.id.clone()));
         }
-        let depth = 1 + hired.by.as_ref().and_then(|by| self.worker_in(by)).map_or(0, |worker| worker.depth);
+        if self.run(&found.run)?.coordinator.as_ref() == Some(&hired.session) {
+            return Err(BoardError::OwnWorker);
+        }
+        let parent = hired.by.as_ref().and_then(|by| self.worker_in(by));
+        let depth = 1 + parent.map_or(0, |worker| worker.depth);
+        // One that works for another run belongs to that run, and coordinates this one.
+        let parent = parent.filter(|worker| worker.run == found.run).map(|worker| worker.id.clone());
         if depth > MAX_DEPTH {
             return Err(BoardError::TooDeep);
         }
@@ -483,9 +483,10 @@ impl Board {
             run: found.run,
             task: task.clone(),
             kind: hired.kind,
-            own_terminal: hired.session.is_none(),
+            own_terminal: hired.own_terminal,
             session: hired.session,
-            workspace: None,
+            workspace: hired.workspace,
+            parent,
             depth,
             state: WorkerState::Starting,
             note: None,
@@ -505,11 +506,9 @@ impl Board {
     }
 
     /// The terminal of the worker exists.
-    pub fn opened(&mut self, id: &WorkerId, opening: Opening) -> Result<(), BoardError> {
+    pub fn opened(&mut self, id: &WorkerId, workspace: Option<WorkspaceId>) -> Result<(), BoardError> {
         self.active(id)?;
-        self.change_worker(id, |worker| {
-            (worker.session, worker.workspace) = (Some(opening.session), opening.workspace);
-        });
+        self.change_worker(id, |worker| worker.workspace = workspace);
         Ok(())
     }
 
@@ -577,7 +576,7 @@ impl Board {
         now: Now<'_>,
     ) -> Result<(WorkerId, Reported), BoardError> {
         let report = text(report, MAX_SPEC)?;
-        let own = self.workers().filter(|worker| worker.session.as_ref() == Some(session));
+        let own = self.workers().filter(|worker| worker.session == *session);
         let last = own.max_by_key(|worker| (worker.state.is_active(), worker.started_at, worker.id.clone()));
         let worker = last.cloned().ok_or_else(|| BoardError::NotFound("task of this terminal".into()))?;
         let state = if succeeded { WorkerState::Succeeded } else { WorkerState::Failed };
@@ -624,7 +623,7 @@ impl Board {
     }
 
     /// The terminal to end for a worker that shall stop. The record changes when the agent is gone.
-    pub fn stop(&mut self, id: &WorkerId) -> Result<Option<SessionId>, BoardError> {
+    pub fn stop(&mut self, id: &WorkerId) -> Result<SessionId, BoardError> {
         let worker = self.active(id)?;
         if !worker.own_terminal {
             return Err(BoardError::NotOurs(id.clone()));
@@ -642,14 +641,15 @@ impl Board {
         Ok(())
     }
 
-    /// After a start of the daemon: every terminal is gone, but conversations can go on.
-    pub fn cut_off(&mut self, now: Now<'_>) -> Result<(), BoardError> {
+    /// After a start of the daemon: every terminal is gone, but conversations can go on. `is_known` tells whether there is
+    /// still a record of a terminal.
+    pub fn cut_off(&mut self, is_known: impl Fn(&SessionId) -> bool, now: Now<'_>) -> Result<(), BoardError> {
         let active: Vec<_> = self.workers().filter(|worker| worker.state.is_active()).cloned().collect();
         for worker in active {
-            match (worker.state, &worker.session) {
-                (WorkerState::CutOff, Some(_)) => {}
+            match (worker.state, is_known(&worker.session)) {
+                (WorkerState::CutOff, true) => {}
                 (WorkerState::Stopping, _) => self.vanished(&worker.id, now)?,
-                (_, Some(_)) => {
+                (_, true) => {
                     self.change_worker(&worker.id, |worker| worker.state = WorkerState::CutOff);
                     let body = format!(
                         "killerwhale was restarted while worker {} worked. Restart its terminal to go on, or abandon it.",
@@ -657,9 +657,9 @@ impl Board {
                     );
                     self.alert(&worker.run, body, now)?;
                 }
-                // It never got a terminal.
-                (_, None) => {
-                    self.end(&worker.id, WorkerState::Abandoned, Some("never started".into()), false, now.time);
+                // It never got its terminal, or that was removed.
+                (_, false) => {
+                    self.end(&worker.id, WorkerState::Abandoned, Some("its terminal is gone".into()), false, now.time);
                     self.reopen(&worker.task, now.time);
                 }
             }

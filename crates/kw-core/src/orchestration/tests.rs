@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rstest::rstest;
 
 use super::*;
+use crate::orchestration::Unread;
 
 struct Setup {
     board: Board,
@@ -28,8 +29,15 @@ fn setup() -> Setup {
     s
 }
 
-fn hired() -> Hired {
-    Hired { kind: AgentKind::Claude, session: None, by: Some(ses("boss")), retry: false }
+fn hired(terminal: &str) -> Hired {
+    Hired {
+        kind: AgentKind::Claude,
+        session: ses(terminal),
+        own_terminal: true,
+        by: Some(ses("boss")),
+        workspace: None,
+        retry: false,
+    }
 }
 
 impl Setup {
@@ -41,8 +49,8 @@ impl Setup {
 
     /// A worker that works in a terminal of this name.
     fn worker(&mut self, task: &TaskId, terminal: &str) -> WorkerId {
-        let id = self.board.hire(task, hired(), at(3)).unwrap();
-        self.board.opened(&id, Opening { session: ses(terminal), workspace: None }).unwrap();
+        let id = self.board.hire(task, hired(terminal), at(3)).unwrap();
+        self.board.opened(&id, None).unwrap();
         self.board.confirmed(&id);
         id
     }
@@ -120,7 +128,7 @@ fn given_task_with_a_worker_when_hiring_another_then_it_is_refused() {
     let worker = s.worker(&task, "a");
 
     // When
-    let refused = s.board.hire(&task, hired(), at(4));
+    let refused = s.board.hire(&task, hired("next"), at(4));
 
     // Then
     assert_eq!(refused, Err(BoardError::HasWorker { task, worker }));
@@ -134,7 +142,7 @@ fn given_agent_with_a_task_when_giving_it_another_then_it_is_refused() {
     let worker = s.worker(&a, "a");
 
     // When
-    let refused = s.board.hire(&b, Hired { session: Some(ses("a")), ..hired() }, at(4));
+    let refused = s.board.hire(&b, hired("a"), at(4));
 
     // Then
     assert_eq!(refused, Err(BoardError::Busy(worker)));
@@ -148,7 +156,7 @@ fn given_coordinator_when_it_hires_itself_then_it_is_refused() {
     let task = s.task("a", &[]);
 
     // When / Then
-    let itself = Hired { session: Some(ses("boss")), ..hired() };
+    let itself = hired("boss");
     assert_eq!(s.board.hire(&task, itself, at(4)), Err(BoardError::OwnWorker));
 }
 
@@ -241,8 +249,8 @@ fn given_failed_task_when_retrying_then_only_an_explicit_retry_starts_a_worker()
     s.lose_three(&task);
 
     // When
-    let refused = s.board.hire(&task, hired(), at(10));
-    let retried = s.board.hire(&task, Hired { retry: true, ..hired() }, at(10)).unwrap();
+    let refused = s.board.hire(&task, hired("next"), at(10));
+    let retried = s.board.hire(&task, Hired { retry: true, ..hired("next") }, at(10)).unwrap();
     s.vanish(&retried);
 
     // Then
@@ -262,7 +270,7 @@ fn given_worker_that_is_being_stopped_when_it_is_gone_then_nobody_is_alarmed() {
     s.vanish(&worker);
 
     // Then
-    assert_eq!(terminal, Some(ses("a")));
+    assert_eq!(terminal, ses("a"));
     assert_eq!((s.worker_state(&worker), s.state(&task)), (WorkerState::Stopped, TaskState::Ready));
     assert_eq!(s.mail(), []);
 }
@@ -272,7 +280,7 @@ fn given_agent_of_the_user_when_stopping_the_worker_then_it_is_not_ended() {
     // Given
     let mut s = setup();
     let task = s.task("a", &[]);
-    let worker = s.board.hire(&task, Hired { session: Some(ses("theirs")), ..hired() }, at(3)).unwrap();
+    let worker = s.board.hire(&task, Hired { own_terminal: false, ..hired("theirs") }, at(3)).unwrap();
 
     // When
     let refused = s.board.stop(&worker);
@@ -296,7 +304,7 @@ fn given_two_questions_to_the_user_when_one_is_answered_then_the_task_still_wait
     s.board.decide(&first, "this".into(), at(4)).unwrap();
     let changed = s.board.decide(&first, "that".into(), at(5));
     let between = s.state(&task);
-    let hire = s.board.hire(&task, hired(), at(5));
+    let hire = s.board.hire(&task, hired("next"), at(5));
     s.board.decide(&second, "now".into(), at(6)).unwrap();
 
     // Then
@@ -375,8 +383,7 @@ fn given_workers_that_start_workers_when_it_goes_too_deep_then_it_is_refused() {
     let mut s = setup();
     let tasks = [s.task("1", &[]), s.task("2", &[]), s.task("3", &[]), s.task("4", &[]), s.task("5", &[])];
     let mut hire = |task: usize, by: &str, terminal: &str| {
-        let id = s.board.hire(&tasks[task], Hired { by: Some(ses(by)), ..hired() }, at(3))?;
-        s.board.opened(&id, Opening { session: ses(terminal), workspace: None })?;
+        let id = s.board.hire(&tasks[task], Hired { by: Some(ses(by)), ..hired(terminal) }, at(3))?;
         Ok(s.board.worker(&id)?.depth)
     };
 
@@ -397,11 +404,12 @@ fn given_workers_when_the_daemon_starts_again_then_their_conversations_can_go_on
     let working = s.worker(&tasks[0], "a");
     let stopping = s.worker(&tasks[1], "b");
     s.board.stop(&stopping).unwrap();
-    let unborn = s.board.hire(&tasks[2], hired(), at(3)).unwrap();
+    let unborn = s.board.hire(&tasks[2], hired("unborn"), at(3)).unwrap();
 
     // When
-    s.board.cut_off(at(20)).unwrap();
-    s.board.cut_off(at(30)).unwrap();
+    let is_known = |terminal: &SessionId| *terminal != ses("unborn");
+    s.board.cut_off(is_known, at(20)).unwrap();
+    s.board.cut_off(is_known, at(30)).unwrap();
     let states = [&working, &stopping, &unborn].map(|id| s.worker_state(id));
     s.board.confirmed(&working);
 
@@ -485,4 +493,45 @@ fn given_long_text_without_a_title_when_adding_a_task_then_the_first_line_names_
     let title = &s.board.task(&task).unwrap().title;
     assert!(title.starts_with("Fix the 가가"), "{title}"); // lang-ok
     assert_eq!(title.chars().count(), 80);
+}
+
+#[test]
+fn given_answered_question_when_the_worker_waited_for_it_then_it_is_not_told_again() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    let worker = s.worker(&task, "a");
+    let question = s.board.ask(&worker, "which?".into(), at(4)).unwrap();
+
+    // When
+    let early = s.board.take_answer(&question, 5).unwrap();
+    s.board.answer(&question, Address::User, "that one".into(), at(6)).unwrap();
+    let answer = s.board.take_answer(&question, 7).unwrap();
+    let again = s.board.take_answer(&question, 8).unwrap();
+
+    // Then
+    assert_eq!((early, answer.as_deref(), again.as_deref()), (None, Some("that one"), Some("that one")));
+    assert!(s.board.unread(&s.board.mailboxes(&ses("a"))).is_empty());
+}
+
+#[test]
+fn given_open_and_closed_runs_when_making_an_overview_then_only_open_ones_are_in_it_without_long_texts() {
+    // Given
+    let mut s = setup();
+    let old = s.board.create_run("old".into(), None, None, at(1)).unwrap();
+    s.board.close_run(&old, 2).unwrap();
+    let task = s.task(&"word ".repeat(1000), &[]);
+    let other = s.task("other", &[]);
+    let worker = s.worker(&task, "a");
+    s.board.ask_user(&other, "which?".into(), Vec::new(), at(3)).unwrap();
+    s.board.ask(&worker, "how?".into(), at(4)).unwrap();
+
+    // When
+    let overview = s.board.overview();
+
+    // Then
+    assert_eq!(overview.runs.iter().map(|run| &run.id).collect::<Vec<_>>(), [&s.run]);
+    assert_eq!(overview.tasks[0].spec.chars().count(), 200);
+    assert_eq!((overview.workers.len(), overview.decisions.len()), (1, 1));
+    assert_eq!(overview.unread, [Unread { to: Address::Run(s.run.clone()), count: 1 }]);
 }

@@ -8,17 +8,22 @@ use std::time::{Duration, Instant};
 
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
-use kw_core::id::{ProjectId, SessionId, WorkspaceId};
+use kw_core::id::{ProjectId, SessionId, WorkerId, WorkspaceId};
+use kw_core::orchestration::{Hired, Mail, Worker, WorkerState, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session};
 
-use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Request, State};
+use crate::api::{
+    Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
+    WorkPlace,
+};
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::Prompts;
 use crate::sessions::{NewTerminal, Sessions, TerminalInput};
+use crate::teams::Teams;
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -35,12 +40,25 @@ struct View {
 /// Every how many ticks agents are looked at that nobody follows.
 const RARELY: u32 = 30;
 
+/// What an engine is made of.
+pub struct Parts {
+    pub workspaces: Workspaces,
+    pub sessions: Arc<Sessions>,
+    pub teams: Teams,
+    pub files: Arc<dyn Files>,
+    pub git: Arc<dyn Git>,
+    pub programs: Arc<dyn AgentPrograms>,
+    pub changes: Arc<Changes>,
+    pub version: String,
+}
+
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
     view: RwLock<Arc<View>>,
     sessions: Arc<Sessions>,
     prompts: Prompts,
+    teams: Teams,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     programs: Arc<dyn AgentPrograms>,
@@ -73,20 +91,14 @@ fn listed<'a>(pids: impl IntoIterator<Item = &'a u32>) -> String {
 }
 
 impl Engine {
-    pub fn new(
-        workspaces: Workspaces,
-        sessions: Arc<Sessions>,
-        files: Arc<dyn Files>,
-        git: Arc<dyn Git>,
-        programs: Arc<dyn AgentPrograms>,
-        changes: Arc<Changes>,
-        version: String,
-    ) -> Self {
+    pub fn new(parts: Parts) -> Self {
+        let Parts { workspaces, sessions, teams, files, git, programs, changes, version } = parts;
         let engine = Self {
             workspaces: Mutex::new(workspaces),
             view: RwLock::default(),
             sessions,
             prompts: Prompts::default(),
+            teams,
             files,
             git,
             programs,
@@ -157,6 +169,7 @@ impl Engine {
             sessions: self.sessions.all(),
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
+            teams: self.teams.overview(),
         }
     }
 
@@ -224,7 +237,14 @@ impl Engine {
         )
     }
 
-    fn create_session(&self, caller: &Caller, new: NewSession, first: Option<Vec<String>>) -> Result<Session, Failure> {
+    /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
+    fn create_session(
+        &self,
+        caller: &Caller,
+        new: NewSession,
+        first: Option<Vec<String>>,
+        id: Option<SessionId>,
+    ) -> Result<Session, Failure> {
         let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
         let dir = match (new.dir, &given) {
             (Some(dir), _) if dir.is_absolute() => dir,
@@ -240,6 +260,7 @@ impl Engine {
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
         let session = self.sessions.create(NewTerminal {
+            id,
             workspace: workspace.as_ref(),
             dir,
             command: new.command,
@@ -262,7 +283,7 @@ impl Engine {
         agent.kind.launch(&options).map(|command| self.programs.in_shell(&command))
     }
 
-    fn start_agent(&self, caller: &Caller, new: NewAgent) -> Result<Session, Failure> {
+    fn start_agent(&self, caller: &Caller, new: NewAgent, id: Option<SessionId>) -> Result<Session, Failure> {
         let options = LaunchOptions {
             prompt: new.prompt,
             model: new.model,
@@ -274,7 +295,101 @@ impl Engine {
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
-        self.create_session(caller, session, Some(self.programs.in_shell(&command)))
+        self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
+    }
+
+    /// Gives a task to an agent.
+    fn start_worker(&self, caller: &Caller, new: NewWorker) -> Result<Worker, Failure> {
+        let NewWorker { task, who, retry } = new;
+        let by = caller.session.clone();
+        let id = match who {
+            Candidate::Running { agent, unsure } => {
+                let found = self.sessions.agents().get(&agent)?;
+                // Nothing has happened yet, so nothing has to be taken back.
+                self.prompts.check(&self.sessions, &agent, unsure)?;
+                let session = found.session.ok_or_else(|| {
+                    Failure::new(FailureKind::Conflict, "the agent runs in another terminal application")
+                })?;
+                let (kind, own_terminal, workspace) = (found.kind, false, found.workspace);
+                let hired = Hired { kind, session, own_terminal, by, workspace, retry };
+                let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
+                let text = self.brief(&id)?;
+                if let Err(unsent) = self.prompts.send(&self.sessions, &agent, &text, unsure) {
+                    let is_typed = unsent.typed;
+                    let failure = Failure::from(unsent);
+                    self.teams.change(|board, now| {
+                        if is_typed {
+                            // Somebody may still submit it.
+                            board.unconfirmed(&id, now)
+                        } else {
+                            board.start_failed(&id, &failure.message, now)
+                        }
+                    })?;
+                    return Err(failure);
+                }
+                id
+            }
+            Candidate::New { kind, model, place } => {
+                let session = self.sessions.fresh_id();
+                let (own_terminal, workspace) = (true, None);
+                let hired = Hired { kind, session: session.clone(), own_terminal, by, workspace, retry };
+                let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
+                let started = self.open_worker(caller, &id, session, kind, model, place);
+                if let Err(failure) = started {
+                    self.teams.change(|board, now| board.start_failed(&id, &failure.message, now))?;
+                    return Err(failure);
+                }
+                id
+            }
+        };
+        self.teams.worker(&id)
+    }
+
+    fn brief(&self, worker: &WorkerId) -> Result<String, Failure> {
+        let board = self.teams.board();
+        let worker = board.worker(worker)?;
+        Ok(brief(board.task(&worker.task)?, worker))
+    }
+
+    /// Starts the agent of a worker.
+    fn open_worker(
+        &self,
+        caller: &Caller,
+        id: &WorkerId,
+        session: SessionId,
+        kind: AgentKind,
+        model: Option<String>,
+        place: WorkPlace,
+    ) -> Result<(), Failure> {
+        let (dir, workspace) = match place {
+            WorkPlace::Folder(dir) => (Some(dir), None),
+            WorkPlace::Workspace(id) => (None, Some(id)),
+            WorkPlace::NewWorktree { project, name, base } => {
+                let request = CreateWorktree { name, base, exact: false };
+                (None, Some(self.change(|w| w.create_worktree(&project, &request))?))
+            }
+        };
+        let new = NewAgent {
+            kind,
+            dir,
+            workspace,
+            prompt: Some(self.brief(id)?),
+            model,
+            resume: None,
+            name: Some(self.teams.board().task(&self.teams.worker(id)?.task)?.title.clone()),
+            size: None,
+        };
+        let opened = self.start_agent(caller, new, Some(session))?;
+        // A quick agent may have finished by now, or somebody may have given it up.
+        let worker = self.teams.worker(id)?;
+        if worker.state.is_active() {
+            self.teams.change(|board, _| board.opened(id, opened.workspace))?;
+        }
+        if matches!(worker.state, WorkerState::Stopping | WorkerState::Abandoned) {
+            // It was asked to stop before it had a terminal.
+            let _ = self.sessions.stop(&opened.id);
+        }
+        Ok(())
     }
 
     /// Owner for a list of agents. Without git the last known one must do.
@@ -286,6 +401,7 @@ impl Engine {
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
         self.sessions.agents().scan(&|| self.sessions.places(), &|dir| self.owner_id(dir));
+        self.teams.observe(&self.sessions);
     }
 
     /// Called every few seconds. Costs nothing while no terminal runs and nobody watches, except for a look now and then
@@ -296,6 +412,11 @@ impl Engine {
         if is_followed || (count.is_multiple_of(RARELY) && self.sessions.agents().any_alive()) {
             self.find_agents();
         }
+    }
+
+    /// Tells resting agents about their mail. Called often, because an agent may wait for it.
+    pub fn deliver_mail(&self) {
+        self.teams.deliver(&self.sessions, &self.prompts);
     }
 
     /// Asks the given agents for their limits. Fails with the first reason when none could tell.
@@ -390,7 +511,7 @@ impl Engine {
                 self.change(|w| w.discard_archive(&archive))?;
                 Reply::Done
             }
-            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None)?),
+            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),
             Request::RestartSession { session, size } => {
                 let last = self.sessions.get(&session)?;
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
@@ -425,7 +546,7 @@ impl Engine {
                 self.sessions.resize(&session, size)?;
                 Reply::Done
             }
-            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new)?),
+            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
             Request::PromptAgent { agent, text, unsure } => {
                 self.prompts.send(&self.sessions, &agent, &text, unsure)?;
                 Reply::Done
@@ -451,6 +572,100 @@ impl Engine {
             Request::RefreshLimits => {
                 self.refresh_limits(&self.programs.installed())?;
                 Reply::Done
+            }
+            Request::CreateRun { objective } => {
+                let workspace = caller.cwd.as_ref().and_then(|dir| self.owner_id(dir)).flatten();
+                let id = self.teams.change(|b, now| b.create_run(objective, caller.session.clone(), workspace, now))?;
+                Reply::Run(self.teams.board().run(&id)?.clone())
+            }
+            Request::UseRun { run } => {
+                let session = caller.session.as_ref().ok_or_else(|| {
+                    Failure::new(FailureKind::Invalid, "only a terminal of killerwhale can coordinate a run")
+                })?;
+                self.teams.change(|board, _| board.use_run(&run, session))?;
+                Reply::Run(self.teams.board().run(&run)?.clone())
+            }
+            Request::CloseRun { run } => {
+                self.teams.change(|board, now| board.close_run(&run, now.time))?;
+                Reply::Done
+            }
+            Request::ForgetRun { run } => {
+                self.teams.change(|board, _| board.forget_run(&run))?;
+                Reply::Done
+            }
+            Request::ListRuns => Reply::Runs(self.teams.runs()),
+            Request::ShowRun { run } => {
+                Reply::RunDetails(Box::new(self.teams.details(&self.teams.run_of(caller.session.as_ref(), run)?)?))
+            }
+            Request::AddTask { run, task } => {
+                let run = self.teams.run_of(caller.session.as_ref(), run)?;
+                let id = self.teams.change(|board, now| board.add_task(&run, task, now))?;
+                Reply::Task(self.teams.board().task(&id)?.clone())
+            }
+            Request::SettleTask { task, succeeded, result } => {
+                self.teams.change(|board, now| board.settle_task(&task, succeeded, result, now.time))?;
+                Reply::Task(self.teams.board().task(&task)?.clone())
+            }
+            Request::ReopenTask { task } => {
+                self.teams.change(|board, now| board.reopen_task(&task, now.time))?;
+                Reply::Task(self.teams.board().task(&task)?.clone())
+            }
+            Request::StartWorker(new) => Reply::Worker(self.start_worker(caller, new)?),
+            Request::StopWorker { worker } => {
+                let session = self.teams.change(|board, _| board.stop(&worker))?;
+                // Without a terminal it is just starting, and whoever starts it ends it then.
+                let _ = self.sessions.stop(&session);
+                Reply::Worker(self.teams.worker(&worker)?)
+            }
+            Request::AbandonWorker { worker } => {
+                self.teams.change(|board, now| board.abandon(&worker, now.time))?;
+                Reply::Worker(self.teams.worker(&worker)?)
+            }
+            Request::ReportWork { succeeded, report } => {
+                let session = self.teams.reporter(caller.session.as_ref())?;
+                let (worker, _) = self.teams.change(|board, now| board.report(session, succeeded, report, now))?;
+                Reply::Worker(self.teams.worker(&worker)?)
+            }
+            Request::NoteWork { note } => {
+                let worker = self.teams.own_worker(caller.session.as_ref())?;
+                self.teams.change(|board, _| board.note(&worker.id, &note))?;
+                Reply::Done
+            }
+            Request::SendMail { run, to, body } => {
+                // A worker has one run only.
+                let named = match (&to, run) {
+                    (Recipient::Worker(id), None) => Some(self.teams.worker(id)?.run),
+                    (_, run) => run,
+                };
+                let run = self.teams.run_of(caller.session.as_ref(), named)?;
+                if self.teams.send(caller.session.as_ref(), &run, &to, &body)? == 0 {
+                    return Err(Failure::new(FailureKind::NotFound, "there is nobody else to send it to"));
+                }
+                Reply::Done
+            }
+            Request::TakeMail => {
+                let mail = caller.session.as_ref().map(|session| self.teams.take_mail(session)).transpose()?;
+                Reply::Mail(mail.unwrap_or_default().iter().map(|mail| Mail::clone(mail)).collect())
+            }
+            Request::Ask { question } => {
+                let worker = self.teams.own_worker(caller.session.as_ref())?;
+                let id = self.teams.change(|board, now| board.ask(&worker.id, question, now))?;
+                Reply::Mail(vec![Mail::clone(self.teams.board().mail(&id)?)])
+            }
+            Request::Answer { mail, text } => {
+                self.teams.answer(caller.session.as_ref(), &mail, text)?;
+                Reply::Done
+            }
+            Request::TakeAnswer { mail } => {
+                Reply::Answer(self.teams.change(|board, now| board.take_answer(&mail, now.time))?)
+            }
+            Request::AskUser { task, question, options } => {
+                let id = self.teams.change(|board, now| board.ask_user(&task, question, options, now))?;
+                Reply::Decision(self.teams.board().decision(&id)?.clone())
+            }
+            Request::Decide { decision, answer } => {
+                self.teams.change(|board, now| board.decide(&decision, answer, now))?;
+                Reply::Decision(self.teams.board().decision(&decision)?.clone())
             }
             Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
                 return Err(Failure::new(

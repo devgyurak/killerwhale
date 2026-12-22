@@ -20,6 +20,22 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// How long a prompt waits for the one before it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// A prompt that was not submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    pub failure: Failure,
+    /// Its text is in the terminal.
+    pub typed: bool,
+}
+
+impl From<Unsent> for Failure {
+    fn from(unsent: Unsent) -> Self {
+        let Unsent { failure, typed } = unsent;
+        let message = if typed { "the text was typed but not submitted: " } else { "" };
+        Self { message: format!("{message}{}", failure.message), ..failure }
+    }
+}
+
 #[derive(Default)]
 pub struct Prompts {
     /// Terminals a prompt is being typed into.
@@ -79,17 +95,21 @@ impl Prompts {
         Ok(Turn { prompts: self, session: session.clone() })
     }
 
-    /// Types a prompt and submits it. An error tells whether the text is already in the terminal.
-    pub fn send(&self, sessions: &Sessions, id: &AgentId, text: &str, unsure: bool) -> Result<(), Failure> {
-        let _turn = self.turn(&ready(sessions, id, unsure)?.1)?;
-        let (_, session) = ready(sessions, id, unsure)?;
-        sessions.write(&session, &paste(text))?;
+    /// Would a prompt be typed now?
+    pub fn check(&self, sessions: &Sessions, id: &AgentId, unsure: bool) -> Result<(), Failure> {
+        ready(sessions, id, unsure).map(drop)
+    }
+
+    /// Types a prompt and submits it.
+    pub fn send(&self, sessions: &Sessions, id: &AgentId, text: &str, unsure: bool) -> Result<(), Unsent> {
+        let untouched = |failure| Unsent { failure, typed: false };
+        let _turn = self.turn(&ready(sessions, id, unsure).map_err(untouched)?.1).map_err(untouched)?;
+        let (_, session) = ready(sessions, id, unsure).map_err(untouched)?;
+        sessions.write(&session, &paste(text)).map_err(untouched)?;
         std::thread::sleep(PASTE_PAUSE);
-        let (agent, _) = ready(sessions, id, unsure).map_err(|failure| Failure {
-            message: format!("the text was typed but not submitted: {}", failure.message),
-            ..failure
-        })?;
-        sessions.write(&session, b"\r")?;
+        let typed = |failure| Unsent { failure, typed: true };
+        let (agent, _) = ready(sessions, id, unsure).map_err(typed)?;
+        sessions.write(&session, b"\r").map_err(typed)?;
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
         let may_be_lost = agent.status.activity != Activity::Working && !text.trim_start().starts_with('/');
@@ -101,7 +121,7 @@ impl Prompts {
         }
         // On an empty input line another Enter does nothing.
         if is_silent() && ready(sessions, id, unsure).is_ok() {
-            sessions.write(&session, b"\r")?;
+            sessions.write(&session, b"\r").map_err(typed)?;
         }
         Ok(())
     }
