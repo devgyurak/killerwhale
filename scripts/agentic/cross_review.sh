@@ -70,15 +70,17 @@ run_reviewer() { # <name> <result file>. ${a[@]+...} handles empty arrays with s
         --disable-web-search --no-memory --no-subagents --no-wait-for-background --output-format plain ${model_args[@]+"${model_args[@]}"} \
         > "$2" 2> "$tmp/log" ;;
     claude)
-      # no sandbox blocks writes, so commands that execute the changed code (cargo, python) are not allowed. The project
-      # settings allow some, so take only their denials and the guard
-      python3 - > "$tmp/settings.json" <<'EOF'
-import json
+      # the user's and the project's settings may allow commands that write, so neither is loaded: only the denials and the
+      # guard of the project are taken. The sandbox blocks writes in the kernel
+      python3 - "$root" "$(git rev-parse --path-format=absolute --git-common-dir)" "$HOME" > "$tmp/settings.json" <<'EOF'
+import json, sys
 project = json.load(open(".claude/settings.json"))
 print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git * --out*)"]},
-                  "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]}}))
+                  "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]},
+                  "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                              "autoAllowBashIfSandboxed": False, "filesystem": {"denyWrite": sys.argv[1:]}}}))
 EOF
-      claude -p --no-session-persistence --setting-sources user --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
+      claude -p --no-session-persistence --restricted --strict-mcp-config --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
         < "$tmp/prompt.md" > "$2" 2> "$tmp/log" ;;
     pi)

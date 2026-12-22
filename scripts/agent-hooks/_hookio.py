@@ -22,6 +22,13 @@ for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY"
     os.environ.pop(f"GIT_{_name}", None)
 
 AGENT = os.getppid()  # as early as possible: it may be gone before the first command starts
+
+
+def agent_is_gone() -> bool:
+    """Process 1 takes the children of one that has ended. On macOS it is never an agent; in a container it can be."""
+    return os.getppid() != AGENT or (AGENT == 1 and sys.platform == "darwin")
+
+
 OWN_ROOT = Path(__file__).resolve().parents[2]
 _HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}
@@ -131,7 +138,7 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 break
             except subprocess.TimeoutExpired:
                 given = None  # a later call goes on with the first one, and takes no input
-                if os.getppid() != AGENT:
+                if agent_is_gone():
                     sys.exit("the agent is gone")
     except BaseException:  # this hook was told to end. The other one has to end what it started before it is gone
         process.terminate()

@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
-from _hookio import AGENT, OWN_ROOT, allow, block, block_a_few_times, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
+from _hookio import OWN_ROOT, agent_is_gone, allow, block, block_a_few_times, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
 
 try:
     import doc_sync
@@ -41,7 +41,7 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
     emit(block_a_few_times(read_payload(), failure))
 
 # seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
-LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 360, "tests": 360}
+LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 320, "tests": 360, "doc tests": 35}
 TAIL = 3000  # characters of a failure that are shown
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
@@ -102,7 +102,7 @@ def ends_in_time(process: subprocess.Popen[bytes], timeout: float) -> bool:
     """Also ends this hook when the agent that waits for it is gone, however that happened."""
     until = time.monotonic() + timeout
     while not has_exited(process, max(0.0, min(2.0, until - time.monotonic()))):
-        if os.getppid() != AGENT:
+        if agent_is_gone():
             sys.exit("the agent is gone")
         if time.monotonic() >= until:
             return False
@@ -141,6 +141,7 @@ def rust_problems(root: Path) -> list[str]:
         ("cargo fmt", ["cargo", "fmt", "--all", "--check"]),
         ("clippy", ["cargo", "clippy", "--workspace", "--locked", "--all-targets", "--quiet", "--", "-D", "warnings"]),
         ("tests", test),
+        *([("doc tests", ["cargo", "test", "--doc", "--workspace", "--locked", "--quiet"])] if "nextest" in test else []),
     )
     return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root, LIMITS[name]))]
 

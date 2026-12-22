@@ -192,6 +192,9 @@ class GuardCommands(unittest.TestCase):
             "git checkout -- .",
             "git checkout .",
             "git checkout -f main",
+            "git checkout --ours docs/a.md",
+            "git checkout --theirs -- docs/a.md",
+            "git checkout -q -2 docs/a.md",
             "git switch --discard-changes main",
             "git restore src/a.rs",
             "git restore --staged --worktree src/a.rs",
@@ -394,11 +397,27 @@ class GuardCommands(unittest.TestCase):
                 with self.subTest(command):
                     self.assertEqual(guard_reason("Bash", {"command": f"git -C '{repo}' {command}"}), "")
             (repo / "local.toml").write_text("mine", encoding="utf-8")
+            (repo / "tools/a").mkdir(parents=True)
+            (repo / "tools/a/run").touch()
+            git("add", "-A")
+            git("commit", "-qm", "folder")
+            git("switch", "-qc", "flat")
+            shutil.rmtree(repo / "tools")
+            (repo / "tools").mkdir()
+            (repo / "tools/a").touch()
+            git("add", "-A")
+            git("commit", "-qm", "file")
+            git("update-ref", "refs/remotes/origin/new", "theirs")
+            git("switch", "-q", "main")
             for command, denied in (
+                ("switch flat", False),
+                ("switch -c new", False),
+                ("checkout --orphan new", False),
+                ("switch new", True),
                 ("checkout theirs", True),
                 ("switch theirs", True),
                 ("checkout -b new theirs", True),
-                ("checkout -", True),
+                ("switch --detach theirs", True),
                 ("switch same", False),
                 ("checkout -b new", False),
                 ("switch --no-overwrite-ignore theirs", False),
@@ -663,8 +682,19 @@ class StopGateRunner(unittest.TestCase):
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
     def test_given_agent_that_was_gone_before_the_first_command_when_running_then_it_ends_at_once(self) -> None:
-        with patch.object(stop_gate, "AGENT", 1), self.assertRaises(SystemExit):
+        with patch.object(_hookio, "AGENT", 1), self.assertRaises(SystemExit):
             stop_gate.run(["sleep", "60"], ROOT, timeout=60)
+
+    def test_given_process_one_as_the_parent_when_asking_for_the_agent_then_only_a_container_may_have_one(self) -> None:
+        for platform, gone in (("darwin", True), ("linux", False)):
+            with patch.object(_hookio, "AGENT", 1), patch.object(_hookio.os, "getppid", return_value=1), patch.object(_hookio.sys, "platform", platform):
+                self.assertEqual(_hookio.agent_is_gone(), gone)
+
+    def test_given_nextest_when_checking_rust_then_doc_tests_run_too(self) -> None:
+        for found, count in (("/bin/cargo-nextest", 1), (None, 0)):  # `cargo test` runs them itself
+            with patch.object(stop_gate.shutil, "which", return_value=found), patch.object(stop_gate, "run", return_value=None) as run:
+                stop_gate.rust_problems(ROOT)
+            self.assertEqual(sum("--doc" in call.args[0] for call in run.call_args_list), count)
 
     def test_given_hook_command_when_a_shell_runs_it_then_the_hook_takes_its_place(self) -> None:
         for settings in (".claude/settings.json", ".codex/hooks.json"):

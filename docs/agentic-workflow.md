@@ -85,7 +85,7 @@ The sequence is in the `adversarial-review` skill. `cross_review.sh` starts the 
 | --- | --- |
 | `codex` | `--sandbox read-only`. Hands over to `grok` when it hits the usage limit |
 | `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads, except Grok's own sign-in (`~/.grok/auth.json`), which it cannot run without |
-| `claude` | No editing tools; runs only allowed git commands. Of the project settings only the denials and the guard apply |
+| `claude` | No editing tools; runs only allowed git commands, in a sandbox that cannot write to the repository or home. Neither the user's nor the project's settings are loaded, except the denials and the guard of the project |
 | `pi` | Read tools only, no shell. The changes are given as a diff file |
 
 This isolation protects your work from a reviewer's mistakes, not from the branch. The hooks and scripts of the checked-out branch run in a review as they do in every session opened there. Look at a branch from somebody you do not trust in a container.

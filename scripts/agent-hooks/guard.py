@@ -70,7 +70,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
-            rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
+            rf"{_GIT}checkout\b{_SEG}\s(?:--|\.|--ours|--theirs|-[2-3])(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
@@ -160,24 +160,28 @@ def _overwritten(command: str, cwd: Path) -> str | None:
         if options is None or words is None or "--no-overwrite-ignore" in words or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
             continue
         where = _where(options)[1]
+        makes_one = any(re.match(r"-[a-zA-Z]*[bBcC]|--(?:orphan|create|force-create)\b", word) for word in words)
         for place in _places(command, match.start(), cwd):
             for word in words:
                 if not word.startswith("-") or word == "-":
-                    if (file := _collision(["git", *where], place, "@{-1}" if word == "-" else word)) is not None:
+                    if (file := _collision(["git", *where], place, "@{-1}" if word == "-" else word, makes_one)) is not None:
                         return file
     return None
 
 
-def _collision(git: list[str], place: Path, name: str) -> str | None:
+def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str | None:
     def output(*args: str) -> str | None:
         done = subprocess.run([*git, *args], cwd=place, capture_output=True, text=True, check=False)
         return done.stdout if done.returncode == 0 else None
 
     top = (output("rev-parse", "--show-toplevel") or "").removesuffix("\n")
-    for ref in (name, f"refs/remotes/origin/{name}"):  # git makes a branch from the second one
+    for ref in (name, *([] if makes_one else [f"refs/remotes/origin/{name}"])):  # git makes a branch from the second one
         added = output("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--") if top else None
         if added is not None:
-            return next((file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))), None)
+            there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))][:100]
+            # not a file that git knows by another spelling, or a folder of such files
+            own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there) if there else None
+            return (own or "").split("\0")[0] or None
     return None
 
 
