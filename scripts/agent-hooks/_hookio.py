@@ -16,6 +16,10 @@ import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
+# These would point every git command at another repository. Set by git for the programs it starts
+for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "NAMESPACE", "PREFIX"):
+    os.environ.pop(f"GIT_{_name}", None)
+
 OWN_ROOT = Path(__file__).resolve().parents[2]
 _HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}

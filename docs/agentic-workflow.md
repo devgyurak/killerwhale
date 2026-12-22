@@ -32,7 +32,7 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 | When | Script | What it does |
 | --- | --- | --- |
 | Session start | `session_start.py` | Reports the working conventions and remaining doc debt |
-| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings, git hook bypass, force push, git commands that discard uncommitted work, killing processes by name, and `cargo publish` |
+| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings, git hook bypass, force push and deletion of remote branches, git commands that discard uncommitted work or branches, deleting everything in the current folder, killing processes by name, and `cargo publish` |
 | After an edit | `post_edit.py` | Checks test rules, crate layers, and doc markers, and regenerates generated files. Does not rewrite the edited file or run slow checks |
 | Before stopping | `stop_gate.py` | If there are changes, or commits that are not in `develop`, checks docs, test rules, layers, language, and generated files. If the Rust code is not what last passed in this worktree, committed or not, also runs fmt, clippy, and tests |
 
@@ -83,7 +83,7 @@ The sequence is in the `adversarial-review` skill. `cross_review.sh` starts the 
 | Reviewer | Isolation |
 | --- | --- |
 | `codex` | `--sandbox read-only`. Hands over to `grok` when it hits the usage limit |
-| `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads |
+| `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads, except Grok's own sign-in (`~/.grok/auth.json`), which it cannot run without |
 | `claude` | No editing tools; runs only allowed git commands. Of the project settings only the denials and the guard apply |
 | `pi` | Read tools only, no shell. The changes are given as a diff file |
 
@@ -94,6 +94,7 @@ Output without a `### Verdict:` line is treated as a failure. Results are kept i
 ## Doc sync
 
 - **Mapping**: `docs/doc-map.toml` links code to docs. It is a violation if only mapped code changes and the doc stays the same. A watched file with no mapping is also a violation.
+- **Order**: in a range of commits a doc edit counts for the code changes in its own commit and in the commits before it. Code that changes later needs the doc, or a trailer, again.
 - **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts a trailer for the code changes in its own commit and in the commits before it, not for those on a parallel branch or in later commits. With a squash merge, keep the trailer in the last paragraph.
 - **sync markers**: compare values and names in docs with the Rust source.
 

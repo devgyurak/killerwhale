@@ -19,7 +19,8 @@ Usage:
   doc_sync.py verify                           check markers, links, doc-map (part 2 only)
   doc_sync.py check --working                  parts 1+2 on work tree changes (agent Stop hook)
   doc_sync.py check --staged [--commit-msg F]  on staged changes (git commit-msg hook, accepts Docs-Ack trailers)
-  doc_sync.py check --range BASE..HEAD         on a commit range (CI, accepts Docs-Ack trailers of commits in range)
+  doc_sync.py check --range BASE..HEAD         on a commit range (CI, accepts Docs-Ack trailers of commits in range).
+                                               A doc edit counts for code in its own commit and before it
   doc_sync.py ack <doc> --reason "<reason>"    record "no doc edit needed" for the current work tree changes
   doc_sync.py status                           summarize remaining doc debt in the current work tree
 

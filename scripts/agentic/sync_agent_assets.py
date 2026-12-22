@@ -250,14 +250,16 @@ def _recover(recorded: dict[str, str]) -> None:
             if _linked(folder) or not folder.is_dir():
                 continue
             files = sorted(folder.iterdir())
-            for new in [f for f in files if len(files) > 1 and f.name.endswith(".new")][-1:]:
+            for new in [f for f in files if f.name.endswith(".new")]:  # staged, and maybe only half of it
                 new.unlink()
                 files.remove(new)
             if not files:
                 folder.rmdir()
                 continue
             old, path = files[0], folder.parent / files[0].name
-            if (path.exists() and _ours(path, old.read_bytes(), recorded)) or not _put_back(old, path):
+            if path.exists() and path.samefile(old):  # it was back already
+                shutil.rmtree(folder)
+            elif (path.exists() and _ours(path, old.read_bytes(), recorded)) or not _put_back(old, path):
                 _let_age(folder)
             else:
                 shutil.rmtree(folder)
@@ -266,12 +268,17 @@ def _recover(recorded: dict[str, str]) -> None:
 @contextmanager
 def _alone() -> Iterator[bool]:
     """One run at a time. The lock ends with the process, however it ends. False when there is no place for it."""
-    record = _record_file()
-    if not record:
+    try:
+        record = _record_file()
+        if record:
+            record.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = record.with_name("generate.lock").open("w") if record else None
+    except OSError:  # read-only
+        lock_file = None
+    if not lock_file:
         yield False
         return
-    record.parent.mkdir(parents=True, exist_ok=True)
-    with record.with_name("generate.lock").open("w") as lock:
+    with lock_file as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield True
 

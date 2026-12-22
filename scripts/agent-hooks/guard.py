@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import allow, deny, extract_command, is_read, is_separate, read_payload, targets, tool_input
+from _hookio import allow, deny, extract_command, is_read, is_separate, read_payload, targets, tool_input, tool_name
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
 _ENV = r"\.env(?:\.(?!example\b)[\w.-]+)?"
@@ -35,7 +35,7 @@ UPSTREAM_RE = re.compile(r"(?:^|/)\.upstream/orca/", re.IGNORECASE)
 USER_CONFIG_RE = re.compile(
     r"/(?:\.claude/settings(?:\.local)?\.json|\.claude\.json|\.codex/(?:config\.toml|hooks\.json)|"
     r"\.grok/(?:config\.toml|hooks/.*)|\.pi/agent/(?:settings\.json|extensions/.*)|\.orca/.*|"
-    r"\.config/ghostty/.*|Library/Application Support/com\.mitchellh\.ghostty/.*)$",
+    r"\.config/ghostty/.*|Library/Application Support/com\.mitchellh\.ghostty/.*|\.ssh/.*|\.gitconfig)$",
     re.IGNORECASE,
 )
 CREDENTIAL_DIR_RE = re.compile(r"/\.(?:codex|grok|ssh|pi/agent|claude)$", re.IGNORECASE)
@@ -64,13 +64,15 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "Bypassing git hooks is forbidden — fix what the hook blocked",
     ),
-    (re.compile(rf"{_GIT}push\b{_SEG}\s(?:--force\b|--force-with-lease\b|-[a-zA-Z]*f\b|\+\S)"), "force push is forbidden"),
+    (re.compile(rf"{_GIT}push\b{_SEG}\s(?:--force\b|--force-with-lease\b|--delete\b|--mirror\b|--prune\b|-[a-zA-Z]*[df]\b|[+:]\S)"), "Rewriting or deleting remote branches is forbidden"),
     (
         re.compile(
             rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
+            rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
+            rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
             rf"{_GIT}branch\b{_SEG}\s(?:-[a-zA-Z]*[DMCf]|--force\b)|"
             rf"{_GIT}switch\b{_SEG}\s(?:-[a-zA-Z]*C|--force-create\b)|{_GIT}(?:checkout|worktree\s+add)\b{_SEG}\s-[a-zA-Z]*B"  # moves a branch
@@ -84,6 +86,10 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"\btmux\s+kill-server\b"), "All of the user's tmux sessions would be lost"),
     (re.compile(r"\brm\s+(?:-\S+\s+)*-\S*[rR]\S*\s+(?:-\S+\s+)*[\"']?(?:/|~/?|\$HOME/?|\$\{HOME\}/?)[\"']?(?:\s|$)"), "Deleting root or home is forbidden"),
+    (
+        re.compile(rf"\brm\s+(?=(?:{_SEG}\s)?-\S*[rR]|(?:{_SEG}\s)?--recursive\b){_SEG}(?<=\s)[\"']?(?:(?:\.{{1,2}}/?)+|(?:\.{{1,2}}/)*\*)[\"']?(?=[\s;&|)]|$)|\bfind\s+(?:\.{{1,2}}/?\s+)*-delete\b"),
+        "This deletes everything in the folder the shell is in, whichever that is — name what to delete",
+    ),
     (re.compile(r"\bcargo\s+publish\b(?![^;&|\n]*--dry-run)"), "Publishing to crates.io cannot be undone — a person does it"),
     (
         re.compile(
@@ -130,7 +136,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
     """`git checkout name` switches the branch or, when there is none of that name, throws away the edits of a file."""
     for match in _CHECKOUT_ONE_RE.finditer(command):
         name = match["name"].strip("\"'")
-        if _PATHSPEC_RE.search(re.sub(r"\$\{[^}]*\}", "", name)):
+        if _PATHSPEC_RE.search(re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`", "", name)):
             return True
         places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
         for moved in _CD_RE.finditer(command, 0, match.start()):
@@ -182,7 +188,7 @@ def main() -> None:
         if not write and root is None and CREDENTIAL_DIR_RE.search(path):
             deny(f"{path} holds credentials. Name the file you need instead of searching the folder.")
     # folder searches leave .env to .gitignore. A glob that targets it gets around that rule
-    pattern_glob = tool_input(payload).get("glob")
+    pattern_glob = tool_input(payload).get("pattern" if tool_name(payload).lower() == "glob" else "glob")
     if isinstance(pattern_glob, str) and SECRET_PATH_RE.search(pattern_glob.rstrip(".*")):
         deny(f"Blocked a search for secret files: {pattern_glob}")
     command = extract_command(payload)

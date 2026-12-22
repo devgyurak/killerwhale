@@ -65,6 +65,20 @@ class GuardCommands(unittest.TestCase):
             "git push origin +main",
             "git worktree remove --force ../wt",
             "git clean -fdx",
+            "git rm -f AGENTS.md",
+            "git rm -r --force crates",
+            "git checkout --pathspec-from-file=files.txt",
+            "git update-ref -d refs/heads/topic",
+            "git update-ref refs/heads/topic HEAD~3",
+            "git push origin --delete main",
+            "git push -d origin main",
+            "git push origin :develop",
+            "rm -rf .",
+            "rm -fr ./",
+            "rm -r -f ../..",
+            "rm -rf -- *",
+            "rm -rf target .",
+            "find . -delete",
             "git clean --force -d",
             "git -C . push --force",
             "git -C 'a b' push -f",
@@ -145,6 +159,14 @@ class GuardCommands(unittest.TestCase):
             "git -C ../wt status && rm -f a.txt",
             "kill 4242",
             "rm -rf target/tmp",
+            "rm -rf ./target",
+            "rm -rf ../wt/target .cache",
+            "rm notes.txt && ls .",
+            "find . -name '*.pyc' -delete",
+            "git rm AGENTS.md",
+            "git rm -r --cached -f target",
+            "git push origin HEAD:refs/heads/feature",
+            "git update-ref refs/killerwhale/x HEAD",
             "rm -rf /tmp/killerwhale-test",
             "cargo publish --dry-run",
             "cat .env.example",
@@ -194,7 +216,7 @@ class GuardCommands(unittest.TestCase):
         for pattern in ("'scripts/agent-hooks/*.py'", '"docs/agent?c.md"', "docs/*", "':(top)docs'", ":/docs", "\\*.py", "docs/{a,b}.md"):
             with self.subTest(pattern):
                 self.assertTrue(guard_reason("Bash", {"command": f"git checkout {pattern}"}))
-        for name in ('"$BRANCH"', '"${BRANCHES[0]}"', "'feature/x'", "HEAD~1", "@{-1}"):
+        for name in ('"$BRANCH"', '"${BRANCHES[0]}"', '"$(git branch --list \'feature/*\' | head -1)"', "'feature/x'", "HEAD~1", "@{-1}"):
             with self.subTest(name):
                 self.assertEqual(guard_reason("Bash", {"command": f"git checkout {name}"}), "")
 
@@ -256,6 +278,9 @@ class GuardPaths(unittest.TestCase):
             str(home / ".claude/settings.json"),
             str(home / ".codex/config.toml"),
             str(home / ".config/ghostty/config"),
+            str(home / ".ssh/config"),
+            str(home / ".ssh/authorized_keys"),
+            str(home / ".gitconfig"),
         ):
             with self.subTest(path):
                 self.assertTrue(guard_reason("Write", {"file_path": path}))
@@ -270,6 +295,9 @@ class GuardPaths(unittest.TestCase):
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "path": ".env"}))
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "glob": "**/.env*"}))
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "glob": ".env.*"}))
+        self.assertTrue(guard_reason("Glob", {"pattern": "**/.env"}))
+        self.assertTrue(guard_reason("LS", {"path": str(Path.home() / ".codex")}))
+        self.assertEqual(guard_reason("Glob", {"pattern": "**/*.rs"}), "")
         self.assertTrue(guard_reason("Grep", {"pattern": "KEY", "path": str(Path.home() / ".codex")}))
         self.assertEqual(guard_reason("Grep", {"pattern": "KEY", "glob": "*.rs", "path": "crates"}), "")
         self.assertEqual(guard_reason("Read", {"file_path": "crates/app/src/secrets/mod.rs"}), "")
@@ -638,6 +666,19 @@ class ScratchRepo(unittest.TestCase):
                 self.assertEqual((out.returncode, out.stderr), (0, ""))
         self.assertIn("conventions", self.script("scripts/agent-hooks/session_start.py").stdout)
 
+    def test_given_git_variables_of_another_repository_when_a_hook_runs_then_this_one_is_still_guarded(self) -> None:
+        other = self.base / "other"
+        self.git("init", "-q", str(other))
+        env = {**os.environ, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "CLAUDE_PROJECT_DIR": str(self.repo / "docs")}
+        payload = json.dumps({"cwd": str(self.repo / "docs"), "tool_name": "Write", "tool_input": {"file_path": "../.agents/rules/rust.md"}})
+        for settings in (".claude/settings.json", ".codex/hooks.json"):
+            command = json.loads((ROOT / settings).read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            for shell in ("sh", "bash", "zsh"):
+                if shutil.which(shell):
+                    with self.subTest(settings, shell=shell):
+                        out = subprocess.run([shell, "-c", command], input=payload, cwd=self.repo / "docs", env=env, capture_output=True, text=True)
+                        self.assertIn("deny", out.stdout, out.stderr)
+
     def test_given_worktree_of_ours_in_a_temporary_folder_when_guarding_then_shared_work_is_protected(self) -> None:
         linked, other = self.base / "linked", self.base / "other"
         spaced = self.base / "my wt"
@@ -664,8 +705,9 @@ class ScratchRepo(unittest.TestCase):
             f"try:\n    Path({str(started)!r}).touch()\n    time.sleep(30)\nfinally:\n    Path({str(cleaned)!r}).touch()\n",
             encoding="utf-8",
         )
+        env = {k: v for k, v in os.environ.items() if k != "KILLERWHALE_REVIEW"}  # reviewers run these tests, too
         gate = subprocess.Popen(
-            [sys.executable, str(self.repo / "scripts/agent-hooks/stop_gate.py")], cwd=self.repo, stdin=subprocess.PIPE, text=True
+            [sys.executable, str(self.repo / "scripts/agent-hooks/stop_gate.py")], cwd=self.repo, stdin=subprocess.PIPE, text=True, env=env
         )
         assert gate.stdin
         gate.stdin.write(json.dumps({"cwd": str(worktree), "session_id": "a"}))
@@ -880,6 +922,27 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(untouched.read_bytes(), (self.repo / ".claude/rules/docs.md").read_bytes())
         self.assertEqual(list((self.repo / ".agents/rules").glob(".repl*")), [])
         self.assertIn(".agents/rules/rust.md", out.stdout)
+
+    def test_given_generator_killed_with_nothing_left_to_put_back_when_it_runs_again_then_no_extra_file_appears(self) -> None:
+        path, other = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
+        for name in ("x", "y"):
+            (path.parent / f".replacing-{name}").mkdir()
+        path.write_text("edited by hand\n", encoding="utf-8")
+        os.link(path, path.parent / ".replacing-x/rust.md")
+        (path.parent / f".replacing-y/{other.name}.new").write_text("half", encoding="utf-8")
+        before = sorted(f.name for f in path.parent.iterdir() if f.is_file())
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(sorted(f.name for f in path.parent.iterdir()), before)
+        self.assertEqual(path.read_text(encoding="utf-8"), "edited by hand\n")
+
+    def test_given_state_folder_that_cannot_be_written_when_generating_then_copies_are_still_updated(self) -> None:
+        source, state = self.repo / ".claude/rules/rust.md", self.repo / ".git/agentic"
+        source.write_text("# changed\n", encoding="utf-8")
+        state.mkdir(exist_ok=True)
+        state.chmod(0o500)
+        self.addCleanup(state.chmod, 0o700)
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "# changed\n")
 
     def test_given_generator_killed_and_a_new_file_there_when_it_runs_again_then_both_versions_stay(self) -> None:
         path = self.repo / ".agents/rules/rust.md"
@@ -1196,7 +1259,7 @@ class HarnessConfig(unittest.TestCase):
     def test_given_claude_settings_when_reading_then_every_guarded_tool_reaches_the_guard(self) -> None:
         hooks = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
-        self.assertLessEqual({"Bash", "Read", "Grep", "Edit", "Write", "NotebookEdit"}, matcher)
+        self.assertLessEqual({"Bash", "Read", "Glob", "Grep", "LS", "Edit", "Write", "NotebookEdit"}, matcher)
 
 
 if __name__ == "__main__":
