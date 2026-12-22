@@ -50,14 +50,14 @@ def read_payload() -> dict[str, Any]:
 
 def _git_dirs(cwd: Path) -> list[Path]:
     """[work tree root, common git directory]. Empty list if not a git repository."""
-    out = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return [Path(line).resolve() for line in out.stdout.splitlines()] if out.returncode == 0 else []
+    found = []
+    for wanted in ("--show-toplevel", "--git-common-dir"):  # one at a time, because a folder name may contain a newline
+        cmd = ["git", "rev-parse", "--path-format=absolute", wanted]
+        out = subprocess.run(cmd, cwd=cwd, capture_output=True, check=False)
+        if out.returncode != 0:
+            return []
+        found.append(Path(os.fsdecode(out.stdout.removesuffix(b"\n"))).resolve())
+    return found
 
 
 def own_tree(folder: Path) -> Path | None:

@@ -45,7 +45,8 @@ _USER_CONFIG = (
 )
 _ARG = r"(?:\"[^\"]*\"|'[^']*'|(?:\\.|[^\s;&|\\])+)"
 # skip global options between git and the subcommand (-C path, -c key=value, --work-tree path, etc.)
-_GIT = rf"\bgit\s+(?:(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))\s+{_ARG}|-[\w-]+(?:={_ARG})?)\s+)*"
+_OPTIONS = rf"(?:(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))\s+{_ARG}|-[\w-]+(?:={_ARG})?)\s+)*"
+_GIT = rf"\bgit\s+{_OPTIONS}"
 _SEG = r"[^;&|\n]*"  # options count only within the same command segment
 _LOSES_WORK = "Uncommitted work would be lost — check what would be deleted and ask the user"
 _REAL_SETTINGS = "These are the user's real settings. Develop and test with a temporary HOME"
@@ -99,16 +100,51 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-_CHECKOUT_ONE_RE = re.compile(rf"{_GIT}checkout(?:[ \t]+-[qfm]\b)*[ \t]+(?P<name>[^\s;&|<>$`#-][^\s;&|<>]*)[ \t]*(?=$|[;&|\n<>#])")
+_CHECKOUT_ONE_RE = re.compile(
+    rf"\bgit\s+(?P<options>{_OPTIONS})checkout(?:[ \t]+-[qfm]\b)*[ \t]+(?P<name>[^\s;&|<>$`#-][^\s;&|<>]*)[ \t]*(?=$|[;&|\n<>#])"
+)
+_CD_RE = re.compile(rf"(?:^|[;&|(\n])\s*(?:cd|pushd)\s+(?:--\s+)?(?P<dir>{_ARG})")
+
+
+def _words(text: str) -> list[str] | None:
+    """None when only the shell knows what it says."""
+    if re.search(r"[$`]", text):
+        return None
+    try:
+        return [os.path.expanduser(word) for word in shlex.split(text)]
+    except ValueError:
+        return None
+
+
+def _is_branch(name: str, cwd: Path, where: list[str]) -> bool:
+    cmd = ["git", *where, "rev-parse", "-q", "--verify", f"refs/heads/{name}"]
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, check=False).returncode == 0
 
 
 def _checks_out_a_file(command: str, cwd: Path) -> bool:
     """`git checkout name` switches the branch or, when there is none of that name, throws away the edits of a file."""
     for match in _CHECKOUT_ONE_RE.finditer(command):
         name = match["name"].strip("\"'")
-        if (cwd / name).exists():
-            found = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{name}"], cwd=cwd, capture_output=True, check=False)
-            if found.returncode != 0:
+        places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
+        for moved in _CD_RE.finditer(command, 0, match.start()):
+            if (words := _words(moved["dir"])) and (places[-1] / words[0]).is_dir():
+                places.append(places[-1] / words[0])
+        words = _words(match["options"])
+        if words is None:  # some other folder. All worktrees share their branches
+            if not _is_branch(name, cwd, []):
+                return True
+            continue
+        folder, where = Path(), []
+        for index, word in enumerate(words):
+            option, _, value = word.partition("=")
+            if word in ("-C", "--git-dir", "--work-tree"):
+                option, value = word, words[index + 1]
+            if option == "-C":
+                folder /= value
+            if option in ("-C", "--git-dir", "--work-tree"):
+                where += [option, value] if option == "-C" else [f"{option}={value}"]
+        for place in places:
+            if (place / folder / name).exists() and not _is_branch(name, place, where):
                 return True
     return False
 
@@ -151,8 +187,10 @@ def main() -> None:
             text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         elif reason == _REAL_SETTINGS and _HOME_REPLACED_RE.search(text):
             text = _HOME_RE.sub("/temporary/", text)
-        if pattern.search(text) or (reason == _LOSES_WORK and _checks_out_a_file(text, cwd)):
+        if pattern.search(text):
             deny(f"Blocked command: {reason}")
+        if reason == _LOSES_WORK and _checks_out_a_file(text, cwd):
+            deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {reason}")
     allow()
 
 

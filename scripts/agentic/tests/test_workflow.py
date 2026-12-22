@@ -183,6 +183,24 @@ class GuardCommands(unittest.TestCase):
         with patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(guard_reason("Bash", {"command": "git checkout docs"}), "")
 
+    def test_given_checkout_in_another_folder_when_guarding_then_the_file_is_looked_for_there(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".git") as folder:
+            other = Path(folder).resolve() / "other tree"
+            (other / "sub").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            (other / "sub/only-there.txt").write_text("x", encoding="utf-8")
+            for command, denied in (
+                (f"git -C '{other}' checkout sub/only-there.txt", True),
+                (f"git -C '{other}' -C sub checkout -q only-there.txt", True),
+                (f"git --git-dir='{other}/.git' --work-tree='{other}' -C '{other}/sub' checkout only-there.txt", True),
+                (f"cd '{other}' && cd sub && git checkout only-there.txt", True),
+                ('git -C "$OTHER" checkout only-there.txt', True),
+                (f"git -C '{other}' checkout only-there.txt", False),
+                ("git checkout only-there.txt", False),
+            ):
+                with self.subTest(command):
+                    self.assertEqual("git switch" in guard_reason("Bash", {"command": command}), denied)
+
     def test_given_temporary_worktree_git_cannot_describe_when_guarding_then_it_is_not_exempt(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as folder:
             command = {"command": f"git -C {folder} reset --hard"}
@@ -527,6 +545,7 @@ class ScratchRepo(unittest.TestCase):
         self.commit("init")
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
+        # an inherited GIT_DIR is already gone: the top of this file removes every GIT_ variable
         env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
         return subprocess.run(
@@ -554,6 +573,12 @@ class ScratchRepo(unittest.TestCase):
         (worktree / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
         self.assertIn("missing.md", self.stop(worktree / "scripts/agentic", "a")["reason"])
         self.assertEqual(self.stop(self.repo, "a"), {})
+
+    def test_given_worktree_with_a_newline_in_its_name_when_stopping_in_a_subfolder_then_it_is_checked(self) -> None:
+        worktree = self.base / "two\nlines"
+        self.git("worktree", "add", "-q", "-b", "lines", str(worktree))
+        (worktree / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
+        self.assertIn("missing.md", self.stop(worktree / "scripts/agentic", "a")["reason"])
 
     def test_given_file_in_another_worktree_when_editing_then_that_worktree_is_checked(self) -> None:
         worktree = self.base / "linked"
@@ -856,6 +881,25 @@ class ScratchRepo(unittest.TestCase):
             for _ in range(2):
                 self.assertIn("was changed", "".join(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"])))
         self.assertEqual(run.call_count, 2)
+
+    def test_given_code_that_changed_while_it_failed_when_released_then_the_new_code_is_not_exempt(self) -> None:
+        source = self.repo / "crates/kw-core/src/lib.rs"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / "crates/kw-core/Cargo.toml").write_text("", encoding="utf-8")
+        source.write_text("tested", encoding="utf-8")
+        failed: list[str] = []
+
+        def edited(_: Path) -> list[str]:
+            source.write_text("untested", encoding="utf-8")
+            return ["[tests] broken"]
+
+        with patch.object(doc_sync, "state_dir", return_value=self.base):
+            with patch.object(stop_gate, "rust_problems", side_effect=edited):
+                found = stop_gate.rust_checks(self.repo, ["Cargo.toml"], None, failed)
+            self.assertEqual((found, failed), (["[tests] broken", stop_gate.CHANGED], []))
+            with patch.object(stop_gate, "rust_problems", return_value=["[tests] broken"]):
+                stop_gate.rust_checks(self.repo, ["Cargo.toml"], None, failed)
+            self.assertEqual(failed, [stop_gate.rust_fingerprint(self.repo)])
 
     def test_given_sources_behind_a_link_when_syncing_then_nothing_is_copied(self) -> None:
         shutil.move(self.repo / ".claude", self.base / "elsewhere")

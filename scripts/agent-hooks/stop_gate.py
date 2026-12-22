@@ -45,6 +45,7 @@ INHERITED = re.compile(
     r"PATH|TMPDIR|TERM|LANG|LC_\w+|USER|LOGNAME|SHELL|DEVELOPER_DIR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CXX|LIBRARY_PATH|"
     r"PKG_CONFIG_PATH|(?i:https?_proxy|all_proxy|no_proxy)|SSL_CERT_\w+|CARGO_(?:HOME|TARGET_DIR|BUILD_\w+|NET_\w+)|RUST\w*|ZIG|LIBGHOSTTY\w*"
 )
+CHANGED = "[Rust] The code was changed while it was being checked, so the result says nothing about it now. Stop again to check it"
 STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
 # Everything else may be read by a build script or a test
 NOT_RUST = ("docs/", "scripts/agentic/", "scripts/agent-hooks/", ".claude/", ".agents/", ".codex/", ".grok/", ".pi/", ".github/")
@@ -123,26 +124,32 @@ def is_merged(root: Path) -> bool:
     return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
 
 
-def rust_checks(root: Path, changed: list[str], released: str | None = None) -> list[str]:
-    """Looks at the code and not only at uncommitted changes, or committing first would skip the tests."""
+def rust_checks(root: Path, changed: list[str], released: str | None = None, failed: list[str] | None = None) -> list[str]:
+    """Looks at the code and not only at uncommitted changes, or committing first would skip the tests.
+
+    Adds the fingerprint of the code that failed to `failed`.
+    """
     if not any(root.glob("crates/*/Cargo.toml")):
         return []
     if not any(map(is_build_input, changed)) and is_merged(root):
         return []
     passed = doc_sync.state_dir() / "stop-gate" / "rust-passed"
+    before = last_change(root)
     current = rust_fingerprint(root)
     if passed.is_file() and passed.read_text(encoding="utf-8") == current:
         return []
     if current == released:
         return [STILL_FAILING]
-    before = last_change(root)
     problems = rust_problems(root)
-    if not problems and (last_change(root) != before or rust_fingerprint(root) != current):
-        return ["[Rust] The code was changed while it was being checked, so the result says nothing. Stop again to check it"]
-    if not problems:
-        passed.parent.mkdir(exist_ok=True)
-        passed.write_text(current, encoding="utf-8")
-    return problems
+    if last_change(root) != before or rust_fingerprint(root) != current:
+        return [*problems, CHANGED]
+    if problems:
+        if failed is not None:
+            failed.append(current)
+        return problems
+    passed.parent.mkdir(exist_ok=True)
+    passed.write_text(current, encoding="utf-8")
+    return []
 
 
 _FAILED_TEST_RE = re.compile(r"^\s*(?:(?:FAIL|TIMEOUT|LEAK|SIG\w+)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(.+)|test (\S+) \.\.\. FAILED)$", re.MULTILINE)
@@ -173,7 +180,7 @@ def attempt(check: Callable[[], list[str]]) -> list[str]:
         return [f"The check itself failed, so this was not checked: {type(exc).__name__}: {exc}"]
 
 
-def collect_problems(root: Path, changed: list[str], released: str | None = None) -> list[str]:
+def collect_problems(root: Path, changed: list[str], released: str | None = None, failed: list[str] | None = None) -> list[str]:
     checks: tuple[tuple[str, Callable[[], list[str]]], ...] = (
         ("Doc sync", lambda: doc_problems(root)),
         ("Test rules · .claude/rules/testing.md", lambda: [v for f in lint_tests.collect() for v in lint_tests.lint_file(f)]),
@@ -183,7 +190,7 @@ def collect_problems(root: Path, changed: list[str], released: str | None = None
     )
     due = changed or not is_merged(root)  # committing first must not skip them
     problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))] if due else []
-    return problems + attempt(lambda: rust_checks(root, changed, released))
+    return problems + attempt(lambda: rust_checks(root, changed, released, failed))
 
 
 def main() -> None:
@@ -204,9 +211,10 @@ def main() -> None:
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         state = {}
+    failed: list[str] = []
     try:
         changed = doc_sync.working_changes()
-        problems = collect_problems(root, changed, state.get("released"))
+        problems = collect_problems(root, changed, state.get("released"), failed)
     except doc_sync.GitError as exc:
         problems = [f"[git] Could not determine the changes, so nothing was checked\n{exc}"]
     if not problems:
@@ -220,8 +228,7 @@ def main() -> None:
     total = state.get("total", 0) + 1
     state_file.parent.mkdir(exist_ok=True)
     release = count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS
-    rust_failed = any(p.startswith(("[cargo fmt]", "[clippy]", "[tests]")) for p in problems)
-    released = rust_fingerprint(root) if release and rust_failed else state.get("released")
+    released = failed[0] if release and failed else state.get("released")
     record = {"digest": digest, "count": count, "total": total, "released": released}
     state_file.write_text(json.dumps(record), encoding="utf-8")
     body = "\n\n".join(problems)[:8000]
