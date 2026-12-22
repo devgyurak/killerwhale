@@ -281,7 +281,12 @@ impl SystemGit {
             preserved = head.map(|head| self.preserve(repo, path, head)).transpose()?.flatten();
             Ok(())
         });
-        removed.inspect_err(|_| undo(&preserved))?;
+        removed.inspect_err(|error| {
+            // git may have forgotten a worktree that is somewhere else now.
+            if !matches!(error, GitError::Stranded { .. }) {
+                undo(&preserved);
+            }
+        })?;
         let clean = ignored::delete_except(&aside, &Kept::default());
         Ok(Retired { leftover: (!clean).then_some(aside), preserved, ..Retired::default() })
     }
