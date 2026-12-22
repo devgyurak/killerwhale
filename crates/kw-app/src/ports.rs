@@ -101,6 +101,8 @@ pub struct WorktreeInspection {
 pub struct Retired {
     /// Set when something could not be deleted.
     pub leftover: Option<PathBuf>,
+    /// Files that git cannot store stayed next to the original place.
+    pub kept: bool,
     /// Ignored folders that were deleted because they can be rebuilt.
     pub dropped: Vec<PathBuf>,
     /// Branch that was deleted, too, because the default branch has all of it.

@@ -1,11 +1,12 @@
 //! Reads what an agent reports through its hooks.
 //! Event meaning from Orca `src/shared/agent-hook-listener/providers/`.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::{AgentKind, CrewEvent, Listed, Need, Outcome, Signal};
+use super::{AgentKind, Call, CrewEvent, Listed, Need, Outcome, Signal};
 
 const TASK_CHARS: usize = 200;
 
@@ -19,6 +20,8 @@ pub struct HookReport {
     pub signal: Option<Signal>,
     /// What it says about subagents.
     pub crew: Option<CrewEvent>,
+    /// What the event is about.
+    pub call: Call,
 }
 
 /// `PreToolUse`, `pre_tool_use` and `preToolUse` are the same event of different agents.
@@ -103,10 +106,13 @@ fn crew(event: &str, payload: &Value) -> Option<CrewEvent> {
     }
 }
 
+fn topic(payload: &Value) -> String {
+    plain(text(payload, &["notification_type", "notificationType"]).unwrap_or_default())
+}
+
 fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
-    let topic = plain(text(payload, &["notification_type", "notificationType"]).unwrap_or_default());
     let message = text(payload, &["message"]).unwrap_or_default().to_lowercase();
-    match topic.as_str() {
+    match topic(payload).as_str() {
         "elicitationdialog" => Some(Signal::NeedsYou(Need::Question)),
         _ if kind != AgentKind::Grok => None,
         "idleprompt" => Some(Signal::Finished { outcome: Outcome::Completed, background: false }),
@@ -152,6 +158,35 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     }
 }
 
+/// The tool call or dialog an event is about. Not every event of a call has its id, but all have its input.
+fn call(event: &str, payload: &Value) -> Call {
+    // These have no id, and are over only when they say so.
+    let dialog = match event {
+        "elicitation" | "elicitationresult" => Some("elicitation"),
+        "notification" if topic(payload) == "elicitationdialog" => Some("elicitation"),
+        "uipromptstart" | "uipromptend" => Some("prompt"),
+        _ => None,
+    };
+    Call {
+        agent: text(payload, &["agent_id", "agentId"]).map(str::to_owned),
+        id: dialog.or_else(|| text(payload, &["tool_use_id", "toolUseId"])).map(str::to_owned),
+        input: input_mark(payload),
+    }
+}
+
+/// Tells two inputs of tools apart without keeping them.
+fn input_mark(payload: &Value) -> Option<String> {
+    if let Some(mark) = text(payload, &[INPUT_MARK]) {
+        return Some(mark.to_owned());
+    }
+    let input = payload.get("tool_input").or_else(|| payload.get("toolInput")).filter(|input| !input.is_null())?;
+    let mut hasher = DefaultHasher::new();
+    input.to_string().hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
+}
+
+const INPUT_MARK: &str = "killerwhale_input_mark";
+
 /// What `read_hook` may look at.
 const FIELDS: &[&str] = &[
     "hook_event_name",
@@ -172,6 +207,8 @@ const FIELDS: &[&str] = &[
     "agentId",
     "agent_type",
     "agentType",
+    "tool_use_id",
+    "toolUseId",
     "notification_type",
     "notificationType",
     "message",
@@ -207,6 +244,9 @@ pub fn shorten(payload: &Value) -> Value {
     {
         short.insert("tool_input".into(), words(input, &["subagent_type", "agent_type", "description"]));
     }
+    if let Some(mark) = input_mark(payload) {
+        short.insert(INPUT_MARK.into(), mark.into());
+    }
     Value::Object(short)
 }
 
@@ -221,6 +261,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value) -> Option<HookReport> {
         task: prompt.and_then(task),
         signal,
         crew: crew(&event, payload),
+        call: call(&event, payload),
     })
 }
 
@@ -357,5 +398,34 @@ mod tests {
         // Then
         assert_eq!(report.crew, Some(expected));
         assert!(!sent.to_string().contains("secret"), "{sent}");
+    }
+
+    #[test]
+    fn given_events_of_one_call_when_reading_then_they_can_be_told_from_others_without_keeping_the_input() {
+        // Given
+        let event = |name: &str, id: Option<&str>, command: &str| json!({"hook_event_name": name, "tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": command}});
+        let read = |payload: &Value| read_hook(AgentKind::Claude, &shorten(payload)).unwrap().call;
+
+        // When
+        let asked = read(&event("PermissionRequest", None, "make"));
+        let own = read(&event("PostToolUse", Some("t1"), "make"));
+        let other = read(&event("PostToolUse", Some("t2"), "ls"));
+
+        // Then
+        assert_eq!((asked.id, own.id.as_deref()), (None, Some("t1")));
+        assert!(asked.input.is_some() && asked.input == own.input && asked.input != other.input);
+    }
+
+    #[test]
+    fn given_dialog_of_a_server_when_a_tool_ends_then_it_is_another_call() {
+        // Given
+        let event = |name: &str| json!({"hook_event_name": name, "tool_use_id": "t1"});
+
+        // When
+        let calls = ["Elicitation", "ElicitationResult", "PostToolUse"]
+            .map(|name| read_hook(AgentKind::Claude, &event(name)).unwrap().call.id);
+
+        // Then
+        assert_eq!(calls, [Some("elicitation".into()), Some("elicitation".into()), Some("t1".to_owned())]);
     }
 }

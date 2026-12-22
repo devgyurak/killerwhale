@@ -112,8 +112,11 @@ impl World {
         }
     }
 
+    /// Whoever runs the tests may have agents of their own.
     pub fn until_listed(&self, text: &str) {
-        self.until(text, || self.kw("", &["agent", "list"]).contains(text));
+        let home = self.path("").display().to_string();
+        let is_ours = |line: &str| line.contains(&home) && line.contains(text);
+        self.until(text, || self.kw("", &["agent", "list"]).lines().any(is_ours));
     }
 }
 

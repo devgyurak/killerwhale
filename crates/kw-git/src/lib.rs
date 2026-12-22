@@ -167,6 +167,7 @@ impl SystemGit {
             return Err(GitError::Refused(format!("{} is in the way", aside.display())));
         }
         let registered = self.registration(repo, worktree)?;
+        let listed = self.listed_as(repo, worktree)?;
         std::fs::rename(worktree, aside).map_err(failed)?;
         let back = |cause: GitError| match std::fs::rename(aside, worktree) {
             Ok(()) => cause,
@@ -178,15 +179,25 @@ impl SystemGit {
         let checked = is_same.and_then(|()| check()).map_err(back)?;
         // git only drops its entry, because the folder is gone.
         let forget = |path: &Path| self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path));
-        let Err(cause) = forget(worktree) else { return Ok(checked) };
+        let Err(cause) = forget(&listed) else { return Ok(checked) };
         // git may have noticed the move and know the new place. The folder must not be there either, or git deletes it.
+        let listed = self.listed_as(repo, aside).map_err(back)?;
         let hidden = second_place(aside);
         std::fs::rename(aside, &hidden).map_err(|e| back(failed(e)))?;
-        let forgotten = forget(aside);
+        let forgotten = forget(&listed);
         if let Err(e) = std::fs::rename(&hidden, aside) {
             return Err(GitError::Stranded { path: hidden, message: format!("cannot move the worktree: {e}") });
         }
         forgotten.map(|_| checked).map_err(|_| back(cause))
+    }
+
+    /// The path as git writes it. macOS has two spellings of letters like `é`, and once the folder is gone git finds only
+    /// its own.
+    fn listed_as(&self, repo: &Path, worktree: &Path) -> Result<PathBuf, GitError> {
+        let place = real(worktree)?;
+        let list = parse_worktree_list(&self.ok(Invocation::read(repo, &["worktree", "list", "--porcelain", "-z"]))?);
+        let own = list.into_iter().map(|w| w.path).find(|path| real(path).is_ok_and(|path| path == place));
+        Ok(own.unwrap_or_else(|| worktree.to_path_buf()))
     }
 
     fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot) -> Result<Retired, GitError> {
@@ -203,7 +214,8 @@ impl SystemGit {
             Ok((ignored, kept))
         })?;
         let clean = ignored::delete_except(&aside, &kept);
-        Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop, ..Retired::default() })
+        let kept = aside.symlink_metadata().is_ok();
+        Ok(Retired { leftover: (!clean).then_some(aside), kept, dropped: ignored.drop, ..Retired::default() })
     }
 
     /// Puts commits that no branch, tag, or remote has on a new branch.
@@ -468,6 +480,12 @@ impl Git for SystemGit {
         if let (Some(root), Some(first)) = (self.main_toplevel(repo.as_path())?, list.first_mut()) {
             first.path = root.as_path().to_path_buf();
         }
+        for listed in &mut list {
+            // One whose folder is gone keeps the path git has for it.
+            if let Ok(path) = real(&listed.path) {
+                listed.path = path.as_path().to_path_buf();
+            }
+        }
         Ok(list)
     }
 
@@ -584,7 +602,9 @@ impl Git for SystemGit {
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
         let listed = self.worktrees(repo)?.into_iter().find(|w| w.path == worktree.as_path());
-        let (branch, head) = listed.map_or((None, None), |w| (w.branch, w.head));
+        // Without it nobody can tell which commits would lose their last place.
+        let listed = listed.ok_or_else(|| GitError::Refused(format!("git does not list {worktree} as a worktree")))?;
+        let (branch, head) = (listed.branch, listed.head);
         let retired = self.delete(repo.as_path(), worktree, head.as_deref().filter(|_| branch.is_none()), seen)?;
         // The worktree is gone. A branch that cannot be judged stays, which loses nothing.
         let branch = branch.filter(|name| self.delete_merged_branch(repo, name).unwrap_or(false));

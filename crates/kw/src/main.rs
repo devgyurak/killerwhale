@@ -336,6 +336,12 @@ impl App {
             Reply::Project(project) => format!("{}  {}", project.id, project.root),
             Reply::Workspace(workspace) => workspace_line(workspace),
             Reply::Session(session) => session_line(session),
+            Reply::Restored { workspace, missing } => {
+                let lost = missing.as_ref().map(|dir| {
+                    format!("\nfiles that only {} had are not back, because that folder is gone", dir.display())
+                });
+                format!("{}{}", workspace_line(workspace), lost.unwrap_or_default())
+            }
             Reply::Removed { archive: Some(id), leftover, dropped, .. } => {
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
                 let without =

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Agent, Source, title_shows_questions};
+use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
 use kw_core::id::{AgentId, SessionId};
 use kw_core::session::paste;
 
@@ -55,8 +55,18 @@ impl Drop for Turn<'_> {
 
 /// Can it be asking something without us knowing?
 fn may_be_asking(agent: &Agent) -> bool {
-    agent.status.activity == Activity::Unknown
-        || (agent.status.source <= Source::Title && !title_shows_questions(agent.kind))
+    match agent.status.source {
+        Source::Hook => agent.status.activity == Activity::Unknown,
+        // Anything that is printed in the terminal can contain such a report.
+        Source::Program | Source::Process => true,
+        // Hooks are silent during a long tool call. A question would have ended the spinner, and they would have told.
+        Source::Title
+            if agent.status.hooked && agent.status.activity == Activity::Working && title_shows_rest(agent.kind) =>
+        {
+            false
+        }
+        Source::Title => !title_shows_questions(agent.kind),
+    }
 }
 
 /// The agent and its terminal, if a prompt would reach it now. `unsure` accepts one that may be asking something.

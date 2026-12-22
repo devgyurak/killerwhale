@@ -205,7 +205,12 @@ fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) 
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
     // Gemini counts in milliseconds.
-    let timeout = if kind == AgentKind::Gemini { 10_000 } else { 10 };
+    let timeout = |event: &str| match (kind, event) {
+        (AgentKind::Gemini, _) => 10_000,
+        // Codex allows no more, and says so at every start. Orca: `normalizeCodexHookTimeoutSec`.
+        (AgentKind::Codex, "Interrupt") => 3,
+        _ => 10,
+    };
     for (_, event, matcher) in EVENTS.iter().filter(|(kinds, ..)| kinds.contains(&kind)) {
         let groups = hooks.entry(*event).or_insert_with(|| json!([]));
         let groups = groups.as_array_mut().ok_or_else(|| format!("`hooks.{event}` is not a list"))?;
@@ -213,10 +218,18 @@ fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) 
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), json!(matcher));
         }
-        group.insert("hooks".into(), json!([{"type": "command", "command": command, "timeout": timeout}]));
+        group.insert("hooks".into(), json!([{"type": "command", "command": command, "timeout": timeout(event)}]));
         groups.push(group.into());
     }
     Ok(())
+}
+
+/// A file that does nothing, for a link that has to lead somewhere.
+fn empty(kind: AgentKind) -> Vec<u8> {
+    match kind {
+        AgentKind::Pi => [PI_MARK, b"\nexport default function () {}\n"].concat(),
+        _ => b"{}\n".to_vec(),
+    }
 }
 
 impl Hooks {
@@ -247,6 +260,7 @@ impl Hooks {
             return match before {
                 Some(before) if !before.starts_with(PI_MARK) && installed => Err(HookError::Foreign(path)),
                 Some(before) if !before.starts_with(PI_MARK) => Ok(Some(before.to_vec())),
+                Some(before) if !installed && before == empty(kind) => Ok(Some(before.to_vec())),
                 _ => Ok(installed.then(|| pi_extension(&self.cli).into_bytes())),
             };
         }
@@ -341,9 +355,9 @@ impl Hooks {
         let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         match (original.or(after), &before) {
             (Some(after), _) => write_file(&path, &after, Some(before.as_deref()))?,
-            (None, Some(before)) if Self::is_own(kind) || (is_new && !is_link) => take_away(&path, before)?,
+            (None, Some(before)) if !is_link && (Self::is_own(kind) || is_new) => take_away(&path, before)?,
             // The user had this file. It may be a link into a repository with their configuration.
-            (None, _) => write_file(&path, b"{}\n", Some(before.as_deref()))?,
+            (None, _) => write_file(&path, &empty(kind), Some(before.as_deref()))?,
         }
         // It only saves work.
         let _ = std::fs::remove_file(self.note(kind));

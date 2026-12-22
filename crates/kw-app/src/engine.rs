@@ -37,7 +37,7 @@ struct View {
     archives: Vec<Archive>,
 }
 
-/// Every how many ticks agents are looked at that nobody follows.
+/// Every how many ticks agents are looked at when nobody follows them.
 const RARELY: u32 = 30;
 
 /// What an engine is made of.
@@ -404,12 +404,12 @@ impl Engine {
         self.teams.observe(&self.sessions);
     }
 
-    /// Called every few seconds. Costs nothing while no terminal runs and nobody watches, except for a look now and then
-    /// whether agents in other terminals have ended. Whoever asks for the agents makes us look anyway.
+    /// Called every few seconds. Looks only now and then while no terminal runs and nobody watches. Whoever asks for the
+    /// agents makes us look anyway.
     pub fn tick(&self) {
         let count = self.ticks.fetch_add(1, Ordering::Relaxed);
         let is_followed = self.sessions.running() > 0 || self.changes.is_watched();
-        if is_followed || (count.is_multiple_of(RARELY) && self.sessions.agents().any_alive()) {
+        if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
         }
     }
@@ -475,6 +475,7 @@ impl Engine {
             }
             Request::PlanRemoval { workspace, mode } => {
                 self.assign();
+                self.find_agents();
                 let plan = self.workspaces().plan_removal(&workspace, mode)?;
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
@@ -505,7 +506,11 @@ impl Engine {
                 }
             }
             Request::RestoreArchive { archive } => {
-                Reply::Workspace(self.change(|w| w.restore(&archive).and_then(|id| w.workspace(&id).cloned()))?)
+                let (workspace, missing) = self.change(|w| {
+                    let restored = w.restore(&archive)?;
+                    Ok((w.workspace(&restored.workspace)?.clone(), restored.missing))
+                })?;
+                Reply::Restored { workspace: Box::new(workspace), missing }
             }
             Request::DiscardArchive { archive } => {
                 self.change(|w| w.discard_archive(&archive))?;

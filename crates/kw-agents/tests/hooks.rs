@@ -163,6 +163,45 @@ fn given_settings_behind_a_link_when_installing_then_the_link_and_the_mode_stay(
     assert_eq!(read(&s.path("kw/backups/claude-hooks")), SETTINGS);
 }
 
+#[rstest]
+#[case(AgentKind::Grok, "dotfiles/kw.json")]
+#[case(AgentKind::Pi, "dotfiles/kw.ts")]
+fn given_own_file_behind_a_link_when_removing_then_the_link_stays_and_the_file_does_nothing(
+    #[case] kind: AgentKind,
+    #[case] place: &str,
+) {
+    // Given
+    let s = setup();
+    let link = s.hooks.set(kind, true).unwrap();
+    let real = s.write(place, &read(&link));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&real, &link).unwrap();
+
+    // When
+    s.hooks.set(kind, false).unwrap();
+    let removed = (s.hooks.state(kind).unwrap(), read(&real).contains("spawn") || read(&real).contains("hook"));
+    s.hooks.set(kind, true).unwrap();
+
+    // Then
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(removed, (HookState::Missing, false));
+    assert_eq!(s.hooks.state(kind).unwrap(), HookState::Installed);
+}
+
+#[test]
+fn given_codex_when_installing_then_no_hook_asks_for_more_time_than_it_allows() {
+    // Given
+    let s = setup();
+
+    // When
+    let path = s.hooks.set(AgentKind::Codex, true).unwrap();
+
+    // Then
+    let value: Value = serde_json::from_str(&read(&path)).unwrap();
+    let timeout = |event: &str| value["hooks"][event][0]["hooks"][0]["timeout"].as_u64();
+    assert_eq!((timeout("Interrupt"), timeout("Stop")), (Some(3), Some(10)));
+}
+
 #[test]
 fn given_hooks_of_a_program_that_moved_when_installing_again_then_they_are_replaced() {
     // Given

@@ -65,6 +65,28 @@ pub enum Signal {
     Ended,
 }
 
+/// The tool call or dialog a report is about, as far as the agent tells.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    /// Subagent that made it. None for the main agent.
+    pub agent: Option<String>,
+    pub id: Option<String>,
+    /// Stands for the input of the tool.
+    pub input: Option<String>,
+}
+
+impl Call {
+    /// Can it be the same one? A report that tells nothing else is about the whole turn of its agent.
+    fn is_same(&self, other: &Self) -> bool {
+        let same = |own: &Option<String>, others: &Option<String>| Some(own.as_ref()? == others.as_ref()?);
+        self.agent == other.agent
+            && same(&self.id, &other.id).or_else(|| same(&self.input, &other.input)).unwrap_or(true)
+    }
+}
+
+/// More open questions than anybody has. A report that never ends must not fill the memory.
+const MAX_ASKED: usize = 32;
+
 /// How long a better source must be silent before a lesser one is believed instead. Orca: `hook-precedence.ts`.
 const YIELD: Millis = 120_000;
 /// Hooks do not report every interruption. A title that rests this long after the last hook does.
@@ -98,6 +120,12 @@ pub struct Status {
     /// The user pressed a key that interrupts or closes a question, and nothing was reported since.
     #[serde(default)]
     escaped: Option<Millis>,
+    /// Its hooks have reported before, so they would have told about a question.
+    #[serde(default)]
+    pub hooked: bool,
+    /// Open questions the hooks have told about. Others may work on, or ask as well, while one is open.
+    #[serde(default)]
+    asked: Vec<Call>,
 }
 
 impl Status {
@@ -113,6 +141,8 @@ impl Status {
             title_worked: false,
             title_rested: None,
             escaped: None,
+            hooked: false,
+            asked: Vec::new(),
         }
     }
 
@@ -126,8 +156,11 @@ impl Status {
             self.seen = !matches!(activity, Activity::Done(_));
         }
         self.activity = activity;
-        if activity != Activity::Working {
-            (self.background, self.pending) = (false, None);
+        if !matches!(activity, Activity::NeedsYou(_)) {
+            self.asked.clear();
+            if activity != Activity::Working {
+                (self.background, self.pending) = (false, None);
+            }
         }
     }
 
@@ -148,18 +181,34 @@ impl Status {
         }
     }
 
-    /// Takes in a report. True when something visible changed.
+    /// Is nothing open any more after this report?
+    fn is_answered_by(&mut self, call: &Call) -> bool {
+        self.asked.retain(|asked| !asked.is_same(call));
+        self.asked.is_empty()
+    }
+
+    /// Takes in a report that is about no single tool. True when something visible changed.
     pub fn apply(&mut self, signal: Signal, source: Source, now: Millis) -> bool {
+        self.apply_call(signal, &Call::default(), source, now)
+    }
+
+    /// Takes in a report. True when something visible changed.
+    pub fn apply_call(&mut self, signal: Signal, call: &Call, source: Source, now: Millis) -> bool {
         let before = (self.activity, self.background, self.seen);
         let was_resting = self.title_rested.is_some();
+        self.hooked |= source == Source::Hook;
         if source == Source::Title {
             let working = signal == Signal::Working;
             self.title_worked |= working;
             self.title_rested = if working { None } else { self.title_rested.or(Some(now)) };
         }
-        if source < self.source && now.saturating_sub(self.updated) < YIELD {
+        // Hooks tell about every question, and silence does not answer one.
+        let is_asked = matches!(self.activity, Activity::NeedsYou(_)) && self.source == Source::Hook;
+        if source < self.source && (is_asked || now.saturating_sub(self.updated) < YIELD) {
             // It rested while it asked. Work means that the user has answered, which hooks tell only after the work.
+            // Anything that is printed can contain a report of a program, so that does not count.
             let answered = matches!(self.activity, Activity::NeedsYou(_))
+                && source == Source::Title
                 && signal == Signal::Working
                 && was_resting
                 && now.saturating_sub(self.since) >= LATE_FRAME;
@@ -187,21 +236,46 @@ impl Status {
             Signal::NewTurn => {
                 (self.background, self.pending) = (false, None);
                 (self.title_worked, self.title_rested) = (false, None);
-                self.enter(Activity::Working, now);
+                // Agents also begin one by themselves, while the question of a subagent is still open.
+                self.asked.retain(|asked| asked.agent.is_some());
+                if self.asked.is_empty() {
+                    self.enter(Activity::Working, now);
+                }
             }
             Signal::Working => {
                 (self.background, self.pending) = (false, None);
-                self.enter(Activity::Working, now);
+                if self.is_answered_by(call) {
+                    self.enter(Activity::Working, now);
+                }
             }
-            Signal::NeedsYou(need) => self.enter(Activity::NeedsYou(need), now),
-            Signal::Finished { outcome, background } => self.finish(outcome, background, now),
+            Signal::NeedsYou(need) => {
+                self.enter(Activity::NeedsYou(need), now);
+                let is_new = !self.asked.iter().any(|asked| asked.is_same(call));
+                if source == Source::Hook && is_new && self.asked.len() < MAX_ASKED {
+                    self.asked.push(call.clone());
+                }
+            }
+            Signal::Finished { outcome, background } => {
+                self.asked.retain(|asked| background && asked.agent.is_some());
+                if self.asked.is_empty() {
+                    self.finish(outcome, background, now);
+                } else {
+                    // A subagent that goes on asks. The turn is over after that.
+                    (self.background, self.pending) = (true, Some(outcome));
+                }
+            }
             // Children work inside a turn and may outlive it. They never open a new one.
             Signal::ChildWorking => {
-                if matches!(self.activity, Activity::NeedsYou(_)) {
+                if matches!(self.activity, Activity::NeedsYou(_)) && self.is_answered_by(call) {
                     self.enter(Activity::Working, now);
                 }
             }
             Signal::ChildFinished { background } => {
+                let asked = self.asked.len();
+                self.asked.retain(|asked| call.agent.is_none() || asked.agent != call.agent);
+                if asked > 0 && self.asked.is_empty() {
+                    self.enter(Activity::Working, now);
+                }
                 if let (false, Some(outcome)) = (background, self.pending) {
                     self.finish(outcome, false, now);
                 }
@@ -226,7 +300,8 @@ impl Status {
         let escaped = self.escaped.is_some_and(long_ago);
         let is_over = match self.activity {
             Activity::Working => !self.background && (rested || (escaped && !shows_work)),
-            Activity::NeedsYou(_) => escaped,
+            // One key closes one question.
+            Activity::NeedsYou(_) => escaped && self.asked.len() <= 1,
             _ => false,
         };
         if is_over && long_ago(self.updated) {
@@ -254,6 +329,8 @@ impl Status {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     const DONE: Signal = Signal::Finished { outcome: Outcome::Completed, background: false };
@@ -314,8 +391,7 @@ mod tests {
     #[test]
     fn given_hooks_when_the_title_disagrees_then_hooks_win_until_they_are_silent_for_long() {
         // Given
-        let permission = Signal::NeedsYou(Need::Permission);
-        let mut status = after(&[(0, Source::Hook, permission)]);
+        let mut status = after(&[(0, Source::Hook, DONE)]);
 
         // When
         status.apply(Signal::Working, Source::Title, 1_000);
@@ -323,7 +399,7 @@ mod tests {
         status.apply(Signal::Working, Source::Title, 121_000);
 
         // Then
-        assert_eq!(soon, Activity::NeedsYou(Need::Permission));
+        assert_eq!(soon, Activity::Done(Outcome::Completed));
         assert_eq!((status.activity, status.source), (Activity::Working, Source::Title));
     }
 
@@ -458,5 +534,83 @@ mod tests {
         assert_eq!((early, late), (false, [true, false]));
         assert_eq!((working.activity, asks_elsewhere.activity), (Activity::Unknown, Activity::Unknown));
         assert_eq!(asks_here.activity, Activity::NeedsYou(Need::Permission));
+    }
+
+    const PERMISSION: Signal = Signal::NeedsYou(Need::Permission);
+
+    fn call(agent: &str, id: &str, input: &str) -> Call {
+        let known = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+        Call { agent: known(agent), id: known(id), input: known(input) }
+    }
+
+    /// Orca: `isParallelSiblingCompletionDuringQuestion` and the wait of a child in
+    /// `src/shared/agent-hook-listener/providers/claude/claude-events.ts`.
+    #[rstest]
+    #[case::another_tool(call("", "", "bash"), Signal::Working, call("", "t-read", "read"), true)]
+    #[case::another_tool_by_its_id(call("", "t-ask", "a"), Signal::Working, call("", "t-read", "a"), true)]
+    #[case::the_tool_itself(call("", "", "bash"), Signal::Working, call("", "t-bash", "bash"), false)]
+    #[case::answered_tool_with_another_input(call("", "t-ask", "a"), Signal::Working, call("", "t-ask", "b"), false)]
+    #[case::end_of_all_tools(call("", "t-ask", "a"), Signal::Working, call("", "", ""), false)]
+    #[case::another_child(call("a", "", "bash"), Signal::ChildWorking, call("b", "t-read", "read"), true)]
+    #[case::the_child_itself(call("a", "", "bash"), Signal::ChildWorking, call("a", "t-bash", "bash"), false)]
+    #[case::main_agent_while_a_child_asks(call("a", "", "bash"), Signal::Working, call("", "t", "x"), true)]
+    #[case::end_of_another_child(call("a", "", "x"), Signal::ChildFinished { background: true }, call("b", "", ""), true)]
+    #[case::end_of_the_child(call("a", "", "x"), Signal::ChildFinished { background: true }, call("a", "", ""), false)]
+    #[case::end_of_the_turn_while_a_child_asks(call("a", "", "x"), DONE_BUT_BUSY, call("", "", ""), true)]
+    #[case::turn_the_agent_began_itself(call("a", "", "x"), Signal::NewTurn, call("", "", ""), true)]
+    #[case::next_prompt(call("", "", "x"), Signal::NewTurn, call("", "", ""), false)]
+    #[case::end_of_everything(call("a", "", "x"), DONE, call("", "", ""), false)]
+    fn given_open_question_when_something_else_is_reported_then_it_stays_open(
+        #[case] asked: Call,
+        #[case] signal: Signal,
+        #[case] about: Call,
+        #[case] is_open: bool,
+    ) {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &asked, Source::Hook, 2);
+
+        // When
+        status.apply_call(signal, &about, Source::Hook, 3);
+
+        // Then
+        assert_eq!(status.activity == Activity::NeedsYou(Need::Permission), is_open, "{status:?}");
+    }
+
+    #[test]
+    fn given_two_open_questions_when_one_is_answered_then_the_other_still_needs_the_user() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a", "", "x"), Source::Hook, 3);
+        status.apply_call(PERMISSION, &call("b", "", "y"), Source::Hook, 4);
+
+        // When
+        status.apply_call(Signal::ChildWorking, &call("a", "1", "x"), Source::Hook, 5);
+        let first = status.activity;
+        status.apply_call(Signal::ChildWorking, &call("b", "2", "y"), Source::Hook, 6);
+        let second = status.activity;
+        status.apply_call(Signal::ChildFinished { background: false }, &call("b", "", ""), Source::Hook, 7);
+
+        // Then
+        assert_eq!((first, second), (Activity::NeedsYou(Need::Permission), Activity::Working));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[rstest]
+    #[case::spinner_after_long_silence(&[(126_000, Source::Title, Signal::Working)])]
+    #[case::rest_after_long_silence(&[(126_000, Source::Title, Signal::Resting)])]
+    #[case::printed_report(&[(3_000, Source::Title, Signal::Resting), (5_000, Source::Program, Signal::Working)])]
+    #[case::printed_report_after_long_silence(&[(126_000, Source::Program, Signal::Working)])]
+    fn given_question_of_a_hook_when_a_lesser_source_differs_then_it_stays_open(
+        #[case] reports: &[(Millis, Source, Signal)],
+    ) {
+        // Given
+        let asked = [(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, PERMISSION)];
+
+        // When
+        let status = after(&[&asked, reports].concat());
+
+        // Then
+        assert_eq!(status.activity, Activity::NeedsYou(Need::Permission));
     }
 }

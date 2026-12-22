@@ -12,7 +12,7 @@ use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::prompts::Prompts;
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
-use kw_core::agent::{Activity, AgentKind};
+use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::session::GridSize;
 use rstest::rstest;
@@ -231,4 +231,37 @@ fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated() {
     // Then
     assert!(sent.is_ok());
     assert_eq!(s.typed(), "\x1b[200~/model\x1b[201~\r");
+}
+
+#[test]
+fn given_report_that_anything_could_have_printed_when_prompting_then_an_explicit_wish_is_needed() {
+    // Given
+    let s = setup("claude", None);
+    s.sessions.agents().heard(&s.sessions.all()[0].id, Signal::Working);
+
+    // When
+    let refused = s.send(false);
+
+    // Then
+    assert!(refused.unwrap_err().contains("may be asking something"));
+    assert_eq!(s.typed(), "");
+}
+
+#[rstest]
+#[case::spinner("\u{2802} Fix login", false)]
+#[case::rest_which_a_question_looks_like("✳ Fix login", true)]
+fn given_agent_whose_hooks_are_silent_for_long_when_prompting_then_only_a_working_title_is_enough(
+    #[case] title: &str,
+    #[case] is_refused: bool,
+) {
+    // Given
+    let s = setup("claude", Some("UserPromptSubmit"));
+    s.clock.0.store(125_000, Ordering::SeqCst);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
 }

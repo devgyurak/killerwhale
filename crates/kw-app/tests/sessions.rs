@@ -43,6 +43,8 @@ fn setup() -> Setup {
         processes: processes.clone(),
     };
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
+    // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
+    sessions.agents().scan(&Vec::new, &|_| None);
     Setup { sessions, terminals, processes }
 }
 

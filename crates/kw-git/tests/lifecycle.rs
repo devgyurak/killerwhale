@@ -269,6 +269,51 @@ fn given_files_git_stores_differently_when_archiving_then_restoring_brings_back_
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }
 
+/// macOS lists a folder as it was named, while git writes the name in the other Unicode form.
+#[rstest]
+#[case::archived(RemovalMode::Archive)]
+#[case::deleted(RemovalMode::Delete)]
+fn given_worktree_named_in_decomposed_letters_when_removing_then_its_commits_are_kept(#[case] mode: RemovalMode) {
+    // Given
+    let mut s = setup();
+    let path = s.world.path("worktrees").join("cafe\u{301} \u{1112}\u{1161}\u{11ab}");
+    std::fs::create_dir_all(&path).unwrap();
+    git(&s.repo, &["worktree", "add", "-q", "--detach", path.to_str().unwrap()]);
+    write(&path.join("new.txt"), "work\n");
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "only here"]);
+    let commit = git(&path, &["rev-parse", "HEAD"]);
+    s.service.refresh(&s.project).unwrap();
+    let id = s.service.all().iter().find(|workspace| workspace.path.as_path() == path).unwrap().id.clone();
+
+    // When
+    let removed = s.service.remove(&id, mode, &[Blocker::OrphanCommits]).unwrap();
+
+    // Then
+    let kept = removed.preserved.map(|branch| git(&s.repo, &["rev-parse", &branch]));
+    let archived =
+        removed.archive.map(|id| s.service.restore(&id).map(|_| git(&path, &["rev-parse", "HEAD"])).unwrap());
+    assert_eq!(kept.or(archived), Some(commit));
+}
+
+#[test]
+fn given_deleted_folder_of_an_archive_when_restoring_then_it_says_what_is_missing() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "SECRET=1\n");
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    let kept = kw_core::archive::Archive::aside(&path, &s.service.archives()[0].snapshot).unwrap();
+    std::fs::remove_dir_all(&kept).unwrap();
+
+    // When
+    let restored = s.service.restore(&removed.archive.unwrap()).unwrap();
+
+    // Then
+    assert_eq!(restored.missing, Some(kept));
+    assert!(path.join("packages/web/src/main.ts").exists());
+}
+
 /// Files on disk, without git's own.
 fn files(dir: &Path) -> Vec<String> {
     let found = std::process::Command::new("find").args([".", "-type", "f"]).current_dir(dir).output().unwrap();
@@ -337,6 +382,57 @@ fn given_edit_that_a_filter_hides_when_a_cut_off_restore_is_repeated_then_it_is_
     assert_eq!(s.service.archives().len(), 1);
 }
 
+/// git would store these files differently today. The rules came later than the files.
+#[rstest]
+#[case::whole_restore(false)]
+#[case::restore_that_was_cut_off(true)]
+fn given_files_committed_before_their_rules_when_archiving_then_restoring_brings_them_back(#[case] is_cut_off: bool) {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join("big.bin"), "real content\n");
+    write(&s.repo.join("mixed.bat"), "one\r\ntwo\n");
+    git(&s.repo, &["add", "-A"]);
+    git(&s.repo, &["commit", "-q", "-m", "files"]);
+    git(&s.repo, &["config", "filter.ptr.clean", "echo pointer"]);
+    write(&s.repo.join(".gitattributes"), "*.bin filter=ptr\n*.bat text eol=crlf\n");
+    git(&s.repo, &["add", ".gitattributes"]);
+    git(&s.repo, &["commit", "-q", "-m", "rules"]);
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "SECRET=1\n");
+    // As after a checkout that took a while: git trusts the times of the files and does not read them.
+    let index = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("index");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(index).unwrap().set_modified(later).unwrap();
+    let before = ["big.bin", "mixed.bat", ".env"].map(|name| read(&path.join(name)));
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    is_cut_off.then(|| cut_off_restore(&s, &path));
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(["big.bin", "mixed.bat", ".env"].map(|name| read(&path.join(name))), before);
+    assert_eq!((s.service.archives().len(), hidden(&s.world.path("worktrees/app"))), (0, 0));
+}
+
+#[test]
+fn given_closed_file_outside_of_a_sparse_checkout_when_archiving_then_it_comes_back() {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["sparse-checkout", "set", "packages"]);
+    let (id, path) = s.create("fix");
+    write(&path.join("docs/secret.txt"), "private\n");
+    set_mode(&path.join("docs/secret.txt"), 0o600);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(read(&path.join("docs/secret.txt")), "private\n");
+    assert_eq!(status(&path), "?? docs/secret.txt");
+}
+
 #[test]
 fn given_files_closed_to_others_when_archiving_then_they_come_back_closed() {
     // Given
@@ -377,7 +473,7 @@ fn given_staged_unstaged_and_untracked_work_when_archiving_then_restore_brings_a
 
     // Then
     assert!(gone);
-    assert_eq!(restored, id);
+    assert_eq!(restored.workspace, id);
     assert_eq!((status(&path), git(&path, &["rev-parse", "HEAD"]), git(&path, &["ls-files", "-s"])), before);
     assert_eq!(read(&path.join("staged.txt")), "edited after staging\n");
     assert_eq!(read(&path.join("한글 파일.txt")), "untracked\n");
@@ -525,7 +621,7 @@ fn given_restore_that_was_not_recorded_when_restoring_again_then_the_workspace_k
     let restored = other.restore(&archive);
 
     // Then
-    assert_eq!(restored.unwrap(), id);
+    assert_eq!(restored.unwrap().workspace, id);
     assert_eq!(other.all().iter().filter(|w| w.path.as_path() == path).count(), 1);
 }
 
@@ -666,7 +762,7 @@ fn given_failing_checkout_hook_when_creating_and_restoring_then_both_work() {
     let restored = s.service.restore(&archive);
 
     // Then
-    assert_eq!(restored.unwrap(), id);
+    assert_eq!(restored.unwrap().workspace, id);
     assert_eq!(read(&path.join("draft.txt")), "draft");
 }
 
@@ -1088,7 +1184,7 @@ fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repea
     let restored = s.service.restore(&archive);
 
     // Then
-    assert_eq!(restored.unwrap(), id);
+    assert_eq!(restored.unwrap().workspace, id);
     let files = ["draft.txt", "setup-ran.log", ".env", ".env.archived"].map(|name| read(&path.join(name)));
     assert_eq!(files, ["draft", "ran\n", "fresh\n", "KEY=1"]);
 }

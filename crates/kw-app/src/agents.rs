@@ -81,7 +81,7 @@ struct Table {
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
-    /// The last look at the processes failed.
+    /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
 }
 
@@ -199,7 +199,7 @@ impl Agents {
     /// `sessions` are the terminals that still have a record.
     pub fn open(ports: AgentPorts, changes: Arc<Changes>, sessions: &HashSet<SessionId>) -> Result<Self, Failure> {
         let failed = |e: StoreError| Failure::new(FailureKind::Unavailable, e.to_string());
-        let mut table = Table::default();
+        let mut table = Table { unverified: true, ..Table::default() };
         let mut updates = Vec::new();
         for (id, json) in ports.store.load(AGENT).map_err(failed)? {
             // Losing one is better than not starting: it only serves to resume a conversation.
@@ -247,10 +247,6 @@ impl Agents {
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such agent: {id}")))
     }
 
-    pub fn any_alive(&self) -> bool {
-        self.table().alive().next().is_some()
-    }
-
     /// An event from a hook of the agent whose process is `pid`.
     pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
         self.forget_reused(pid);
@@ -273,7 +269,7 @@ impl Agents {
             agent.task = report.task;
         }
         if let Some(signal) = report.signal {
-            changed |= agent.status.apply(signal, Source::Hook, now);
+            changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
         if let Some(event) = report.crew {
             changed |= agent.crew.apply(event, now);
@@ -435,7 +431,8 @@ impl Agents {
         let asked = self.scans.load(Ordering::SeqCst);
         let _one = lock(&self.scanning);
         if self.scans.load(Ordering::SeqCst) != asked {
-            // Another one has begun and ended since we were asked. It saw everything there was to see.
+            // Another one has begun, and so listed the processes, after we were asked. One that had begun before counts in
+            // `asked`, because it was still holding the lock.
             return;
         }
         self.scans.fetch_add(1, Ordering::SeqCst);
@@ -464,14 +461,18 @@ impl Agents {
         self.settle_in(&places);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
-            if self.is_known(process.pid) || self.table().seen.contains_key(&process.pid) {
-                continue;
-            }
-            let started = self.ports.processes.started(process.pid);
             let found = match family(&by_pid, &leaders, process.pid) {
                 Family::Of(root, kind) => by_pid.get(&root).map(|root| (*root, kind)),
                 Family::Nested { .. } | Family::None => None,
             };
+            // One that was part of another agent stands alone once that has ended.
+            let was_nested = self.table().seen.get(&process.pid).is_some_and(|seen| seen.root.is_none());
+            let is_settled =
+                self.is_known(process.pid) || (self.table().seen.contains_key(&process.pid) && !was_nested);
+            if is_settled || (was_nested && found.is_none()) {
+                continue;
+            }
+            let started = self.ports.processes.started(process.pid);
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
                 Some((root, kind)) => self.meet(root, kind, None, &places, owner),

@@ -494,7 +494,10 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
 fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
     // Given
     let world = World::with_agent();
-    let start = || world.id("app/packages/web", &["agent", "start", "claude"]);
+    // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
+    // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
+    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
 
     // When
     let mut terminals: Vec<_> = std::thread::scope(|scope| {

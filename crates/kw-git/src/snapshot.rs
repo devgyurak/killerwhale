@@ -7,9 +7,10 @@ use kw_app::ports::{Git, GitError};
 use kw_core::archive::{Archive, Snapshot, Sparse};
 use kw_core::path::CanonicalPath;
 
+use crate::converted::records;
 use crate::ignored::merge;
 use crate::run::{Invocation, Output};
-use crate::{SystemGit, second_place, text};
+use crate::{SystemGit, output_path, second_place, text};
 
 /// In the git folder of a restored worktree. Names the snapshot it came from.
 const RESTORED: &str = "killerwhale-restored";
@@ -161,11 +162,20 @@ impl SystemGit {
     }
 
     /// Is everything there that the snapshot has? A hook, or whoever works there already, may have added more.
-    fn has_all_of(&self, worktree: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
+    fn has_all_of(&self, worktree: &Path, aside: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
         let now = self.capture(worktree)?;
-        let compare = ["diff-tree", "-r", "--no-renames", "--diff-filter=a", "--name-only", &snapshot.work, &now.work];
-        let differs = !self.ok(Invocation::read(worktree, &compare))?.is_empty();
-        Ok(now.head == snapshot.head && now.index == self.tree_of(worktree, &snapshot.index)? && !differs)
+        if now.head != snapshot.head || now.index != self.tree_of(worktree, &snapshot.index)? {
+            return Ok(false);
+        }
+        let compare = ["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=a", "--name-only"];
+        let differing = self.ok(Invocation::read(worktree, &compare).arg(&snapshot.work).arg(&now.work))?;
+        for path in records(&differing).map(output_path) {
+            // Storing a file again can change it, when it was stored before its rules were made. The file itself counts.
+            if !self.is_as_archived(worktree, aside, &path, &[&snapshot.work])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn tree_of(&self, dir: &Path, commit: &str) -> Result<String, GitError> {
@@ -243,9 +253,9 @@ impl SystemGit {
         let _ = self.restore_sparse(path, snapshot.sparse.as_ref());
         self.write_files(path, aside, snapshot, &[])?;
         // Changed files can be outside of what a sparse checkout shows, and then git leaves them out without a word.
-        if !self.has_all_of(path, snapshot)? {
+        if !self.has_all_of(path, aside, snapshot)? {
             self.write_files(path, aside, snapshot, &["-c", "core.sparseCheckout=false"])?;
-            if !self.has_all_of(path, snapshot)? {
+            if !self.has_all_of(path, aside, snapshot)? {
                 let message = "git did not bring back every file; the archive is kept";
                 return Err(GitError::Refused(format!("{message}. Its files are in commit {}", snapshot.work)));
             }
@@ -324,6 +334,13 @@ impl SystemGit {
         };
         let ([edited, absent, extra], [edited_head, _, extra_head]) =
             (foreign(&snapshot.work)?, foreign(&snapshot.head)?);
+        // git compares what it would store now, which can differ although nobody touched the file.
+        let mut edited = edited;
+        for name in edited.clone() {
+            if self.is_as_archived(path, aside, &output_path(&name), &[&snapshot.work, &snapshot.head])? {
+                edited.remove(&name);
+            }
+        }
         // What is in neither tree stays as it is, unless its folder has to become a file, or it a folder.
         let in_the_way = |name: &Vec<u8>| {
             let folders = name.iter().enumerate().filter(|(_, byte)| **byte == b'/').map(|(at, _)| &name[..at]);
