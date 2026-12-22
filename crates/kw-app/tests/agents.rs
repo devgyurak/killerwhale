@@ -250,6 +250,11 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
     assert_eq!((agent.is_alive(), agent.task), (false, None));
 }
 
+/// None when nobody can tell.
+fn living(s: &Setup, id: &WorkspaceId) -> Option<usize> {
+    if let Known::Yes(agents) = s.agents.living_in(id) { Some(agents.len()) } else { None }
+}
+
 #[test]
 fn given_processes_that_cannot_be_listed_when_counting_then_the_answer_is_unknown() {
     // Given
@@ -257,15 +262,15 @@ fn given_processes_that_cannot_be_listed_when_counting_then_the_answer_is_unknow
     s.processes.run(300, 1, 300, "claude", "/w/fix");
     s.scan();
     let (fix, app) = (WorkspaceId::new("ws_fix"), WorkspaceId::new("ws_app"));
-    let known = [&fix, &app].map(|id| s.agents.count_in(id, &HashSet::new()));
+    let known = [&fix, &app].map(|id| living(&s, id));
 
     // When
     s.processes.fail();
     s.scan();
 
     // Then
-    assert_eq!(known, [Known::Yes(1), Known::Yes(0)]);
-    assert_eq!(s.agents.count_in(&app, &HashSet::new()), Known::Unknown);
+    assert_eq!(known, [Some(1), Some(0)]);
+    assert_eq!(living(&s, &app), None);
     assert!(s.only().is_alive());
 }
 

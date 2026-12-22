@@ -32,6 +32,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
+| Commits of a detached worktree are put on a branch before it is deleted, and nothing is deleted when that fails; Orca does it afterwards and warns | Rule 2 in `AGENTS.md` |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
@@ -58,7 +59,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
 | Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
-| The folder of a deleted worktree was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
+| The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
 | A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |

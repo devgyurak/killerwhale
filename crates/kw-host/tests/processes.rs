@@ -61,3 +61,23 @@ fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_
     assert_eq!(group, SystemProcesses.group_of(std::process::id()));
     assert_eq!(SystemProcesses.started(child.id()), None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn given_program_whose_name_is_not_text_when_listing_processes_then_it_is_listed() {
+    use std::os::unix::ffi::OsStringExt;
+
+    // Given
+    let home = tempfile::tempdir().unwrap();
+    let program = home.path().join(std::ffi::OsString::from_vec(b"slee\xff) p".to_vec()));
+    std::fs::copy("/bin/sleep", &program).unwrap();
+    let mut child = Command::new(&program).arg("60").spawn().unwrap();
+
+    // When
+    let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // Then
+    assert_eq!(listed.unwrap().parent, std::process::id());
+}

@@ -230,13 +230,18 @@ fn given_worktree_the_repository_has_not_seen_when_adding_it_as_a_folder_then_th
     assert!(matches!(service.owner_of(&linked.join("packages/web/src")), Ok(Owner::Workspace(_))));
 }
 
-#[test]
-fn given_deleted_worktree_whose_folder_was_made_again_when_resolving_then_it_belongs_to_the_repository_around_it() {
+#[rstest]
+#[case::plain(&["worktree", "list"])]
+#[case::locked(&["worktree", "lock", "trees/fix"])]
+fn given_deleted_worktree_whose_folder_was_made_again_when_resolving_then_it_belongs_to_the_repository_around_it(
+    #[case] command: &[&str],
+) {
     // Given
     let world = World::new();
     let repo = world.monorepo("app");
     let linked = repo.join("trees/fix");
     git(&repo, &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
+    git(&repo, command);
     let mut service = world.service();
     let project = service.add_project(&repo, false).unwrap();
     std::fs::remove_dir_all(&linked).unwrap();

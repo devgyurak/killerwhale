@@ -30,7 +30,13 @@ struct Trees {
 }
 
 /// A copy of the index, removed when done.
-struct ScratchIndex(PathBuf);
+pub(crate) struct ScratchIndex(PathBuf);
+
+impl ScratchIndex {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for ScratchIndex {
     fn drop(&mut self) {
@@ -39,7 +45,7 @@ impl Drop for ScratchIndex {
     }
 }
 
-fn io_failed(what: &str, error: std::io::Error) -> GitError {
+pub(crate) fn io_failed(what: &str, error: std::io::Error) -> GitError {
     GitError::Failed { command: "snapshot".into(), message: format!("{what}: {error}") }
 }
 
@@ -52,7 +58,7 @@ fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 impl SystemGit {
-    fn scratch(&self, git_dir: &Path) -> Result<(tempfile::TempDir, ScratchIndex), GitError> {
+    pub(crate) fn scratch(&self, git_dir: &Path) -> Result<(tempfile::TempDir, ScratchIndex), GitError> {
         let scratch = tempfile::Builder::new().prefix("killerwhale-index-").tempdir_in(git_dir);
         let scratch = scratch.map_err(|e| io_failed("temporary index", e))?;
         let index = ScratchIndex(scratch.path().join("index"));
@@ -120,6 +126,13 @@ impl SystemGit {
     ) -> Result<(), GitError> {
         let started = self.common_dir(repo.as_path())?.join(format!("{RESTORING}{}", snapshot.work));
         let place = path.as_os_str().as_encoded_bytes();
+        let aside = Archive::aside(path, snapshot).ok_or_else(|| GitError::Refused("not a worktree".into()))?;
+        if aside.symlink_metadata().is_err() {
+            match std::fs::rename(second_place(&aside), &aside) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("kept files", e)),
+                _ => {}
+            }
+        }
         if path.symlink_metadata().is_err() {
             std::fs::write(&started, place).map_err(|e| io_failed("restore", e))?;
             let made = self.check_out(repo, path, branch, snapshot);
@@ -128,26 +141,19 @@ impl SystemGit {
                 let _ = std::fs::remove_file(&started);
             }
             made?;
-            self.fill(path, snapshot)?;
+            self.fill(path, &aside, snapshot)?;
         } else if !self.is_restored(path, snapshot) {
             // Without our note somebody else made this worktree, and what is missing there was deleted on purpose.
             let is_ours = std::fs::read(&started).is_ok_and(|noted| noted == place);
             if !is_ours || !self.is_half_restored(repo, path, branch, snapshot).unwrap_or(false) {
                 return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
             }
-            self.fill(path, snapshot)?;
+            self.fill(path, &aside, snapshot)?;
         }
         // From here on the mark in the worktree counts.
         let _ = std::fs::remove_file(&started);
-        let aside = Archive::aside(path, snapshot);
-        if let Some(aside) = aside.as_ref().filter(|aside| aside.symlink_metadata().is_err()) {
-            match std::fs::rename(second_place(aside), aside) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("ignored files", e)),
-                _ => {}
-            }
-        }
-        match aside.map(|aside| merge(&aside, path)) {
-            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
+        match merge(&aside, path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
             _ => Ok(()),
         }
     }
@@ -165,25 +171,20 @@ impl SystemGit {
             matches!(tip, Ok(Some(tip)) if tip == snapshot.head)
                 && in_use.iter().all(|w| w.branch.as_deref() != Some(*name))
         };
+        // No checkout means no hook, too. One could write over what the archive brings back, and it ran when the worktree
+        // was created.
+        let add = Invocation::write(repo.as_path(), &["worktree", "add", "--no-checkout"]);
         let add = match branch.filter(unchanged) {
-            Some(name) => Invocation::write(repo.as_path(), &["worktree", "add", "--"]).arg(path).arg(name),
-            None => {
-                Invocation::write(repo.as_path(), &["worktree", "add", "--detach", "--"]).arg(path).arg(&snapshot.head)
-            }
+            Some(name) => add.arg("--").arg(path).arg(name),
+            None => add.arg("--detach").arg("--").arg(path).arg(&snapshot.head),
         };
-        if let Err(error) = self.ok(add) {
-            // A failing post-checkout hook leaves a complete worktree.
-            if !matches!(error, GitError::Failed { .. }) || !self.is_worktree(repo, path) {
-                self.roll_back(repo, path);
-                return Err(error);
-            }
-        }
-        Ok(())
+        self.ok(add).map(drop).inspect_err(|_| self.roll_back(repo, path))
     }
 
     /// Can be repeated when it fails.
-    fn fill(&self, path: &Path, snapshot: &Snapshot) -> Result<(), GitError> {
+    fn fill(&self, path: &Path, aside: &Path, snapshot: &Snapshot) -> Result<(), GitError> {
         self.ok(Invocation::write(path, &["read-tree", "--reset", "-u", &snapshot.work]))?;
+        self.put_converted_back(path, aside)?;
         self.ok(Invocation::write(path, &["read-tree", &snapshot.index]))?;
         // Only refreshes file times. It exits with 1 when files differ, so the result is ignored.
         self.call(Invocation::write(path, &["update-index", "-q", "--refresh"]))?;

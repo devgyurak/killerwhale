@@ -190,6 +190,85 @@ fn given_detached_commit_when_deleting_then_lost_commits_block() {
     assert_eq!(blocked(result), [Blocker::OrphanCommits]);
 }
 
+/// Source: Orca src/main/git/worktrees/removal/detached-worktree-removal-real-git.test.ts
+#[rstest]
+#[case::present(false, &[Blocker::OrphanCommits])]
+#[case::folder_missing(true, &[Blocker::OrphanCommits, Blocker::MissingFolder])]
+fn given_detached_commit_when_its_loss_is_confirmed_then_a_new_branch_holds_it(
+    #[case] is_missing: bool,
+    #[case] confirmed: &[Blocker],
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    git(&path, &["checkout", "-q", "--detach"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let commit = git(&path, &["rev-parse", "HEAD"]);
+    let name = format!("detached-fix-{}", &commit[..7]);
+    git(&s.repo, &["branch", &name, "HEAD"]);
+    let place = if_missing(is_missing, &path);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, confirmed).unwrap();
+
+    // Then
+    assert!(!place.exists());
+    assert_eq!(removed.preserved, Some(format!("{name}-2")));
+    assert_eq!(git(&s.repo, &["rev-parse", &format!("{name}-2")]), commit);
+    assert_ne!(git(&s.repo, &["rev-parse", &name]), commit);
+}
+
+fn if_missing(is_missing: bool, path: &Path) -> &Path {
+    if is_missing {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    path
+}
+
+/// A repository whose filter leaves out secrets, and with files whose line ends or marks git changes.
+fn with_conversions(s: &Setup) {
+    git(&s.repo, &["config", "filter.secret.clean", "sed s/key=.*/key=/"]);
+    git(&s.repo, &["config", "filter.secret.smudge", "sed s/key=.*/key=default/"]);
+    let attributes = "*.conf filter=secret\n*.id ident\n*.txt text=auto\n*.dat text\n*.bat text eol=crlf\n";
+    write(&s.repo.join(".gitattributes"), attributes);
+    write(&s.repo.join("app.conf"), "key=default\n");
+    git(&s.repo, &["add", "-A"]);
+    git(&s.repo, &["commit", "-q", "-m", "filters"]);
+}
+
+/// The first one has as many bytes as before, so git does not see that it changed.
+const CONVERTED: [(&str, &str); 6] = [
+    ("app.conf", "key=changed\n"),
+    ("packages/web/new.conf", "key=untracked\n"),
+    ("a.id", "$Id: mine$\n"),
+    ("mixed.txt", "one\r\ntwo\n"),
+    ("binary.dat", "one\r\n\0two\n"),
+    ("unix.bat", "one\n"),
+];
+
+#[rstest]
+#[case::whole_restore(false)]
+#[case::restore_that_was_cut_off(true)]
+fn given_files_git_stores_differently_when_archiving_then_restoring_brings_back_every_byte(#[case] is_cut_off: bool) {
+    // Given
+    let mut s = setup();
+    with_conversions(&s);
+    let (id, path) = s.create("fix");
+    CONVERTED.iter().for_each(|(name, content)| write(&path.join(name), content));
+    git(&path, &["add", "a.id"]);
+    let before = status(&path);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    is_cut_off.then(|| cut_off_restore(&s, &path));
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(CONVERTED.map(|(name, _)| read(&path.join(name))), CONVERTED.map(|(_, content)| content.to_owned()));
+    assert_eq!(status(&path), before);
+    assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
+}
+
 #[test]
 fn given_staged_unstaged_and_untracked_work_when_archiving_then_restore_brings_all_back() {
     // Given
@@ -419,6 +498,22 @@ fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_afte
 }
 
 #[test]
+fn given_bare_repository_in_an_ignored_folder_when_archiving_then_the_folder_is_kept() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let mirror = path.join("node_modules/vendor/mirror");
+    git(&s.repo, &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.dropped, Vec::<PathBuf>::new());
+    assert_eq!(hidden(&s.world.path("worktrees/app")), 1);
+}
+
+#[test]
 fn given_repository_deep_in_an_ignored_folder_when_archiving_then_the_folder_is_kept() {
     // Given
     let mut s = setup();
@@ -435,24 +530,6 @@ fn given_repository_deep_in_an_ignored_folder_when_archiving_then_the_folder_is_
     assert_eq!(removed.dropped, Vec::<PathBuf>::new());
     assert_eq!(read(&fork.join("a.txt")), "only here");
     assert_eq!(git(&fork, &["rev-parse", "--show-toplevel"]), fork.to_str().unwrap());
-}
-
-#[test]
-fn given_fresh_ignored_file_when_restoring_then_both_versions_remain() {
-    // Given
-    let mut s = setup();
-    let (id, path) = s.create("fix");
-    write(&path.join(".env"), "mine");
-    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
-    let hook = s.repo.join(".git/hooks/post-checkout");
-    write(&hook, "#!/bin/sh\necho fresh > .env\n");
-    set_mode(&hook, 0o755);
-
-    // When
-    s.service.restore(&archive).unwrap();
-
-    // Then
-    assert_eq!((read(&path.join(".env")), read(&path.join(".env.archived"))), ("fresh\n".into(), "mine".into()));
 }
 
 #[test]
@@ -642,12 +719,13 @@ fn given_ignored_folders_with_common_names_when_archiving_then_only_a_proven_cac
 }
 
 #[test]
-fn given_hook_that_writes_an_ignored_file_when_archiving_twice_then_every_version_remains() {
+fn given_hook_that_writes_files_when_restoring_then_they_are_as_they_were_archived() {
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
     write(&path.join(".env"), "first");
-    checkout_hook(&s.repo, "echo fresh > .env");
+    write(&path.join("notes.txt"), "mine");
+    checkout_hook(&s.repo, "echo fresh | tee .env notes.txt > packages/web/src/main.ts");
 
     // When
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
@@ -657,8 +735,9 @@ fn given_hook_that_writes_an_ignored_file_when_archiving_twice_then_every_versio
     s.service.restore(&archive).unwrap();
 
     // Then
-    let versions = [".env", ".env.archived", ".env.archived-2"].map(|name| read(&path.join(name)));
-    assert_eq!(versions, ["fresh\n", "first", "second"]);
+    let files = [".env", "notes.txt", "packages/web/src/main.ts"].map(|name| read(&path.join(name)));
+    assert_eq!(files, ["second", "mine", "one\n"]);
+    assert!(!path.join(".env.archived").exists());
 }
 
 #[test]
@@ -853,6 +932,27 @@ fn given_branch_when_its_worktree_is_deleted_then_it_goes_only_if_it_is_merged(
 }
 
 #[test]
+fn given_merged_branch_that_is_checked_out_while_it_is_deleted_when_deleting_its_worktree_then_it_is_back() {
+    // Given
+    let mut s = setup();
+    let (id, _) = s.create("fix");
+    let (_, other) = s.create("other");
+    let head = s.repo.join(".git/worktrees/other/HEAD");
+    let hook = s.repo.join(".git/hooks/reference-transaction");
+    let check_out = format!("echo 'ref: refs/heads/fix' > {}", head.display());
+    write(&hook, &format!("#!/bin/sh\n[ $1 = committed ] && grep -q ' refs/heads/fix$' && {check_out}\nexit 0\n"));
+    set_mode(&hook, 0o755);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch, None);
+    assert_eq!(git(&other, &["branch", "--show-current"]), "fix");
+    assert_eq!(git(&other, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "HEAD"]));
+}
+
+#[test]
 fn given_merged_branch_a_rebase_returns_to_when_deleting_its_worktree_then_it_stays() {
     // Given
     let mut s = setup();
@@ -893,8 +993,9 @@ fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repea
     let mut s = setup();
     let (id, path) = s.create("fix");
     write(&path.join("draft.txt"), "draft");
+    write(&path.join(".env"), "KEY=1");
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
-    checkout_hook(&s.repo, "echo ran > setup-ran.log");
+    checkout_hook(&s.repo, "echo ran > setup-ran.log; echo fresh > .env");
     cut_off_restore(&s, &path);
 
     // When
@@ -902,7 +1003,8 @@ fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repea
 
     // Then
     assert_eq!(restored.unwrap(), id);
-    assert_eq!((read(&path.join("draft.txt")), read(&path.join("setup-ran.log"))), ("draft".into(), "ran\n".into()));
+    let files = ["draft.txt", "setup-ran.log", ".env", ".env.archived"].map(|name| read(&path.join(name)));
+    assert_eq!(files, ["draft", "ran\n", "fresh\n", "KEY=1"]);
 }
 
 #[rstest]

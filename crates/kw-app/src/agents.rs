@@ -553,16 +553,13 @@ impl Agents {
         own.max_by_key(|agent| agent.started_at).cloned()
     }
 
-    /// Living agents in a workspace, except those in the given terminals.
-    pub fn count_in(&self, workspace: &WorkspaceId, counted: &HashSet<SessionId>) -> Known<u32> {
+    /// Living agents of a workspace, wherever they are now.
+    pub fn living_in(&self, workspace: &WorkspaceId) -> Known<Vec<Agent>> {
         let table = self.table();
         if table.unverified {
             return Known::Unknown;
         }
-        let here = |agent: &&Agent| {
-            agent.workspace.as_ref() == Some(workspace) && agent.session.as_ref().is_none_or(|s| !counted.contains(s))
-        };
-        Known::Yes(u32::try_from(table.alive().filter(here).count()).unwrap_or(u32::MAX))
+        Known::Yes(table.alive().filter(|agent| agent.workspace.as_ref() == Some(workspace)).cloned().collect())
     }
 
     pub fn limits(&self) -> Vec<Limits> {

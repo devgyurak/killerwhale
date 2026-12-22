@@ -185,7 +185,7 @@ fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_wh
 fn given_question_when_the_user_presses_escape_and_nothing_follows_then_a_prompt_is_accepted_again() {
     // Given
     let s = setup("claude", Some("PermissionRequest"));
-    s.sessions.write_all(&s.sessions.all()[0].id, b"\x1b", || true).unwrap();
+    s.sessions.input(&s.sessions.all()[0].id).unwrap().write_all(b"\x1b", || true).unwrap();
     s.clock.0.store(5_000, Ordering::SeqCst);
 
     // When

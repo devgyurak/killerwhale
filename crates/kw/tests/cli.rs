@@ -294,6 +294,31 @@ fn given_attached_client_when_it_types_and_leaves_then_the_terminal_keeps_runnin
 }
 
 #[test]
+fn given_client_of_an_ended_terminal_when_it_types_after_a_restart_then_the_new_program_does_not_get_it() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x; echo got $x; read y"]);
+    world.until_shown(&id, "ready");
+    let mut old = world.client().attach(SessionId::new(id.clone()), None).unwrap();
+    old.writer.write(b"first\r").unwrap();
+    output_until(&mut old, "got first");
+    old.writer.write(b"\r").unwrap();
+    world.kw("", &["terminal", "wait", &id, "--timeout", "20"]);
+    world.kw("", &["terminal", "restart", &id]);
+    let mut new = world.client().attach(SessionId::new(id), None).unwrap();
+
+    // When
+    // Many, so that the first ones arrive before the client below types.
+    let typed = old.writer.write(&b"late\r".repeat(200));
+    new.writer.write(b"second\r").unwrap();
+    let output = output_until(&mut new, "got ");
+
+    // Then
+    assert!(typed.is_ok());
+    assert!(!output.contains("late"), "{output}");
+}
+
+#[test]
 fn given_ended_terminal_when_attaching_then_its_last_screen_and_the_end_are_shown() {
     // Given
     let world = World::new();
@@ -697,12 +722,14 @@ fn given_program_outside_killerwhale_in_a_worktree_when_removing_it_confirmed_th
     let mut program = Command::new("sleep").arg("600").current_dir(&folder).spawn().unwrap();
 
     // When
+    let first = world.refusal("", &["worktree", "rm", "fix"]);
     let refused = world.refusal("", &["worktree", "rm", "fix", "--lose", "running"]);
     program.kill().unwrap();
     program.wait().unwrap();
     world.kw("", &["worktree", "rm", "fix"]);
 
     // Then
+    assert!(first.contains(&format!("(pid {})", program.id())) && !first.contains("--lose"), "{first}");
     assert!(refused.contains(&format!("(pid {})", program.id())), "{refused}");
     assert!(!folder.exists());
 }
@@ -749,6 +776,29 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
 
     // Then
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
+}
+
+#[test]
+fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfolders_belong_to_it() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let add = || {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-f", "--detach", "trees/fix"]);
+        assert!(git.status().unwrap().success());
+    };
+    add();
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    add();
+
+    // When
+    let current = world.kw("app/trees/fix/packages/web", &["worktree", "current"]);
+
+    // Then
+    assert!(current.contains(world.path("app/trees/fix").to_str().unwrap()), "{current}");
 }
 
 #[test]

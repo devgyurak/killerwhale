@@ -17,7 +17,7 @@ use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Requ
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::Prompts;
-use crate::sessions::{NewTerminal, Sessions};
+use crate::sessions::{NewTerminal, Sessions, TerminalInput};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
 
 /// Longer than it takes to end a program by force.
@@ -61,6 +61,10 @@ impl From<WorkspaceError> for Failure {
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
         Self { kind, message, blockers }
     }
+}
+
+fn listed<'a>(pids: impl IntoIterator<Item = &'a u32>) -> String {
+    pids.into_iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 impl Engine {
@@ -177,8 +181,8 @@ impl Engine {
         // A worktree that was deleted, and its folder made again as a part of the one around it, maybe of another project.
         let is_stale = |w: &&Workspace| w.present && w.path != top && top.contains(&w.path) && is_git(&w.project);
         let stale = known.as_ref().filter(is_stale).map(|w| w.project.clone());
-        // Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
-        let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.path == top && w.project == *id);
+        // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
+        let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
         let found = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
         let outdated: BTreeSet<_> = stale.into_iter().chain(unlisted).collect();
@@ -187,6 +191,16 @@ impl Engine {
         }
         outdated.iter().try_for_each(|id| self.change(|w| w.refresh(id)).map(drop))?;
         self.owner_of(dir)
+    }
+
+    /// Nobody can end programs outside killerwhale without knowing which ones they are.
+    fn with_outsiders(&self, workspace: &WorkspaceId, failure: Failure) -> Failure {
+        if !failure.blockers.contains(&Blocker::OutsidePrograms) {
+            return failure;
+        }
+        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(workspace, &w.path)).unwrap_or_default();
+        let message = "programs outside killerwhale run in this worktree, end them first";
+        Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
 
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
@@ -296,7 +310,11 @@ impl Engine {
         }
     }
 
-    pub fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
+    pub fn attach(
+        &self,
+        session: &SessionId,
+        size: Option<GridSize>,
+    ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
         self.sessions.attach(session, size)
     }
 
@@ -337,21 +355,23 @@ impl Engine {
                 self.find_agents();
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
-                    self.change(|w| w.check_removal(&workspace, mode, &confirmed))?;
+                    let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
+                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                     let path = self.workspace(&workspace)?.path;
                     self.sessions.end_all_in(&workspace, &path, END_TIMEOUT).map_err(|pids| {
-                        let pids: Vec<_> = pids.iter().map(ToString::to_string).collect();
                         let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
                                        still run in this worktree";
-                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", pids.join(", ")))
+                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                     })?;
                 }
-                let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
+                let removed = self.change(|w| w.remove(&workspace, mode, &confirmed));
+                let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
                     archive: removed.archive,
                     leftover: removed.leftover,
                     dropped: removed.dropped.iter().map(|dir| dir.display().to_string()).collect(),
                     branch: removed.branch,
+                    preserved: removed.preserved,
                 }
             }
             Request::RestoreArchive { archive } => {
