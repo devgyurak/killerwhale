@@ -35,6 +35,8 @@ fn put(kept: &Path, target: &Path) -> Result<()> {
     }
     // A folder of our own, on the same file system, so no name is taken.
     let parent = target.parent().unwrap_or(Path::new("."));
+    // A sparse checkout makes no folders outside of its patterns.
+    std::fs::create_dir_all(parent)?;
     let folder = tempfile::Builder::new().prefix(".killerwhale-").tempdir_in(parent)?;
     let incoming = folder.path().join("incoming");
     // Not every file system has links.
@@ -51,7 +53,7 @@ fn is_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|meta| meta.is_file())
 }
 
-fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|record| !record.is_empty())
 }
 
@@ -111,23 +113,43 @@ impl SystemGit {
         }
         let stored = self.ok(Invocation::read(worktree, &["ls-tree", "-r", "-z", "--name-only", &snapshot.work]))?;
         for path in records(&stored).map(output_path).filter(|path| is_file(&aside.join(path))) {
-            let (kept, target) = (aside.join(&path), worktree.join(&path));
-            if !is_file(&target) || is_same_inode(&kept, &target) {
-                continue;
-            }
-            let read = |file: &Path| std::fs::read(file).map_err(|e| io_failed("compare a file", e));
-            let now = read(&target)?;
-            let is_written_by_git = |commit: &str| {
-                let mut object = std::ffi::OsString::from(format!("{commit}:"));
-                object.push(&path);
-                let written = self.call(Invocation::read(worktree, &["cat-file", "--filters"]).arg(object))?;
-                Ok::<_, GitError>(written.success && written.stdout == now)
-            };
-            if now != read(&kept)? && !is_written_by_git(&snapshot.work)? && !is_written_by_git(&snapshot.head)? {
+            let is_there = is_file(&worktree.join(&path));
+            if is_there && !self.is_as_archived(worktree, aside, &path, &[&snapshot.work, &snapshot.head])? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Is this file what was kept of it, or what git writes for one of the commits?
+    pub(crate) fn is_as_archived(
+        &self,
+        worktree: &Path,
+        aside: &Path,
+        path: &Path,
+        commits: &[&str],
+    ) -> std::result::Result<bool, GitError> {
+        let (kept, target) = (aside.join(path), worktree.join(path));
+        if !is_file(&target) {
+            return Ok(false);
+        }
+        if is_same_inode(&kept, &target) {
+            return Ok(true);
+        }
+        let read = |file: &Path| std::fs::read(file).map_err(|e| io_failed("compare a file", e));
+        let now = read(&target)?;
+        if is_file(&kept) && read(&kept)? == now {
+            return Ok(true);
+        }
+        for commit in commits {
+            let mut object = std::ffi::OsString::from(format!("{commit}:"));
+            object.push(path);
+            let written = self.call(Invocation::read(worktree, &["cat-file", "--filters"]).arg(object))?;
+            if written.success && written.stdout == now {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Replaces what git has just checked out by the kept files. The index holds the tree of the snapshot.
