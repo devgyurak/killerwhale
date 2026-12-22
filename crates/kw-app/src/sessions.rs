@@ -81,6 +81,10 @@ fn stored(e: StoreError) -> Failure {
     Failure::new(FailureKind::Unavailable, e.to_string())
 }
 
+/// Small enough to fit into the queue of a terminal once the program reads again.
+const INPUT_PIECE: usize = 64 * 1024;
+const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
 fn terminal_failure(e: TerminalError) -> Failure {
     let kind = match e {
         TerminalError::Ended | TerminalError::InputFull => FailureKind::Conflict,
@@ -351,6 +355,21 @@ impl Sessions {
         self.live(id)?.write(bytes).map_err(terminal_failure)
     }
 
+    /// Same for somebody who types or pastes: waits while the program does not read, so that nothing in the middle is
+    /// missing. Gives up when `wanted` says so.
+    pub fn write_all(&self, id: &SessionId, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
+        let terminal = self.live(id)?;
+        for piece in bytes.chunks(INPUT_PIECE) {
+            loop {
+                match terminal.write(piece) {
+                    Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
+                    other => break other.map_err(terminal_failure)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn resize(&self, id: &SessionId, size: GridSize) -> Result<(), Failure> {
         self.live(id)?.resize(size).map_err(terminal_failure)?;
         if let Some(session) = self.table().records.get_mut(id) {
@@ -387,6 +406,23 @@ impl Sessions {
     pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
         self.live(id)?.terminate();
         Ok(())
+    }
+
+    /// Ends the terminals of a workspace and waits until they are gone, but not forever.
+    pub fn end_all_in(&self, workspace: &WorkspaceId, timeout: std::time::Duration) {
+        let ours = || {
+            let table = self.table();
+            let is_here = |id: &&SessionId| {
+                let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
+                own == Some(workspace) || table.standing.get(*id) == Some(workspace)
+            };
+            table.live.iter().filter(|(id, _)| is_here(id)).map(|(_, live)| live.terminal.clone()).collect::<Vec<_>>()
+        };
+        ours().iter().for_each(|terminal| terminal.terminate());
+        let until = std::time::Instant::now() + timeout;
+        while !ours().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
@@ -478,6 +514,9 @@ impl Sessions {
     }
 }
 
+/// Guards against a circle in a list that was read while processes came and went.
+const MAX_ANCESTORS: usize = 32;
+
 impl LiveSessions for Sessions {
     /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
     /// have outlived the terminal it was started in.
@@ -494,17 +533,27 @@ impl LiveSessions for Sessions {
         };
         let processes = &self.ports.processes;
         let Ok(running) = processes.list() else { return Known::Unknown };
+        let parents: HashMap<_, _> = running.iter().map(|process| (process.pid, process)).collect();
+        // The folder of another user's program is secret, as after `sudo`. It was started from the folder of a parent.
+        let started_in = |pid: u32| {
+            let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
+            line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
+        };
+        let is_inside = |dir: PathBuf| dir.starts_with(path.as_path());
         let mut others = 0;
-        for process in running {
+        for process in &running {
+            let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
             let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
-            let inside = processes.cwd(process.pid).map(|dir| dir.starts_with(path.as_path()));
+            let inside = processes.cwd(process.pid).map(is_inside);
             match (terminal, inside) {
                 (Some(terminal), Some(true)) => drop(terminals.insert(terminal.clone())),
                 // Of another user, as after `sudo`. It may be anywhere, unless it is gone already.
                 (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
                     terminals.insert(terminal.clone());
                 }
-                (None, Some(true)) if !is_bystander(&process.command) => others += 1,
+                (None, inside) if !is_bystander(&process.command, process.interactive, parent) => {
+                    others += usize::from(inside.or_else(|| started_in(process.pid).map(is_inside)) == Some(true));
+                }
                 _ => {}
             }
         }

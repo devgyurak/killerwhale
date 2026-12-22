@@ -8,6 +8,7 @@ use kw_core::archive::Archive;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::innermost;
 use kw_core::project::{Project, ProjectKind, Workspace};
+use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session};
 
 use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
@@ -15,6 +16,9 @@ use crate::changes::Changes;
 use crate::ports::{Attachment, Files, Git, GitError};
 use crate::sessions::{NewTerminal, Sessions};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+
+/// Longer than it takes to end a program by force.
+const END_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -150,7 +154,8 @@ impl Engine {
         let view = self.view();
         let project = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
         match project {
-            Some(project) if view.workspaces.iter().all(|w| w.path != top) => {
+            // Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
+            Some(project) if !view.workspaces.iter().any(|w| w.path == top && w.project == project.id) => {
                 self.change(|w| w.refresh(&project.id))?;
                 self.owner_of(dir)
             }
@@ -236,11 +241,17 @@ impl Engine {
             Request::RemoveWorktree { workspace, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
+                if confirmed.contains(&Blocker::LiveSessions) {
+                    // As Orca does. Not before it is certain that nothing else is in the way.
+                    self.change(|w| w.check_removal(&workspace, mode, &confirmed))?;
+                    self.sessions.end_all_in(&workspace, END_TIMEOUT);
+                }
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
                 Reply::Removed {
                     archive: removed.archive,
                     leftover: removed.leftover,
                     dropped: removed.dropped.iter().map(|dir| dir.display().to_string()).collect(),
+                    branch: removed.branch,
                 }
             }
             Request::RestoreArchive { archive } => {

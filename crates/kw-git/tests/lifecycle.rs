@@ -133,7 +133,6 @@ fn given_uncommitted_work_when_deleting_then_it_is_kept_until_confirmed() {
     assert!(survived);
     assert!(confirmed.is_ok());
     assert!(!path.exists());
-    assert_eq!(git(&s.repo, &["branch", "--list", "fix"]), "fix");
 }
 
 #[test]
@@ -737,4 +736,165 @@ fn given_restore_cut_off_after_the_checkout_when_repeating_then_it_goes_on_unles
     let content = found.filter(|_| !expected).map_or("draft", |(_, content)| content);
     assert_eq!(read(&path.join("draft.txt")), content);
     assert_eq!(read(&path.join("packages/web/src/main.ts")) == "two\n", expected);
+}
+
+#[test]
+fn given_edit_that_size_and_time_do_not_show_when_archiving_then_it_is_kept() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    // Compare only size and seconds, as git does everywhere when an edit falls in the second of the checkout.
+    git(&s.repo, &["config", "core.checkStat", "minimal"]);
+    git(&s.repo, &["config", "core.trustctime", "false"]);
+    let file = path.join("packages/web/src/main.ts");
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let set_time = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(past).unwrap();
+    set_time(&file);
+    git(&path, &["update-index", "--refresh"]);
+    set_time(&s.repo.join(".git/worktrees/fix/index"));
+    let edited = read(&file).to_uppercase();
+    write(&file, &edited);
+    set_time(&file);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_ne!(edited, edited.to_lowercase());
+    assert_eq!(read(&file), edited);
+}
+
+#[rstest]
+#[case::untracked("draft.txt")]
+#[case::tracked("packages/web/src/main.ts")]
+#[case::inside_an_ignored_folder("out/report.txt")]
+fn given_confirmed_loss_when_the_same_file_is_saved_again_then_nothing_is_deleted(#[case] name: &str) {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "out/\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    let file = path.join(name);
+    write(&file, "old draft");
+    let again = file.clone();
+    s.world.after_inspection(move || write(&again, "new draft"));
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::Uncommitted, Blocker::IgnoredFiles]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(read(&file), "new draft");
+}
+
+#[test]
+fn given_recreated_worktree_with_something_staged_when_restoring_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    write(&path.join("staged.txt"), "only in the index");
+    git(&path, &["add", "staged.txt"]);
+    std::fs::remove_file(path.join("staged.txt")).unwrap();
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert_eq!(git(&path, &["show", ":staged.txt"]), "only in the index");
+}
+
+#[test]
+fn given_crash_between_the_two_moves_when_restoring_then_ignored_files_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let beside = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
+    let aside = beside.into_iter().find(|p| p.to_string_lossy().contains(".fix.archived-")).unwrap();
+    std::fs::rename(&aside, format!("{}-", aside.display())).unwrap();
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(read(&path.join(".env")), "KEY=1");
+}
+
+#[rstest]
+#[case::merged(&["status"], true)]
+#[case::with_a_commit_of_its_own(&["commit", "-q", "--allow-empty", "-m", "more"], false)]
+fn given_branch_when_its_worktree_is_deleted_then_it_goes_only_if_it_is_merged(
+    #[case] command: &[&str],
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    git(&path, command);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch.is_some(), expected);
+    assert_eq!(git(&s.repo, &["branch", "--list", "fix"]).is_empty(), expected);
+}
+
+#[test]
+fn given_merged_branch_a_rebase_returns_to_when_deleting_its_worktree_then_it_stays() {
+    // Given
+    let mut s = setup();
+    let (id, _) = s.create("fix");
+    let (_, other) = s.create("other");
+    let state = s.repo.join(".git/worktrees/other/rebase-merge");
+    std::fs::create_dir_all(&state).unwrap();
+    write(&state.join("head-name"), "refs/heads/fix\n");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert!(other.exists());
+    assert_eq!(removed.branch, None);
+}
+
+#[test]
+fn given_other_branch_at_the_place_when_restoring_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    git(&s.repo, &["worktree", "add", "-q", "-b", "mine", path.to_str().unwrap(), "fix"]);
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert!(!path.join("draft.txt").exists());
+}
+
+#[test]
+fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repeated() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    checkout_hook(&s.repo, "echo ran > setup-ran.log");
+    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert_eq!(restored.unwrap(), id);
+    assert_eq!((read(&path.join("draft.txt")), read(&path.join("setup-ran.log"))), ("draft".into(), "ran\n".into()));
 }

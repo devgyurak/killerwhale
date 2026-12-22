@@ -91,6 +91,11 @@ impl FakeProcesses {
         self.0.lock().unwrap().get_or_insert_default().push((process, cwd.into(), session));
     }
 
+    /// A program of another user, whose folder the system does not tell.
+    pub fn run_unreadable(&self, pid: u32, parent: u32, session: u32, command: &str) {
+        self.run(pid, parent, session, command, "");
+    }
+
     pub fn without_terminal(&self, pid: u32) {
         let mut all = self.0.lock().unwrap();
         all.iter_mut().flatten().filter(|(p, ..)| p.pid == pid).for_each(|(p, ..)| p.interactive = false);
@@ -117,7 +122,7 @@ impl Processes for FakeProcesses {
     }
 
     fn cwd(&self, pid: u32) -> Option<PathBuf> {
-        self.find(pid, |(_, cwd, _)| cwd.clone())
+        self.find(pid, |(_, cwd, _)| cwd.clone()).filter(|cwd| !cwd.as_os_str().is_empty())
     }
 
     fn session_of(&self, pid: u32) -> Option<u32> {
@@ -139,9 +144,17 @@ pub struct FakeTerminals {
     pub started: Mutex<Vec<TerminalSpec>>,
     /// How many were told to end.
     pub terminated: Arc<AtomicU64>,
+    /// How many of the next writes find the queue full.
+    pub refuse_input: Arc<AtomicU64>,
+    pub typed: Arc<Mutex<Vec<u8>>>,
 }
 
-struct FakeTerminal(Arc<Mutex<Option<Hook>>>, Arc<AtomicU64>);
+struct FakeTerminal {
+    while_saving: Arc<Mutex<Option<Hook>>>,
+    terminated: Arc<AtomicU64>,
+    refuse_input: Arc<AtomicU64>,
+    typed: Arc<Mutex<Vec<u8>>>,
+}
 
 impl Terminals for FakeTerminals {
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError> {
@@ -150,7 +163,12 @@ impl Terminals for FakeTerminals {
             hook(&notices);
         }
         self.sinks.lock().unwrap().push(notices);
-        Ok(Arc::new(FakeTerminal(self.while_saving.clone(), self.terminated.clone())))
+        Ok(Arc::new(FakeTerminal {
+            while_saving: self.while_saving.clone(),
+            terminated: self.terminated.clone(),
+            refuse_input: self.refuse_input.clone(),
+            typed: self.typed.clone(),
+        }))
     }
 
     fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError> {
@@ -163,7 +181,13 @@ impl Terminal for FakeTerminal {
         Err(TerminalError::Ended)
     }
 
-    fn write(&self, _: &[u8]) -> Result<(), TerminalError> {
+    fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {
+        let refused = self.refuse_input.load(Ordering::SeqCst);
+        if refused > 0 {
+            self.refuse_input.store(refused - 1, Ordering::SeqCst);
+            return Err(TerminalError::InputFull);
+        }
+        self.typed.lock().unwrap().extend_from_slice(bytes);
         Ok(())
     }
 
@@ -176,7 +200,7 @@ impl Terminal for FakeTerminal {
     }
 
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError> {
-        if let Some(hook) = self.0.lock().unwrap().take() {
+        if let Some(hook) = self.while_saving.lock().unwrap().take() {
             hook();
         }
         Ok(b"older".to_vec())
@@ -191,6 +215,6 @@ impl Terminal for FakeTerminal {
     }
 
     fn terminate(&self) {
-        self.1.fetch_add(1, Ordering::SeqCst);
+        self.terminated.fetch_add(1, Ordering::SeqCst);
     }
 }

@@ -15,7 +15,7 @@ use kw_app::changes::Changes;
 use kw_app::engine::Engine;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::workspaces::{Ports, Workspaces};
-use kw_core::environment::{is_basic, is_for_git, own_path};
+use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
 use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
@@ -158,8 +158,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
-        .envs(std::env::vars().filter(|(name, _)| is_basic(name) || is_for_git(name)))
-        .env("PATH", own_path(&std::env::var("PATH").unwrap_or_default()))
+        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name)))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")

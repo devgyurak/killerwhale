@@ -9,7 +9,7 @@ use kw_core::path::CanonicalPath;
 
 use crate::ignored::merge;
 use crate::run::{Invocation, Output};
-use crate::{SystemGit, text};
+use crate::{SystemGit, second_place, text};
 
 /// In the git folder of a restored worktree. Names the snapshot it came from.
 const RESTORED: &str = "killerwhale-restored";
@@ -41,6 +41,14 @@ fn io_failed(what: &str, error: std::io::Error) -> GitError {
     GitError::Failed { command: "snapshot".into(), message: format!("{what}: {error}") }
 }
 
+/// git reads the contents of a file that is not older than the index, because size and time may be the same after an edit.
+/// A copy with a newer time would make it skip that, and the edit would be missing from the snapshot.
+fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
+    let time = from.symlink_metadata()?.modified()?;
+    std::fs::copy(from, to)?;
+    std::fs::File::options().write(true).open(to)?.set_modified(time)
+}
+
 impl SystemGit {
     fn scratch(&self, git_dir: &Path) -> Result<(tempfile::TempDir, ScratchIndex), GitError> {
         let scratch = tempfile::Builder::new().prefix("killerwhale-index-").tempdir_in(git_dir);
@@ -54,7 +62,7 @@ impl SystemGit {
         let head = head.ok_or_else(|| GitError::Refused("a branch without commits cannot be archived".into()))?;
         let dir = self.git_dir(worktree)?;
         let (_scratch, index) = self.scratch(&dir)?;
-        match std::fs::copy(dir.join("index"), &index.0) {
+        match copy_with_time(&dir.join("index"), &index.0) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("copy index", e)),
             _ => {}
         }
@@ -92,11 +100,13 @@ impl SystemGit {
 
     pub(crate) fn matches_snapshot(&self, worktree: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
         let now = self.capture(worktree)?;
-        let tree = |commit: &str| {
-            let query = format!("{commit}^{{tree}}");
-            self.ok(Invocation::read(worktree, &["rev-parse", "--verify", &query])).map(|out| text(&out))
-        };
-        Ok(now.head == snapshot.head && now.index == tree(&snapshot.index)? && now.work == tree(&snapshot.work)?)
+        let (index, work) = (self.tree_of(worktree, &snapshot.index)?, self.tree_of(worktree, &snapshot.work)?);
+        Ok(now.head == snapshot.head && now.index == index && now.work == work)
+    }
+
+    fn tree_of(&self, dir: &Path, commit: &str) -> Result<String, GitError> {
+        let query = format!("{commit}^{{tree}}");
+        self.ok(Invocation::read(dir, &["rev-parse", "--verify", &query])).map(|out| text(&out))
     }
 
     pub(crate) fn restore_snapshot(
@@ -110,12 +120,19 @@ impl SystemGit {
             self.check_out(repo, path, branch, snapshot)?;
             self.fill(path, snapshot)?;
         } else if !self.is_restored(path, snapshot) {
-            if !self.is_half_restored(repo, path, snapshot).unwrap_or(false) {
+            if !self.is_half_restored(repo, path, branch, snapshot).unwrap_or(false) {
                 return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
             }
             self.fill(path, snapshot)?;
         }
-        match Archive::aside(path, snapshot).map(|aside| merge(&aside, path)) {
+        let aside = Archive::aside(path, snapshot);
+        if let Some(aside) = aside.as_ref().filter(|aside| aside.symlink_metadata().is_err()) {
+            match std::fs::rename(second_place(aside), aside) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("ignored files", e)),
+                _ => {}
+            }
+        }
+        match aside.map(|aside| merge(&aside, path)) {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
             _ => Ok(()),
         }
@@ -165,13 +182,33 @@ impl SystemGit {
         matches!(mark, Ok(Ok(mark)) if mark == snapshot.work)
     }
 
-    /// An earlier attempt was interrupted: every file there comes from the commit or the snapshot.
-    fn is_half_restored(&self, repo: &CanonicalPath, path: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
+    /// An earlier attempt was interrupted: every file there, and what is staged, comes from the commit or the snapshot.
+    fn is_half_restored(
+        &self,
+        repo: &CanonicalPath,
+        path: &Path,
+        branch: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<bool, GitError> {
         if !self.is_worktree(repo, path) || self.commit_of(path, "HEAD")?.as_ref() != Some(&snapshot.head) {
             return Ok(false);
         }
+        // We check out the branch of the snapshot or none.
+        let current = self.symbolic_ref(path, "HEAD")?;
+        if current.is_some_and(|name| name.strip_prefix("refs/heads/") != branch) {
+            return Ok(false);
+        }
         let dir = self.git_dir(path)?;
-        let foreign = |tree: &str| -> Result<HashSet<Vec<u8>>, GitError> {
+        if dir.join("index").symlink_metadata().is_ok() {
+            let (_scratch, index) = self.scratch(&dir)?;
+            copy_with_time(&dir.join("index"), &index.0).map_err(|e| io_failed("copy index", e))?;
+            let staged = text(&self.ok(Invocation::write(path, &["write-tree"]).env("GIT_INDEX_FILE", &index.0))?);
+            let ours = [&snapshot.head, &snapshot.index, &snapshot.work].map(|commit| self.tree_of(path, commit));
+            if !ours.into_iter().collect::<Result<Vec<_>, _>>()?.contains(&staged) {
+                return Ok(false);
+            }
+        }
+        let foreign = |tree: &str| -> Result<[HashSet<Vec<u8>>; 3], GitError> {
             let (_scratch, index) = self.scratch(&dir)?;
             let git = |args: &[&str]| self.call(Invocation::write(path, args).env("GIT_INDEX_FILE", &index.0));
             let listed = |output: Output| {
@@ -180,10 +217,24 @@ impl SystemGit {
             listed(git(&["read-tree", tree])?)?;
             // Exits with 1 when files differ.
             git(&["update-index", "-q", "--refresh"])?;
-            let mut names = listed(git(&["diff-files", "--name-only", "-z", "--diff-filter=d"])?)?;
-            names.extend(listed(git(&["ls-files", "--others", "--exclude-standard", "-z"])?)?);
-            Ok(names.split(|b| *b == 0).filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect())
+            let names = |args: &[&str]| -> Result<HashSet<Vec<u8>>, GitError> {
+                let names = listed(git(args)?)?;
+                Ok(names.split(|b| *b == 0).filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect())
+            };
+            Ok([
+                names(&["diff-files", "--name-only", "-z", "--diff-filter=d"])?,
+                names(&["diff-files", "--name-only", "-z", "--diff-filter=D"])?,
+                names(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+            ])
         };
-        Ok(foreign(&snapshot.work)?.is_disjoint(&foreign(&snapshot.head)?))
+        let ([edited, absent, extra], [edited_head, _, extra_head]) =
+            (foreign(&snapshot.work)?, foreign(&snapshot.head)?);
+        // What is in neither tree stays as it is, unless its folder has to become a file.
+        let in_the_way = |name: &Vec<u8>| {
+            let folders = name.iter().enumerate().filter(|(_, byte)| **byte == b'/').map(|(at, _)| &name[..at]);
+            folders.into_iter().any(|folder| absent.contains(folder))
+        };
+        Ok(edited.iter().all(|name| !edited_head.contains(name) && !extra_head.contains(name))
+            && extra.iter().all(|name| !edited_head.contains(name) && !in_the_way(name)))
     }
 }

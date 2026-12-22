@@ -1,5 +1,7 @@
 //! Which environment variables a program in one of our terminals starts with.
 
+use std::ffi::OsString;
+
 /// Variables that describe the user and the computer, as a desktop gives them to every application. Everything else comes
 /// from the login shell. The daemon may have been started inside another terminal application, a managed agent or a
 /// script, and what those set (`CODEX_HOME` of Orca, for example) must not reach programs that have nothing to do with it.
@@ -44,6 +46,17 @@ pub fn is_basic(name: &str) -> bool {
         || (name.starts_with("LC_") && !name.starts_with("LC_TERMINAL"))
 }
 
+/// The variables a program gets from ours, with a `PATH` of its own. A value may be anything, but not a name we know.
+pub fn inherited(
+    ours: impl Iterator<Item = (OsString, OsString)>,
+    wanted: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    ours.filter(move |(name, _)| name.to_str().is_some_and(&wanted)).map(|(name, value)| {
+        let path = value.to_str().filter(|_| name == "PATH").map(own_path);
+        (name, path.map_or(value, OsString::from))
+    })
+}
+
 /// `PATH` without the folders Orca adds for its own terminals.
 pub fn own_path(path: &str) -> String {
     let foreign = |dir: &&str| dir.split('/').any(|part| matches!(part, ".orca" | "Orca.app"));
@@ -53,6 +66,25 @@ pub fn own_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_values_that_are_not_unicode_when_inheriting_then_they_are_passed_on_as_they_are() {
+        // Given
+        use std::os::unix::ffi::OsStringExt;
+        let odd = || OsString::from_vec(b"caf\xe9".to_vec());
+        let ours = [
+            ("HOME".into(), odd()),
+            (odd(), "x".into()),
+            ("TITLE".into(), odd()),
+            ("PATH".into(), "/a/.orca:/b".into()),
+        ];
+
+        // When
+        let kept: Vec<(OsString, OsString)> = inherited(ours.into_iter(), is_basic).collect();
+
+        // Then
+        assert_eq!(kept, [("HOME".into(), odd()), ("PATH".into(), "/b".into())]);
+    }
 
     #[test]
     fn given_variables_of_other_apps_when_filtering_then_only_the_users_remain() {

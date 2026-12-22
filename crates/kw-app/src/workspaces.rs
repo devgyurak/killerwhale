@@ -68,6 +68,8 @@ pub struct Removed {
     pub leftover: Option<PathBuf>,
     /// Ignored folders the archive does not have, such as `node_modules`.
     pub dropped: Vec<PathBuf>,
+    /// Merged branch that was deleted with the worktree.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,7 +169,12 @@ impl Workspaces {
             self.refresh(&id)?;
             return Ok(id);
         }
-        // A worktree of a known repository, added as if it were a plain folder.
+        // A worktree of a known repository, added as if it were a plain folder. The repository may not know it yet.
+        let main = self.ports.git.locate(&root).ok().map(|place| place.main_root);
+        let repository = self.projects.iter().find(|p| p.kind == ProjectKind::Git && Some(&p.root) == main.as_ref());
+        if let Some(id) = repository.map(|project| project.id.clone()) {
+            self.refresh(&id)?;
+        }
         if let Some(known) = self.workspaces.iter().find(|w| w.present && w.path == root) {
             return Ok(known.project.clone());
         }
@@ -398,6 +405,22 @@ impl Workspaces {
         Ok(RemovalPlan { facts, blockers, seen })
     }
 
+    /// How it can be removed. An error when the user has not confirmed everything that would be lost.
+    pub fn check_removal(
+        &mut self,
+        id: &WorkspaceId,
+        mode: RemovalMode,
+        confirmed: &[Blocker],
+    ) -> Result<(RemovalMode, RemovalPlan), WorkspaceError> {
+        let project = self.workspace(id)?.project.clone();
+        self.refresh(&project)?;
+        // There is nothing left to archive.
+        let mode = if self.is_gone(self.workspace(id)?) { RemovalMode::Delete } else { mode };
+        let plan = self.plan_removal(id, mode)?;
+        let left = removal::unresolved(&plan.blockers, confirmed);
+        if left.is_empty() { Ok((mode, plan)) } else { Err(WorkspaceError::Blocked(left)) }
+    }
+
     /// `confirmed` holds the reasons the user confirmed one by one. State is read again right before removal.
     pub fn remove(
         &mut self,
@@ -405,22 +428,15 @@ impl Workspaces {
         mode: RemovalMode,
         confirmed: &[Blocker],
     ) -> Result<Removed, WorkspaceError> {
+        let (mode, plan) = self.check_removal(id, mode, confirmed)?;
         let project = self.workspace(id)?.project.clone();
-        self.refresh(&project)?;
-        // There is nothing left to archive.
-        let mode = if self.is_gone(self.workspace(id)?) { RemovalMode::Delete } else { mode };
-        let plan = self.plan_removal(id, mode)?;
-        let left = removal::unresolved(&plan.blockers, confirmed);
-        if !left.is_empty() {
-            return Err(WorkspaceError::Blocked(left));
-        }
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
         let removed = match mode {
             RemovalMode::Archive => self.archive(&root, workspace)?,
             RemovalMode::Delete => {
-                let Retired { leftover, .. } = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
-                Removed { leftover, ..Removed::default() }
+                let Retired { leftover, branch, .. } = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
+                Removed { leftover, branch, ..Removed::default() }
             }
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
@@ -437,9 +453,9 @@ impl Workspaces {
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
         match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
-            Ok(Retired { leftover, dropped }) => {
+            Ok(Retired { leftover, dropped, .. }) => {
                 self.archives.push(archive);
-                Ok(Removed { archive: Some(id), leftover, dropped })
+                Ok(Removed { archive: Some(id), leftover, dropped, branch: None })
             }
             // The worktree is not where it belongs, so the copy stays.
             Err(error @ GitError::Stranded { .. }) => {

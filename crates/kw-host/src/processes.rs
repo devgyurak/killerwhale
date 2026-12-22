@@ -66,8 +66,33 @@ fn list() -> Result<Vec<Process>> {
     let mut ps = std::process::Command::new("/bin/ps");
     // No header, full width.
     ps.args(["-Awwo", "pid=,ppid=,stat=,tty=,command="]).env_clear();
-    let output = ps.stdin(std::process::Stdio::null()).output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(parse).collect())
+    let output = output_of(&mut ps, std::time::Duration::from_secs(5))?;
+    Ok(String::from_utf8_lossy(&output).lines().filter_map(parse).collect())
+}
+
+/// What a program prints that ends in time and succeeds.
+#[cfg(target_os = "macos")]
+fn output_of(command: &mut std::process::Command, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take();
+    let (sender, output) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        let result = stdout.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut read));
+        // After a timeout nobody waits for it.
+        let _ = sender.send(result.map(|_| read));
+    });
+    let read = output.recv_timeout(timeout);
+    if read.is_err() {
+        // It may have ended just now. The wait reaps it either way.
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let read = read.map_err(|_| Error::from(std::io::ErrorKind::TimedOut))??;
+    if status.success() { Ok(read) } else { Err(Error::other(format!("ended with {status}"))) }
 }
 
 #[cfg(target_os = "macos")]
@@ -105,6 +130,20 @@ fn cwd(pid: u32) -> Option<PathBuf> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_program_that_hangs_when_reading_its_output_then_it_is_ended_and_reported() {
+        // Given
+        let mut hanging = std::process::Command::new("/bin/sleep");
+        let started = std::time::Instant::now();
+
+        // When
+        let result = output_of(hanging.arg("60"), std::time::Duration::from_millis(50));
+
+        // Then
+        assert_eq!(result.map_err(|e| e.kind()), Err(std::io::ErrorKind::TimedOut));
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
 
     #[test]
     fn given_lines_of_ps_when_parsing_then_columns_and_spaces_in_the_command_are_kept() {

@@ -186,3 +186,37 @@ fn given_terminal_that_is_starting_when_the_daemon_ends_then_it_is_told_to_end()
     // Then
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_from_counts() {
+    // Given
+    let s = setup();
+    s.processes.run(400, 1, 400, "-zsh", "/w/fix/packages");
+    s.processes.run_unreadable(401, 400, 400, "sudo node server.js");
+    s.processes.run_unreadable(402, 401, 400, "node server.js");
+    s.processes.run_unreadable(403, 1, 403, "/usr/libexec/something");
+    let id = WorkspaceId::new("ws_fix");
+
+    // When
+    let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&id, &root(path)));
+
+    // Then
+    assert_eq!(counts, [Known::Yes(2), Known::Yes(0)]);
+}
+
+#[test]
+fn given_full_input_queue_when_pasting_then_it_waits_until_there_is_room_and_nothing_is_missing() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    s.terminals.refuse_input.store(3, Ordering::SeqCst);
+
+    // When
+    let pasted = s.sessions.write_all(&id, b"all of it", || true);
+    s.terminals.refuse_input.store(u64::MAX, Ordering::SeqCst);
+    let given_up = s.sessions.write_all(&id, b"never", || false);
+
+    // Then
+    assert!(pasted.is_ok() && given_up.is_err());
+    assert_eq!(*s.terminals.typed.lock().unwrap(), b"all of it");
+}
