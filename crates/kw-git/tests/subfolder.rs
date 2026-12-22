@@ -188,3 +188,26 @@ fn given_plain_folder_when_adding_then_it_needs_an_explicit_choice() {
     assert_eq!(service.project(&id).unwrap().kind, ProjectKind::Folder);
     assert_eq!(owner_path(&service, world.path("notes/deep")), world.path("notes"));
 }
+
+#[test]
+fn given_linked_worktree_added_as_a_folder_when_resolving_then_the_repository_stays_its_owner() {
+    // Given
+    let world = World::new();
+    let repo = world.monorepo("app");
+    let linked = world.path("linked");
+    git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let mut service = world.service();
+
+    // When
+    let folder_first = service.add_project(&linked, true).unwrap();
+    let repository = service.add_project(&repo, false).unwrap();
+    let folder_again = service.add_project(&linked, true).unwrap();
+
+    // Then
+    assert_ne!(folder_first, repository);
+    assert_eq!((folder_again, service.projects().len()), (repository.clone(), 1));
+    let owners: Vec<_> = service.all().iter().filter(|w| w.path.as_path() == linked).collect();
+    assert_eq!(owners.iter().map(|w| &w.project).collect::<Vec<_>>(), [&repository]);
+    let owner = service.owner_of(&linked.join("packages/web/src")).unwrap();
+    assert_eq!(owner, Owner::Workspace(owners[0].id.clone()));
+}

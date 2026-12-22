@@ -101,7 +101,8 @@ impl Connection {
                         self.reply(Err(Failure::new(FailureKind::Conflict, message)))?;
                         continue;
                     }
-                    self.reply(Ok(Reply::Done))?;
+                    // Nothing can start any more, so it goes on even when nobody waits for the answer.
+                    let _ = self.reply(Ok(Reply::Done));
                     shutdown();
                 }
                 other => {

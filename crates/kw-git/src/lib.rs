@@ -5,9 +5,10 @@ mod run;
 mod snapshot;
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use ignored::Ignored;
+use ignored::{Ignored, Kept};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};
 use kw_core::archive::{Archive, Snapshot};
 use kw_core::git::{ChangeKind, ListedWorktree, Status, parse_status, parse_worktree_list};
@@ -109,10 +110,9 @@ impl SystemGit {
         )))
     }
 
-    fn full_status(&self, worktree: &Path) -> Result<Status, GitError> {
+    fn full_status(&self, worktree: &Path) -> Result<Vec<u8>, GitError> {
         let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
-        let call = Invocation::read(worktree, &args).arg("--ignored=matching");
-        self.parse(self.ok(call)?)
+        self.ok(Invocation::read(worktree, &args).arg("--ignored=matching"))
     }
 
     fn parse(&self, output: Vec<u8>) -> Result<Status, GitError> {
@@ -129,40 +129,83 @@ impl SystemGit {
         Ok(output.success.then(|| text(&output.stdout)))
     }
 
-    /// Moves the worktree aside, checks it there, and only then deletes it. An editor that saves in the meantime no
-    /// longer finds the folder, so nothing newer than the snapshot can be deleted.
-    fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot) -> Result<Retired, GitError> {
-        let failed = |message: String| GitError::Failed { command: "worktree remove".into(), message };
-        let aside = Archive::aside(worktree, snapshot).ok_or_else(|| failed("not a worktree".into()))?;
+    /// Moves the worktree aside, checks it there, and takes it off git's list. An editor that saves in the meantime no
+    /// longer finds the folder, so nothing newer than what was checked can be deleted afterwards. After an error the
+    /// worktree is back in its place.
+    fn set_aside<T>(
+        &self,
+        repo: &Path,
+        worktree: &Path,
+        aside: &Path,
+        check: impl FnOnce() -> Result<T, GitError>,
+    ) -> Result<T, GitError> {
+        let failed = |e: std::io::Error| GitError::Failed {
+            command: "worktree remove".into(),
+            message: format!("cannot move the worktree: {e}"),
+        };
         if aside.symlink_metadata().is_ok() {
             return Err(GitError::Refused(format!("{} is in the way", aside.display())));
         }
-        std::fs::rename(worktree, &aside).map_err(|e| failed(format!("cannot move the worktree: {e}")))?;
-        let back = |cause: GitError| match std::fs::rename(&aside, worktree) {
+        std::fs::rename(worktree, aside).map_err(failed)?;
+        let back = |cause: GitError| match std::fs::rename(aside, worktree) {
             Ok(()) => cause,
-            Err(e) => GitError::Stranded { path: aside.clone(), message: format!("{cause}; moving back failed: {e}") },
+            Err(e) => GitError::Stranded { path: aside.into(), message: format!("{cause}; moving back failed: {e}") },
         };
-        match self.matches_snapshot(&aside, snapshot) {
-            Ok(true) => {}
-            Ok(false) => {
+        let checked = check().map_err(back)?;
+        // git only drops its entry, because the folder is gone.
+        let forget = |path: &Path| self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path));
+        let Err(cause) = forget(worktree) else { return Ok(checked) };
+        // git may have noticed the move and know the new place. The folder must not be there either, or git deletes it.
+        let mut hidden = aside.as_os_str().to_owned();
+        hidden.push("-");
+        std::fs::rename(aside, &hidden).map_err(|e| back(failed(e)))?;
+        let forgotten = forget(aside);
+        if let Err(e) = std::fs::rename(&hidden, aside) {
+            return Err(GitError::Stranded { path: hidden.into(), message: format!("cannot move the worktree: {e}") });
+        }
+        forgotten.map(|_| checked).map_err(|_| back(cause))
+    }
+
+    fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot) -> Result<Retired, GitError> {
+        let aside = Archive::aside(worktree, snapshot).ok_or_else(|| GitError::Refused("not a worktree".into()))?;
+        let (ignored, kept) = self.set_aside(repo, worktree, &aside, || {
+            if !self.matches_snapshot(&aside, snapshot)? {
                 let message = "the working tree changed while it was being archived; nothing was removed";
-                return Err(back(GitError::Refused(message.into())));
+                return Err(GitError::Refused(message.into()));
             }
-            Err(e) => return Err(back(e)),
-        }
-        let ignored = match self.full_status(&aside) {
-            Ok(status) => Ignored::of(&aside, &status),
-            Err(e) => return Err(back(e)),
-        };
-        // git now only drops its entry, because the folder is gone. It may have noticed the move and know the new place.
-        let forget = |path: &Path, args: &[&str]| self.ok(Invocation::write(repo, args).arg(path));
-        if let Err(e) = forget(worktree, &["worktree", "remove", "--"])
-            && forget(&aside, &["worktree", "remove", "--force", "--"]).is_err()
-        {
-            return Err(back(e));
-        }
-        let clean = ignored::delete_except(&aside, &ignored.keep);
+            let ignored = Ignored::of(&aside, &self.parse(self.full_status(&aside)?)?);
+            let kept = Kept::find(&aside, &ignored.keep);
+            let kept = kept.map_err(|e| GitError::Refused(format!("an ignored file cannot be read: {e}")))?;
+            Ok((ignored, kept))
+        })?;
+        let clean = ignored::delete_except(&aside, &kept);
         Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop })
+    }
+
+    fn delete(&self, repo: &Path, worktree: &CanonicalPath, seen: &WorktreeInspection) -> Result<Retired, GitError> {
+        let path = worktree.as_path();
+        if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path))?;
+            return Ok(Retired::default());
+        }
+        let changed = || {
+            GitError::Refused("the working tree changed after it was checked; nothing was removed. Look again".into())
+        };
+        let mut name = std::ffi::OsString::from(".");
+        name.push(path.file_name().unwrap_or_default());
+        name.push(format!(".removed-{}", std::process::id()));
+        let aside = path.with_file_name(name);
+        let moved = CanonicalPath::new(&aside).map_err(|e| GitError::Refused(e.to_string()))?;
+        // git cannot read a submodule at another place, so this is the last moment to look.
+        let has_submodules = seen.submodules == Known::Yes(true);
+        if has_submodules && self.inspect(worktree) != *seen {
+            return Err(changed());
+        }
+        self.set_aside(repo, path, &aside, || {
+            if has_submodules || self.inspect(&moved) == *seen { Ok(()) } else { Err(changed()) }
+        })?;
+        let clean = ignored::delete_except(&aside, &Kept::default());
+        Ok(Retired { leftover: (!clean).then_some(aside), dropped: Vec::new() })
     }
 
     pub(crate) fn is_worktree(&self, repo: &CanonicalPath, path: &Path) -> bool {
@@ -318,7 +361,13 @@ impl Git for SystemGit {
 
     fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection {
         let dir = worktree.as_path();
-        let status = self.full_status(dir);
+        let output = self.full_status(dir);
+        let digest = output.as_ref().ok().map(|output| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            output.hash(&mut hasher);
+            hasher.finish()
+        });
+        let status = output.and_then(|output| self.parse(output));
         let ignored = |kind: &Option<ChangeKind>| *kind == Some(ChangeKind::Ignored);
         let nested = status
             .as_ref()
@@ -346,6 +395,7 @@ impl Git for SystemGit {
             operation_in_progress: known(self.operation_in_progress(dir)),
             submodules: known(self.has_submodules(dir)),
             hidden_changes: if status.is_err() { Known::Unknown } else { known(masked) },
+            digest,
         }
     }
 
@@ -362,10 +412,13 @@ impl Git for SystemGit {
         self.retire(repo.as_path(), worktree.as_path(), snapshot)
     }
 
-    fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError> {
-        let args: &[&str] =
-            if force { &["worktree", "remove", "--force", "--"] } else { &["worktree", "remove", "--"] };
-        self.ok(Invocation::write(repo.as_path(), args).arg(worktree.as_path())).map(drop)
+    fn remove(
+        &self,
+        repo: &CanonicalPath,
+        worktree: &CanonicalPath,
+        seen: &WorktreeInspection,
+    ) -> Result<Retired, GitError> {
+        self.delete(repo.as_path(), worktree, seen)
     }
 
     fn restore(

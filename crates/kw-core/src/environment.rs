@@ -29,6 +29,13 @@ const BASIC: &[&str] = &[
 ];
 const PROXIES: &[&str] = &["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"];
 
+/// What git may inherit: authentication and configuration. A leftover `GIT_DIR` could change another repository.
+pub fn is_for_git(name: &str) -> bool {
+    const KEPT: &[&str] =
+        &["GIT_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND"];
+    KEPT.contains(&name)
+}
+
 pub fn is_basic(name: &str) -> bool {
     BASIC.contains(&name)
         || PROXIES.contains(&name.to_lowercase().as_str())

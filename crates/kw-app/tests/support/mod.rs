@@ -3,12 +3,13 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kw_app::ports::{
-    Attachment, Change, Clock, Ids, NoticeSink, Screens, Store, StoreError, Terminal, TerminalError, TerminalSpec,
-    Terminals,
+    Attachment, Change, Clock, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError, Terminal,
+    TerminalError, TerminalSpec, Terminals,
 };
 use kw_core::id::SessionId;
 use kw_core::project::Millis;
@@ -73,6 +74,57 @@ impl Ids for Counter {
     }
 }
 
+/// First process of every fake terminal.
+pub const LEADER: u32 = 100;
+
+/// Processes a test makes up. `None` stands for a system that does not tell.
+#[derive(Default)]
+pub struct FakeProcesses(Mutex<Option<Vec<(Process, PathBuf, u32)>>>);
+
+impl FakeProcesses {
+    pub fn clear(&self) {
+        *self.0.lock().unwrap() = Some(Vec::new());
+    }
+
+    pub fn run(&self, pid: u32, parent: u32, session: u32, command: &str, cwd: &str) {
+        let process = Process { pid, parent, interactive: true, command: command.into() };
+        self.0.lock().unwrap().get_or_insert_default().push((process, cwd.into(), session));
+    }
+
+    pub fn without_terminal(&self, pid: u32) {
+        let mut all = self.0.lock().unwrap();
+        all.iter_mut().flatten().filter(|(p, ..)| p.pid == pid).for_each(|(p, ..)| p.interactive = false);
+    }
+
+    pub fn end(&self, pid: u32) {
+        self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|(p, ..)| p.pid != pid));
+    }
+
+    pub fn fail(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+
+    fn find<T>(&self, pid: u32, get: impl Fn(&(Process, PathBuf, u32)) -> T) -> Option<T> {
+        self.0.lock().unwrap().iter().flatten().find(|(p, ..)| p.pid == pid).map(get)
+    }
+}
+
+impl Processes for FakeProcesses {
+    fn list(&self) -> std::io::Result<Vec<Process>> {
+        let all = self.0.lock().unwrap();
+        let all = all.as_ref().ok_or_else(|| std::io::Error::other("not told"))?;
+        Ok(all.iter().map(|(process, ..)| process.clone()).collect())
+    }
+
+    fn cwd(&self, pid: u32) -> Option<PathBuf> {
+        self.find(pid, |(_, cwd, _)| cwd.clone())
+    }
+
+    fn session_of(&self, pid: u32) -> Option<u32> {
+        self.find(pid, |(.., session)| *session)
+    }
+}
+
 type Hook = Box<dyn FnOnce() + Send>;
 type StartHook = Box<dyn FnOnce(&NoticeSink) + Send>;
 
@@ -85,9 +137,11 @@ pub struct FakeTerminals {
     pub while_saving: Arc<Mutex<Option<Hook>>>,
     pub sinks: Arc<Mutex<Vec<NoticeSink>>>,
     pub started: Mutex<Vec<TerminalSpec>>,
+    /// How many were told to end.
+    pub terminated: Arc<AtomicU64>,
 }
 
-struct FakeTerminal(Arc<Mutex<Option<Hook>>>);
+struct FakeTerminal(Arc<Mutex<Option<Hook>>>, Arc<AtomicU64>);
 
 impl Terminals for FakeTerminals {
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError> {
@@ -96,7 +150,7 @@ impl Terminals for FakeTerminals {
             hook(&notices);
         }
         self.sinks.lock().unwrap().push(notices);
-        Ok(Arc::new(FakeTerminal(self.while_saving.clone())))
+        Ok(Arc::new(FakeTerminal(self.while_saving.clone(), self.terminated.clone())))
     }
 
     fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError> {
@@ -132,9 +186,11 @@ impl Terminal for FakeTerminal {
         1
     }
 
-    fn foreground(&self) -> Option<u32> {
-        None
+    fn leader(&self) -> Option<u32> {
+        Some(LEADER)
     }
 
-    fn terminate(&self) {}
+    fn terminate(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
 }

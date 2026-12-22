@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kw_app::ports::GitError;
+use kw_core::environment::is_for_git;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 /// Reads. Long enough for the first status of a large repository.
@@ -20,10 +21,6 @@ const MAX_OUTPUT: usize = 256 * 1024 * 1024;
 const MAX_ERROR: usize = 64 * 1024;
 /// How long the output must be silent, after git has ended, to be considered complete.
 const QUIET: Duration = Duration::from_millis(200);
-
-/// Only what serves authentication and configuration is inherited. A leftover GIT_DIR could change another repository.
-const KEPT_ENV: &[&str] =
-    &["GIT_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Invocation<'a> {
@@ -64,7 +61,7 @@ pub fn run(program: &OsStr, base_env: &[(String, OsString)], call: Invocation<'_
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
         let text = key.to_string_lossy();
-        if text.starts_with("GIT_") && !KEPT_ENV.contains(&text.as_ref()) {
+        if text.starts_with("GIT_") && !is_for_git(&text) {
             command.env_remove(&key);
         }
     }

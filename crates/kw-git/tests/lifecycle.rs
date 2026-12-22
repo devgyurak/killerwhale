@@ -508,9 +508,11 @@ fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
     std::fs::remove_dir_all(&path).unwrap();
 
     // When
-    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    let refused = s.service.remove(&id, RemovalMode::Archive, &[]);
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[Blocker::MissingFolder]).unwrap();
 
     // Then
+    assert_eq!(blocked(refused), [Blocker::MissingFolder]);
     assert_eq!(removed.archive, None);
     assert_eq!(s.service.all().len(), 1);
     assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
@@ -586,4 +588,153 @@ fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed
     // Then
     assert!(s.service.archives().is_empty());
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
+}
+
+/// Runs on every checkout in the repository.
+fn checkout_hook(repo: &Path, script: &str) {
+    let hook = repo.join(".git/hooks/post-checkout");
+    write(&hook, &format!("#!/bin/sh\n{script}\n"));
+    set_mode(&hook, 0o755);
+}
+
+#[rstest]
+#[case::decomposed_letters("\u{1106}\u{1162}\u{110e}\u{116e}\u{11af}/cafe\u{301}.env")]
+#[case::composed_letters("매출/café.env")] // lang-ok
+fn given_ignored_file_in_either_spelling_when_archiving_then_it_comes_back(#[case] name: &str) {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "*.env\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join(name), "KEY=1");
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(read(&path.join(name)), "KEY=1");
+}
+
+#[test]
+fn given_ignored_folders_with_common_names_when_archiving_then_only_a_proven_cache_is_dropped() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "out/\ntarget/\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    let files = ["out/results.json", "notes/target/plan.txt", "target/debug/app"].map(|name| path.join(name));
+    files.iter().for_each(|file| write(file, "mine"));
+    write(&path.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    s.service.restore(&removed.archive.unwrap()).unwrap();
+
+    // Then
+    assert_eq!(removed.dropped, [PathBuf::from("target/")]);
+    assert_eq!(files.map(|file| file.exists()), [true, true, false]);
+}
+
+#[test]
+fn given_hook_that_writes_an_ignored_file_when_archiving_twice_then_every_version_remains() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "first");
+    checkout_hook(&s.repo, "echo fresh > .env");
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+    write(&path.join(".env"), "second");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    let versions = [".env", ".env.archived", ".env.archived-2"].map(|name| read(&path.join(name)));
+    assert_eq!(versions, ["fresh\n", "first", "second"]);
+}
+
+#[test]
+fn given_git_that_follows_the_move_when_archiving_then_ignored_files_survive() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    // git writes down the new place of a worktree when it has not looked for a day.
+    let place = s.repo.join(".git/worktrees/fix/gitdir");
+    std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&place).status().unwrap();
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let listed = git(&s.repo, &["worktree", "list"]).lines().count();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(listed, 1);
+    assert_eq!(read(&path.join(".env")), "KEY=1");
+}
+
+#[test]
+fn given_confirmed_loss_when_another_file_appears_then_nothing_is_deleted() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let late = path.join(".env");
+    s.world.after_inspection(move || write(&late, "KEY=1"));
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::Uncommitted]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!((read(&path.join(".env")), read(&path.join("draft.txt"))), ("KEY=1".into(), "draft".into()));
+    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
+}
+
+#[test]
+fn given_submodule_when_its_loss_is_confirmed_then_the_worktree_is_deleted() {
+    // Given
+    let mut s = setup();
+    let library = s.world.monorepo("library");
+    let (id, path) = s.create("fix");
+    let source = library.to_str().unwrap();
+    git(&path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+
+    // When
+    let confirmed = [Blocker::Submodules, Blocker::Uncommitted];
+    let removed = s.service.remove(&id, RemovalMode::Delete, &confirmed).unwrap();
+
+    // Then
+    assert_eq!((removed.leftover, path.exists()), (None, false));
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[rstest]
+#[case::only_checked_out(None, true)]
+#[case::partly_filled(Some(("draft.txt", "draft")), true)]
+#[case::used_by_somebody(Some(("draft.txt", "something else")), false)]
+fn given_restore_cut_off_after_the_checkout_when_repeating_then_it_goes_on_unless_somebody_works_there(
+    #[case] found: Option<(&str, &str)>,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    write(&path.join("packages/web/src/main.ts"), "two\n");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    found.iter().for_each(|(name, content)| write(&path.join(name), content));
+
+    // When
+    let restored = s.service.restore(&archive).is_ok();
+
+    // Then
+    assert_eq!(restored, expected);
+    let content = found.filter(|_| !expected).map_or("draft", |(_, content)| content);
+    assert_eq!(read(&path.join("draft.txt")), content);
+    assert_eq!(read(&path.join("packages/web/src/main.ts")) == "two\n", expected);
 }

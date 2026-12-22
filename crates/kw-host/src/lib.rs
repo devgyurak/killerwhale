@@ -1,4 +1,6 @@
-//! File system, clock, randomness and stored screens.
+//! File system, clock, randomness, processes and stored screens.
+
+mod processes;
 
 use std::io::{Error, ErrorKind, Result, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,6 +11,8 @@ use kw_app::ports::{Clock, Files, Ids, Screens};
 use kw_core::id::SessionId;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
+
+pub use processes::SystemProcesses;
 
 pub struct SystemFiles;
 

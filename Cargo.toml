@@ -19,6 +19,7 @@ kw-term = { path = "crates/kw-term" }
 
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
+libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

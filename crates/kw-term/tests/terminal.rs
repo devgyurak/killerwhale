@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kw_app::ports::{Attachment, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals};
@@ -292,18 +292,17 @@ fn given_missing_folder_or_program_when_spawning_then_reason_names_it() {
 }
 
 #[test]
-fn given_shell_in_control_when_it_starts_a_job_then_foreground_changes() {
+fn given_program_when_it_runs_and_ends_then_its_leader_is_known_only_while_it_runs() {
     // Given
-    let (terminal, _notices) = start("set -m; echo ready; read -r go; sleep 600");
-    shows(&*terminal, "ready");
-    let shell = Mutex::new(terminal.foreground());
+    let (terminal, notices) = start("echo pid $$; read -r go");
+    shows(&*terminal, "pid");
 
     // When
+    let leader = terminal.leader();
     terminal.write(b"\r").unwrap();
+    exit_code(&notices);
 
     // Then
-    eventually("job in the foreground", || {
-        let now = terminal.foreground();
-        now.is_some() && now != *shell.lock().unwrap()
-    });
+    assert_eq!(terminal.leader(), None);
+    assert!(leader.is_some_and(|pid| pid > 1));
 }

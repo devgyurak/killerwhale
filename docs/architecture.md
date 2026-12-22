@@ -21,7 +21,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-app` | app | `Workspaces` and `Sessions` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
-| `kw-host` | adapter | File system, saved screens, clock, random ids |
+| `kw-host` | adapter | File system, running processes, saved screens, clock, random ids |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program |
@@ -29,7 +29,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 ## Daemon
 
 - **One per data folder.** The folder is `KILLERWHALE_HOME`, or `~/.killerwhale`. A file lock decides which daemon owns it, and only its holder replaces the socket. The kernel releases the lock however the daemon ends.
-- **Start.** Clients start it when it is not running. It leaves the session of whoever started it, runs in `/`, and writes errors to `daemon.log`. It never writes terminal output or prompts there.
+- **Start.** Clients start it when it is not running. It leaves the session of whoever started it, runs in `/` with a clean environment, and writes errors to `daemon.log`. It never writes terminal output or prompts there.
 - **End.** `kw daemon stop` is refused while terminals run, unless forced. A forced stop or a signal saves every screen and ends every program first.
 - **Crash.** Screens that changed are saved every 30 seconds. After a crash, sessions that were running are marked `Interrupted` and can be restarted in their last folder, with the old output above. <!-- sync: crates/kw-core/src/session.rs::SessionState -->
 - **Connections.** Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=1 --> so a client of another version is told what to do. The greeting and the request to end never change, so every version of `kw` can end every daemon. After that it carries requests one at a time, or one stream: a terminal, or the state after every change.
@@ -41,15 +41,16 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 ## Workspaces
 
 - **Ownership.** `kw_core::path::innermost` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. See [subfolder recognition](orca-parity.md#subfolder-recognition).
+- **One owner.** A folder that is a worktree of a known repository belongs to that repository, also when it was added as a folder project before or after.
 - **Freshness.** Agents create worktrees themselves. When git says that a folder belongs to a worktree of a known project that is not listed, the project is read again before the folder gets an owner.
-- **Removal.** Facts are gathered right before removing, and when something could not be checked, removal is refused and no confirmation helps. A terminal counts in the workspace it was started in and in the one it has moved to. git is forced only after the user confirmed a loss that needs it. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
-- **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then moves the worktree aside, compares it with the snapshot once more, and deletes it. Ignored files such as `.env` stay on disk in that folder, `.<name>.archived-<hash>` next to the original place. Ignored folders that can be rebuilt (`node_modules`, `target`) are deleted and reported, unless somebody cloned a repository into them. Files that cannot be deleted are reported. A failed removal keeps the archive unless the worktree is back in its place. Restoring recreates both, and can be repeated if it was interrupted. A file that already exists again gets the kept one next to it as `name.archived`. Nested repositories that are not ignored, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
+- **Removal.** Facts are gathered right before removing, and when something could not be checked, removal is refused and no confirmation helps. A terminal counts in the workspace it was started in and in every one its programs are in. Programs outside our terminals count, too, except shells that wait at their prompt. Before anything is deleted the worktree is moved aside and compared with what the user confirmed, so files that appeared meanwhile are never lost. A folder that is not there (deleted, or on a disk that is not mounted) needs a confirmation of its own. <!-- sync: crates/kw-core/src/removal.rs::Blocker -->
+- **Archive.** The default way to remove. `kw-git` stores the index and the working tree as two commits under `refs/killerwhale/archive/<id>` without touching the user's index, then moves the worktree aside, compares it with the snapshot once more, and deletes it. Ignored files such as `.env` stay on disk in that folder, `.<name>.archived-<hash>` next to the original place. Ignored folders that can be rebuilt are deleted and reported, <!-- sync: crates/kw-git/src/ignored.rs::REBUILDABLE --> unless somebody cloned a repository into them. Folders whose names people also use for results (`out`, `build`, `dist`) are kept, and `target` counts only with the mark Cargo leaves in it. Files that cannot be deleted are reported. A failed removal keeps the archive unless the worktree is back in its place. Restoring recreates both, and can be repeated if it was interrupted. An interrupted restore goes on as long as every file there comes from the commit or the snapshot. A file that already exists again with other content gets the kept one next to it as `name.archived`. Nested repositories that are not ignored, submodules, hidden changes, and operations in progress cannot be stored, so they block archiving.
 
 ## Terminals
 
 - `kw-term` runs four threads per terminal: reader, screen, writer, waiter. Queues are bounded, so output that arrives faster than it is processed slows the program instead of filling memory.
 - The daemon's libghostty state is authoritative and answers the queries programs send. A client gets a snapshot of that state and then the same bytes, with no gap between them. A client that falls too far behind is cut off and attaches again.
-- Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds. Programs that left the session (`setsid`) are not touched.
+- Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds. Programs that left the session (`setsid`) and jobs in the background of a shell that ended by itself are not touched. They count as running in their folder.
 - `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`). The terminal around it would answer them a second time. Folders a program reports are dropped when they contain control characters.
 - Children start with the variables a desktop gives every application (`kw_core::environment`), and the login shell adds the rest. What the terminal or agent that happened to start the daemon had set, Orca included, does not reach them.
 - A session belongs to the workspace that contains the folder it was started in. This is worked out again after every change, so a terminal started before its project was added is not lost.
@@ -123,6 +124,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Removing a worktree | Archive by default, so it can be brought back. Orca deletes. Permanent deletion needs a confirmation per kind of loss |
 | Archived places | The path and ports of an archived worktree stay reserved, so restoring does not collide |
 | Ports | Ten ports per worktree from 41000, so dev servers of parallel worktrees do not collide |
+| Ignored files of archived worktrees | Kept on disk next to the original place, because git cannot store them. Only folders that are certainly caches are deleted |
 | Data folder | `~/.killerwhale` on both systems, like the agents' own folders. One place to look at, back up, or delete |
 | Starting the daemon | Any client starts it on demand. No login item or system service is installed |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |

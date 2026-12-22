@@ -5,32 +5,42 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::id::WorkspaceId;
+use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
 use kw_core::session::{GridSize, SessionState};
-use support::{Counter, FakeTerminals, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
 
 struct Setup {
     sessions: Arc<Sessions>,
     terminals: Arc<FakeTerminals>,
+    processes: Arc<FakeProcesses>,
 }
 
 fn setup() -> Setup {
     let terminals = Arc::new(FakeTerminals::default());
+    let processes = Arc::new(FakeProcesses::default());
+    processes.clear();
     let ports = SessionPorts {
         store: Arc::new(MemoryStore::default()),
         screens: Arc::new(MemoryScreens::default()),
         terminals: terminals.clone(),
         clock: Arc::new(SetClock::default()),
         ids: Arc::new(Counter::default()),
+        processes: processes.clone(),
     };
     let sessions = Arc::new(Sessions::open(ports, Arc::new(Changes::default()), Vec::new()).unwrap());
-    Setup { sessions, terminals }
+    Setup { sessions, terminals, processes }
+}
+
+fn root(path: &str) -> CanonicalPath {
+    CanonicalPath::new(path).unwrap()
 }
 
 fn terminal() -> NewTerminal<'static> {
@@ -76,7 +86,7 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
 
     // Then
     assert_eq!(session.workspace, Some(id.clone()));
-    assert_eq!(s.sessions.count_in(&id), Known::Yes(1));
+    assert_eq!(s.sessions.count_in(&id, &root("/w/app")), Known::Yes(1));
 }
 
 #[test]
@@ -95,7 +105,7 @@ fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_
     });
 
     // Then
-    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id)), [Known::Yes(1), Known::Yes(1)]);
+    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"))), [Known::Yes(1), Known::Yes(1)]);
 }
 
 #[test]
@@ -139,4 +149,40 @@ fn given_running_terminal_when_ending_without_force_then_it_is_refused_and_termi
     // Then
     assert_eq!(refused, Err(1));
     assert!(s.sessions.create(terminal()).is_ok());
+}
+
+#[test]
+fn given_programs_that_never_said_where_they_are_when_counting_then_their_real_folder_counts() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/other");
+    s.processes.run(200, LEADER, LEADER, "node server.js", "/w/fix/packages/web");
+    s.processes.run(300, 1, 300, "node left-behind.js", "/w/fix");
+    s.processes.run(301, 1, 301, "-zsh", "/w/fix");
+    s.processes.run(302, 1, 302, "vim", "/w/fix-old");
+    let id = WorkspaceId::new("ws_fix");
+
+    // When
+    let counts = ["/w/fix", "/w/other", "/w/none"].map(|path| s.sessions.count_in(&id, &root(path)));
+    s.processes.fail();
+    let failed = s.sessions.count_in(&id, &root("/w/none"));
+
+    // Then
+    assert_eq!(counts, [Known::Yes(2), Known::Yes(1), Known::Yes(0)]);
+    assert_eq!(failed, Known::Unknown);
+}
+
+#[test]
+fn given_terminal_that_is_starting_when_the_daemon_ends_then_it_is_told_to_end() {
+    // Given
+    let s = setup();
+    let sessions = s.sessions.clone();
+    *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| sessions.shut(true).unwrap()));
+
+    // When
+    s.sessions.create(terminal()).unwrap();
+
+    // Then
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }

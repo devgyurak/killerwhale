@@ -87,9 +87,11 @@ pub struct WorktreeInspection {
     pub operation_in_progress: Known<bool>,
     pub submodules: Known<bool>,
     pub hidden_changes: Known<bool>,
+    /// Differs when the list of changed and ignored files does.
+    pub digest: Option<u64>,
 }
 
-/// What is left of an archived worktree besides the snapshot.
+/// What is left of a removed worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Retired {
     /// Set when something could not be deleted.
@@ -118,7 +120,13 @@ pub trait Git: Send + Sync {
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
     ) -> Result<Retired, GitError>;
-    fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError>;
+    /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
+    fn remove(
+        &self,
+        repo: &CanonicalPath,
+        worktree: &CanonicalPath,
+        seen: &WorktreeInspection,
+    ) -> Result<Retired, GitError>;
     /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached, and puts the kept
     /// files back. Can be repeated after a failure.
     fn restore(
@@ -144,9 +152,9 @@ pub trait Files: Send + Sync {
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
 }
 
-/// Number of terminals and agents running in a workspace.
+/// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &WorkspaceId) -> Known<u32>;
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32>;
 }
 
 /// What to run in a new terminal.
@@ -219,10 +227,30 @@ pub trait Terminal: Send + Sync {
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError>;
     /// Grows with every piece of output. Tells whether a stored screen is out of date.
     fn output_count(&self) -> u64;
-    /// Process group in the foreground, for finding out what runs in the terminal.
-    fn foreground(&self) -> Option<u32>;
+    /// Process of the program. It leads the terminal session, to which everything started from it belongs.
+    fn leader(&self) -> Option<u32>;
     /// Hangs up, then kills what is still there after a grace period. Returns at once.
     fn terminate(&self);
+}
+
+/// A running program, of any user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    pub parent: u32,
+    /// It has a terminal.
+    pub interactive: bool,
+    /// Program and arguments, joined with spaces. May hold secrets, so it is never logged or stored.
+    pub command: String,
+}
+
+pub trait Processes: Send + Sync {
+    /// Everything that runs. Does not include programs that ended and wait to be reaped.
+    fn list(&self) -> std::io::Result<Vec<Process>>;
+    /// Current folder of a process. None when it is gone or belongs to somebody else.
+    fn cwd(&self, pid: u32) -> Option<PathBuf>;
+    /// Leader of the terminal session a process belongs to.
+    fn session_of(&self, pid: u32) -> Option<u32>;
 }
 
 /// Screens of terminals, kept so that they survive the daemon.

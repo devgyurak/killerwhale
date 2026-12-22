@@ -525,6 +525,8 @@ dependencies = [
  "getrandom 0.4.4",
  "kw-app",
  "kw-core",
+ "libc",
+ "rustix",
  "tempfile",
 ]
 

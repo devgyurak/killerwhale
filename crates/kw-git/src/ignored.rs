@@ -1,39 +1,36 @@
 //! Ignored files in an archived worktree. git cannot store them, so those worth keeping stay on disk.
 
+use std::collections::HashSet;
 use std::io::{ErrorKind, Result};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use kw_core::git::{ChangeKind, Status};
 
-/// Folders that installing or building brings back. They can hold gigabytes.
-const REBUILDABLE: &[&str] = &[
-    "node_modules",
-    "bower_components",
-    "target",
-    "build",
-    "dist",
-    "out",
-    "coverage",
-    "__pycache__",
-    "venv",
-    ".venv",
-    ".tox",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".parcel-cache",
-    ".cache",
-    ".gradle",
-    ".zig-cache",
-    "zig-cache",
-    "zig-out",
-    "Pods",
-    "DerivedData",
+/// Folders that installing or building brings back, and a file that tells them from a folder the user happened to give that
+/// name. `build`, `dist` or `out` are not here: people keep results in them.
+const REBUILDABLE: &[(&str, Option<&str>)] = &[
+    ("node_modules", None),
+    ("bower_components", None),
+    ("target", Some("CACHEDIR.TAG")),
+    ("venv", Some("pyvenv.cfg")),
+    (".venv", Some("pyvenv.cfg")),
+    ("Pods", Some("Manifest.lock")),
+    ("__pycache__", None),
+    (".tox", None),
+    (".pytest_cache", None),
+    (".mypy_cache", None),
+    (".ruff_cache", None),
+    (".next", None),
+    (".nuxt", None),
+    (".svelte-kit", None),
+    (".turbo", None),
+    (".parcel-cache", None),
+    (".gradle", None),
+    (".zig-cache", None),
+    ("zig-cache", None),
+    ("DerivedData", None),
 ];
 
 /// Ignored files and folders, relative to the worktree.
@@ -53,7 +50,11 @@ impl Ignored {
 
 fn is_rebuildable(worktree: &Path, path: &Path) -> bool {
     let folder = path.as_os_str().as_bytes().ends_with(b"/");
-    let known = path.file_name().is_some_and(|name| REBUILDABLE.iter().any(|known| name == *known));
+    let is_known = |(name, proof): &(&str, Option<&str>)| {
+        path.file_name().is_some_and(|own| own == *name)
+            && proof.is_none_or(|proof| worktree.join(path).join(proof).symlink_metadata().is_ok())
+    };
+    let known = REBUILDABLE.iter().any(is_known);
     let name = path.file_name().map(OsStrExt::as_bytes).unwrap_or_default();
     // Somebody may have cloned a repository into it. What cannot be read is kept.
     (folder && known && !may_hold_repository(&worktree.join(path)).unwrap_or(true))
@@ -71,26 +72,64 @@ fn may_hold_repository(folder: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Deletes a folder except the paths in `keep`, given relative to it. False when something could not be deleted.
-pub(crate) fn delete_except(folder: &Path, keep: &[PathBuf]) -> bool {
-    if keep.is_empty() {
+/// Files that must survive, by what they are and not by name: git may spell a name differently than the disk does (macOS
+/// has two forms of accented and Korean letters).
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    files: HashSet<(u64, u64)>,
+    /// Folders that contain them.
+    above: HashSet<(u64, u64)>,
+}
+
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let meta = path.symlink_metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+impl Kept {
+    /// Fails when one of them cannot be found.
+    pub(crate) fn find(folder: &Path, paths: &[PathBuf]) -> Result<Self> {
+        let mut kept = Self::default();
+        for path in paths {
+            kept.files.insert(identity(&folder.join(path))?);
+            for parent in path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()) {
+                kept.above.insert(identity(&folder.join(parent))?);
+            }
+        }
+        Ok(kept)
+    }
+}
+
+/// Deletes a folder except what is kept. False when something could not be deleted.
+pub(crate) fn delete_except(folder: &Path, kept: &Kept) -> bool {
+    if kept.files.is_empty() {
         return !matches!(std::fs::remove_dir_all(folder), Err(e) if e.kind() != ErrorKind::NotFound);
     }
     let Ok(entries) = std::fs::read_dir(folder) else { return false };
     let mut clean = true;
     for entry in entries {
-        let Ok(entry) = entry else { return false };
-        let name = entry.file_name();
-        let inside: Vec<_> =
-            keep.iter().filter_map(|path| path.strip_prefix(&name).ok()).map(Path::to_path_buf).collect();
-        if inside.iter().any(|rest| rest.as_os_str().is_empty()) {
+        let Ok(path) = entry.map(|entry| entry.path()) else { return false };
+        let Ok(own) = identity(&path) else {
+            clean = false;
+            continue;
+        };
+        if kept.files.contains(&own) {
             continue;
         }
-        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        clean &=
-            if is_dir { delete_except(&entry.path(), &inside) } else { std::fs::remove_file(entry.path()).is_ok() };
+        // Not through a link: that is a file here.
+        let is_dir = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        clean &= match (is_dir, kept.above.contains(&own)) {
+            (true, true) => delete_except(&path, kept),
+            (true, false) => std::fs::remove_dir_all(&path).is_ok(),
+            (false, _) => std::fs::remove_file(&path).is_ok(),
+        };
     }
     clean
+}
+
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    let plain = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+    plain(a) && plain(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Moves everything in `from` into `to` and removes what is then empty. A file that exists on both sides is put next to
@@ -104,13 +143,17 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
             Err(e) => return Err(e),
             Ok(there) if there.is_dir() && entry.file_type()?.is_dir() => merge(&entry.path(), &target)?,
             Ok(_) => {
-                let mut name = entry.file_name();
-                name.push(".archived");
-                let beside = to.join(name);
-                if beside.symlink_metadata().is_ok() {
-                    return Err(std::io::Error::new(ErrorKind::AlreadyExists, beside.display().to_string()));
+                if is_same_file(&entry.path(), &target) {
+                    std::fs::remove_file(entry.path())?;
+                    continue;
                 }
-                std::fs::rename(entry.path(), beside)?;
+                let beside = (1..).map(|number| {
+                    let mut name = entry.file_name();
+                    name.push(if number == 1 { ".archived".into() } else { format!(".archived-{number}") });
+                    to.join(name)
+                });
+                let free = beside.into_iter().find(|path| path.symlink_metadata().is_err());
+                std::fs::rename(entry.path(), free.unwrap_or(target))?;
             }
         }
     }
