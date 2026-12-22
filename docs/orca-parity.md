@@ -53,6 +53,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
+| Started in a linked worktree of a repository made with `--separate-git-dir`, where git cannot tell the main folder | Belongs to that worktree, if the repository is a project. If not, `project add` asks for the main folder |
 | A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |
 | Belongs to no workspace | Not discarded; shown as "unregistered" |
 

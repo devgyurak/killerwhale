@@ -13,7 +13,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ports::{
-    Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, Retired, Store, StoreError, WorktreeInspection,
+    Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, RepoLocation, Retired, Store, StoreError,
+    WorktreeInspection,
 };
 
 const PROJECT: &str = "project";
@@ -112,6 +113,15 @@ fn put<T: Serialize>(kind: &'static str, id: &str, value: &T) -> Result<Change, 
     Ok(Change::Put { kind, id: id.to_owned(), json })
 }
 
+/// The known project of a repository.
+pub(crate) fn project_of<'a>(git: &dyn Git, projects: &'a [Project], place: &RepoLocation) -> Option<&'a Project> {
+    let mut known = projects.iter().filter(|project| project.kind == ProjectKind::Git);
+    match &place.main_root {
+        Some(root) => known.find(|project| project.root == *root),
+        None => known.find(|p| git.locate(&p.root).is_ok_and(|other| other.common_dir == place.common_dir)),
+    }
+}
+
 impl Workspaces {
     pub fn open(ports: Ports, worktrees_dir: PathBuf) -> Result<Self, WorkspaceError> {
         let store = ports.store.as_ref();
@@ -157,7 +167,14 @@ impl Workspaces {
                 other => other?,
             };
             let inside = place.toplevel.as_ref().and_then(|top| dir.relative_to(top));
-            (ProjectKind::Git, place.main_root, inside.filter(|p| !p.as_os_str().is_empty()))
+            let known = || project_of(&*self.ports.git, &self.projects, &place).map(|project| project.root.clone());
+            let root = place.main_root.clone().or_else(known).ok_or_else(|| {
+                let data = &place.common_dir;
+                GitError::Refused(format!(
+                    "the main folder of this repository cannot be found from here (its data is in {data}); add that folder"
+                ))
+            })?;
+            (ProjectKind::Git, root, inside.filter(|p| !p.as_os_str().is_empty()))
         };
         // One project per root, or its folders would have two owners.
         if let Some(at) = self.projects.iter().position(|p| p.root == root) {
@@ -174,8 +191,8 @@ impl Workspaces {
             return Ok(id);
         }
         // A worktree of a known repository, added as if it were a plain folder. The repository may not know it yet.
-        let main = self.ports.git.locate(&root).ok().map(|place| place.main_root);
-        let repository = self.projects.iter().find(|p| p.kind == ProjectKind::Git && Some(&p.root) == main.as_ref());
+        let place = self.ports.git.locate(&root).ok();
+        let repository = place.and_then(|place| project_of(&*self.ports.git, &self.projects, &place));
         if let Some(id) = repository.map(|project| project.id.clone()) {
             self.refresh(&id)?;
         }
@@ -392,7 +409,10 @@ impl Workspaces {
         } else {
             if project.kind == ProjectKind::Git {
                 let is_ours = match self.ports.git.locate(&workspace.path) {
-                    Ok(place) => place.toplevel.as_ref() == Some(&workspace.path) && place.main_root == project.root,
+                    Ok(place) => {
+                        let owner = project_of(&*self.ports.git, &self.projects, &place);
+                        place.toplevel.as_ref() == Some(&workspace.path) && owner.is_some_and(|p| p.id == project.id)
+                    }
                     Err(GitError::NotARepository(_)) => false,
                     Err(error) => return Err(error.into()),
                 };

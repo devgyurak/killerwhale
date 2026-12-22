@@ -64,8 +64,11 @@ pub enum GitError {
 pub struct RepoLocation {
     /// Root of the working tree the folder belongs to. None in a bare repository.
     pub toplevel: Option<CanonicalPath>,
-    /// Root of the main working tree, or the repository folder when bare.
-    pub main_root: CanonicalPath,
+    /// Root of the main working tree, or the repository folder when bare. None when git cannot tell: a linked worktree of
+    /// a repository made with `--separate-git-dir` leads only to the git data.
+    pub main_root: Option<CanonicalPath>,
+    /// Git data that all worktrees of the repository share.
+    pub common_dir: CanonicalPath,
 }
 
 #[derive(Debug, Clone)]

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use rstest::rstest;
+
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
@@ -509,14 +511,22 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     assert!(pong.contains("pid"), "{pong}");
 }
 
-#[test]
-fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_then_it_belongs_there() {
+#[rstest]
+#[case::ordinary_repository(&["init", "-q"])]
+#[case::git_data_in_another_folder(&["init", "-q", "--separate-git-dir", "../data.git"])]
+fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_then_it_belongs_there(
+    #[case] init: &[&str],
+) {
     // Given
     let world = World::new();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path("app")).args(args).status()
+    };
+    git(init).unwrap();
     world.kw("app", &["project", "add"]);
-    let mut git = Command::new("git");
-    isolated(&mut git, &world.path(""));
-    let added = git.current_dir(world.path("app")).args(["worktree", "add", "-q", ".claude/worktrees/task"]).status();
+    let added = git(&["worktree", "add", "-q", ".claude/worktrees/task"]);
 
     // When
     let current = world.kw("app/.claude/worktrees/task/packages/web", &["worktree", "current"]);
