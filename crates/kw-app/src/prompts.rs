@@ -145,7 +145,7 @@ impl Prompts {
         let (agent, _) = ready(sessions, id, manner).map_err(typed)?;
         if manner == Manner::Resting {
             // The line was empty before, so anything more on it is somebody else's.
-            if !sessions.submit(&session, own.len()).map_err(typed)? {
+            if !sessions.submit(&session, own.len().unwrap_or_default()).map_err(typed)? {
                 return Err(typed(Failure::new(FailureKind::Conflict, "somebody is typing there, too")));
             }
         } else {

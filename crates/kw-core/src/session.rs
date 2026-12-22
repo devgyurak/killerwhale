@@ -120,7 +120,11 @@ fn sequence(typed: &[u8]) -> Option<usize> {
         b'[' if typed.get(2) == Some(&b'M') => exactly(6),
         b'[' => until(2, |byte| (0x40..=0x7e).contains(byte)),
         b'O' => exactly(3),
-        b']' | b'P' | b'_' => until(2, |byte| matches!(byte, 0x07 | b'\\')),
+        // Alone it is a letter with Alt. An answer never has an Enter in it.
+        b']' | b'P' | b'_' if typed.len() > 2 => {
+            let end = until(2, |byte| matches!(byte, 0x07 | b'\\' | b'\r'))?;
+            Some(if typed.get(end - 1) == Some(&b'\r') { end - 1 } else { end })
+        }
         0x1b => Some(1),
         _ => Some(2),
     }
@@ -141,19 +145,25 @@ pub struct Draft {
     half: Vec<u8>,
     /// Inside of a paste, where Enter is a part of the text.
     pasting: bool,
+    /// The last key was a backslash, after which Enter only begins a new line.
+    escaped: bool,
+    /// An earlier input was called up, and nobody knows how long it is.
+    recalled: bool,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.blanks.is_empty()
+        self.blanks.is_empty() && !self.recalled
     }
 
-    pub fn len(&self) -> usize {
-        self.blanks.len()
+    /// None when that is not known.
+    pub fn len(&self) -> Option<usize> {
+        (!self.recalled).then_some(self.blanks.len())
     }
 
     pub fn forget_text(&mut self) {
         self.blanks.clear();
+        self.recalled = false;
     }
 
     fn add(&mut self, is_blank: bool) {
@@ -168,8 +178,8 @@ impl Draft {
     }
 
     pub fn type_in(&mut self, typed: &[u8]) {
-        // A lone Escape is a key. Only these go on.
-        let goes_on = self.half.len() > 1 || matches!(typed.first(), Some(b'[' | b'O' | b']' | b'P' | b'_'));
+        // A lone Escape is a key. Only what comes at once and looks like the rest of an arrow or a paste goes on.
+        let goes_on = self.half.len() > 1 || matches!(typed, [b'[' | b'O', _, ..]);
         let mut all = if goes_on { std::mem::take(&mut self.half) } else { Vec::new() };
         self.half.clear();
         all.extend_from_slice(typed);
@@ -179,7 +189,8 @@ impl Draft {
             match first {
                 0x1b => {
                     let Some(known) = sequence(rest) else {
-                        self.half = rest.iter().copied().take(MAX_HALF).collect();
+                        // Nothing that long is a key or an answer.
+                        self.half = if rest.len() <= MAX_HALF { rest.to_vec() } else { Vec::new() };
                         return;
                     };
                     length = known;
@@ -188,12 +199,19 @@ impl Draft {
                         Some(b"\x1b[201~") => self.pasting = false,
                         // Alt and Backspace.
                         Some(b"\x1b\x7f") => self.erase_word(),
+                        // Up and down.
+                        Some(b"\x1b[A" | b"\x1bOA") => self.recalled = true,
+                        Some(b"\x1b[B" | b"\x1bOB") => self.recalled = false,
                         _ => {}
                     }
                 }
                 b'\r' | b'\n' | b'\t' | b' ' if self.pasting => self.add(true),
+                b'\r' if self.escaped => self.add(true),
                 // Enter, Ctrl-C and Ctrl-U.
-                b'\r' | 0x03 | 0x15 => self.blanks.clear(),
+                b'\r' | 0x03 | 0x15 => self.forget_text(),
+                // Ctrl-P and Ctrl-N, as up and down.
+                0x10 => self.recalled = true,
+                0x0e => self.recalled = false,
                 0x7f | 0x08 => drop(self.blanks.pop()),
                 0x17 => self.erase_word(),
                 b' ' => self.add(true),
@@ -201,6 +219,7 @@ impl Draft {
                 0x21..=0x7e | 0xc0.. => self.add(false),
                 _ => {}
             }
+            self.escaped = *first == b'\\' && !self.pasting;
             rest = rest.get(length..).unwrap_or_default();
         }
     }
@@ -336,9 +355,18 @@ mod tests {
     #[case::other_letters_erased("고|\x7f", false)] // lang-ok
     #[case::paste("\x1b[200~fix\rit\r\x1b[201~", true)]
     #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
-    #[case::arrow("\x1b[A\x1bOB", false)]
-    #[case::arrow_in_two_pieces("\x1b|[A", false)]
-    #[case::arrow_in_three_pieces("\x1b[|1;5|A", false)]
+    #[case::up_and_down("\x1b[A\x1bOB", false)]
+    #[case::earlier_input("\x1b[A", true)]
+    #[case::earlier_input_changed("\x1bOA|\x7f", true)]
+    #[case::earlier_input_submitted("\x10|\r", false)]
+    #[case::arrow_in_two_pieces("\x1b|[C", false)]
+    #[case::new_line_after_a_backslash("one\\|\r", true)]
+    #[case::pasted_backslash("\x1b[200~one\\\x1b[201~|\r", false)]
+    #[case::text_after_escape_that_looks_like_an_answer("\x1b|Please", true)]
+    #[case::text_after_alt_p("\x1bP|x", true)]
+    #[case::enter_in_half_an_answer("\x1b]11;|\rnext", true)]
+    #[case::answer_in_two_pieces("\x1b]11;rgb|:00/00/00\x07", false)]
+    #[case::arrow_in_three_pieces("\x1b[|1;5|C", false)]
     #[case::text_after_escape("\x1b|fix", true)]
     #[case::mouse("\x1b[<0;12;4M\x1b[M !!", false)]
     #[case::answer_to_the_program("\x1b]11;rgb:00/00/00\x07\x1b[?62c", false)]

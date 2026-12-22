@@ -760,3 +760,83 @@ fn given_open_and_closed_runs_when_making_an_overview_then_only_open_ones_are_in
     assert_eq!((overview.workers.len(), overview.decisions.len()), (1, 1));
     assert_eq!(overview.unread, [Unread { to: Address::Run(s.run.clone()), count: 1 }]);
 }
+
+/// Its terminal stays open, and the agent in it is no user.
+#[test]
+fn given_worker_that_has_reported_when_its_terminal_decides_about_others_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let (own, other) = (s.task("own", &[]), s.task("other", &[]));
+    s.worker(&own, "a");
+    let working = s.worker(&other, "b");
+    let run = s.run.clone();
+    s.report("a", true).unwrap();
+
+    // When
+    let decided = [Charge::Run, Charge::Task(&other), Charge::Worker(&working)]
+        .map(|of| s.board.check_in_charge(Some(&ses("a")), &run, of).is_ok());
+
+    // Then
+    assert_eq!(decided, [false, false, false]);
+}
+
+#[test]
+fn given_worker_that_was_given_up_when_it_reports_then_the_coordinator_hears_it_once_and_the_task_stays_free() {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    let worker = s.worker(&task, "a");
+    s.board.abandon(&worker, at(4)).unwrap();
+
+    // When
+    let reports = [true, true, false].map(|succeeded| s.report("a", succeeded));
+
+    // Then
+    assert_eq!(reports, [Ok(Reported::TooLate), Ok(Reported::Again), Err(BoardError::Reported(worker))]);
+    assert_eq!((s.state(&task), s.mail()), (TaskState::Ready, vec![MailKind::Note]));
+}
+
+/// The boss of the run, `a` who works for it, and `b` who works for `a`.
+fn nested(s: &mut Setup) -> [WorkerId; 2] {
+    let own = s.task("own", &[]);
+    let above = s.worker(&own, "a");
+    let part = NewTask { spec: "part".into(), parent: Some(own), ..NewTask::default() };
+    let part = s.board.add_task(&s.run.clone(), part, at(4)).unwrap();
+    let below = s.board.hire(&part, Hired { by: Some(ses("a")), ..hired("b") }, at(5)).unwrap();
+    s.board.opened(&below, None, 5);
+    s.board.confirmed(&below);
+    [above, below]
+}
+
+#[test]
+fn given_worker_with_a_helper_when_the_helper_asks_and_reports_then_only_the_worker_hears_it() {
+    // Given
+    let mut s = setup();
+    let [above, below] = nested(&mut s);
+
+    // When
+    s.board.ask(&below, "which?".into(), at(6)).unwrap();
+    let waits = s.board.is_waiting_for_workers(&above);
+    s.report("b", true).unwrap();
+
+    // Then
+    let heard: Vec<_> = s.board.unread(&[Address::Worker(above.clone())]).iter().map(|mail| mail.kind).collect();
+    assert_eq!(heard, [MailKind::Question, MailKind::Report]);
+    assert_eq!((s.mail(), waits, s.board.is_waiting_for_workers(&above)), (vec![], true, false));
+}
+
+#[test]
+fn given_question_of_a_helper_when_the_worker_above_it_ends_then_the_coordinator_gets_it() {
+    // Given
+    let mut s = setup();
+    let [above, below] = nested(&mut s);
+    let question = s.board.ask(&below, "which?".into(), at(6)).unwrap();
+    s.board.mark_read(&[question], &[Address::Worker(above.clone())], 7);
+
+    // When
+    s.vanish(&above);
+    s.report("b", true).unwrap();
+
+    // Then
+    assert_eq!(s.mail(), [MailKind::Question, MailKind::Alert, MailKind::Report]);
+}

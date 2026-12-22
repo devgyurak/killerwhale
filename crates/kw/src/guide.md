@@ -40,5 +40,6 @@ The user answers outside of the terminals of the run; do not answer for them.
 - `kw ask "<question>"` asks the coordinator. End your turn; you are told when the answer is there, and
   `kw mail check` shows it.
 - `kw worker note "<where you are>"` during long work.
-- You may split your task with `kw task add` and start workers for the parts. Other tasks and workers are not yours to
+- You may split your task with `kw task add` and start workers for the parts. They report and ask to you, as you do to
+  the coordinator: end your turn, and answer with `kw mail answer`. Other tasks and workers are not yours to
   stop, settle, or answer for.

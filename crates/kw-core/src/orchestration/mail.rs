@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::board::{Board, BoardError, Key, Now};
-use super::{Address, MAX_SPEC, Mail, MailKind};
+use super::{Address, MAX_SPEC, Mail, MailKind, Worker};
 use crate::id::{MailId, RunId, SessionId, WorkerId};
 use crate::project::Millis;
 
@@ -88,9 +88,8 @@ impl Board {
         Ok(id)
     }
 
-    /// From killerwhale to the coordinator. A run without one still shows it.
-    pub(super) fn alert(&mut self, run: &RunId, body: String, now: Now<'_>) -> Result<(), BoardError> {
-        let to = Address::Run(run.clone());
+    /// From killerwhale to whoever started a worker. A run without a coordinator still shows it.
+    pub(super) fn alert(&mut self, to: Address, body: String, now: Now<'_>) -> Result<(), BoardError> {
         self.send(Letter { from: Address::System, to, kind: MailKind::Alert, body, reply_to: None }, now).map(drop)
     }
 
@@ -131,23 +130,47 @@ impl Board {
         }
     }
 
-    /// Nobody reads the mail of a worker that has ended. Its coordinator may count on it.
+    /// Who hears from a worker: the one that started it, as long as it works itself, and else the coordinator.
+    /// Source: Orca O/db/dispatch-context, where reports go to the terminal that gave the task.
+    pub(super) fn boss(&self, worker: &Worker) -> Address {
+        let parent = |id: &WorkerId| self.workers.get(id).and_then(|worker| worker.parent.clone());
+        let above = std::iter::successors(worker.parent.clone(), parent).take(self.workers.len());
+        let active = above.into_iter().find(|id| self.worker(id).is_ok_and(|worker| worker.state.is_active()));
+        active.map_or_else(|| Address::Run(worker.run.clone()), Address::Worker)
+    }
+
+    /// Nobody reads the mail of a worker that has ended. What its own workers told it is for the next one above, who
+    /// also hears what never reached it.
     pub(super) fn return_mail(&mut self, worker: &WorkerId, now: Now<'_>) {
         let own = [Address::Worker(worker.clone())];
-        let unread: Vec<_> = self.unread(&own).iter().map(|mail| mail.id.clone()).collect();
-        let Some(run) = self.worker(worker).ok().map(|worker| worker.run.clone()).filter(|_| !unread.is_empty()) else {
-            return;
+        let Ok(boss) = self.worker(worker).map(|worker| self.boss(worker)) else { return };
+        let is_open = |mail: &Mail| mail.kind == MailKind::Question && mail.answer.is_none();
+        let is_news = |mail: &Mail| {
+            mail.read_at.is_none() && matches!(mail.kind, MailKind::Report | MailKind::Alert | MailKind::Question)
         };
+        let to_boss = |mail: &&Arc<Mail>| own.contains(&mail.to) && (is_open(mail) || is_news(mail));
+        let moved: Vec<_> = self.mail.values().filter(to_boss).map(|mail| mail.id.clone()).collect();
+        for id in moved {
+            if let Some(mail) = self.mail.get_mut(&id) {
+                let mail = Arc::make_mut(mail);
+                (mail.to, mail.read_at) = (boss.clone(), None);
+                self.touch(Key::Mail(id));
+            }
+        }
+        let unread: Vec<_> = self.unread(&own).iter().map(|mail| mail.id.clone()).collect();
+        if unread.is_empty() {
+            return;
+        }
         self.mark_read(&unread, &own, now.time);
         let count = unread.len();
         let body = format!("Worker {worker} ended before it read {count} of your messages: {}", names(&unread));
         // The text is short and the run exists.
-        let _ = self.alert(&run, body, now);
+        let _ = self.alert(boss, body, now);
     }
 
     pub fn ask(&mut self, worker: &WorkerId, question: String, now: Now<'_>) -> Result<MailId, BoardError> {
-        let run = self.active(worker)?.run.clone();
-        let (from, to) = (Address::Worker(worker.clone()), Address::Run(run));
+        let to = self.boss(self.active(worker)?);
+        let from = Address::Worker(worker.clone());
         self.send(Letter { from, to, kind: MailKind::Question, body: question, reply_to: None }, now)
     }
 

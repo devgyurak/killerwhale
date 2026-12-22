@@ -26,6 +26,7 @@ pub enum RunCommand {
     /// Start a run and coordinate it from this terminal.
     Create {
         /// What shall be reached. `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         objective: String,
     },
     List,
@@ -54,7 +55,7 @@ pub enum TaskCommand {
         /// `-` reads it from standard input.
         #[arg(allow_hyphen_values = true)]
         spec: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Tasks that have to be completed first.
         #[arg(long)]

@@ -29,6 +29,8 @@ const DECISION: &str = "decision";
 /// A worker without a sign of work for this long is reported. Source: Orca
 /// src/shared/orchestration/orchestration-timing-budgets.ts
 const START_PATIENCE: Millis = 60_000;
+/// How long it may take until a worker has its terminal. A large worktree and its setup come first.
+const OPEN_PATIENCE: Millis = 30 * 60_000;
 /// Agents rest for a moment between two steps, too.
 const REST: Millis = 15_000;
 /// An agent that did not read its mail is told again.
@@ -224,13 +226,15 @@ impl Teams {
                     if worker.state == WorkerState::Working
                         && !worker.stalled
                         && now.saturating_sub(since) >= REST
-                        && !board.is_asking(id) =>
+                        && !board.is_asking(id)
+                        && !board.is_waiting_for_workers(id) =>
                 {
                     self.change(|board, now| board.stalled(id, now))
                 }
                 Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works => {
-                    let late = worker.opened_at.is_some_and(|opened| now.saturating_sub(opened) >= START_PATIENCE);
-                    if late && worker.state == WorkerState::Starting {
+                    let (since, patience) =
+                        worker.opened_at.map_or((worker.started_at, OPEN_PATIENCE), |opened| (opened, START_PATIENCE));
+                    if now.saturating_sub(since) >= patience && worker.state == WorkerState::Starting {
                         self.change(|board, now| board.unconfirmed(id, now))
                     } else {
                         Ok(())
@@ -266,8 +270,10 @@ impl Teams {
             if sessions.is_shut() {
                 return;
             }
-            // An agent that cannot be reached now is tried again on the next call. Its mail stays unread.
-            if prompts.send(sessions, &agent.id, &pointer(mail.len()), Manner::Resting).is_ok() {
+            let sent = prompts.send(sessions, &agent.id, &pointer(mail.len()), Manner::Resting);
+            // An agent that cannot be reached now is tried again on the next call. Its mail stays unread. When the text
+            // is on the line without having been submitted, another one would only make it longer.
+            if sent.is_ok() || sent.is_err_and(|unsent| unsent.typed) {
                 let told = Told { mail, at: self.ports.clock.now() };
                 self.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session, told);
             }
@@ -309,8 +315,10 @@ impl Teams {
     pub fn check_may_decide(&self, session: Option<&SessionId>, decision: &DecisionId) -> Result<(), Failure> {
         let board = self.board();
         let run = &board.decision(decision)?.run;
-        let own = session.map(|session| board.mailboxes(session)).unwrap_or_default();
-        let is_of_run = own.iter().any(|address| board.run_of(address).as_ref() == Some(run));
+        let is_of_run = session.is_some_and(|session| {
+            let coordinates = board.coordinated_by(session).is_some_and(|own| own.id == *run);
+            coordinates || board.workers_in(session, run).next().is_some()
+        });
         if is_of_run {
             let message = "this question is for the user, who answers it outside of the terminals of this run";
             return Err(Failure::new(FailureKind::Conflict, message));
@@ -406,8 +414,10 @@ impl Teams {
         text: String,
     ) -> Result<(), Failure> {
         self.change(|board, now| {
-            let run = board.mail(id)?.run.clone();
-            board.check_in_charge(session, &run, Charge::Run)?;
+            let question = board.mail(id)?;
+            let (run, from) = (question.run.clone(), question.from.clone());
+            let of = if let Address::Worker(worker) = &from { Charge::Worker(worker) } else { Charge::Run };
+            board.check_in_charge(session, &run, of)?;
             board.answer(id, Self::sender(board, session, &run, other), text, now)
         })
     }

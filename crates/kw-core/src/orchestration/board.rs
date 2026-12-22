@@ -215,11 +215,23 @@ impl Board {
         self.workers().find(|worker| worker.state.is_active() && worker.session == *session)
     }
 
+    /// The workers a terminal has had in a run. An agent stays there after its report.
+    pub fn workers_in<'a>(&'a self, session: &'a SessionId, run: &'a RunId) -> impl Iterator<Item = &'a Worker> {
+        self.workers().filter(move |worker| worker.session == *session && worker.run == *run)
+    }
+
+    /// Has it workers of its own that are not done yet?
+    pub fn is_waiting_for_workers(&self, id: &WorkerId) -> bool {
+        self.workers().any(|worker| worker.state.is_active() && worker.parent.as_ref() == Some(id))
+    }
+
     /// Workers may not decide about what is not theirs: a mistake of one would undo the work of the others. Everybody
     /// else acts for the user.
     pub fn check_in_charge(&self, session: Option<&SessionId>, run: &RunId, of: Charge<'_>) -> Result<(), BoardError> {
-        let own = session.and_then(|session| self.worker_in(session)).filter(|worker| worker.run == *run);
-        let Some(own) = own else { return Ok(()) };
+        let own: Vec<_> = session.into_iter().flat_map(|session| self.workers_in(session, run)).collect();
+        let Some(last) = own.iter().max_by_key(|worker| (worker.state.is_active(), worker.started_at)) else {
+            return Ok(());
+        };
         let mut above = match of {
             Charge::Run => None,
             Charge::Task(id) => self.task(id)?.parent.as_ref().map(|task| (Some(task), None)),
@@ -228,14 +240,14 @@ impl Board {
         // Neither tasks nor workers can be nested deeper than there are of them.
         for _ in 0..=self.tasks.len().max(self.workers.len()) {
             above = match above {
-                Some((Some(task), _)) if *task == own.task => return Ok(()),
-                Some((_, Some(worker))) if *worker == own.id => return Ok(()),
+                Some((Some(task), _)) if own.iter().any(|own| own.task == *task) => return Ok(()),
+                Some((_, Some(worker))) if own.iter().any(|own| own.id == *worker) => return Ok(()),
                 Some((Some(task), _)) => self.task(task)?.parent.as_ref().map(|task| (Some(task), None)),
                 Some((_, Some(worker))) => self.worker(worker)?.parent.as_ref().map(|worker| (None, Some(worker))),
                 _ => break,
             };
         }
-        Err(BoardError::NotInCharge(own.id.clone()))
+        Err(BoardError::NotInCharge(last.id.clone()))
     }
 
     pub fn coordinated_by(&self, session: &SessionId) -> Option<&Run> {
@@ -558,6 +570,7 @@ impl Board {
             note: None,
             outcome: None,
             unheard: false,
+            reported: None,
             stalled: false,
             started_at: now.time,
             opened_at: (!hired.own_terminal).then_some(now.time),
@@ -626,7 +639,7 @@ impl Board {
         }
         self.change_worker(id, |worker| worker.state = WorkerState::Unconfirmed);
         let body = format!("Worker {id} was started, but nothing shows that it took its task. Look at its terminal.");
-        self.alert(&worker.run, body, now)
+        self.alert(self.boss(&worker), body, now)
     }
 
     /// The agent rests without having reported or asked. Told once.
@@ -637,7 +650,7 @@ impl Board {
         }
         self.change_worker(id, |worker| worker.stalled = true);
         let body = format!("Worker {id} ended its turn without a report. Send it a message, or look at its terminal.");
-        self.alert(&worker.run, body, now)
+        self.alert(self.boss(&worker), body, now)
     }
 
     pub fn note(&mut self, id: &WorkerId, note: &str) -> Result<(), BoardError> {
@@ -663,22 +676,22 @@ impl Board {
         let worker = last.cloned().ok_or_else(|| BoardError::NotFound("task of this terminal".into()))?;
         let state = if succeeded { WorkerState::Succeeded } else { WorkerState::Failed };
         let id = worker.id.clone();
-        if !worker.state.is_active() && !worker.unheard {
-            let is_same = worker.state == state;
-            return if is_same { Ok((id, Reported::Again)) } else { Err(BoardError::Reported(id)) };
+        if let Some(before) = worker.reported {
+            return if before == succeeded { Ok((id, Reported::Again)) } else { Err(BoardError::Reported(id)) };
         }
         let task = self.task(&worker.task)?;
-        if !worker.state.is_active() && !self.is_awaited(&worker, task) {
+        let (from, to) = (Address::Worker(id.clone()), self.boss(&worker));
+        // Whoever stopped it or gave it up has decided about the task already.
+        if !worker.state.is_active() && !(worker.unheard && self.is_awaited(&worker, task)) {
             let body = format!("Worker {id} reported late on task {}, which has moved on:\n{report}", worker.task);
-            let (from, to) = (Address::Worker(id.clone()), Address::Run(worker.run.clone()));
             self.send(Letter { from, to, kind: MailKind::Note, body, reply_to: None }, now)?;
-            self.change_worker(&id, |worker| worker.unheard = false);
+            self.change_worker(&id, |worker| worker.reported = Some(succeeded));
             return Ok((id, Reported::TooLate));
         }
         let verb = if succeeded { "finished" } else { "could not finish" };
         let body = format!("Worker {id} {verb} task {} ({}):\n{report}", worker.task, task.title);
-        let (from, to) = (Address::Worker(id.clone()), Address::Run(worker.run.clone()));
         self.send(Letter { from, to, kind: MailKind::Report, body, reply_to: None }, now)?;
+        self.change_worker(&id, |worker| worker.reported = Some(succeeded));
         self.end(&id, state, Some(report.clone()), false, now);
         self.change_task(&worker.task, now.time, |task| task.losses = 0);
         let outcome = if succeeded { TaskState::Completed } else { TaskState::Failed };
@@ -705,7 +718,7 @@ impl Board {
             self.reopen(&worker.task, now.time);
             "The task is free again."
         };
-        self.alert(&worker.run, format!("Worker {id} ended without a report. {next}"), now)
+        self.alert(self.boss(&worker), format!("Worker {id} ended without a report. {next}"), now)
     }
 
     /// The terminal to end for a worker that shall stop. The record changes when the agent is gone.
@@ -740,7 +753,7 @@ impl Board {
                         "killerwhale was restarted while worker {} worked. Restart its terminal to go on, or abandon it.",
                         worker.id
                     );
-                    self.alert(&worker.run, body, now)?;
+                    self.alert(self.boss(&worker), body, now)?;
                 }
                 // It never got its terminal, or that was removed.
                 (_, false) => {

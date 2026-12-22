@@ -454,7 +454,7 @@ impl Sessions {
         let is_answer = self.agents.is_asking(id);
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
-        if only_if.is_some_and(|expected| expected != draft.len()) {
+        if only_if.is_some_and(|expected| Some(expected) != draft.len()) {
             return Ok(false);
         }
         terminal.write(bytes)?;

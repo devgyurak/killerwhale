@@ -320,7 +320,7 @@ fn given_daemon_that_ends_when_its_terminals_end_first_then_no_worker_counts_as_
 }
 
 #[test]
-fn given_worker_whose_worktree_takes_minutes_when_it_has_no_terminal_yet_then_nobody_is_alarmed() {
+fn given_worker_whose_worktree_takes_minutes_when_it_has_no_terminal_yet_then_nobody_is_alarmed_at_first() {
     // Given
     let s = setup();
     let hired = Hired {
@@ -337,12 +337,17 @@ fn given_worker_whose_worktree_takes_minutes_when_it_has_no_terminal_yet_then_no
         board.hire(&task, hired, now)
     });
 
+    let slow = slow.unwrap();
+
     // When
-    s.at(10 * MINUTE);
-    s.teams.observe(&s.sessions);
+    let states = [10, 31].map(|minutes| {
+        s.at(minutes * MINUTE);
+        s.teams.observe(&s.sessions);
+        s.teams.worker(&slow).unwrap().state
+    });
 
     // Then
-    assert_eq!(s.teams.worker(&slow.unwrap()).unwrap().state, WorkerState::Starting);
+    assert_eq!(states, [WorkerState::Starting, WorkerState::Unconfirmed]);
 }
 
 #[test]
@@ -408,7 +413,11 @@ fn given_resting_agent_when_somebody_types_during_the_delivery_then_their_text_i
 
     // When
     let prompts = s.prompts();
+    s.sessions.write(&s.terminal, b"\x15").unwrap();
+    let again = s.prompts();
 
     // Then
-    assert_eq!(prompts, expected);
+    let typed = s.terminals.typed.lock().unwrap().clone();
+    let pastes = String::from_utf8(typed).unwrap().matches("\x1b[200~").count();
+    assert_eq!((prompts, again, pastes), (expected, expected, 1));
 }

@@ -113,9 +113,12 @@ pub struct Worker {
     pub note: Option<String>,
     /// Its report, or why there is none.
     pub outcome: Option<String>,
-    /// We ended the attempt without having heard from it. A late report still counts.
+    /// The agent was gone all of a sudden. A late report still counts.
     #[serde(default)]
     pub unheard: bool,
+    /// Whether it reported success, once it has reported anything.
+    #[serde(default)]
+    pub reported: Option<bool>,
     /// The coordinator knows that it stopped working without a report.
     #[serde(default)]
     pub stalled: bool,
