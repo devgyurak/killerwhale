@@ -62,17 +62,24 @@ def _pi_prompt(source: str, meta: dict[str, str], body: str) -> str:
     return f"---\ndescription: {description}\n---\n\n<!-- Generated file. Source: {source} -->\n\n{body}\n\nRequested scope: $ARGUMENTS\n"
 
 
+def _source(path: Path) -> Path:
+    """A link out of .claude/ could copy a private file into the repository."""
+    if not path.resolve().is_relative_to(CLAUDE.resolve()):
+        raise ValueError(f"{path.relative_to(ROOT)} points out of .claude/")
+    return path
+
+
 def expected_files() -> dict[Path, bytes]:
     out = {path: text.encode() for path, text in PI_FILES.items()}
     for src in sorted((CLAUDE / "agents").glob("*.md")):
-        meta, body = frontmatter(src.read_text(encoding="utf-8"))
+        meta, body = frontmatter(_source(src).read_text(encoding="utf-8"))
         rel = src.relative_to(ROOT).as_posix()
         out[ROOT / ".codex/agents" / f"{meta['name'].replace('-', '_')}.toml"] = _codex_agent(rel, meta, body).encode()
         out[ROOT / ".pi/prompts" / src.name] = _pi_prompt(rel, meta, body).encode()
     for kind in ("skills", "rules"):
         for src in sorted((CLAUDE / kind).rglob("*")):
             if src.is_file() and src.name != ".DS_Store":
-                out[ROOT / ".agents" / kind / src.relative_to(CLAUDE / kind)] = src.read_bytes()
+                out[ROOT / ".agents" / kind / src.relative_to(CLAUDE / kind)] = _source(src).read_bytes()
     return out
 
 
@@ -118,6 +125,13 @@ def _linked(path: Path) -> bool:
     return any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(ROOT) and p != ROOT)
 
 
+def _put_back(old: Path, path: Path) -> None:
+    try:
+        os.link(old, path)
+    except FileExistsError:  # an editor saved again in the meantime. Both versions stay
+        os.rename(old, path.with_name(f"{path.name}.edited"))
+
+
 def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:
     """Writes the file, or deletes it for None. False, with the file as it was, if somebody else's work would be lost.
 
@@ -132,7 +146,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
         if path.exists():
             os.rename(path, old)
             if not _ours(path, old.read_bytes(), recorded):
-                os.rename(old, path)
+                _put_back(old, path)
                 return False
         if content is None:
             return True

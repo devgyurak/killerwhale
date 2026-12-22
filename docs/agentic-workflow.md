@@ -41,7 +41,7 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 - For a file in another worktree of this repository, the edit hook hands the check to that worktree's scripts. The stop gate does the same for the worktree of the current folder. A worktree that was only edited through absolute paths is checked when its changes are committed. If that branch has no hooks, they report that the check was not done. Consecutive block counts are kept per session.
 - A hook started by the hook of another worktree hands nothing on, so branches with different hooks cannot call each other forever.
 - A checker that crashes or cannot be loaded counts as a failure; the stop gate lets go after 3 of those as well. When a commit without the hook scripts is checked out, the hooks do nothing.
-- The stop gate runs cargo with a temporary `HOME` and without the user's git config, and ends the whole process group on a timeout or when the hook itself is told to end.
+- The stop gate runs cargo with a temporary `HOME` and without the user's git config, but with the user's `CARGO_HOME`: cargo is the same as in any build, and its downloads are not repeated. It ends the whole process group on a timeout or when the hook itself is told to end.
 - If a hook script exits abnormally, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it.
 - Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error.
 - After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
@@ -73,6 +73,8 @@ The sequence is in the `adversarial-review` skill. `cross_review.sh` starts the 
 | `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads |
 | `claude` | No editing tools; runs only allowed git commands. Of the project settings only the denials and the guard apply |
 | `pi` | Read tools only, no shell. The changes are given as a diff file |
+
+This isolation protects your work from a reviewer's mistakes, not from the branch. The hooks and scripts of the checked-out branch run in a review as they do in every session opened there. Look at a branch from somebody you do not trust in a container.
 
 Output without a `### Verdict:` line is treated as a failure. Results are kept in `.git/agentic/reviews/`. Each CLI uses the user's login and usage, and sends the code it reads to that model's provider.
 

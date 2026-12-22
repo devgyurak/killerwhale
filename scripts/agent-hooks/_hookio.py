@@ -94,13 +94,21 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if handed_over():
         return {"systemMessage": f"Not checked: the hooks of {OWN_ROOT} and {root} disagree about which of them is responsible."}
     env = os.environ | {_HANDED_OVER: "1"}
-    out = subprocess.run([sys.executable, str(twin)], input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
+    process = subprocess.Popen(
+        [sys.executable, str(twin)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+    )
     try:
-        result = json.loads(out.stdout or "{}")
+        stdout, stderr = process.communicate(json.dumps(payload))
+    except BaseException:  # this hook was told to end. The other one has to end what it started before it is gone
+        process.terminate()
+        process.wait(5)
+        raise
+    try:
+        result = json.loads(stdout or "{}")
     except json.JSONDecodeError:
         result = None
-    if out.returncode or not isinstance(result, dict):
-        failure = f"{twin} failed (exit {out.returncode}): {out.stderr[-1000:]}"
+    if process.returncode or not isinstance(result, dict):
+        failure = f"{twin} failed (exit {process.returncode}): {stderr[-1000:]}"
         return block_a_few_times(payload, failure) if twin.name == "stop_gate.py" else {"decision": "block", "reason": failure}
     return result
 

@@ -94,6 +94,9 @@ class GuardCommands(unittest.TestCase):
             "git restore -SW src/a.rs",
             "git stash drop",
             "git branch -D topic",
+            "git branch -fd topic",
+            "git branch --delete -f topic",
+            "git checkout HEAD README.md",
             "SKIP=doc-sync git commit -m x",
             "git -c core.hookspath=/dev/null commit -m x",
             "git config core.hooksPath /dev/null",
@@ -144,6 +147,10 @@ class GuardCommands(unittest.TestCase):
             "git restore --staged a.txt",
             "git checkout feature/a",
             "git checkout -b fix",
+            "git checkout -b fix origin/main",
+            "git checkout main 2>/dev/null",
+            "git checkout -q main && ls",
+            "git branch -f topic main",
             "git branch -d merged",
             'grep -n ".env" scripts/a.py',
             "cp ~/.config/ghostty/config fixtures/config",
@@ -696,6 +703,20 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
         self.assertEqual(taken.read_text(encoding="utf-8"), "my prompt\n")
         self.assertIn(".agents/rules/rust.md", out.stdout)
+
+    def test_given_source_linked_to_a_private_file_when_syncing_then_nothing_is_copied(self) -> None:
+        private = self.base / "private.md"
+        private.write_text("token\n", encoding="utf-8")
+        (self.repo / ".claude/rules/mine.md").symlink_to(private)
+        self.assertIn("points out of .claude/", self.script("scripts/agentic/sync_agent_assets.py").stderr)
+        self.assertFalse((self.repo / ".agents/rules/mine.md").exists())
+
+    def test_given_edit_saved_twice_when_putting_it_back_then_both_versions_remain(self) -> None:
+        old, path = self.base / "old", self.base / "a.md"
+        old.write_text("first", encoding="utf-8")
+        path.write_text("second", encoding="utf-8")
+        sync_agent_assets._put_back(old, path)
+        self.assertEqual((path.read_text(), (self.base / "a.md.edited").read_text()), ("second", "first"))
 
     def test_given_uncommitted_generated_output_when_source_changes_again_then_it_is_updated(self) -> None:
         source = self.repo / ".claude/rules/rust.md"
