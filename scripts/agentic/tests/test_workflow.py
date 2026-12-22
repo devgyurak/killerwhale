@@ -136,6 +136,7 @@ class GuardCommands(unittest.TestCase):
             "pushd docs >/dev/null && ls && popd >/dev/null && rm -rf .git",
             "cd docs; cd -; rm -rf .git",
             "true && cd docs; rm -rf .git",
+            "mkdir no/such/folder; cd no/such/folder; rm -rf *",
             "cd nowhere-at-all && ls; rm -rf .git",
             "cd nowhere-at-all; rm -rf *",
             'cd "$x" && rm -rf *',
@@ -388,6 +389,20 @@ class GuardCommands(unittest.TestCase):
             (Path(folder) / ".git").write_text("gitdir: /unreadable\n", encoding="utf-8")
             self.assertTrue(guard_reason("Bash", command))
 
+    def test_given_subfolder_when_everything_there_would_be_deleted_then_it_is_stopped(self) -> None:
+        docs = ROOT / "docs"
+        for tool, given, cwd in (
+            ("Bash", {"command": "rm -rf *"}, docs),
+            ("Bash", {"command": "find . -delete"}, docs),
+            ("Bash", {"command": 'rm -rf "$PWD"'}, docs),
+            ("Bash", {"command": "cd .. && rm -rf docs"}, docs),
+            ("shell", {"command": "rm -rf ../.git", "workdir": "docs"}, ROOT),
+            ("shell", {"command": "rm -rf *", "workdir": str(ROOT)}, docs),
+        ):
+            with self.subTest(given):
+                self.assertTrue(guard_reason(tool, given, cwd))
+        self.assertEqual(guard_reason("Bash", {"command": "rm -rf generated/*"}, docs), "")
+
     def test_given_command_as_a_list_when_guarding_then_each_word_stays_whole(self) -> None:
         for script in ("rm -rf .", "git reset --hard", "cd docs; rm -rf ../*"):
             with self.subTest(script):
@@ -519,6 +534,7 @@ class RustTestLint(unittest.TestCase):
             "no `for`": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; for _ in 0..2 {}"),
             "no sleep": GOOD_TEST.replace("let r = 'x';", "let r = 'x'; std::thread::sleep(d);"),
             "no #[ignore]": GOOD_TEST.replace("#[test]\n", "#[test]\n    #[ignore]\n"),
+            "— put tests that need": GOOD_TEST.replace("#[test]\n", "#[cfg_attr(test, test)]\n    #[ignore]\n"),
         }
         for expected, source in cases.items():
             with self.subTest(expected):
@@ -921,7 +937,9 @@ class ScratchRepo(unittest.TestCase):
         (self.repo / "docs/architecture.md").write_text("x\n", encoding="utf-8")
         self.assertEqual(stop_gate.rust_fingerprint(self.repo), before)
         (self.repo / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
-        self.assertNotEqual(stop_gate.rust_fingerprint(self.repo), before)
+        with_script = stop_gate.rust_fingerprint(self.repo)
+        (self.repo / "build.rs").chmod(0o755)
+        self.assertEqual(len({before, with_script, stop_gate.rust_fingerprint(self.repo)}), 3)
 
     def test_given_deleted_source_when_editing_then_its_copies_go_too(self) -> None:
         source, copy = self.repo / ".claude/agents/orca-scout.md", self.repo / ".codex/agents/orca_scout.toml"

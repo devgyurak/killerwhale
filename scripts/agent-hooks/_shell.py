@@ -333,7 +333,10 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
             for target in _removed(words, names, stands_for):
                 yield target, place
             if program == "mkdir" and place:
-                made.update(place / os.path.expanduser(name) for name in _arguments(words[1:]))
+                makes_parents = any(re.match(r"-\w*p|--parents", word) for word in words)
+                for folder in (place / os.path.expanduser(name) for name in _arguments(words[1:])):
+                    if makes_parents or folder.parent in made or folder.parent.is_dir():
+                        made.add(folder)
         if program in ("cd", "pushd", "popd") and command.then != "|" and joined != "|":
             left = places
             where = (_arguments(words[1:]) or ["~"])[-1]

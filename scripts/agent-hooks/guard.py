@@ -182,7 +182,7 @@ def _wipes(command: str, cwd: Path) -> bool:
     deleted = list(deletions(text, cwd))
     if not deleted:
         return False
-    precious = [kept.resolve() for kept in (Path.home(), *_trees()) if kept.exists()]
+    precious = [kept.resolve() for kept in (Path.home(), cwd, *_trees()) if kept.exists()]
     around = [folder for kept in precious for folder in (kept, *kept.parents)]
     for target, place in deleted:
         target = os.path.expanduser(target)
@@ -212,6 +212,10 @@ def _unless_ours(match: re.Match[str]) -> str:
 
 def main() -> None:
     payload = read_payload()
+    # Codex names the folder of a command next to it
+    given = tool_input(payload).get("workdir") or tool_input(payload).get("cwd")
+    if isinstance(given, str) and given:
+        payload["cwd"] = str(Path(str(payload.get("cwd") or ".")) / os.path.expanduser(given))
     write = not is_read(payload)
     for root, target in targets(payload):
         path = target.as_posix()

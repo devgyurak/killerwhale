@@ -150,7 +150,9 @@ def rust_fingerprint(root: Path) -> str:
     digest = hashlib.sha256()
     for name in sorted({n for n in listed.split(b"\0") if is_build_input(os.fsdecode(n))}):
         file = root / os.fsdecode(name)
-        digest.update(name + b"\0" + (hashlib.sha256(file.read_bytes()).digest() if file.is_file() else b"-"))
+        # a test may run a script, which works only when it may be executed
+        content = hashlib.sha256(file.read_bytes()).digest() + bytes([bool(file.stat().st_mode & 0o100)]) if file.is_file() else b"-"
+        digest.update(name + b"\0" + content)
     return digest.hexdigest()
 
 
