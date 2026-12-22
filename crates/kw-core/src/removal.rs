@@ -10,6 +10,14 @@ pub enum Known<T> {
     Unknown,
 }
 
+/// What works in a workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Working {
+    pub terminals: u32,
+    /// Programs that run in none of our terminals. We never end them.
+    pub outside: u32,
+}
+
 /// Facts gathered right before removal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovalFacts {
@@ -22,6 +30,7 @@ pub struct RemovalFacts {
     /// Another worktree or the repository itself lives inside this folder.
     pub contains_other_worktree: bool,
     pub live_sessions: Known<u32>,
+    pub outside_programs: Known<u32>,
     /// Uncommitted changes to tracked files plus untracked files.
     pub uncommitted: Known<u32>,
     /// Commits on no branch or tag, which would disappear with the worktree.
@@ -45,6 +54,7 @@ pub enum Blocker {
     Locked,
     ContainsOtherWorktree,
     LiveSessions,
+    OutsidePrograms,
     Uncommitted,
     OrphanCommits,
     OperationInProgress,
@@ -61,7 +71,7 @@ impl Blocker {
     /// True when not even an explicit confirmation can override it.
     pub fn is_absolute(self) -> bool {
         use Blocker::*;
-        matches!(self, MainWorktree | FolderProject | Locked | ContainsOtherWorktree | Unverified)
+        matches!(self, MainWorktree | FolderProject | Locked | ContainsOtherWorktree | OutsidePrograms | Unverified)
     }
 }
 
@@ -89,6 +99,7 @@ pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
         (facts.locked, Blocker::Locked),
         (facts.contains_other_worktree, Blocker::ContainsOtherWorktree),
         (some(facts.live_sessions), Blocker::LiveSessions),
+        (some(facts.outside_programs), Blocker::OutsidePrograms),
         (deleting && some(facts.uncommitted), Blocker::Uncommitted),
         (deleting && some(facts.orphan_commits), Blocker::OrphanCommits),
         (yes(facts.operation_in_progress), Blocker::OperationInProgress),
@@ -120,6 +131,7 @@ mod tests {
             missing: false,
             contains_other_worktree: false,
             live_sessions: Known::Yes(0),
+            outside_programs: Known::Yes(0),
             uncommitted: Known::Yes(0),
             orphan_commits: Known::Yes(0),
             unpushed_commits: Known::Yes(0),
@@ -203,5 +215,18 @@ mod tests {
 
         // Then
         assert_eq!(left, [Blocker::MainWorktree]);
+    }
+
+    #[test]
+    fn given_programs_outside_when_everything_is_confirmed_then_only_they_are_left() {
+        // Given
+        let facts = RemovalFacts { live_sessions: Known::Yes(1), outside_programs: Known::Yes(1), ..clean() };
+
+        // When
+        let found = blockers(&facts, RemovalMode::Archive);
+
+        // Then
+        assert_eq!(found, [Blocker::LiveSessions, Blocker::OutsidePrograms]);
+        assert_eq!(unresolved(&found, &found), [Blocker::OutsidePrograms]);
     }
 }

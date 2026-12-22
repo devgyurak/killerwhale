@@ -10,7 +10,7 @@ use std::time::Duration;
 use kw_app::api::{Caller, Failure, FailureKind, PROTOCOL, Reply, Request, StreamEvent};
 use kw_app::engine::Engine;
 use kw_app::ports::{Attachment, TerminalEvent};
-use kw_core::id::SessionId;
+use kw_app::sessions::TerminalInput;
 
 use crate::endpoint::is_own;
 use crate::frame::{self, Kind};
@@ -92,7 +92,7 @@ impl Connection {
                     self.reply(Err(Failure::new(FailureKind::Invalid, message)))?;
                 }
                 Request::Attach { session, size } => match engine.attach(&session, size) {
-                    Ok(attachment) => return self.stream_terminal(engine, session, &attachment),
+                    Ok((attachment, input)) => return self.stream_terminal(&attachment, input),
                     Err(failure) => self.reply(Err(failure))?,
                 },
                 Request::Subscribe => return self.stream_state(engine),
@@ -125,15 +125,14 @@ impl Connection {
         }
     }
 
-    fn stream_terminal(mut self, engine: &Arc<Engine>, session: SessionId, attachment: &Attachment) -> io::Result<()> {
+    fn stream_terminal(mut self, attachment: &Attachment, terminal: Option<TerminalInput>) -> io::Result<()> {
         self.reply(Ok(Reply::Attached { size: attachment.size }))?;
         frame::write(&mut self.output, Kind::Snapshot, &attachment.snapshot)?;
         let Self { mut input, mut output, .. } = self;
-        let engine = engine.clone();
         let watching = Watching(Arc::new(AtomicBool::new(true)));
         let watched = watching.0.clone();
         std::thread::Builder::new().name("client-input".into()).spawn(move || {
-            let _ = take_input(&mut input, &engine, &session, &watched);
+            let _ = take_input(&mut input, terminal.as_ref(), &watched);
             // Ends the loop below when the client is gone but the terminal is quiet.
             let _ = input.get_ref().shutdown(std::net::Shutdown::Both);
         })?;
@@ -165,16 +164,16 @@ fn side(output: &mut impl Write, event: StreamEvent) -> io::Result<()> {
 /// Input and size changes from an attached client.
 fn take_input(
     input: &mut BufReader<UnixStream>,
-    engine: &Engine,
-    session: &SessionId,
+    terminal: Option<&TerminalInput>,
     watched: &AtomicBool,
 ) -> io::Result<()> {
     while let Some((kind, body)) = frame::read(input)? {
+        let Some(terminal) = terminal else { continue };
         // Failures mean the terminal has ended, which the client learns from the stream.
         if kind == Kind::Bytes {
-            let _ = engine.sessions().write_all(session, &body, || watched.load(Ordering::Acquire));
+            let _ = terminal.write_all(&body, || watched.load(Ordering::Acquire));
         } else if let Ok(StreamEvent::Resized { size }) = serde_json::from_slice::<Side>(&body).map(|side| side.0) {
-            let _ = engine.sessions().resize(session, size);
+            let _ = terminal.resize(size);
         }
     }
     Ok(())

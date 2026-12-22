@@ -932,6 +932,27 @@ fn given_branch_when_its_worktree_is_deleted_then_it_goes_only_if_it_is_merged(
 }
 
 #[test]
+fn given_merged_branch_that_is_checked_out_while_it_is_deleted_when_deleting_its_worktree_then_it_is_back() {
+    // Given
+    let mut s = setup();
+    let (id, _) = s.create("fix");
+    let (_, other) = s.create("other");
+    let head = s.repo.join(".git/worktrees/other/HEAD");
+    let hook = s.repo.join(".git/hooks/reference-transaction");
+    let check_out = format!("echo 'ref: refs/heads/fix' > {}", head.display());
+    write(&hook, &format!("#!/bin/sh\n[ $1 = committed ] && grep -q ' refs/heads/fix$' && {check_out}\nexit 0\n"));
+    set_mode(&hook, 0o755);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch, None);
+    assert_eq!(git(&other, &["branch", "--show-current"]), "fix");
+    assert_eq!(git(&other, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "HEAD"]));
+}
+
+#[test]
 fn given_merged_branch_a_rebase_returns_to_when_deleting_its_worktree_then_it_stays() {
     // Given
     let mut s = setup();

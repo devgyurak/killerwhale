@@ -2,7 +2,7 @@
 //! less than what was on disk, so an archive keeps the files themselves.
 
 use std::collections::BTreeSet;
-use std::io::{ErrorKind, Result};
+use std::io::Result;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -14,8 +14,6 @@ use crate::snapshot::io_failed;
 use crate::{SystemGit, output_path, text};
 
 const ATTRIBUTES: &[&str] = &["filter", "ident", "working-tree-encoding"];
-/// Exists only for a moment, next to a file that is replaced.
-const INCOMING: &str = ".killerwhale-incoming";
 
 /// `i/<ends in git> w/<ends on disk> attr/<attributes>`. Can the bytes differ after git has written the file again?
 fn may_change(ends: &str, writes_crlf: bool) -> bool {
@@ -35,11 +33,10 @@ fn put(kept: &Path, target: &Path) -> Result<()> {
     if is_same_inode(kept, target) {
         return Ok(());
     }
-    let incoming = target.with_file_name(INCOMING);
-    match std::fs::remove_file(&incoming) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    // A folder of our own, on the same file system, so no name is taken.
+    let parent = target.parent().unwrap_or(Path::new("."));
+    let folder = tempfile::Builder::new().prefix(".killerwhale-").tempdir_in(parent)?;
+    let incoming = folder.path().join("incoming");
     // Not every file system has links.
     std::fs::hard_link(kept, &incoming).or_else(|_| std::fs::copy(kept, &incoming).map(drop))?;
     std::fs::rename(incoming, target)

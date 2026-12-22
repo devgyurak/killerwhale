@@ -13,7 +13,7 @@ use kw_app::ports::{LiveSessions, TerminalNotice};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::removal::Known;
+use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, SessionState};
 use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
 
@@ -57,6 +57,10 @@ fn exit(screen: &str) -> TerminalNotice {
     TerminalNotice::Exited { code: Some(7), screen: Some(screen.into()) }
 }
 
+fn working(terminals: u32, outside: u32) -> Known<Working> {
+    Known::Yes(Working { terminals, outside })
+}
+
 #[test]
 fn given_program_that_ends_while_starting_when_creating_then_the_exit_is_recorded() {
     // Given
@@ -86,7 +90,7 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
 
     // Then
     assert_eq!(session.workspace, Some(id.clone()));
-    assert_eq!(s.sessions.count_in(&id, &root("/w/app")), Known::Yes(1));
+    assert_eq!(s.sessions.count_in(&id, &root("/w/app")), working(1, 0));
 }
 
 #[test]
@@ -105,7 +109,7 @@ fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_
     });
 
     // Then
-    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"))), [Known::Yes(1), Known::Yes(1)]);
+    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"))), [working(1, 0), working(1, 0)]);
 }
 
 #[test]
@@ -169,7 +173,7 @@ fn given_programs_that_never_said_where_they_are_when_counting_then_their_real_f
     let failed = s.sessions.count_in(&id, &root("/w/none"));
 
     // Then
-    assert_eq!(counts, [Known::Yes(2), Known::Yes(1), Known::Yes(0)]);
+    assert_eq!(counts, [working(1, 1), working(1, 0), working(0, 0)]);
     assert_eq!(failed, Known::Unknown);
 }
 
@@ -201,7 +205,7 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&id, &root(path)));
 
     // Then
-    assert_eq!(counts, [Known::Yes(2), Known::Yes(0)]);
+    assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
 #[test]
@@ -212,9 +216,9 @@ fn given_full_input_queue_when_pasting_then_it_waits_until_there_is_room_and_not
     s.terminals.refuse_input.store(3, Ordering::SeqCst);
 
     // When
-    let pasted = s.sessions.write_all(&id, b"all of it", || true);
+    let pasted = s.sessions.input(&id).unwrap().write_all(b"all of it", || true);
     s.terminals.refuse_input.store(u64::MAX, Ordering::SeqCst);
-    let given_up = s.sessions.write_all(&id, b"never", || false);
+    let given_up = s.sessions.input(&id).unwrap().write_all(b"never", || false);
 
     // Then
     assert!(pasted.is_ok() && given_up.is_err());

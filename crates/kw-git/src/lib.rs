@@ -299,6 +299,12 @@ impl SystemGit {
         }
         // Only if it still points to the commit that was judged.
         self.ok(Invocation::write(dir, &["update-ref", "--no-deref", "-d", &full, &tip]))?;
+        // Somebody may have checked it out just now, which left them on a branch without commits.
+        if self.is_in_use(repo, branch).unwrap_or(true) {
+            // Fails only when somebody has made the branch again.
+            let _ = self.ok(Invocation::write(dir, &["update-ref", "--no-deref", &full, &tip, ""]));
+            return Ok(false);
+        }
         // Fails when the branch had no settings.
         let _ = self.call(Invocation::write(dir, &["config", "--remove-section", &format!("branch.{branch}")]));
         Ok(true)

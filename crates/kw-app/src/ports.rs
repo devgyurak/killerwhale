@@ -9,7 +9,7 @@ use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
-use kw_core::removal::Known;
+use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
 
 pub trait Clock: Send + Sync {
@@ -158,7 +158,7 @@ pub trait Files: Send + Sync {
 
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32>;
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<Working>;
 }
 
 /// What to run in a new terminal.

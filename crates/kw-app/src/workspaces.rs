@@ -273,7 +273,11 @@ impl Workspaces {
         for (index, item) in listed.into_iter().enumerate() {
             let path = self.ports.files.canonicalize_lossy(&item.path);
             let path = path.map_err(|source| WorkspaceError::Path { path: item.path.clone(), source })?;
-            seen.push(SeenWorktree { path, listed: item, is_main: index == 0 });
+            // git does not look for the folder of a locked worktree. The folder may have been made again without the
+            // file that makes it a worktree.
+            let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
+            let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
+            seen.push(SeenWorktree { path, listed, is_main: index == 0 });
         }
         let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
         let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
@@ -400,13 +404,18 @@ impl Workspaces {
         };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
             || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
+        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(id, &workspace.path) {
+            Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),
+            Known::Unknown => (Known::Unknown, Known::Unknown),
+        };
         let facts = RemovalFacts {
             is_main: workspace.is_main,
             is_folder_project: project.kind == ProjectKind::Folder,
             locked: workspace.locked,
             missing,
             contains_other_worktree: contains_other,
-            live_sessions: self.ports.sessions.count_in(id, &workspace.path),
+            live_sessions,
+            outside_programs,
             uncommitted: seen.uncommitted,
             orphan_commits: seen.orphan_commits,
             unpushed_commits: seen.unpushed_commits,

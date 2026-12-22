@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
-use kw_core::removal::Known;
+use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, Session, SessionState, is_bystander};
 
 use crate::api::{Failure, FailureKind};
@@ -350,14 +350,24 @@ impl Sessions {
     }
 
     /// Current screen and what follows. For an ended session, its last screen.
-    pub fn attach(&self, id: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
-        match self.live(id) {
-            Ok(terminal) => {
+    /// The way to type into the run of a terminal that is going on now.
+    pub fn input(self: &Arc<Self>, id: &SessionId) -> Result<TerminalInput, Failure> {
+        Ok(TerminalInput { sessions: self.clone(), id: id.clone(), terminal: self.live(id)? })
+    }
+
+    /// Without a way to type when the terminal has ended.
+    pub fn attach(
+        self: &Arc<Self>,
+        id: &SessionId,
+        size: Option<GridSize>,
+    ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
+        match self.input(id) {
+            Ok(input) => {
                 if let Some(size) = size {
-                    self.resize(id, size)?;
+                    input.resize(size)?;
                 }
-                match terminal.attach() {
-                    Ok(attachment) => return Ok(attachment),
+                match input.terminal.attach() {
+                    Ok(attachment) => return Ok((attachment, Some(input))),
                     Err(TerminalError::Ended) => {}
                     Err(e) => return Err(terminal_failure(e)),
                 }
@@ -370,34 +380,15 @@ impl Sessions {
         let (sender, events) = std::sync::mpsc::sync_channel(1);
         let code = if let SessionState::Exited { code, .. } = session.state { code } else { None };
         let _ = sender.send(TerminalEvent::Exited(code));
-        Ok(Attachment { size: session.size, snapshot, events })
+        Ok((Attachment { size: session.size, snapshot, events }, None))
     }
 
     pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
         self.live(id)?.write(bytes).map_err(terminal_failure)
     }
 
-    /// Same for somebody who types or pastes: waits while the program does not read, so that nothing in the middle is
-    /// missing. Gives up when `wanted` says so.
-    pub fn write_all(&self, id: &SessionId, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
-        let terminal = self.live(id)?;
-        for piece in bytes.chunks(INPUT_PIECE) {
-            loop {
-                match terminal.write(piece) {
-                    Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
-                    other => break other.map_err(terminal_failure)?,
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn resize(&self, id: &SessionId, size: GridSize) -> Result<(), Failure> {
-        self.live(id)?.resize(size).map_err(terminal_failure)?;
-        if let Some(session) = self.table().records.get_mut(id) {
-            session.size = size.clamped();
-        }
-        Ok(())
+    pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {
+        self.input(id)?.resize(size)
     }
 
     /// Empty when the session ended before a screen was saved.
@@ -599,14 +590,48 @@ impl Sessions {
 /// Guards against a circle in a list that was read while processes came and went.
 const MAX_ANCESTORS: usize = 32;
 
+/// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
+pub struct TerminalInput {
+    sessions: Arc<Sessions>,
+    id: SessionId,
+    terminal: Arc<dyn Terminal>,
+}
+
+impl TerminalInput {
+    /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
+    /// Gives up when `wanted` says so.
+    pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
+        for piece in bytes.chunks(INPUT_PIECE) {
+            loop {
+                match self.terminal.write(piece) {
+                    Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
+                    other => break other.map_err(terminal_failure)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resize(&self, size: GridSize) -> Result<(), Failure> {
+        self.terminal.resize(size).map_err(terminal_failure)?;
+        let mut table = self.sessions.table();
+        let is_current = table.live.get(&self.id).is_some_and(|live| Arc::ptr_eq(&live.terminal, &self.terminal));
+        if let Some(session) = table.records.get_mut(&self.id).filter(|_| is_current) {
+            session.size = size.clamped();
+        }
+        Ok(())
+    }
+}
+
 impl LiveSessions for Sessions {
     /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
     /// have outlived the terminal it was started in.
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32> {
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<Working> {
         let Some(inside) = self.inside(path) else { return Known::Unknown };
         let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
         let table = self.table();
         terminals.extend(table.live.keys().chain(&table.starting).filter(|id| table.is_at(id, workspace)).cloned());
-        Known::Yes(u32::try_from(terminals.len() + inside.others.len()).unwrap_or(u32::MAX))
+        let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+        Known::Yes(Working { terminals: count(terminals.len()), outside: count(inside.others.len()) })
     }
 }

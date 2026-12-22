@@ -294,6 +294,31 @@ fn given_attached_client_when_it_types_and_leaves_then_the_terminal_keeps_runnin
 }
 
 #[test]
+fn given_client_of_an_ended_terminal_when_it_types_after_a_restart_then_the_new_program_does_not_get_it() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x; echo got $x; read y"]);
+    world.until_shown(&id, "ready");
+    let mut old = world.client().attach(SessionId::new(id.clone()), None).unwrap();
+    old.writer.write(b"first\r").unwrap();
+    output_until(&mut old, "got first");
+    old.writer.write(b"\r").unwrap();
+    world.kw("", &["terminal", "wait", &id, "--timeout", "20"]);
+    world.kw("", &["terminal", "restart", &id]);
+    let mut new = world.client().attach(SessionId::new(id), None).unwrap();
+
+    // When
+    // Many, so that the first ones arrive before the client below types.
+    let typed = old.writer.write(&b"late\r".repeat(200));
+    new.writer.write(b"second\r").unwrap();
+    let output = output_until(&mut new, "got ");
+
+    // Then
+    assert!(typed.is_ok());
+    assert!(!output.contains("late"), "{output}");
+}
+
+#[test]
 fn given_ended_terminal_when_attaching_then_its_last_screen_and_the_end_are_shown() {
     // Given
     let world = World::new();

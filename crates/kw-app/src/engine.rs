@@ -15,7 +15,7 @@ use kw_core::session::{GridSize, Session};
 use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
 use crate::changes::Changes;
 use crate::ports::{Attachment, Files, Git, GitError};
-use crate::sessions::{NewTerminal, Sessions};
+use crate::sessions::{NewTerminal, Sessions, TerminalInput};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
 
 /// Longer than it takes to end a program by force.
@@ -182,18 +182,14 @@ impl Engine {
         self.owner_of(dir)
     }
 
-    /// Confirming does not end programs outside killerwhale, so the user has to know about them first.
+    /// Nobody can end programs outside killerwhale without knowing which ones they are.
     fn with_outsiders(&self, workspace: &WorkspaceId, failure: Failure) -> Failure {
-        let blockers = &failure.blockers;
-        if !blockers.contains(&Blocker::LiveSessions) || blockers.iter().any(|blocker| blocker.is_absolute()) {
+        if !failure.blockers.contains(&Blocker::OutsidePrograms) {
             return failure;
         }
         let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w.path)).unwrap_or_default();
-        if pids.is_empty() {
-            return failure;
-        }
-        let message = "programs outside killerwhale run in this worktree; end them first";
-        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
+        let message = "programs outside killerwhale run in this worktree, end them first";
+        Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
 
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
@@ -238,7 +234,11 @@ impl Engine {
         self.sessions.get(&session.id)
     }
 
-    pub fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
+    pub fn attach(
+        &self,
+        session: &SessionId,
+        size: Option<GridSize>,
+    ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
         self.sessions.attach(session, size)
     }
 
@@ -277,7 +277,8 @@ impl Engine {
                 self.assign();
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
-                    self.change(|w| w.check_removal(&workspace, mode, &confirmed))?;
+                    let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
+                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                     let path = self.workspace(&workspace)?.path;
                     self.sessions.end_all_in(&workspace, &path, END_TIMEOUT).map_err(|pids| {
                         let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \

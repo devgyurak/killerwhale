@@ -11,7 +11,7 @@ use kw_app::ports::LiveSessions;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::removal::Known;
+use kw_core::removal::{Known, Working};
 use kw_git::SystemGit;
 use kw_host::{RandomIds, SystemClock, SystemFiles};
 use kw_store::SqliteStore;
@@ -57,11 +57,14 @@ pub struct FakeSessions {
 }
 
 impl LiveSessions for FakeSessions {
-    fn count_in(&self, _: &WorkspaceId, _: &CanonicalPath) -> Known<u32> {
+    fn count_in(&self, _: &WorkspaceId, _: &CanonicalPath) -> Known<Working> {
         if let Some(then) = self.then.lock().unwrap().take() {
             then();
         }
-        *self.count.lock().unwrap()
+        match *self.count.lock().unwrap() {
+            Known::Yes(terminals) => Known::Yes(Working { terminals, outside: 0 }),
+            Known::Unknown => Known::Unknown,
+        }
     }
 }
 
