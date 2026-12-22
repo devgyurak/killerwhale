@@ -7,6 +7,7 @@ mod snapshot;
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ignored::{Ignored, Kept};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};
@@ -25,11 +26,12 @@ const OPERATION_FILES: &[&str] =
 pub struct SystemGit {
     program: OsString,
     env: Vec<(String, OsString)>,
+    write_limit: Duration,
 }
 
 impl Default for SystemGit {
     fn default() -> Self {
-        Self { program: "git".into(), env: Vec::new() }
+        Self { program: "git".into(), env: Vec::new(), write_limit: run::WRITE_TIMEOUT }
     }
 }
 
@@ -55,8 +57,13 @@ impl SystemGit {
         Self { env, ..Self::default() }
     }
 
+    /// How long a checkout and the hooks it runs may take.
+    pub fn with_write_limit(self, write_limit: Duration) -> Self {
+        Self { write_limit, ..self }
+    }
+
     fn call(&self, call: Invocation<'_>) -> Result<Output, GitError> {
-        run::run(&self.program, &self.env, call)
+        run::run(&self.program, &self.env, self.write_limit, call)
     }
 
     fn ok(&self, call: Invocation<'_>) -> Result<Vec<u8>, GitError> {
@@ -81,6 +88,11 @@ impl SystemGit {
         Ok(output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--absolute-git-dir"]))?))
     }
 
+    fn common_dir(&self, dir: &Path) -> Result<PathBuf, GitError> {
+        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        self.ok(Invocation::read(dir, &common)).map(|out| output_path(&out))
+    }
+
     /// The root of this folder's working tree if it is the main one. For submodules and separated git
     /// directories the first path of `worktree list` is the git directory, not the working tree.
     fn main_toplevel(&self, dir: &Path) -> Result<Option<CanonicalPath>, GitError> {
@@ -88,8 +100,7 @@ impl SystemGit {
         if text(&inside) != "true" {
             return Ok(None);
         }
-        let common = self.ok(Invocation::read(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
-        if real(&output_path(&common))? != real(&self.git_dir(dir)?)? {
+        if real(&self.common_dir(dir)?)? != real(&self.git_dir(dir)?)? {
             return Ok(None);
         }
         real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?)).map(Some)
@@ -212,7 +223,7 @@ impl SystemGit {
     fn delete_merged_branch(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
         let (dir, full) = (repo.as_path(), format!("refs/heads/{branch}"));
         let base = self.default_base(repo)?;
-        let is_default = matches!(branch, "main" | "master") || base == full || base == format!("origin/{branch}");
+        let is_default = base == full || base == format!("origin/{branch}") || self.is_protected(repo, branch)?;
         let Some(tip) = self.commit_of(dir, &full)?.filter(|_| !is_default) else { return Ok(false) };
         let merged = self.call(Invocation::read(dir, &["merge-base", "--is-ancestor", &tip, &base]))?.success;
         if !merged || self.is_in_use(repo, branch)? {
@@ -248,12 +259,30 @@ impl SystemGit {
         self.worktrees(repo).is_ok_and(|list| list.iter().any(|w| w.path == path.as_path() && w.head.is_some()))
     }
 
-    /// Removes a worktree this call has just begun to create.
+    /// Removes a worktree this call has just begun to create. Somebody may already work in it while a hook still runs, so
+    /// git decides: it refuses when anything there differs from the commit.
     pub(crate) fn roll_back(&self, repo: &CanonicalPath, path: &Path) {
         if self.is_worktree(repo, path) {
             // The caller reports the first error. If this fails too, the folder is listed like any other worktree.
-            let _ = self.ok(Invocation::write(repo.as_path(), &["worktree", "remove", "--force", "--"]).arg(path));
+            let _ = self.ok(Invocation::write(repo.as_path(), &["worktree", "remove", "--"]).arg(path));
         }
+    }
+
+    /// Is it the branch others start from? Its commits being elsewhere is no reason to delete it.
+    /// Source: Orca src/main/git/worktrees/removal/verified-merged-branch-guard.ts
+    fn is_protected(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
+        let is = |name: &str| name.eq_ignore_ascii_case(branch);
+        let configured = self.call(Invocation::read(repo.as_path(), &["config", "--get", "init.defaultBranch"]))?;
+        if is("main") || is("master") || (configured.success && is(&text(&configured.stdout))) {
+            return Ok(true);
+        }
+        let heads = ["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/**/HEAD"];
+        let heads = text(&self.ok(Invocation::read(repo.as_path(), &heads))?);
+        let default = |line: &str| {
+            let (head, target) = line.split_once(' ')?;
+            Some(is(target.strip_prefix(head.strip_suffix("HEAD")?)?))
+        };
+        Ok(heads.lines().filter_map(default).any(|is_default| is_default))
     }
 
     /// Paths of tracked submodules.
@@ -294,7 +323,7 @@ impl SystemGit {
 /// Tells two versions of a file apart without reading it, and of a folder by everything in it.
 fn mark(path: &Path, hasher: &mut impl Hasher) {
     use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = path.symlink_metadata() else { return path.hash(hasher) };
+    let Ok(meta) = path.symlink_metadata() else { return "missing".hash(hasher) };
     (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()).hash(hasher);
     if meta.is_dir() {
         let entries = std::fs::read_dir(path).into_iter().flatten().flatten();

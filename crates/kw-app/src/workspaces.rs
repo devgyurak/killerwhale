@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kw_core::archive::Archive;
 use kw_core::id::{ArchiveId, ProjectId, WorkspaceId};
 use kw_core::name::{self, NameError};
-use kw_core::path::{CanonicalPath, innermost};
+use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, SeenWorktree, Workspace};
 use kw_core::removal::{self, Blocker, Known, RemovalFacts, RemovalMode};
 use serde::Serialize;
@@ -280,7 +280,7 @@ impl Workspaces {
     pub fn owner_of(&self, dir: &Path) -> Result<Owner, WorkspaceError> {
         let canonical = self.ports.files.canonicalize_lossy(dir);
         let dir = canonical.map_err(|source| WorkspaceError::Path { path: dir.to_path_buf(), source })?;
-        let found = innermost(&dir, self.workspaces.iter().map(|w| (&w.path, &w.id)));
+        let found = project::owner(&dir, &self.workspaces).map(|w| &w.id);
         Ok(found.map_or_else(|| Owner::Unregistered { dir: dir.clone() }, |id| Owner::Workspace(id.clone())))
     }
 

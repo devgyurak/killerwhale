@@ -2,6 +2,9 @@
 //!
 //! The daemon's terminal has already answered them. If the terminal around `kw terminal attach` answered as well, the
 //! program would take the second answer for typing.
+//!
+//! Everything else is passed on, also when a program copies to the clipboard (OSC 52): the user looks at this terminal, and
+//! it decides about that as it does for programs that run in it directly. Orca allows it by default, too.
 
 /// Longest question. Longer sequences are pictures or clipboard contents.
 const LONGEST: usize = 1024;
@@ -160,6 +163,7 @@ mod tests {
     #[case::looks_like_one(b"\x1b[?6ca\x1b[>4nb\x1b[2*xc\x1b]2;?\x07", b"\x1b[?6ca\x1b[>4nb\x1b[2*xc\x1b]2;?\x07")]
     #[case::newline_inside(b"a\x1b[6\nnb", b"a\nb")]
     #[case::interrupted(b"\x1b[3\x1b[6na\x1b7b", b"\x1b[3a\x1b7b")]
+    #[case::clipboard(b"\x1b]52;c;?\x07a\x1b]52;c;aGk=\x07b", b"a\x1b]52;c;aGk=\x07b")]
     #[case::text("é\u{1b}[31m한".as_bytes(), "é\u{1b}[31m한".as_bytes())]
     fn given_output_when_filtering_then_only_questions_are_gone(#[case] output: &[u8], #[case] expected: &[u8]) {
         // Given

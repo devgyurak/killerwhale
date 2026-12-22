@@ -477,6 +477,7 @@ dependencies = [
  "kw-ipc",
  "kw-store",
  "kw-term",
+ "libc",
  "rustix",
  "serde",
  "serde_json",

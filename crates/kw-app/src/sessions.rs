@@ -439,19 +439,30 @@ impl Sessions {
         Ok(())
     }
 
-    /// Ends the terminals of a workspace and waits until they are gone, but not forever.
-    pub fn end_all_in(&self, workspace: &WorkspaceId, timeout: std::time::Duration) {
-        let ours = || {
-            let table = self.table();
-            let is_here = |id: &&SessionId| {
-                let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
-                own == Some(workspace) || table.standing.get(*id) == Some(workspace)
-            };
-            table.live.iter().filter(|(id, _)| is_here(id)).map(|(_, live)| live.terminal.clone()).collect::<Vec<_>>()
-        };
-        ours().iter().for_each(|terminal| terminal.terminate());
+    /// Ends the terminals of a workspace, also those that are just starting, and waits until they are gone, but not
+    /// forever. False when one is left.
+    pub fn end_all_in(&self, workspace: &WorkspaceId, timeout: std::time::Duration) -> bool {
         let until = std::time::Instant::now() + timeout;
-        while !ours().is_empty() && std::time::Instant::now() < until {
+        let mut told = HashSet::new();
+        loop {
+            let (left, new) = {
+                let table = self.table();
+                let is_here = |id: &&SessionId| {
+                    let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
+                    own == Some(workspace) || table.standing.get(*id) == Some(workspace)
+                };
+                let left: Vec<_> = table.live.keys().chain(&table.starting).filter(is_here).cloned().collect();
+                let new = left.iter().filter(|id| !told.contains(*id));
+                let new = new.filter_map(|id| Some((id.clone(), table.live.get(id)?.terminal.clone())));
+                (left.len(), new.collect::<Vec<_>>())
+            };
+            for (id, terminal) in new {
+                terminal.terminate();
+                told.insert(id);
+            }
+            if left == 0 || std::time::Instant::now() >= until {
+                return left == 0;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

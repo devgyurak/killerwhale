@@ -54,6 +54,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
 | Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
+| The folder of a deleted worktree was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
 | A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |
@@ -64,7 +65,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
-- The function is `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: started in every kind of folder, moving while they run, and outside every workspace.
+- The function is `kw_core::project::owner`, which picks with `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: started in every kind of folder, moving while they run, and outside every workspace.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).

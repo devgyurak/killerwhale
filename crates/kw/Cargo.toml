@@ -21,6 +21,7 @@ kw-host.workspace = true
 kw-ipc.workspace = true
 kw-store.workspace = true
 kw-term.workspace = true
+libc.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

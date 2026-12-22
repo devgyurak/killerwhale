@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Activity, Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
-use kw_core::path::innermost;
-use kw_core::project::{Project, ProjectKind, Workspace};
+use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session, paste};
 
@@ -150,7 +149,7 @@ impl Engine {
             .files
             .canonicalize_lossy(dir)
             .map_err(|e| Failure::new(FailureKind::Invalid, format!("cannot check {}: {e}", dir.display())))?;
-        Ok(innermost(&real, self.view().workspaces.iter().map(|w| (&w.path, w))).cloned())
+        Ok(project::owner(&real, &self.view().workspaces).cloned())
     }
 
     /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
@@ -162,9 +161,15 @@ impl Engine {
         };
         let view = self.view();
         let project = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
+        // A worktree that was deleted, and its folder made again as a part of the one around it.
+        let is_stale = |w: &Workspace| w.present && w.path != top && top.contains(&w.path);
+        let is_stale = |id| known.as_ref().is_some_and(|w| w.project == id && is_stale(w));
         match project {
             // Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
-            Some(project) if !view.workspaces.iter().any(|w| w.path == top && w.project == project.id) => {
+            Some(project)
+                if is_stale(project.id.clone())
+                    || !view.workspaces.iter().any(|w| w.path == top && w.project == project.id) =>
+            {
                 self.change(|w| w.refresh(&project.id))?;
                 self.owner_of(dir)
             }
@@ -332,7 +337,10 @@ impl Engine {
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     self.change(|w| w.check_removal(&workspace, mode, &confirmed))?;
-                    self.sessions.end_all_in(&workspace, END_TIMEOUT);
+                    if !self.sessions.end_all_in(&workspace, END_TIMEOUT) {
+                        let message = "a terminal of this worktree does not end; nothing was removed";
+                        return Err(Failure::new(FailureKind::Conflict, message));
+                    }
                 }
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
                 Reply::Removed {

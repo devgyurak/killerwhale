@@ -51,6 +51,14 @@ fn hidden(dir: &Path) -> usize {
     entries.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count()
 }
 
+/// Makes the worktree of an archive the way a restore does that is cut off right after the checkout.
+fn cut_off_restore(s: &Setup, path: &Path) {
+    let snapshot = &s.service.archives()[0].snapshot;
+    std::fs::write(s.repo.join(format!(".git/killerwhale-restoring-{}", snapshot.work)), path.to_str().unwrap())
+        .unwrap();
+    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+}
+
 fn status(dir: &Path) -> String {
     git(dir, &["status", "--porcelain", "-uall"])
 }
@@ -725,7 +733,7 @@ fn given_restore_cut_off_after_the_checkout_when_repeating_then_it_goes_on_unles
     write(&path.join("draft.txt"), "draft");
     write(&path.join("packages/web/src/main.ts"), "two\n");
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
-    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    cut_off_restore(&s, &path);
     found.iter().for_each(|(name, content)| write(&path.join(name), content));
 
     // When
@@ -795,7 +803,7 @@ fn given_recreated_worktree_with_something_staged_when_restoring_then_it_is_left
     let (id, path) = s.create("fix");
     write(&path.join("draft.txt"), "draft");
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
-    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    cut_off_restore(&s, &path);
     write(&path.join("staged.txt"), "only in the index");
     git(&path, &["add", "staged.txt"]);
     std::fs::remove_file(path.join("staged.txt")).unwrap();
@@ -889,7 +897,7 @@ fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repea
     write(&path.join("draft.txt"), "draft");
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
     checkout_hook(&s.repo, "echo ran > setup-ran.log");
-    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    cut_off_restore(&s, &path);
 
     // When
     let restored = s.service.restore(&archive);
@@ -897,4 +905,113 @@ fn given_hook_that_leaves_a_file_when_a_restore_was_cut_off_then_it_can_be_repea
     // Then
     assert_eq!(restored.unwrap(), id);
     assert_eq!((read(&path.join("draft.txt")), read(&path.join("setup-ran.log"))), ("draft".into(), "ran\n".into()));
+}
+
+#[rstest]
+#[case::deleted(&["status"])]
+#[case::staged_deletion(&["rm", "-q", "packages/web/src/main.ts"])]
+#[case::staged_rename(&["mv", "packages/web/src/main.ts", "packages/web/src/index.ts"])]
+fn given_tracked_file_that_is_gone_when_its_loss_is_confirmed_then_the_worktree_is_deleted(#[case] command: &[&str]) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    git(&path, command);
+    // Already gone in some of the cases.
+    let _ = std::fs::remove_file(path.join("packages/web/src/main.ts"));
+
+    // When
+    s.service.remove(&id, RemovalMode::Delete, &[Blocker::Uncommitted]).unwrap();
+
+    // Then
+    assert!(!path.exists());
+}
+
+#[test]
+fn given_worktree_somebody_made_at_the_archived_place_when_restoring_then_their_deletion_stays() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    git(&s.repo, &["worktree", "add", "-q", path.to_str().unwrap(), "fix"]);
+    std::fs::remove_file(path.join("packages/web/src/main.ts")).unwrap();
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert!(!path.join("packages/web/src/main.ts").exists());
+}
+
+#[test]
+fn given_new_file_where_the_archive_has_a_folder_when_restoring_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("journal/day1.md"), "first day");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    cut_off_restore(&s, &path);
+    write(&path.join("journal"), "mine");
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert_eq!(read(&path.join("journal")), "mine");
+}
+
+#[test]
+fn given_archive_when_it_is_restored_then_no_note_is_left_in_the_repository() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    let entries = std::fs::read_dir(s.repo.join(".git")).unwrap().map(|entry| entry.unwrap().file_name());
+    let notes: Vec<_> = entries.filter(|name| name.to_string_lossy().starts_with("killerwhale-restoring")).collect();
+    assert_eq!((path.exists(), notes), (true, vec![]));
+}
+
+#[rstest]
+#[case::nobody_works_there("true", false)]
+#[case::somebody_saved_a_file("echo mine > mine.txt", true)]
+fn given_checkout_hook_that_never_ends_when_creating_then_only_an_untouched_worktree_is_taken_back(
+    #[case] meanwhile: &str,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    checkout_hook(&s.repo, &format!("{meanwhile}\nexec sleep 60"));
+    s.service = s.world.service_with_write_limit(std::time::Duration::from_secs(5));
+    let request = CreateWorktree { name: "fix".into(), ..Default::default() };
+
+    // When
+    let result = s.service.create_worktree(&s.project, &request);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(s.world.path("worktrees/app/fix").exists(), expected);
+}
+
+#[rstest]
+#[case::configured(&["config", "init.defaultBranch", "develop"])]
+#[case::default_of_a_remote(&["symbolic-ref", "refs/remotes/company/HEAD", "refs/remotes/company/develop"])]
+fn given_branch_others_start_from_when_its_worktree_is_deleted_then_it_stays(#[case] command: &[&str]) {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["update-ref", "refs/remotes/company/develop", "HEAD"]);
+    git(&s.repo, command);
+    let (id, _) = s.create("develop");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch, None);
+    assert_eq!(git(&s.repo, &["branch", "--list", "develop"]).trim(), "develop");
 }

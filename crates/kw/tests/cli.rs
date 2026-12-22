@@ -614,3 +614,24 @@ fn given_shell_that_moved_into_a_worktree_silently_when_removing_it_then_it_is_r
     let running: Vec<_> = listed.lines().filter(|line| line.contains("running")).collect();
     assert!(running.len() == 1 && running[0].contains(&terminal) && !running[0].contains(&inside), "{listed}");
 }
+
+#[test]
+fn given_deleted_worktree_whose_folder_was_made_again_when_starting_there_then_the_repository_around_it_owns_it() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+
+    // When
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let main = find(&state["workspaces"], |w| w["is_main"] == true);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+}

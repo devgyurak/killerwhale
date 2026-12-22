@@ -56,7 +56,12 @@ pub struct Output {
     pub stderr: String,
 }
 
-pub fn run(program: &OsStr, base_env: &[(String, OsString)], call: Invocation<'_>) -> Result<Output, GitError> {
+pub fn run(
+    program: &OsStr,
+    base_env: &[(String, OsString)],
+    write_limit: Duration,
+    call: Invocation<'_>,
+) -> Result<Output, GitError> {
     let name = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -81,7 +86,7 @@ pub fn run(program: &OsStr, base_env: &[(String, OsString)], call: Invocation<'_
     let (done, finished) = mpsc::channel();
     let stdout = Drain::start(child.stdout.take(), MAX_OUTPUT, done.clone());
     let stderr = Drain::start(child.stderr.take(), MAX_ERROR, done);
-    let limit = if call.writes { WRITE_TIMEOUT } else { READ_TIMEOUT };
+    let limit = if call.writes { write_limit } else { READ_TIMEOUT };
     let Some(status) = wait(&mut child, &finished, &stdout, limit)? else {
         stop(&mut child);
         return Err(GitError::TimedOut(name));
