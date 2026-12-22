@@ -224,13 +224,22 @@ def _without_text_arguments(command: str) -> str:
     return "".join(out) + command[end:]
 
 
-def extract_command(payload: dict[str, Any]) -> str:
+def full_command(payload: dict[str, Any]) -> str:
     """Commands of shell tools only. Edit tool bodies are not commands (so forbidden-command examples in docs pass)."""
     if tool_name(payload).lower() not in SHELL_TOOLS:
         return ""
     data = tool_input(payload)
     value = data.get("command") or data.get("cmd") or ""
-    text = _without_heredoc_text(shlex.join(map(str, value)) if isinstance(value, list) else str(value))
+    if not isinstance(value, list):
+        return str(value)
+    words = [str(word) for word in value]
+    is_script = len(words) == 3 and re.fullmatch(r"(?:\S*/)?(?:ba|z|da)?sh", words[0]) and re.fullmatch(r"-\w*c", words[1])
+    return words[2] if is_script else shlex.join(words)
+
+
+def extract_command(payload: dict[str, Any]) -> str:
+    """The command without the text it only writes or prints."""
+    text = _without_heredoc_text(full_command(payload))
     text = _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
     return _without_text_arguments(text)
 

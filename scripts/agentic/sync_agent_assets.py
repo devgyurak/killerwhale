@@ -323,6 +323,7 @@ def _sync(is_alone: bool) -> SyncResult:
         recorded = json.loads(record_file.read_text(encoding="utf-8")) if record_file else {}
     except (OSError, json.JSONDecodeError):
         recorded = {}
+    recorded = recorded if isinstance(recorded, dict) else {}
     if is_alone:
         _recover(recorded, {_rel(path) for path in expected})
     result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
