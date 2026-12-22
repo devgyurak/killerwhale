@@ -466,3 +466,24 @@ fn given_nobody_has_looked_yet_when_asking_who_works_in_a_workspace_then_it_is_u
     // Then
     assert_eq!((before, after), (Known::Unknown, Known::Yes(Vec::new())));
 }
+
+#[rstest]
+#[case::notice_of_the_agent("<task-notification>x</task-notification>", true)]
+#[case::message_of_another_session("Another Claude session sent a message: rebase", true)]
+#[case::the_user("go on", false)]
+fn given_subagent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_the_question(
+    #[case] prompt: &str,
+    #[case] is_open: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "PermissionRequest", "agent_id": "a1", "tool_name": "Bash"}));
+
+    // When
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));
+
+    // Then
+    assert_eq!(matches!(s.only().status.activity, Activity::NeedsYou(_)), is_open);
+}
