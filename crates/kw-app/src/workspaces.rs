@@ -291,7 +291,12 @@ impl Workspaces {
         let listed = match project.kind {
             ProjectKind::Git => self.ports.git.worktrees(&project.root)?,
             ProjectKind::Folder => {
-                vec![kw_core::git::ListedWorktree { path: project.root.as_path().into(), ..Default::default() }]
+                let prunable = !self.ports.files.may_exist(project.root.as_path());
+                vec![kw_core::git::ListedWorktree {
+                    path: project.root.as_path().into(),
+                    prunable,
+                    ..Default::default()
+                }]
             }
         };
         let mut seen = Vec::new();
@@ -432,7 +437,7 @@ impl Workspaces {
         };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
             || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
-        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(id, &workspace.path) {
+        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(id, &workspace.path, missing) {
             Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),
             Known::Unknown => (Known::Unknown, Known::Unknown),
         };

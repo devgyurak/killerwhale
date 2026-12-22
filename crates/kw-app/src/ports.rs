@@ -165,7 +165,7 @@ pub trait Files: Send + Sync {
 
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<Working>;
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath, missing: bool) -> Known<Working>;
 }
 
 /// What to run in a new terminal.

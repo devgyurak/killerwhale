@@ -189,7 +189,7 @@ fn given_own_file_behind_a_link_when_removing_then_the_link_stays_and_the_file_d
 }
 
 #[test]
-fn given_codex_when_installing_then_no_hook_asks_for_more_time_than_it_allows() {
+fn given_codex_when_installing_then_hooks_have_its_time_limits_and_no_matcher() {
     // Given
     let s = setup();
 
@@ -200,6 +200,8 @@ fn given_codex_when_installing_then_no_hook_asks_for_more_time_than_it_allows() 
     let value: Value = serde_json::from_str(&read(&path)).unwrap();
     let timeout = |event: &str| value["hooks"][event][0]["hooks"][0]["timeout"].as_u64();
     assert_eq!((timeout("Interrupt"), timeout("Stop")), (Some(3), Some(10)));
+    // Codex makes the matcher a part of what the user trusts. Orca sets none either.
+    assert_eq!(value["hooks"]["PreToolUse"][0].get("matcher"), None);
 }
 
 #[test]

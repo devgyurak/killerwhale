@@ -101,7 +101,7 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
 
     // Then
     assert_eq!(session.workspace, Some(id.clone()));
-    assert_eq!(s.sessions.count_in(&id, &root("/w/app")), working(1, 0));
+    assert_eq!(s.sessions.count_in(&id, &root("/w/app"), false), working(1, 0));
 }
 
 #[test]
@@ -120,7 +120,10 @@ fn given_terminal_that_moved_into_another_worktree_when_counting_then_it_counts_
     });
 
     // Then
-    assert_eq!([&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"))), [working(1, 0), working(1, 0)]);
+    assert_eq!(
+        [&first, &second].map(|id| s.sessions.count_in(id, &root("/w/none"), false)),
+        [working(1, 0), working(1, 0)]
+    );
 }
 
 #[test]
@@ -166,6 +169,21 @@ fn given_running_terminal_when_ending_without_force_then_it_is_refused_and_termi
     assert!(s.sessions.create(terminal()).is_ok());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn given_program_left_in_a_deleted_folder_when_counting_then_any_spelling_of_its_name_counts() {
+    // Given
+    let s = setup();
+    s.processes.run(300, 1, 300, "node left-behind.js", "/w/Cafe\u{301}/packages/web");
+    let (id, path) = (WorkspaceId::new("ws_fix"), root("/w/caf\u{e9}"));
+
+    // When
+    let counts = [true, false].map(|missing| s.sessions.count_in(&id, &path, missing));
+
+    // Then
+    assert_eq!(counts, [working(0, 1), working(0, 0)]);
+}
+
 #[test]
 fn given_programs_that_never_said_where_they_are_when_counting_then_their_real_folder_counts() {
     // Given
@@ -179,9 +197,9 @@ fn given_programs_that_never_said_where_they_are_when_counting_then_their_real_f
     let id = WorkspaceId::new("ws_fix");
 
     // When
-    let counts = ["/w/fix", "/w/other", "/w/none"].map(|path| s.sessions.count_in(&id, &root(path)));
+    let counts = ["/w/fix", "/w/other", "/w/none"].map(|path| s.sessions.count_in(&id, &root(path), false));
     s.processes.fail();
-    let failed = s.sessions.count_in(&id, &root("/w/none"));
+    let failed = s.sessions.count_in(&id, &root("/w/none"), false);
 
     // Then
     assert_eq!(counts, [working(1, 1), working(1, 0), working(0, 0)]);
@@ -213,7 +231,7 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     let id = WorkspaceId::new("ws_fix");
 
     // When
-    let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&id, &root(path)));
+    let counts = ["/w/fix", "/w/other"].map(|path| s.sessions.count_in(&id, &root(path), false));
 
     // Then
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
@@ -245,13 +263,13 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     let (sender, all_gone) = std::sync::mpsc::channel();
     let end_all = move || {
         sessions.assign(|_| Some(Some(owner.clone())));
-        sender.send(sessions.end_all_in(&owner, &root("/w/app"), std::time::Duration::ZERO).is_ok()).unwrap();
+        sender.send(sessions.end_all_in(&owner, &root("/w/app"), false, std::time::Duration::ZERO).is_ok()).unwrap();
     };
     *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| end_all()));
 
     // When
     s.sessions.create(terminal()).unwrap();
-    let now_gone = s.sessions.end_all_in(&id, &root("/w/app"), std::time::Duration::ZERO).is_ok();
+    let now_gone = s.sessions.end_all_in(&id, &root("/w/app"), false, std::time::Duration::ZERO).is_ok();
 
     // Then
     assert_eq!((all_gone.recv().unwrap(), now_gone), (false, false));
@@ -270,7 +288,7 @@ fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_
     s.processes.run(301, 1, 301, "-zsh", "/w/fix");
 
     // When
-    let left = s.sessions.end_all_in(&WorkspaceId::new("ws_fix"), &root("/w/fix"), std::time::Duration::ZERO);
+    let left = s.sessions.end_all_in(&WorkspaceId::new("ws_fix"), &root("/w/fix"), false, std::time::Duration::ZERO);
 
     // Then
     assert_eq!(left, Err(vec![300, LEADER]));

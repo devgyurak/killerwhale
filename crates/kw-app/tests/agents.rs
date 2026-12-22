@@ -13,7 +13,7 @@ use kw_app::agents::{AgentPorts, Agents, Place};
 use kw_app::changes::Changes;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
-use kw_core::path::{CanonicalPath, innermost};
+use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
 use rstest::rstest;
 use serde_json::json;
@@ -39,7 +39,7 @@ fn owner(dir: &Path) -> Option<Option<WorkspaceId>> {
     let roots = [("/w/app", "ws_app"), ("/w/fix", "ws_fix")];
     let roots = roots.map(|(root, id)| (CanonicalPath::new(root).unwrap(), id));
     let dir = CanonicalPath::new(dir).ok()?;
-    Some(innermost(&dir, roots.iter().map(|(root, id)| (root, *id))).map(WorkspaceId::new))
+    Some(roots.iter().find(|(root, _)| root.contains(&dir)).map(|(_, id)| WorkspaceId::new(*id)))
 }
 
 fn open(ports: &AgentPorts) -> Agents {
@@ -502,4 +502,25 @@ fn given_agent_that_starts_another_one_in_a_subfolder_of_another_project_when_lo
     let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
     let owners: Vec<_> = node.children.iter().map(|child| child.workspace.as_ref().map(ToString::to_string)).collect();
     assert_eq!(owners, [Some("ws_fix".to_owned()), None, Some("ws_app".to_owned())]);
+}
+
+#[rstest]
+#[case::notice_of_the_agent("<task-notification>x</task-notification>", true)]
+#[case::message_of_another_session("Another Claude session sent a message: rebase", true)]
+#[case::the_user("go on", false)]
+fn given_subagent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_the_question(
+    #[case] prompt: &str,
+    #[case] is_open: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "PermissionRequest", "agent_id": "a1", "tool_name": "Bash"}));
+
+    // When
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));
+
+    // Then
+    assert_eq!(matches!(s.only().status.activity, Activity::NeedsYou(_)), is_open);
 }

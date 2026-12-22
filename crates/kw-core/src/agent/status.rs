@@ -78,7 +78,8 @@ pub struct Call {
 }
 
 impl Call {
-    /// Can it be the same one? A report that tells nothing else is about the whole turn of its agent.
+    /// Can `other` be about the same one? A report that names nothing is about all tool calls of its agent, but says
+    /// nothing about a dialog, which has only an id.
     fn is_same(&self, other: &Self) -> bool {
         let same = |own: &Option<String>, others: &Option<String>| Some(own.as_ref()? == others.as_ref()?);
         let is_vague = |call: &Self| (&call.id, &call.tool, &call.input) == (&None, &None, &None);
@@ -89,7 +90,7 @@ impl Call {
             && same(&self.id, &other.id)
                 .or_else(same_use)
                 .or(same_tool)
-                .unwrap_or_else(|| is_vague(self) || is_vague(other))
+                .unwrap_or_else(|| is_vague(self) || (is_vague(other) && (self.tool.is_some() || self.input.is_some())))
     }
 }
 

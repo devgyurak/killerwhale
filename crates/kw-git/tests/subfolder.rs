@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use kw_app::workspaces::{Owner, WorkspaceError, Workspaces};
 use kw_core::path::CanonicalPath;
 use kw_core::project::ProjectKind;
-use kw_core::removal::RemovalMode;
+use kw_core::removal::{Blocker, RemovalMode};
 use rstest::rstest;
 use support::{World, git, write};
 
@@ -322,4 +322,52 @@ fn given_bare_repository_when_its_only_checkout_is_archived_then_it_can_be_resto
     assert!(is_gone);
     assert_eq!(std::fs::read_to_string(checkout.join("packages/web/draft.txt")).unwrap(), "only here");
     assert_eq!(git(&checkout, &["branch", "--show-current"]), "main");
+}
+
+/// The file system no longer tells how the name of a deleted folder was written, and git writes it in its own way.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::composed("caf\u{e9}/Packages/web")]
+#[case::decomposed("cafe\u{301}/Packages/web")]
+#[case::other_letter_case("CAFE\u{301}/packages/WEB")]
+fn given_deleted_worktree_with_an_accent_when_named_in_another_way_then_it_is_the_same_workspace(#[case] dir: &str) {
+    // Given
+    let world = World::new();
+    let repo = world.monorepo("app");
+    let linked = world.path("linked/cafe\u{301}");
+    std::fs::create_dir_all(&linked).unwrap();
+    git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let mut service = world.service();
+    let project = service.add_project(&repo, false).unwrap();
+    let id = service.all().iter().find(|w| w.path.as_path() == linked).unwrap().id.clone();
+    std::fs::remove_dir_all(&linked).unwrap();
+
+    // When
+    service.refresh(&project).unwrap();
+    let owner = service.owner_of(&world.path("linked").join(dir)).unwrap();
+    let removed = service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]).map(|_| service.all().len());
+
+    // Then
+    assert_eq!(owner, Owner::Workspace(id));
+    assert_eq!(removed.unwrap(), 1);
+}
+
+#[test]
+fn given_folder_project_when_its_folder_is_deleted_and_made_again_then_it_is_missing_only_in_between() {
+    // Given
+    let world = World::new();
+    write(&world.path("notes/a.txt"), "x");
+    let mut service = world.service();
+    let project = service.add_project(&world.path("notes"), true).unwrap();
+    std::fs::remove_dir_all(world.path("notes")).unwrap();
+
+    // When
+    service.refresh(&project).unwrap();
+    let without = (service.all()[0].present, owner_path(&service, world.path("notes/deep")));
+    write(&world.path("notes/a.txt"), "x");
+    service.refresh(&project).unwrap();
+
+    // Then
+    assert_eq!(without, (false, world.path("notes")));
+    assert!(service.all()[0].present);
 }
