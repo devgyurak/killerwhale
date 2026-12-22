@@ -1,0 +1,13 @@
+/target/
+/.upstream/
+.env
+.env.*
+!.env.example
+.DS_Store
+__pycache__/
+
+# 전역 gitignore 가 .claude/ 를 무시해도 이 저장소의 에이전트 설정(정본)은 커밋한다
+!.claude/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md

@@ -1,0 +1,24 @@
+# scripts/agentic/cross_review.sh grok 이 쓰는 읽기 전용 프로필. 임시 폴더와 ~/.grok 에만 쓸 수 있다.
+# macOS 에서는 restrict_network 가 자식 프로세스를 막지 못하므로 다른 도구의 자격 증명도 읽지 못하게 한다.
+# glob 에 부정이 없어 ".env.e[!x]*" 까지 막고 .env.example 은 연다.
+[profiles.killerwhale-review]
+extends = "read-only"
+restrict_network = true
+deny = [
+  "~/**/.env",
+  "~/**/.env.[!e]*",
+  "~/**/.env.e[!x]*",
+  "~/**/secrets/**",
+  "~/**/*.pem",
+  "~/**/*.p8",
+  "~/**/*.p12",
+  "~/.ssh",
+  "~/.aws",
+  "~/.kube",
+  "~/.docker",
+  "~/.netrc",
+  "~/.config/gh",
+  "~/.codex",
+  "~/.pi/agent/auth.json",
+  "~/.claude/.credentials.json",
+]
