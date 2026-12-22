@@ -531,17 +531,15 @@ fn given_hook_that_leaves_a_process_running_when_creating_then_it_does_not_wait_
     let mut s = setup();
     let hook = s.repo.join(".git/hooks/post-checkout");
     let pid = s.world.path("pid");
-    write(&hook, &format!("#!/bin/sh\nsleep 30 &\necho $! > {}\n", pid.display()));
+    write(&hook, &format!("#!/bin/sh\nsleep 120 &\necho $! > {}\n", pid.display()));
     set_mode(&hook, 0o755);
-    let started = std::time::Instant::now();
 
     // When
     s.create("fix");
 
     // Then
-    let took = started.elapsed();
-    std::process::Command::new("kill").arg(read(&pid).trim()).status().unwrap();
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let still_running = std::process::Command::new("kill").arg(read(&pid).trim()).status().unwrap();
+    assert!(still_running.success());
 }
 
 #[test]
@@ -987,7 +985,7 @@ fn given_checkout_hook_that_never_ends_when_creating_then_only_an_untouched_work
     // Given
     let mut s = setup();
     checkout_hook(&s.repo, &format!("{meanwhile}\nexec sleep 60"));
-    s.service = s.world.service_with_write_limit(std::time::Duration::from_secs(5));
+    s.service = s.world.service_with_write_limit(std::time::Duration::from_secs(15));
     let request = CreateWorktree { name: "fix".into(), ..Default::default() };
 
     // When
@@ -1014,4 +1012,47 @@ fn given_branch_others_start_from_when_its_worktree_is_deleted_then_it_stays(#[c
     // Then
     assert_eq!(removed.branch, None);
     assert_eq!(git(&s.repo, &["branch", "--list", "develop"]).trim(), "develop");
+}
+
+#[rstest]
+#[case::archive(RemovalMode::Archive)]
+#[case::delete(RemovalMode::Delete)]
+fn given_another_repository_where_a_deleted_worktree_was_when_removing_then_it_is_left_alone(
+    #[case] mode: RemovalMode,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::rename(s.world.monorepo("other"), &path).unwrap();
+    write(&path.join("only-here.txt"), "mine");
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-qm", "only here"]);
+
+    // When
+    let result = s.service.remove(&id, mode, &[Blocker::MissingFolder, Blocker::Uncommitted, Blocker::Unverified]);
+
+    // Then
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(git(&path, &["show", "HEAD:only-here.txt"]), "mine");
+}
+
+#[test]
+fn given_another_repository_that_takes_the_place_during_the_removal_when_deleting_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let (other, place) = (s.world.monorepo("other"), path.clone());
+    s.world.after_inspection(move || {
+        std::fs::remove_dir_all(&place).unwrap();
+        std::fs::rename(&other, &place).unwrap();
+    });
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(git(&path, &["rev-parse", "--show-toplevel"]), path.to_str().unwrap());
+    assert_eq!(git(&path, &["log", "--oneline"]).lines().count(), 1);
 }

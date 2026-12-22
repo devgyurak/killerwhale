@@ -140,6 +140,19 @@ impl SystemGit {
         Ok(output.success.then(|| text(&output.stdout)))
     }
 
+    /// The git folder of a worktree that belongs to this repository. A folder on git's list may be something else by now:
+    /// a worktree that was deleted without telling git, and another repository in its place.
+    fn registration(&self, repo: &Path, worktree: &Path) -> Result<PathBuf, GitError> {
+        let gone = || {
+            let message = "is no longer a worktree of this repository, so it was left alone; `git worktree prune` takes it off the list";
+            GitError::Refused(format!("{} {message}", worktree.display()))
+        };
+        let top = self.ok(Invocation::read(worktree, &["rev-parse", "--show-toplevel"])).map_err(|_| gone())?;
+        let is_same = real(&output_path(&top))? == real(worktree)?
+            && real(&self.common_dir(worktree)?)? == real(&self.common_dir(repo)?)?;
+        if is_same { self.git_dir(worktree) } else { Err(gone()) }
+    }
+
     /// Moves the worktree aside, checks it there, and takes it off git's list. An editor that saves in the meantime no
     /// longer finds the folder, so nothing newer than what was checked can be deleted afterwards. After an error the
     /// worktree is back in its place.
@@ -157,12 +170,16 @@ impl SystemGit {
         if aside.symlink_metadata().is_ok() {
             return Err(GitError::Refused(format!("{} is in the way", aside.display())));
         }
+        let registered = self.registration(repo, worktree)?;
         std::fs::rename(worktree, aside).map_err(failed)?;
         let back = |cause: GitError| match std::fs::rename(aside, worktree) {
             Ok(()) => cause,
             Err(e) => GitError::Stranded { path: aside.into(), message: format!("{cause}; moving back failed: {e}") },
         };
-        let checked = check().map_err(back)?;
+        let is_same = self.registration(repo, aside).and_then(|now| {
+            if now == registered { Ok(()) } else { Err(GitError::Refused("the worktree was replaced just now".into())) }
+        });
+        let checked = is_same.and_then(|()| check()).map_err(back)?;
         // git only drops its entry, because the folder is gone.
         let forget = |path: &Path| self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path));
         let Err(cause) = forget(worktree) else { return Ok(checked) };
