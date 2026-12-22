@@ -52,6 +52,12 @@ fn real(path: &Path) -> Result<CanonicalPath, GitError> {
         .map_err(|e| failed(e.to_string()))
 }
 
+/// Where a folder that is gone was: its nearest parent that is there, without symlinks, and the rest as it is written.
+fn real_place(path: &Path) -> Option<CanonicalPath> {
+    let (parent, real) = path.ancestors().find_map(|parent| Some((parent, std::fs::canonicalize(parent).ok()?)))?;
+    CanonicalPath::new(real.join(path.strip_prefix(parent).ok()?)).ok()
+}
+
 impl SystemGit {
     /// Extra environment for the child git.
     pub fn with_env(env: Vec<(String, OsString)>) -> Self {
@@ -601,7 +607,15 @@ impl Git for SystemGit {
         worktree: &CanonicalPath,
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
-        let listed = self.worktrees(repo)?.into_iter().find(|w| w.path == worktree.as_path());
+        let mut listed = self.worktrees(repo)?;
+        // git may write the name of a folder that is gone in another way than the file system did.
+        let is_gone =
+            matches!(worktree.as_path().symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let is_it = |w: &ListedWorktree| w.path == worktree.as_path();
+        let may_be_it =
+            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree));
+        let at = listed.iter().position(is_it).or_else(|| listed.iter().position(may_be_it));
+        let listed = at.map(|at| listed.swap_remove(at));
         // Without it nobody can tell which commits would lose their last place.
         let listed = listed.ok_or_else(|| GitError::Refused(format!("git does not list {worktree} as a worktree")))?;
         let (branch, head) = (listed.branch, listed.head);

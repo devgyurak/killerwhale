@@ -204,7 +204,7 @@ impl Engine {
         if !failure.blockers.contains(&Blocker::OutsidePrograms) {
             return failure;
         }
-        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(workspace, &w.path)).unwrap_or_default();
+        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w)).unwrap_or_default();
         let message = "programs outside killerwhale run in this worktree, end them first";
         Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
@@ -367,8 +367,8 @@ impl Engine {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
                     checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let path = self.workspace(&workspace)?.path;
-                    self.sessions.end_all_in(&workspace, &path, END_TIMEOUT).map_err(|pids| {
+                    let Workspace { path, present, .. } = self.workspace(&workspace)?;
+                    self.sessions.end_all_in(&workspace, &path, !present, END_TIMEOUT).map_err(|pids| {
                         let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
                                        still run in this worktree";
                         Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))

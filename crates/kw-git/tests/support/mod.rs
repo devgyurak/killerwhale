@@ -57,7 +57,7 @@ pub struct FakeSessions {
 }
 
 impl LiveSessions for FakeSessions {
-    fn count_in(&self, _: &WorkspaceId, _: &CanonicalPath) -> Known<Working> {
+    fn count_in(&self, _: &WorkspaceId, _: &CanonicalPath, _: bool) -> Known<Working> {
         if let Some(then) = self.then.lock().unwrap().take() {
             then();
         }
