@@ -10,6 +10,7 @@ warned. The commit hooks and CI block it again. After blocking MAX_BLOCKS times 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -75,6 +76,8 @@ def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
             os.killpg(process.pid, signal.SIGKILL)
             raise
+        with contextlib.suppress(OSError):  # helpers a test left running
+            os.killpg(process.pid, signal.SIGKILL)
         log.seek(0)
         return (log.read().decode(errors="replace").strip()[-3000:] or f"Exit code {code} without output") if code else None
 
@@ -107,6 +110,13 @@ def rust_fingerprint(root: Path) -> str:
     return digest.hexdigest()
 
 
+def last_change(root: Path) -> list[tuple[str, int]]:
+    """Differs after any write, also one that was undone."""
+    listed = subprocess.run(["git", "ls-files", "-coz", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
+    files = {n for n in map(os.fsdecode, listed.split(b"\0")) if is_build_input(n) and (root / n).is_file()}
+    return sorted((name, (root / name).stat().st_ctime_ns) for name in files)
+
+
 def is_merged(root: Path) -> bool:
     """Is everything committed here already in develop, where both reviews have passed?"""
     cmd = ["git", "merge-base", "--is-ancestor", "HEAD", "develop"]
@@ -125,8 +135,9 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None) -> 
         return []
     if current == released:
         return [STILL_FAILING]
+    before = last_change(root)
     problems = rust_problems(root)
-    if not problems:
+    if not problems and last_change(root) == before and rust_fingerprint(root) == current:  # nobody switched the code meanwhile
         passed.parent.mkdir(exist_ok=True)
         passed.write_text(current, encoding="utf-8")
     return problems

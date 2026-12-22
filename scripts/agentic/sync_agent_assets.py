@@ -65,7 +65,7 @@ def _pi_prompt(source: str, meta: dict[str, str], body: str) -> str:
 
 def _source(path: Path) -> Path:
     """A link out of .claude/ could copy a private file into the repository."""
-    if not path.resolve().is_relative_to(CLAUDE.resolve()):
+    if not path.resolve().is_relative_to(ROOT.resolve() / ".claude"):
         raise ValueError(f"{path.relative_to(ROOT)} points out of .claude/")
     return path
 
@@ -126,19 +126,26 @@ def _linked(path: Path) -> bool:
     return any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(ROOT) and p != ROOT)
 
 
+def _place(file: Path, place: Path) -> None:
+    """Puts the file at a place that must be free. Unlike a rename this never replaces what appeared there meanwhile."""
+    try:
+        os.link(file, place)
+    except FileExistsError:
+        raise
+    except OSError:  # no hard links on this file system
+        with place.open("xb") as copy:
+            copy.write(file.read_bytes())
+
+
 def _put_back(old: Path, path: Path) -> None:
     # when an editor saved again in the meantime, every version stays
     beside = (path.with_name(f"{path.name}.edited{number or ''}") for number in itertools.count())
     for place in itertools.chain([path], beside):
         try:
-            os.link(old, place)
+            _place(old, place)
             return
         except FileExistsError:
             continue
-        except OSError:  # no hard links on this file system
-            if not os.path.lexists(place):
-                os.rename(old, place)
-                return
 
 
 def _keep(old: Path, path: Path) -> None:
@@ -179,13 +186,9 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
         if content is None:
             return True
         try:
-            os.link(new, path)  # unlike a rename this fails if a new file appeared
+            _place(new, path)
         except FileExistsError:
             return False
-        except OSError:  # no hard links on this file system
-            if os.path.lexists(path):
-                return False
-            os.rename(new, path)
     return True
 
 

@@ -19,8 +19,8 @@ Grok reads `.claude/` directly through its Claude compatibility feature. Adding 
 ## First-time setup
 
 ```bash
-pre-commit install                             # git hooks (pre-commit, commit-msg)
-python3 scripts/agentic/sync_agent_assets.py   # check generated files
+pre-commit install                                     # git hooks (pre-commit, commit-msg)
+python3 scripts/agentic/sync_agent_assets.py --check   # generated files match their sources
 ```
 
 **Start agents at the repository root.** Claude Code and Pi do not read this repository's hooks when started in a subfolder ([findings](orca-parity.md#subfolder-recognition)). pre-commit and CI still run then.

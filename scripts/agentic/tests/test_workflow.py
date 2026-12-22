@@ -338,6 +338,11 @@ class StopGateRunner(unittest.TestCase):
             state = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text().strip()], capture_output=True, text=True)
             self.assertIn(state.stdout.strip()[:1], {"", "Z"})
 
+    def test_given_check_that_leaves_a_helper_when_it_ends_then_the_helper_ends_too(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = Path(tmp) / "pid"
+            self.assertIsNone(stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid}"], ROOT))
+            wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
     def test_given_gate_that_is_told_to_end_when_running_then_its_children_end_too(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -811,6 +816,27 @@ class ScratchRepo(unittest.TestCase):
         kept = self.repo / ".git/agentic/replaced/.agents__rules__rust.md"
         self.assertIn("late text", kept.read_text(encoding="utf-8"))
         self.assertIn("More.", (self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"))
+
+    def test_given_code_that_was_switched_during_the_checks_when_they_pass_then_it_is_checked_again(self) -> None:
+        source = self.repo / "crates/kw-core/src/lib.rs"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / "crates/kw-core/Cargo.toml").write_text("", encoding="utf-8")
+        source.write_text("broken", encoding="utf-8")
+
+        def switched(_: Path) -> list[str]:
+            source.write_text("fine", encoding="utf-8")
+            source.write_text("broken", encoding="utf-8")
+            return []
+
+        with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(stop_gate, "rust_problems", side_effect=switched) as run:
+            for _ in range(2):
+                self.assertEqual(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"]), [])
+        self.assertEqual(run.call_count, 2)
+
+    def test_given_sources_behind_a_link_when_syncing_then_nothing_is_copied(self) -> None:
+        shutil.move(self.repo / ".claude", self.base / "elsewhere")
+        (self.repo / ".claude").symlink_to(self.base / "elsewhere")
+        self.assertIn("points out of .claude/", self.script("scripts/agentic/sync_agent_assets.py").stderr)
 
     def test_given_state_that_cannot_be_kept_when_stopping_then_it_says_that_nothing_was_checked(self) -> None:
         (self.repo / ".git/agentic").write_text("in the way", encoding="utf-8")
