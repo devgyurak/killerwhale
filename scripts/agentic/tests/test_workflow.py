@@ -85,6 +85,7 @@ class GuardCommands(unittest.TestCase):
             "bash <<'EOF'\ngit push --force\nEOF",
             "cat > a.txt <<'EOF'\nhello\nEOF\ngit push --force",
             "git reset --hard HEAD~1",
+            "git reset -q --merge",
             "git checkout -- .",
             "git checkout .",
             "git checkout -f main",
@@ -856,9 +857,17 @@ class ScratchRepo(unittest.TestCase):
         with patch.object(os, "link", side_effect=OSError(95, "not supported")):
             for ours, expected in ((False, "edited"), (True, "new")):
                 path.write_text("edited", encoding="utf-8")
-                with patch.object(sync_agent_assets, "_ours", return_value=ours), patch.object(sync_agent_assets, "_keep"):
+                with patch.object(sync_agent_assets, "_ours", return_value=ours), patch.object(sync_agent_assets, "_keep", return_value=True):
                     self.assertEqual(sync_agent_assets._replace(path, b"new", {}), ours)
                 self.assertEqual(path.read_text(encoding="utf-8"), expected)
+
+    def test_given_full_disk_when_putting_an_edit_back_then_its_only_copy_is_not_deleted(self) -> None:
+        path = self.base / "a.md"
+        path.write_text("edited", encoding="utf-8")
+        with patch.object(os, "link", side_effect=OSError(95, "")), patch.object(sync_agent_assets, "_ours", return_value=False), \
+                patch.object(sync_agent_assets, "_place", side_effect=OSError(28, "full")), self.assertRaises(OSError):  # fmt: skip
+            sync_agent_assets._replace(path, b"new", {})
+        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/*")], ["edited"])
 
     def test_given_program_still_writing_to_a_generated_file_when_syncing_then_its_text_can_be_found(self) -> None:
         with (self.repo / ".agents/rules/rust.md").open("a") as editor:
@@ -911,7 +920,7 @@ class ScratchRepo(unittest.TestCase):
                 self.assertIn("was changed", "".join(stop_gate.rust_checks(self.repo, ["crates/kw-core/src/lib.rs"])))
         self.assertEqual(run.call_count, 2)
 
-    def test_given_cargo_that_updates_its_lock_file_when_the_checks_pass_then_the_new_state_passed(self) -> None:
+    def test_given_lock_file_that_changes_when_checking_then_only_a_change_before_the_checks_is_accepted(self) -> None:
         (self.repo / "crates/kw-core").mkdir(parents=True, exist_ok=True)
         (self.repo / "crates/kw-core/Cargo.toml").write_text("", encoding="utf-8")
 
@@ -919,8 +928,11 @@ class ScratchRepo(unittest.TestCase):
             (self.repo / "Cargo.lock").write_text("new", encoding="utf-8")
             return []
 
-        with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(stop_gate, "rust_problems", side_effect=locked) as run:
-            self.assertEqual([stop_gate.rust_checks(self.repo, ["Cargo.toml"]) for _ in range(2)], [[], []])
+        with patch.object(doc_sync, "state_dir", return_value=self.base):
+            with patch.object(stop_gate, "resolve", return_value=[]), patch.object(stop_gate, "rust_problems", side_effect=locked):
+                self.assertIn("Cargo.lock", "".join(stop_gate.rust_checks(self.repo, ["Cargo.toml"])))
+            with patch.object(stop_gate, "resolve", side_effect=locked), patch.object(stop_gate, "rust_problems", return_value=[]) as run:
+                self.assertEqual([stop_gate.rust_checks(self.repo, ["Cargo.toml"]) for _ in range(2)], [[], []])
         self.assertEqual(run.call_count, 1)
 
     def test_given_code_that_changed_while_it_failed_when_released_then_the_new_code_is_not_exempt(self) -> None:

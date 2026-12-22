@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -60,14 +61,29 @@ def isolated_env(home: str) -> dict[str, str]:
     return env | {"HOME": home, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 
-def end_group(process: subprocess.Popen[bytes]) -> None:
-    """Asks first: nextest runs every test in a group of its own, which only nextest can end."""
-    os.killpg(process.pid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.wait(5)
+def has_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Waits without collecting the exit code: until then nobody else can get this number, and it is safe to signal."""
+    until = time.monotonic() + timeout
+    while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def end_rest(process: subprocess.Popen[bytes]) -> int:
+    """Ends whatever is left of the group, such as helpers a test left running."""
     with contextlib.suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+    return process.wait()
+
+
+def end_group(process: subprocess.Popen[bytes]) -> None:
+    """Asks first: nextest runs every test in a group of its own, which only nextest can end."""
+    with contextlib.suppress(OSError):
+        os.killpg(process.pid, signal.SIGTERM)
+    has_exited(process, 5)
+    end_rest(process)
 
 
 def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
@@ -79,31 +95,37 @@ def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
         except FileNotFoundError:
             return f"Executable not found: {cmd[0]}"
         try:
-            code = process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            end_group(process)
-            return f"Timed out ({timeout}s): {' '.join(cmd)}"
+            in_time = has_exited(process, timeout)
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
             end_group(process)
             raise
-        with contextlib.suppress(OSError):  # helpers a test left running
-            os.killpg(process.pid, signal.SIGKILL)
+        if not in_time:
+            end_group(process)
+            return f"Timed out ({timeout}s): {' '.join(cmd)}"
+        code = end_rest(process)
         log.seek(0)
         return (log.read().decode(errors="replace").strip()[-3000:] or f"Exit code {code} without output") if code else None
 
 
 def rust_problems(root: Path) -> list[str]:
     test = (
-        ["cargo", "nextest", "run", "--workspace", "--no-tests=pass", "--status-level=fail"]
+        ["cargo", "nextest", "run", "--workspace", "--locked", "--no-tests=pass", "--status-level=fail"]
         if shutil.which("cargo-nextest")
-        else ["cargo", "test", "--workspace", "--quiet"]
+        else ["cargo", "test", "--workspace", "--locked", "--quiet"]
     )
     steps = (
         ("cargo fmt", ["cargo", "fmt", "--all", "--check"]),
-        ("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings"]),
+        ("clippy", ["cargo", "clippy", "--workspace", "--locked", "--all-targets", "--quiet", "--", "-D", "warnings"]),
         ("tests", test),
     )
     return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root))]
+
+
+def resolve(root: Path) -> list[str]:
+    """Lets cargo update the lock file before the checks, so that a change during them is somebody else's."""
+    cmd = ["cargo", "metadata", "--quiet", "--format-version=1"]
+    failure = run(cmd, root) if (root / "Cargo.toml").is_file() else None
+    return [f"[cargo metadata] {' '.join(cmd)}\n{failure}"] if failure else []
 
 
 def is_build_input(path: str) -> bool:
@@ -143,16 +165,16 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None, fai
     if not any(map(is_build_input, changed)) and is_merged(root):
         return []
     passed = doc_sync.state_dir() / "stop-gate" / "rust-passed"
-    before = last_change(root)
     current = rust_fingerprint(root)
     if passed.is_file() and passed.read_text(encoding="utf-8") == current:
         return []
     if current == released:
         return [STILL_FAILING]
-    problems = rust_problems(root)
+    unresolved = resolve(root)
+    before = last_change(root)
     current = rust_fingerprint(root)
-    # cargo updates the lock file by itself, and then builds with it
-    if touched := sorted({name for name, _ in set(before) ^ set(last_change(root))} - {"Cargo.lock"}):
+    problems = unresolved or rust_problems(root)
+    if touched := sorted({name for name, _ in set(before) ^ set(last_change(root))}):
         return [*problems, CHANGED + ", ".join(touched[:5])]
     if problems:
         if failed is not None:

@@ -139,7 +139,12 @@ def _place(file: Path, place: Path) -> None:
         raise
     except OSError:  # no hard links on this file system
         with place.open("xb") as copy:
-            copy.write(file.read_bytes())
+            try:
+                copy.write(file.read_bytes())
+                copy.flush()
+            except BaseException:  # a part of the file would look like all of it
+                place.unlink()
+                raise
 
 
 def _put_back(old: Path, path: Path) -> None:
@@ -153,19 +158,22 @@ def _put_back(old: Path, path: Path) -> None:
             continue
 
 
-def _keep(old: Path, path: Path) -> None:
-    """A program that has the old file open may still be writing to it. That must end up somewhere it can be found."""
+def _keep(old: Path, path: Path) -> bool:
+    """A program that has the old file open may still be writing to it. That must end up somewhere it can be found.
+
+    False when it cannot be moved out of the work tree.
+    """
     record = _record_file()
     if not record:
-        return
-    name = _rel(path).replace("/", "__")
+        return False
     try:  # a folder of its own each time, or the next regeneration would delete a file that is still being written to
         folder = record.parent / "replaced"
         folder.mkdir(parents=True, exist_ok=True)
         _forget_old(folder)
-        os.rename(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / name)
+        os.rename(old, Path(tempfile.mkdtemp(dir=folder, prefix="")) / _rel(path).replace("/", "__"))
     except OSError:  # read-only, or another file system, where the open file cannot be moved to
-        os.rename(old, Path(tempfile.mkdtemp(dir=path.parent, prefix=KEPT_BESIDE)) / name)
+        return False
+    return True
 
 
 def _forget_old(folder: Path) -> None:
@@ -183,29 +191,39 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     The old file is moved aside before it is judged, so an edit saved in between is judged too and not overwritten.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}.") as folder:
-        old, new = Path(folder) / "old", Path(folder) / "new"
+    folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=KEPT_BESIDE))
+    old, new = folder / path.name, folder / "new"
+    disposable = True  # the folder, once nothing in it is the only copy
+    try:
         if content is not None:
             new.write_bytes(content)
             new.chmod(0o644)
         if path.exists():
+            disposable = False
             keep = True
+            os.rename(path, old)
             try:
-                os.rename(path, old)
                 keep = not _ours(path, old.read_bytes(), recorded)
-            finally:  # also when interrupted: the folder and what is in it are about to be deleted
-                if keep and old.exists():
+            finally:
+                if keep:
                     _put_back(old, path)
+                    disposable = True
             if keep:
                 return False
-            _keep(old, path)
+            disposable = _keep(old, path)
         if content is None:
             return True
         try:
             _place(new, path)
         except FileExistsError:
             return False
-    return True
+        return True
+    finally:
+        new.unlink(missing_ok=True)
+        if disposable:
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            print(f"The previous content of {path} is in {old}", file=sys.stderr)
 
 
 def _ours(path: Path, content: bytes, recorded: dict[str, str]) -> bool:

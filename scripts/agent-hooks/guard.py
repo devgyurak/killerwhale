@@ -68,7 +68,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
-            rf"{_GIT}reset\b{_SEG}\s--hard\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
+            rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}stash\s+(?:drop|clear)\b|"

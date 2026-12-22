@@ -39,6 +39,8 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
       end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
       timer = setTimeout(() => end("SIGKILL"), 5_000);
     }, 900_000); // same as Stop in .claude/settings.json
+    child.stdout.setEncoding("utf8"); // a chunk may end inside a character
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.stdin.on("error", () => {}); // spawn/close reports startup failures, including EPIPE.
