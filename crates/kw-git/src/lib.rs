@@ -1,5 +1,6 @@
 //! Works on repositories through the user's git binary.
 
+mod converted;
 mod ignored;
 mod run;
 mod snapshot;
@@ -201,19 +202,62 @@ impl SystemGit {
                 return Err(GitError::Refused(message.into()));
             }
             let ignored = Ignored::of(&aside, &self.parse(self.full_status(&aside)?)?);
-            let kept = Kept::find(&aside, &ignored.keep);
-            let kept = kept.map_err(|e| GitError::Refused(format!("an ignored file cannot be read: {e}")))?;
+            let keep = [self.converted(&aside, snapshot)?, ignored.keep.clone()].concat();
+            let kept = Kept::find(&aside, &keep);
+            let kept = kept.map_err(|e| GitError::Refused(format!("a file to keep cannot be read: {e}")))?;
             Ok((ignored, kept))
         })?;
         let clean = ignored::delete_except(&aside, &kept);
-        Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop, branch: None })
+        Ok(Retired { leftover: (!clean).then_some(aside), dropped: ignored.drop, ..Retired::default() })
     }
 
-    fn delete(&self, repo: &Path, worktree: &CanonicalPath, seen: &WorktreeInspection) -> Result<Retired, GitError> {
+    /// Puts commits that no branch, tag, or remote has on a new branch.
+    /// Source: Orca src/main/git/worktrees/removal/detached-worktree-head-preservation.ts
+    fn preserve(&self, repo: &Path, worktree: &Path, head: &str) -> Result<Option<String>, GitError> {
+        let lost = ["rev-list", "--max-count=1", head, "--not", "--branches", "--tags", "--remotes"];
+        if self.ok(Invocation::read(repo, &lost))?.is_empty() {
+            return Ok(None);
+        }
+        let folder = worktree.file_name().unwrap_or_default().to_string_lossy();
+        let folder: String = kw_core::name::sanitize_branch(&folder.replace('/', "-")).unwrap_or_default();
+        let folder: String = folder.chars().take(40).collect();
+        let folder = folder.trim_matches(['-', '.']);
+        let folder = if folder.is_empty() { "workspace" } else { folder };
+        let base = format!("detached-{folder}-{}", head.get(..7).unwrap_or(head));
+        let names = std::iter::once(base.clone()).chain((2..100).map(|number| format!("{base}-{number}")));
+        let mut failure = None;
+        for name in names {
+            // The empty old value makes git refuse to move a branch that is there.
+            match self.ok(Invocation::write(repo, &["update-ref", &format!("refs/heads/{name}"), head, ""])) {
+                Ok(_) => return Ok(Some(name)),
+                Err(e) => failure = Some(e),
+            }
+        }
+        Err(failure.unwrap_or_else(|| GitError::Refused("no free branch name".into())))
+    }
+
+    /// `head` is the last commit git knows of a worktree without a branch.
+    fn delete(
+        &self,
+        repo: &Path,
+        worktree: &CanonicalPath,
+        head: Option<&str>,
+        seen: &WorktreeInspection,
+    ) -> Result<Retired, GitError> {
         let path = worktree.as_path();
+        let mut preserved = None;
+        // The branch is only for commits that lose their worktree.
+        let undo = |preserved: &Option<String>| {
+            if let (Some(name), Some(head)) = (preserved, head) {
+                // A branch too many loses nothing.
+                let _ = self.ok(Invocation::write(repo, &["update-ref", "-d", &format!("refs/heads/{name}"), head]));
+            }
+        };
         if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path))?;
-            return Ok(Retired::default());
+            preserved = head.map(|head| self.preserve(repo, path, head)).transpose()?.flatten();
+            let removed = self.ok(Invocation::write(repo, &["worktree", "remove", "--"]).arg(path));
+            removed.inspect_err(|_| undo(&preserved))?;
+            return Ok(Retired { preserved, ..Retired::default() });
         }
         let changed = || {
             GitError::Refused("the working tree changed after it was checked; nothing was removed. Look again".into())
@@ -228,11 +272,18 @@ impl SystemGit {
         if has_submodules && self.inspect(worktree) != *seen {
             return Err(changed());
         }
-        self.set_aside(repo, path, &aside, || {
-            if has_submodules || self.inspect(&moved) == *seen { Ok(()) } else { Err(changed()) }
-        })?;
+        let removed = self.set_aside(repo, path, &aside, || {
+            // A commit made since then is not in `head`.
+            let is_known = head.is_none() || self.commit_of(&aside, "HEAD")?.as_deref() == head;
+            if !is_known || !(has_submodules || self.inspect(&moved) == *seen) {
+                return Err(changed());
+            }
+            preserved = head.map(|head| self.preserve(repo, path, head)).transpose()?.flatten();
+            Ok(())
+        });
+        removed.inspect_err(|_| undo(&preserved))?;
         let clean = ignored::delete_except(&aside, &Kept::default());
-        Ok(Retired { leftover: (!clean).then_some(aside), ..Retired::default() })
+        Ok(Retired { leftover: (!clean).then_some(aside), preserved, ..Retired::default() })
     }
 
     /// Deletes a branch when the default branch has all of its commits and nobody uses it.
@@ -403,6 +454,10 @@ impl Git for SystemGit {
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {
         let output = self.ok(Invocation::read(repo.as_path(), &["worktree", "list", "--porcelain", "-z"]))?;
         let mut list = parse_worktree_list(&output);
+        if list.is_empty() {
+            // There is always the main one.
+            return Err(GitError::Failed { command: "worktree".into(), message: "no worktrees were listed".into() });
+        }
         if let (Some(root), Some(first)) = (self.main_toplevel(repo.as_path())?, list.first_mut()) {
             first.path = root.as_path().to_path_buf();
         }
@@ -522,8 +577,8 @@ impl Git for SystemGit {
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
         let listed = self.worktrees(repo)?.into_iter().find(|w| w.path == worktree.as_path());
-        let retired = self.delete(repo.as_path(), worktree, seen)?;
-        let branch = listed.and_then(|w| w.branch);
+        let (branch, head) = listed.map_or((None, None), |w| (w.branch, w.head));
+        let retired = self.delete(repo.as_path(), worktree, head.as_deref().filter(|_| branch.is_none()), seen)?;
         // The worktree is gone. A branch that cannot be judged stays, which loses nothing.
         let branch = branch.filter(|name| self.delete_merged_branch(repo, name).unwrap_or(false));
         Ok(Retired { branch, ..retired })

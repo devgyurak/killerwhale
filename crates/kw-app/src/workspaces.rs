@@ -72,6 +72,8 @@ pub struct Removed {
     pub dropped: Vec<PathBuf>,
     /// Merged branch that was deleted with the worktree.
     pub branch: Option<String>,
+    /// New branch that holds the commits of a worktree without a branch.
+    pub preserved: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -447,8 +449,9 @@ impl Workspaces {
         let removed = match mode {
             RemovalMode::Archive => self.archive(&root, workspace)?,
             RemovalMode::Delete => {
-                let Retired { leftover, branch, .. } = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
-                Removed { leftover, branch, ..Removed::default() }
+                let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
+                let Retired { leftover, branch, preserved, .. } = retired;
+                Removed { leftover, branch, preserved, ..Removed::default() }
             }
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
@@ -467,7 +470,7 @@ impl Workspaces {
         match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
             Ok(Retired { leftover, dropped, .. }) => {
                 self.archives.push(archive);
-                Ok(Removed { archive: Some(id), leftover, dropped, branch: None })
+                Ok(Removed { archive: Some(id), leftover, dropped, ..Removed::default() })
             }
             // The worktree is not where it belongs, so the copy stays.
             Err(error @ GitError::Stranded { .. }) => {

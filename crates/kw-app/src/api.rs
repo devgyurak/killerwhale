@@ -165,6 +165,9 @@ pub enum Reply {
         /// Merged branch that was deleted with the worktree.
         #[serde(default)]
         branch: Option<String>,
+        /// New branch that holds the commits of a worktree without a branch.
+        #[serde(default)]
+        preserved: Option<String>,
     },
     Text(String),
     /// The snapshot follows as a binary frame, then output.

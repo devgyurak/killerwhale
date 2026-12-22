@@ -91,10 +91,13 @@ pub struct Status {
 #[error("cannot parse git status output: {0}")]
 pub struct BadStatus(String);
 
+/// Needs the output of `--branch`: without its first lines nothing was read, which is not the same as no changes.
 pub fn parse_status(output: &[u8]) -> Result<Status, BadStatus> {
     let mut status = Status::default();
     let mut records = output.split(|b| *b == 0).filter(|r| !r.is_empty());
+    let mut has_header = false;
     while let Some(record) = records.next() {
+        has_header |= record.starts_with(b"# branch.oid ");
         let bad = || BadStatus(String::from_utf8_lossy(&record[..record.len().min(80)]).into_owned());
         match record[0] {
             b'#' => parse_header(&String::from_utf8_lossy(record), &mut status),
@@ -112,7 +115,7 @@ pub fn parse_status(output: &[u8]) -> Result<Status, BadStatus> {
             _ => return Err(bad()),
         }
     }
-    Ok(status)
+    if has_header { Ok(status) } else { Err(BadStatus("it is empty or incomplete".into())) }
 }
 
 fn parse_header(line: &str, status: &mut Status) {
@@ -210,11 +213,14 @@ mod tests {
     }
 
     #[test]
-    fn given_unknown_record_when_parsing_status_then_it_is_an_error_not_a_clean_tree() {
+    fn given_no_or_unknown_output_when_parsing_status_then_it_is_an_error_not_a_clean_tree() {
         // Given
-        let output = b"fatal: something";
+        let outputs: [&[u8]; 4] = [b"", b"fatal: something", b"? new.txt\0", b"# branch.oid abc\0what"];
 
-        // When / Then
-        assert!(parse_status(output).is_err());
+        // When
+        let results = outputs.map(|output| parse_status(output).is_err());
+
+        // Then
+        assert_eq!(results, [true; 4]);
     }
 }

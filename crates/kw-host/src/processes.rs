@@ -34,21 +34,27 @@ impl Processes for SystemProcesses {
     }
 }
 
+/// Name and other fields of `/proc/<pid>/stat`: `pid (name) state parent group session terminal …`. The name may contain
+/// any bytes, also parentheses.
+#[cfg(target_os = "linux")]
+fn stat(pid: u32) -> Option<(String, Vec<String>)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let (begin, end) = (stat.iter().position(|b| *b == b'(')?, stat.iter().rposition(|b| *b == b')')?);
+    let fields = String::from_utf8_lossy(stat.get(end + 1..)?).split_whitespace().map(str::to_owned).collect();
+    Some((String::from_utf8_lossy(stat.get(begin + 1..end)?).into_owned(), fields))
+}
+
 #[cfg(target_os = "linux")]
 fn list() -> Result<Vec<Process>> {
     let read = |pid: u32| {
-        // `pid (name) state parent group session terminal …`. The name may contain anything, also parentheses.
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let (head, rest) = stat.rsplit_once(')')?;
-        let fields: Vec<_> = rest.split_whitespace().collect();
-        if matches!(*fields.first()?, "Z" | "X") {
+        let (name, fields) = stat(pid)?;
+        if matches!(fields.first()?.as_str(), "Z" | "X") {
             return None;
         }
         let arguments = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         let arguments = String::from_utf8_lossy(&arguments).replace('\0', " ");
-        let name = head.split_once('(')?.1;
         let command = if arguments.trim().is_empty() { format!("[{name}]") } else { arguments.trim_end().to_owned() };
-        Some(Process { pid, parent: fields.get(1)?.parse().ok()?, interactive: *fields.get(4)? != "0", command })
+        Some(Process { pid, parent: fields.get(1)?.parse().ok()?, interactive: fields.get(4)? != "0", command })
     };
     let entries = std::fs::read_dir("/proc")?.flatten();
     Ok(entries.filter_map(|entry| read(entry.file_name().to_str()?.parse().ok()?)).collect())

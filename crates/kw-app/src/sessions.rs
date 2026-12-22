@@ -502,6 +502,11 @@ impl Sessions {
         Some(inside)
     }
 
+    /// Programs in a folder that do not run in one of our terminals, so we do not end them.
+    pub fn outsiders(&self, path: &CanonicalPath) -> Vec<u32> {
+        self.inside(path).unwrap_or_default().others
+    }
+
     /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
     pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
         let mut table = self.table();

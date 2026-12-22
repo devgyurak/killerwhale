@@ -100,6 +100,8 @@ pub struct Retired {
     pub dropped: Vec<PathBuf>,
     /// Branch that was deleted, too, because the default branch has all of it.
     pub branch: Option<String>,
+    /// New branch that holds the commits of a worktree without a branch.
+    pub preserved: Option<String>,
 }
 
 pub trait Git: Send + Sync {

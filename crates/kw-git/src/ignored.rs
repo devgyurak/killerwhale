@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use kw_core::git::{ChangeKind, Status};
 
+use crate::converted::is_same_inode;
+
 /// Folders that installing or building brings back, and a file that tells them from a folder the user happened to give that
 /// name. `build`, `dist` or `out` are not here: people keep results in them.
 const REBUILDABLE: &[(&str, Option<&str>)] = &[
@@ -62,14 +64,17 @@ fn is_rebuildable(worktree: &Path, path: &Path) -> bool {
 }
 
 fn may_hold_repository(folder: &Path) -> Result<bool> {
+    // A bare repository has these instead of `.git`.
+    let mut parts = 0;
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
+        parts += usize::from(["HEAD", "objects", "refs"].iter().any(|part| entry.file_name() == *part));
         // The type of a link is "link", so links are not followed.
         if entry.file_name() == ".git" || (entry.file_type()?.is_dir() && may_hold_repository(&entry.path())?) {
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(parts == 3)
 }
 
 /// Files that must survive, by what they are and not by name: git may spell a name differently than the disk does (macOS
@@ -129,11 +134,12 @@ pub(crate) fn delete_except(folder: &Path, kept: &Kept) -> bool {
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
     let plain = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_file());
-    plain(a) && plain(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+    is_same_inode(a, b)
+        || plain(a) && plain(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Moves everything in `from` into `to` and removes what is then empty. A file that exists on both sides is put next to
-/// the other as `name.archived`, because a checkout hook may have created a fresh one.
+/// the other as `name.archived`, because somebody may have made a fresh one while the restore was interrupted.
 pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

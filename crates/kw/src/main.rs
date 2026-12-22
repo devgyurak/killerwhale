@@ -298,10 +298,11 @@ impl App {
                     if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
                 format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
-            Reply::Removed { leftover, branch, .. } => {
+            Reply::Removed { leftover, branch, preserved, .. } => {
                 let branch = branch.as_ref().map(|name| format!(" with its merged branch {name}")).unwrap_or_default();
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
-                format!("removed{branch}{}", rest.unwrap_or_default())
+                let kept = preserved.as_ref().map(|name| format!("; its commits are on the new branch {name}"));
+                format!("removed{branch}{}{}", kept.unwrap_or_default(), rest.unwrap_or_default())
             }
             Reply::Text(text) => text.clone(),
             _ => "done".into(),

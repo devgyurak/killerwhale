@@ -538,12 +538,14 @@ fn given_program_outside_killerwhale_in_a_worktree_when_removing_it_confirmed_th
     let mut program = Command::new("sleep").arg("600").current_dir(&folder).spawn().unwrap();
 
     // When
+    let first = world.refusal("", &["worktree", "rm", "fix"]);
     let refused = world.refusal("", &["worktree", "rm", "fix", "--lose", "running"]);
     program.kill().unwrap();
     program.wait().unwrap();
     world.kw("", &["worktree", "rm", "fix"]);
 
     // Then
+    assert!(first.contains(&format!("(pid {})", program.id())) && !first.contains("--lose"), "{first}");
     assert!(refused.contains(&format!("(pid {})", program.id())), "{refused}");
     assert!(!folder.exists());
 }
@@ -590,6 +592,29 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
 
     // Then
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
+}
+
+#[test]
+fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfolders_belong_to_it() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let add = || {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-f", "--detach", "trees/fix"]);
+        assert!(git.status().unwrap().success());
+    };
+    add();
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    add();
+
+    // When
+    let current = world.kw("app/trees/fix/packages/web", &["worktree", "current"]);
+
+    // Then
+    assert!(current.contains(world.path("app/trees/fix").to_str().unwrap()), "{current}");
 }
 
 #[test]
