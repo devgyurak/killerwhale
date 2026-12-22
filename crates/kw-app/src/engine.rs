@@ -5,23 +5,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Agent, AgentKind, LaunchOptions};
+use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
-use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
-use kw_core::session::{GridSize, Session, paste};
+use kw_core::session::{GridSize, Session};
 
 use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Request, State};
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
+use crate::prompts::Prompts;
 use crate::sessions::{NewTerminal, Sessions};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
-const PASTE_PAUSE: Duration = Duration::from_millis(50);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -36,6 +36,7 @@ pub struct Engine {
     workspaces: Mutex<Workspaces>,
     view: RwLock<Arc<View>>,
     sessions: Arc<Sessions>,
+    prompts: Prompts,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     programs: Arc<dyn AgentPrograms>,
@@ -76,6 +77,7 @@ impl Engine {
             workspaces: Mutex::new(workspaces),
             view: RwLock::default(),
             sessions,
+            prompts: Prompts::default(),
             files,
             git,
             programs,
@@ -255,27 +257,15 @@ impl Engine {
         self.create_session(caller, session, Some(self.programs.in_shell(&command)))
     }
 
-    fn prompt_agent(&self, id: &AgentId, text: &str) -> Result<(), Failure> {
-        let agent = self.sessions.agents().get(id)?;
-        let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
-        let session = agent.session.as_ref().ok_or_else(|| conflict("runs in another terminal application"))?;
-        if !agent.is_alive() {
-            return Err(conflict("has ended"));
-        }
-        if matches!(agent.status.activity, Activity::NeedsYou(_)) {
-            // Enter would answer the question, and may allow something nobody has read.
-            return Err(conflict("is waiting for an answer in its terminal"));
-        }
-        self.sessions.write(session, &paste(text))?;
-        // Some agents take an Enter that comes together with the paste for a part of it.
-        std::thread::sleep(PASTE_PAUSE);
-        self.sessions.write(session, b"\r")
+    /// Owner for a list of agents. Without git the last known one must do.
+    fn owner_id(&self, dir: &Path) -> Option<Option<WorkspaceId>> {
+        let owner = self.current_owner_of(dir).or_else(|_| self.owner_of(dir));
+        owner.ok().map(|owner| owner.map(|w| w.id))
     }
 
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
-        let owner = |dir: &Path| self.current_owner_of(dir).ok().flatten().map(|w| w.id);
-        self.sessions.agents().scan(&self.sessions.places(), &owner);
+        self.sessions.agents().scan(&self.sessions.places(), &|dir| self.owner_id(dir));
     }
 
     /// Called every few seconds. Costs nothing while no terminal runs and nobody watches.
@@ -407,8 +397,8 @@ impl Engine {
                 Reply::Done
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new)?),
-            Request::PromptAgent { agent, text } => {
-                self.prompt_agent(&agent, &text)?;
+            Request::PromptAgent { agent, text, unsure } => {
+                self.prompts.send(&self.sessions, &agent, &text, unsure)?;
                 Reply::Done
             }
             Request::SeeAgent { agent } => {
@@ -421,8 +411,8 @@ impl Engine {
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
             Request::ReportEvent { kind, pid, event } => {
-                let owner = |dir: &Path| self.current_owner_of(dir).ok().flatten().map(|w| w.id);
-                self.sessions.agents().report(kind, pid, &event, &self.sessions.places(), &owner);
+                let places = self.sessions.places();
+                self.sessions.agents().report(kind, pid, &event, &places, &|dir| self.owner_id(dir));
                 Reply::Done
             }
             Request::ReportStatusLine { status } => {

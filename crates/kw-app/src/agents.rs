@@ -12,6 +12,7 @@ use kw_core::agent::{Agent, AgentKind, Signal, Source, Status, read_hook, read_t
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::removal::Known;
+use kw_core::session::is_shell;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -41,14 +42,34 @@ pub struct Place {
     pub title: String,
 }
 
-/// The workspace that owns a folder.
-pub type Owner<'a> = &'a dyn Fn(&Path) -> Option<WorkspaceId>;
+/// The workspace that owns a folder, or None when it cannot be told right now.
+pub type Owner<'a> = &'a dyn Fn(&Path) -> Option<Option<WorkspaceId>>;
+
+/// A process that was looked at before.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// Tells it from a later process with the same number. None when the system does not say.
+    started: Option<u64>,
+    /// Process of the agent it belongs to. None when it is of no interest.
+    root: Option<u32>,
+}
+
+/// What came of looking at a process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Met {
+    Yes,
+    /// Of no interest for as long as it runs.
+    No,
+    /// Not everything could be found out. Another look may tell.
+    Later,
+}
 
 #[derive(Default)]
 struct Table {
     records: BTreeMap<AgentId, Agent>,
-    /// Processes looked at before. Those that belong to an agent lead to its process, the others are of no interest.
-    seen: HashMap<u32, Option<u32>>,
+    seen: HashMap<u32, Seen>,
+    /// Agents whose workspace could not be told yet.
+    unplaced: HashSet<AgentId>,
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
@@ -62,7 +83,7 @@ impl Table {
     }
 
     fn by_pid(&mut self, pid: u32) -> Option<&mut Agent> {
-        let pid = self.seen.get(&pid).copied().flatten().unwrap_or(pid);
+        let pid = self.seen.get(&pid).and_then(|seen| seen.root).unwrap_or(pid);
         self.records.values_mut().find(|agent| agent.is_alive() && agent.pid == Some(pid))
     }
 
@@ -70,6 +91,14 @@ impl Table {
     fn in_session(&mut self, session: &SessionId) -> Option<&mut Agent> {
         let own = self.records.values_mut().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session));
         own.max_by_key(|agent| agent.started_at)
+    }
+
+    /// Forgets processes that lead to an agent without a living record, or it would never be found again.
+    fn prune(&mut self) {
+        let alive: HashSet<_> = self.alive().filter_map(|agent| agent.pid).collect();
+        self.seen.retain(|_, seen| seen.root.is_none_or(|root| alive.contains(&root)));
+        let Self { records, unplaced, .. } = self;
+        unplaced.retain(|id| records.contains_key(id));
     }
 }
 
@@ -110,7 +139,7 @@ fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) 
     let mut chain = Vec::new();
     let mut next = processes.get(&pid);
     while let Some(process) = next.filter(|_| chain.len() < ANCESTORS) {
-        chain.push((process.pid, recognize(&process.command)));
+        chain.push((process.pid, recognize(&process.arguments)));
         next =
             processes.get(&process.parent).filter(|_| !leaders.contains(&process.pid) && process.parent != process.pid);
     }
@@ -183,6 +212,7 @@ impl Agents {
 
     /// An event from a hook of the agent whose process is `pid`.
     pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: &[Place], owner: Owner<'_>) {
+        self.forget_reused(pid);
         if !self.is_known(pid) && !self.look_up(kind, pid, event, places, owner) {
             return;
         }
@@ -218,30 +248,54 @@ impl Agents {
 
     /// Finds the agent a hook speaks for. False when it is none of ours.
     fn look_up(&self, kind: AgentKind, pid: u32, event: &Value, places: &[Place], owner: Owner<'_>) -> bool {
-        if self.table().seen.get(&pid) == Some(&None) {
+        if self.table().seen.get(&pid).is_some_and(|seen| seen.root.is_none()) {
             return false;
         }
+        let started = self.ports.processes.started(pid);
         let Ok(processes) = self.ports.processes.list() else { return false };
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let leaders = places.iter().map(|place| place.leader).collect();
         let (root, kind) = match family(&by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
+            // Somebody tries the hook by hand. The shell may still become an agent.
+            Family::None if by_pid.get(&pid).is_some_and(|process| is_shell(&process.arguments)) => return false,
             // Started through a program we do not know. It has our hook, so it is the agent it says it is.
             Family::None => (pid, kind),
             Family::Nested => {
-                self.table().seen.insert(pid, None);
+                self.table().seen.insert(pid, Seen { started, root: None });
                 return false;
             }
         };
         let Some(process) = by_pid.get(&root) else { return false };
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        let met = self.is_known(root) || self.meet(process, kind, said, places, owner);
-        self.table().seen.insert(pid, met.then_some(root));
-        met
+        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, kind, said, places, owner) };
+        self.remember(pid, started, met, root);
+        met == Met::Yes
     }
 
-    /// Registers an agent found running. False when it is of no interest: outside our terminals only agents in a known
-    /// workspace that somebody sits in front of count.
+    fn remember(&self, pid: u32, started: Option<u64>, met: Met, root: u32) {
+        if met != Met::Later {
+            self.table().seen.insert(pid, Seen { started, root: (met == Met::Yes).then_some(root) });
+        }
+    }
+
+    /// Is this number used by another process than the one we know by it?
+    fn is_reused(&self, pid: u32) -> bool {
+        let known = self.table().seen.get(&pid).and_then(|seen| seen.started);
+        known.is_some_and(|known| self.ports.processes.started(pid).is_some_and(|now| now != known))
+    }
+
+    /// Ends the agent that had this number if it belongs to another process now.
+    fn forget_reused(&self, pid: u32) {
+        let root = self.table().seen.get(&pid).and_then(|seen| seen.root);
+        for pid in [Some(pid), root].into_iter().flatten().filter(|pid| self.is_reused(*pid)) {
+            let gone = self.table().alive().find(|agent| agent.pid == Some(pid)).map(|agent| agent.id.clone());
+            self.finish(gone.as_slice());
+            self.table().seen.remove(&pid);
+        }
+    }
+
+    /// Registers an agent found running. Outside our terminals only agents that somebody sits in front of count.
     fn meet(
         &self,
         process: &Process,
@@ -249,23 +303,21 @@ impl Agents {
         said: Option<PathBuf>,
         places: &[Place],
         owner: Owner<'_>,
-    ) -> bool {
+    ) -> Met {
+        let started = self.ports.processes.started(process.pid);
         let session = self.ports.processes.session_of(process.pid);
         let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
         if place.is_none() && !process.interactive {
-            return false;
+            return Met::No;
         }
-        let Some(cwd) = self.ports.processes.cwd(process.pid).or(said) else { return false };
+        let Some(cwd) = self.ports.processes.cwd(process.pid).or(said) else { return Met::Later };
         let workspace = owner(&cwd);
-        if place.is_none() && workspace.is_none() {
-            return false;
-        }
         let now = self.ports.clock.now();
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
             session: place.map(|place| place.session.clone()),
-            workspace,
+            workspace: workspace.clone().flatten(),
             cwd,
             conversation: None,
             pid: Some(process.pid),
@@ -277,8 +329,12 @@ impl Agents {
         };
         let mut table = self.table();
         if table.by_pid(process.pid).is_some() {
-            return true;
+            return Met::Yes;
         }
+        if workspace.is_none() {
+            table.unplaced.insert(agent.id.clone());
+        }
+        table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         let mut changes = Vec::new();
         if let Some(place) = place {
             if let Some(signal) = read_title(kind, &place.title) {
@@ -299,7 +355,29 @@ impl Agents {
         self.save(changes);
         drop(table);
         self.changes.announce();
-        true
+        Met::Yes
+    }
+
+    /// Asks again for the workspace of agents for which it could not be told.
+    fn place(&self, owner: Owner<'_>) {
+        let table = self.table();
+        let wanted = table.unplaced.iter().filter_map(|id| Some((id.clone(), table.records.get(id)?.cwd.clone())));
+        let wanted: Vec<_> = wanted.collect();
+        drop(table);
+        for (id, workspace) in wanted.into_iter().filter_map(|(id, cwd)| Some((id, owner(&cwd)?))) {
+            let mut table = self.table();
+            table.unplaced.remove(&id);
+            let update = table.records.get_mut(&id).filter(|agent| agent.workspace != workspace).and_then(|agent| {
+                agent.workspace = workspace;
+                record(agent)
+            });
+            let changed = update.is_some();
+            self.save(update);
+            drop(table);
+            if changed {
+                self.changes.announce();
+            }
+        }
     }
 
     /// Looks at the running processes: finds new agents, and ends the ones that are gone.
@@ -313,24 +391,35 @@ impl Agents {
         };
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let is_gone = |pid: Option<u32>, kind| match pid.and_then(|pid| by_pid.get(&pid)) {
-            Some(process) => recognize(&process.command).is_some_and(|now| now != kind),
+            Some(process) => {
+                self.is_reused(process.pid) || recognize(&process.arguments).is_some_and(|now| now != kind)
+            }
             None => true,
         };
         let gone = tracked.into_iter().filter(|(_, pid, kind)| is_gone(*pid, *kind)).map(|(id, ..)| id);
         self.finish(&gone.collect::<Vec<_>>());
+        let known: Vec<_> = self.table().seen.keys().copied().collect();
+        for pid in known.into_iter().filter(|pid| self.is_reused(*pid)) {
+            self.table().seen.remove(&pid);
+        }
+        self.place(owner);
 
         let leaders = places.iter().map(|place| place.leader).collect();
-        for process in processes.iter().filter(|process| recognize(&process.command).is_some()) {
+        for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
             if self.is_known(process.pid) || self.table().seen.contains_key(&process.pid) {
                 continue;
             }
+            let started = self.ports.processes.started(process.pid);
             let found = match family(&by_pid, &leaders, process.pid) {
                 Family::Of(root, kind) => by_pid.get(&root).map(|root| (*root, kind)),
                 Family::Nested | Family::None => None,
             };
-            let met =
-                found.filter(|(root, kind)| self.is_known(root.pid) || self.meet(root, *kind, None, places, owner));
-            self.table().seen.insert(process.pid, met.map(|(root, _)| root.pid));
+            let met = match found {
+                Some((root, _)) if self.is_known(root.pid) => Met::Yes,
+                Some((root, kind)) => self.meet(root, kind, None, places, owner),
+                None => Met::No,
+            };
+            self.remember(process.pid, started, met, found.map_or(process.pid, |(root, _)| root.pid));
         }
 
         let now = self.ports.clock.now();
@@ -339,7 +428,7 @@ impl Agents {
         table.seen.retain(|pid, _| by_pid.contains_key(pid));
         let mut settled = false;
         for agent in table.records.values_mut().filter(|agent| agent.is_alive()) {
-            settled |= agent.status.settle(now);
+            settled |= agent.status.settle(now, agent.session.is_some());
         }
         drop(table);
         if settled {
@@ -367,6 +456,7 @@ impl Agents {
                 }
             }
         }
+        table.prune();
         self.save(changes);
         drop(table);
         self.changes.announce();
@@ -375,19 +465,14 @@ impl Agents {
     /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell.
     pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
         let mut table = self.table();
-        // What was in no workspace may be in one now.
-        table.seen.retain(|_, root| root.is_some());
         let mut changes = Vec::new();
-        table.records.retain(|id, agent| {
-            let Some(workspace) = owner(&agent.cwd) else { return true };
+        for agent in table.records.values_mut() {
+            let Some(workspace) = owner(&agent.cwd) else { continue };
             if agent.workspace != workspace {
                 agent.workspace = workspace;
                 changes.extend(record(agent));
             }
-            let keep = agent.session.is_some() || agent.workspace.is_some();
-            changes.extend((!keep).then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
-            keep
-        });
+        }
         self.save(changes);
     }
 
@@ -418,6 +503,22 @@ impl Agents {
         }
     }
 
+    /// The user pressed Escape or Ctrl-C in a terminal.
+    pub fn interrupted(&self, session: &SessionId) {
+        let now = self.ports.clock.now();
+        if let Some(agent) = self.table().in_session(session) {
+            agent.status.interrupt(now);
+        }
+    }
+
+    /// Is this agent in front in a terminal whose foreground group is `front`? Not when it was suspended or has started
+    /// something that took over the terminal.
+    pub fn is_in_front(&self, agent: &Agent, front: Option<u32>) -> bool {
+        let processes = &self.ports.processes;
+        let is_same = |pid: &u32| !self.is_reused(*pid) && front.is_some() && processes.group_of(*pid) == front;
+        agent.pid.as_ref().is_some_and(is_same)
+    }
+
     /// The user looked at the result.
     pub fn see(&self, id: &AgentId) -> Result<(), Failure> {
         let mut table = self.table();
@@ -441,6 +542,7 @@ impl Agents {
             changes.extend(theirs.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
             !theirs
         });
+        table.prune();
         self.save(changes);
     }
 

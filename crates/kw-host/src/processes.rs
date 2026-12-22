@@ -2,7 +2,7 @@
 
 #![cfg_attr(
     target_os = "macos",
-    allow(unsafe_code, reason = "macOS tells the folder of a process only through libproc")
+    allow(unsafe_code, reason = "macOS tells the folder, start, and arguments of a process only through C functions")
 )]
 
 use std::io::{Error, Result};
@@ -32,23 +32,55 @@ impl Processes for SystemProcesses {
         let session = rustix::process::getsid(Some(pid_of(pid)?)).ok()?;
         u32::try_from(session.as_raw_nonzero().get()).ok()
     }
+
+    fn group_of(&self, pid: u32) -> Option<u32> {
+        let group = rustix::process::getpgid(Some(pid_of(pid)?)).ok()?;
+        u32::try_from(group.as_raw_nonzero().get()).ok()
+    }
+
+    fn started(&self, pid: u32) -> Option<u64> {
+        started(pid)
+    }
+}
+
+/// The arguments of a program, each ended by a zero byte. A program that writes its own title fills up with zeros.
+fn split_arguments<'a>(texts: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
+    let mut arguments: Vec<_> = texts.map(|text| String::from_utf8_lossy(text).into_owned()).collect();
+    while arguments.last().is_some_and(String::is_empty) {
+        arguments.pop();
+    }
+    arguments
+}
+
+/// Name and other fields of `/proc/<pid>/stat`: `pid (name) state parent group session terminal …`. The name may contain
+/// any bytes, also parentheses.
+#[cfg(target_os = "linux")]
+fn stat(pid: u32) -> Option<(String, Vec<String>)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let (begin, end) = (stat.iter().position(|b| *b == b'(')?, stat.iter().rposition(|b| *b == b')')?);
+    let fields = String::from_utf8_lossy(stat.get(end + 1..)?).split_whitespace().map(str::to_owned).collect();
+    Some((String::from_utf8_lossy(stat.get(begin + 1..end)?).into_owned(), fields))
+}
+
+#[cfg(target_os = "linux")]
+fn started(pid: u32) -> Option<u64> {
+    // Field 22 of the file, counted from the number of the process.
+    stat(pid)?.1.get(19)?.parse().ok()
 }
 
 #[cfg(target_os = "linux")]
 fn list() -> Result<Vec<Process>> {
     let read = |pid: u32| {
-        // `pid (name) state parent group session terminal …`. The name may contain anything, also parentheses.
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let (head, rest) = stat.rsplit_once(')')?;
-        let fields: Vec<_> = rest.split_whitespace().collect();
-        if matches!(*fields.first()?, "Z" | "X") {
+        let (name, fields) = stat(pid)?;
+        if matches!(fields.first()?.as_str(), "Z" | "X") {
             return None;
         }
         let arguments = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-        let arguments = String::from_utf8_lossy(&arguments).replace('\0', " ");
-        let name = head.split_once('(')?.1;
-        let command = if arguments.trim().is_empty() { format!("[{name}]") } else { arguments.trim_end().to_owned() };
-        Some(Process { pid, parent: fields.get(1)?.parse().ok()?, interactive: *fields.get(4)? != "0", command })
+        let mut arguments = split_arguments(arguments.split(|b| *b == 0));
+        if arguments.is_empty() {
+            arguments.push(format!("[{name}]"));
+        }
+        Some(Process { pid, parent: fields.get(1)?.parse().ok()?, interactive: fields.get(4)? != "0", arguments })
     };
     let entries = std::fs::read_dir("/proc")?.flatten();
     Ok(entries.filter_map(|entry| read(entry.file_name().to_str()?.parse().ok()?)).collect())
@@ -67,7 +99,56 @@ fn list() -> Result<Vec<Process>> {
     // No header, full width.
     ps.args(["-Awwo", "pid=,ppid=,stat=,tty=,command="]).env_clear();
     let output = output_of(&mut ps, std::time::Duration::from_secs(5))?;
-    Ok(String::from_utf8_lossy(&output).lines().filter_map(parse).collect())
+    let mut all: Vec<_> = String::from_utf8_lossy(&output).lines().filter_map(parse).collect();
+    let mut buffer = vec![0; ARGUMENTS_MAX];
+    for process in &mut all {
+        // Of another user, or gone by now. What `ps` printed must do.
+        if let Some(arguments) = arguments(process.pid, &mut buffer) {
+            process.arguments = arguments;
+        }
+    }
+    Ok(all)
+}
+
+/// `ARG_MAX` of macOS, the most a program can be started with.
+#[cfg(target_os = "macos")]
+const ARGUMENTS_MAX: usize = 1 << 20;
+
+/// `ps` joins the arguments with spaces, so a folder with a space in its name cannot be told from two arguments.
+#[cfg(target_os = "macos")]
+fn arguments(pid: u32, buffer: &mut [u8]) -> Option<Vec<String>> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, libc::c_int::try_from(pid).ok()?];
+    let mut size = buffer.len();
+    // SAFETY: `name` has three entries. The kernel writes at most `size` bytes to `buffer`, which has that size, and stores
+    // how many it wrote in `size`. Nothing is set, so the last two arguments are empty.
+    let failed = unsafe {
+        libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0)
+    };
+    if failed != 0 {
+        return None;
+    }
+    // The number of arguments, the path of the program, zeros, the arguments, and then the environment.
+    let (count, rest) = buffer.get(..size)?.split_first_chunk::<4>()?;
+    let rest = rest.get(rest.iter().position(|b| *b == 0)?..)?;
+    let rest = rest.get(rest.iter().position(|b| *b != 0)?..)?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let arguments = split_arguments(rest.split(|b| *b == 0).take(count));
+    (!arguments.is_empty()).then_some(arguments)
+}
+
+/// None for programs of other users.
+#[cfg(target_os = "macos")]
+fn started(pid: u32) -> Option<u64> {
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // SAFETY: The kernel writes at most `size` bytes to `info`, which has that size. The struct holds only numbers, for
+    // which zeros are valid, so it is initialized also after a shorter write.
+    let (written, info) = unsafe {
+        let written = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size);
+        (written, info.assume_init())
+    };
+    (written == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
 /// What a program prints that ends in time and succeeds.
@@ -105,7 +186,8 @@ fn parse(line: &str) -> Option<Process> {
     let mut rest = line;
     let (pid, parent) = (word(&mut rest)?.parse().ok()?, word(&mut rest)?.parse().ok()?);
     let (state, terminal) = (word(&mut rest)?, word(&mut rest)?);
-    let process = Process { pid, parent, interactive: terminal != "??", command: rest.trim().to_owned() };
+    let arguments = rest.split_whitespace().map(str::to_owned).collect();
+    let process = Process { pid, parent, interactive: terminal != "??", arguments };
     (!state.starts_with('Z')).then_some(process)
 }
 
@@ -146,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn given_lines_of_ps_when_parsing_then_columns_and_spaces_in_the_command_are_kept() {
+    fn given_lines_of_ps_when_parsing_then_columns_and_words_of_the_command_are_told_apart() {
         // Given
         let lines = [
             "    1     0 Ss   ??       /sbin/launchd",
@@ -158,8 +240,8 @@ mod tests {
         let parsed = lines.map(parse);
 
         // Then
-        let init = Process { pid: 1, parent: 0, interactive: false, command: "/sbin/launchd".into() };
-        let command = "node /opt/homebrew/bin/pi --model  a b".to_owned();
-        assert_eq!(parsed, [Some(init), Some(Process { pid: 4242, parent: 311, interactive: true, command }), None]);
+        let init = Process { pid: 1, parent: 0, interactive: false, arguments: vec!["/sbin/launchd".into()] };
+        let arguments = ["node", "/opt/homebrew/bin/pi", "--model", "a", "b"].map(str::to_owned).to_vec();
+        assert_eq!(parsed, [Some(init), Some(Process { pid: 4242, parent: 311, interactive: true, arguments }), None]);
     }
 }

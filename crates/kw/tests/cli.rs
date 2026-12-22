@@ -535,7 +535,80 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
     world.until_shown(&terminal, "the login");
     let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
     let workspace = world.kw("kw/worktrees/app/fix", &["worktree", "current"]);
-    assert_eq!(Some(agents[0]["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+    let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
+    assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+}
+
+#[test]
+fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
+    // Given
+    let world = World::with_agent();
+    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
+    let listed = world.kw("", &["agent", "list"]);
+
+    // When
+    let refused = world.refusal("", &["agent", "send", "codex", "the login"]);
+    world.kw("", &["agent", "send", "codex", "the login", "--unsure"]);
+
+    // Then
+    assert!(listed.contains("codex") && listed.contains("app/packages/web"), "{listed}");
+    assert!(refused.contains("has not told what it is doing"), "{refused}");
+    world.until_shown(&terminal, "the login");
+}
+
+#[test]
+fn given_suspended_agent_when_prompting_it_then_the_shell_in_front_does_not_get_the_prompt() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app", &["terminal", "create"]);
+    world.kw("", &["terminal", "send", &terminal, "claude", "--enter"]);
+    world.until_listed("idle");
+    world.kw("", &["terminal", "send", &terminal, "\u{1a}"]);
+    world.kw("", &["terminal", "send", &terminal, "echo in the $((40 + 2)) shell", "--enter"]);
+    world.until_shown(&terminal, "in the 42 shell");
+
+    // When
+    let refused = world.refusal("", &["agent", "send", "claude", "touch hacked"]);
+
+    // Then
+    assert!(refused.contains("not in front"), "{refused}");
+    assert!(!world.kw("", &["terminal", "read", &terminal]).contains("hacked"));
+}
+
+#[test]
+fn given_startup_file_that_replaces_the_shell_when_starting_an_agent_then_the_user_is_warned() {
+    // Given
+    let world = World::with_agent();
+    std::fs::write(world.path(".profile"), "exec sleep 600\n").unwrap();
+
+    // When
+    let started = world.run("app", &["agent", "start", "claude", "fix it"]);
+
+    // Then
+    let warning = String::from_utf8(started.stderr).unwrap();
+    assert!(started.status.success() && warning.contains("no agent has started"), "{warning}");
+}
+
+#[test]
+fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
+    // Given
+    let world = World::new();
+    world.kw("", &["daemon", "start"]);
+    let pid = world.daemon_pid().to_string();
+    let signal = |name: &str| Command::new("kill").args([name, &pid]).status().unwrap();
+    signal("-STOP");
+    let started = Instant::now();
+
+    // When
+    let code = world.run("app", &["hook", "codex"]).status.code();
+    let took = started.elapsed();
+    signal("-CONT");
+
+    // Then
+    assert_eq!(code, Some(0));
+    assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 #[test]

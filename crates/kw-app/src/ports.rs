@@ -235,6 +235,8 @@ pub trait Terminal: Send + Sync {
     fn output_count(&self) -> u64;
     /// Process of the program. It leads the terminal session, to which everything started from it belongs.
     fn leader(&self) -> Option<u32>;
+    /// Process group that is in front now and reads what is typed.
+    fn foreground(&self) -> Option<u32>;
     /// Hangs up, then kills what is still there after a grace period. Returns at once.
     fn terminate(&self);
 }
@@ -246,8 +248,8 @@ pub struct Process {
     pub parent: u32,
     /// It has a terminal.
     pub interactive: bool,
-    /// Program and arguments, joined with spaces. May hold secrets, so it is never logged or stored.
-    pub command: String,
+    /// Program and arguments. May hold secrets, so they are never logged or stored.
+    pub arguments: Vec<String>,
 }
 
 pub trait Processes: Send + Sync {
@@ -257,6 +259,10 @@ pub trait Processes: Send + Sync {
     fn cwd(&self, pid: u32) -> Option<PathBuf>;
     /// Leader of the terminal session a process belongs to.
     fn session_of(&self, pid: u32) -> Option<u32>;
+    /// Process group, which is what a terminal has in front.
+    fn group_of(&self, pid: u32) -> Option<u32>;
+    /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
+    fn started(&self, pid: u32) -> Option<u64>;
 }
 
 /// The agent programs on this computer.

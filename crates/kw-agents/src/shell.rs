@@ -3,13 +3,14 @@
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use kw_core::environment::{inherited, is_basic};
-use rustix::process::{Pid, Signal};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
-const MAX_OUTPUT: u64 = 4 << 20;
+const MAX_OUTPUT: usize = 4 << 20;
 
 /// The shell of the user. It reads their whole configuration, where version managers put programs on the PATH.
 #[derive(Debug, Clone)]
@@ -80,39 +81,65 @@ impl Group {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
         command.spawn().map(Self)
     }
+
+    /// Leaves the child for `end` to reap: until then nobody else can get the number of the group.
+    fn has_ended(&self) -> Result<bool> {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        Ok(rustix::process::waitid(WaitId::Pid(Pid::from_child(&self.0)), options)?.is_some())
+    }
+
+    /// Ends the rest of the group, such as a program a startup file left in the background, and reaps the child.
+    fn end(&mut self) -> Result<ExitStatus> {
+        // Fails when only the ended child is left.
+        let _ = rustix::process::kill_process_group(Pid::from_child(&self.0), Signal::KILL);
+        self.0.wait()
+    }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        // Not reaped yet, so the number is still that of our group.
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = rustix::process::kill_process_group(Pid::from_child(&self.0), Signal::KILL);
-            let _ = self.0.wait();
+        // Reaped by `end` already, or still ours.
+        if self.has_ended().is_ok() {
+            let _ = self.end();
         }
     }
 }
 
-/// Standard output of a program that ends in time and succeeds.
+/// Standard output of a program that ends in time and succeeds. What it left in the background is ended, and does not
+/// keep us waiting although it may hold the output open.
 pub(crate) fn run(command: &mut Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     let mut group = Group::spawn(command)?;
-    let (stdin, stdout) = (group.0.stdin.take(), group.0.stdout.take());
+    let stdin = group.0.stdin.take();
+    let mut stdout = group.0.stdout.take().ok_or_else(|| Error::other("no output"))?;
     let input = input.to_vec();
     // A program may end without reading its input.
     std::thread::spawn(move || stdin.map(|mut pipe| pipe.write_all(&input)));
-    let (sender, output) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut read = Vec::new();
-        let result = stdout.map_or(Ok(0), |pipe| pipe.take(MAX_OUTPUT).read_to_end(&mut read));
-        let _ = sender.send(result.map(|_| read));
-    });
     let until = Instant::now() + timeout;
-    let output = output.recv_timeout(timeout).map_err(|_| Error::from(ErrorKind::TimedOut))??;
+    let mut read = Vec::new();
+    let mut piece = [0; 16 * 1024];
+    let mut open = true;
     loop {
-        match group.0.try_wait()? {
-            Some(status) if status.success() => return Ok(output),
-            Some(status) => return Err(Error::other(format!("ended with {status}"))),
-            None if Instant::now() >= until => return Err(ErrorKind::TimedOut.into()),
-            None => std::thread::sleep(Duration::from_millis(5)),
+        // Asked first: what it wrote before it ended is then in the pipe.
+        let ended = group.has_ended()?;
+        let wait = Timespec { tv_sec: 0, tv_nsec: if ended { 0 } else { 10_000_000 } };
+        let mut ready = [PollFd::new(&stdout, PollFlags::IN)];
+        let has_more = if open { poll(&mut ready, Some(&wait)).is_ok_and(|count| count > 0) } else { false };
+        if has_more {
+            let size = stdout.read(&mut piece)?;
+            open = size > 0;
+            read.extend_from_slice(&piece[..size]);
+        } else if ended {
+            break;
+        } else if !open {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if read.len() > MAX_OUTPUT {
+            return Err(Error::other("it printed too much"));
+        }
+        if Instant::now() >= until {
+            return Err(ErrorKind::TimedOut.into());
         }
     }
+    let status = group.end()?;
+    if status.success() { Ok(read) } else { Err(Error::other(format!("ended with {status}"))) }
 }

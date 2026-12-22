@@ -32,7 +32,7 @@ export default function killerwhale(pi) {
   function report(event, ctx, more = {}) {
     try {
       if (!existsSync(KW) || queue.length > 100) return;
-      queue.push({ event, session_id: ctx?.sessionManager?.getSessionId?.(), cwd: ctx?.cwd, ...more });
+      queue.push({ event, session_id: ctx?.sessionManager?.getSessionFile?.() ?? ctx?.sessionManager?.getSessionId?.(), cwd: ctx?.cwd, ...more });
       if (!sending) next();
     } catch { /* never in the way of the agent */ }
   }

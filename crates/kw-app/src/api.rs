@@ -135,6 +135,9 @@ pub enum Request {
     PromptAgent {
         agent: AgentId,
         text: String,
+        /// Also when the agent has not told what it is doing.
+        #[serde(default)]
+        unsure: bool,
     },
     /// The user has looked at what the agent finished.
     SeeAgent {

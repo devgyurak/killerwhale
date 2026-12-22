@@ -96,6 +96,49 @@ fn given_tools_on_the_path_of_the_profile_when_asking_then_exactly_the_installed
 }
 
 #[test]
+fn given_startup_file_that_leaves_a_program_behind_when_asking_then_it_answers_at_once_and_ends_that_program() {
+    // Given
+    let home = Home::new();
+    home.program("claude", "");
+    let pid = home.path("pid");
+    home.write(".profile", &format!("export PATH=\"$HOME/tools:$PATH\"; sleep 600 & echo $! > '{}'\n", pid.display()));
+    let started = std::time::Instant::now();
+
+    // When
+    let installed = home.programs("/bin/sh").installed();
+
+    // Then
+    assert!(installed.contains(&AgentKind::Claude), "{installed:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(14), "it waited for the program");
+    let left = std::fs::read_to_string(pid).unwrap();
+    assert!(ends(left.trim()), "{left} still runs");
+}
+
+/// Waits until a process is gone.
+fn ends(pid: &str) -> bool {
+    let runs = || Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while runs() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    !runs()
+}
+
+#[test]
+fn given_startup_file_that_replaces_the_shell_when_asking_then_the_usual_folders_are_searched() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "exec true\n");
+    home.write(".local/bin/cursor-agent", "");
+
+    // When
+    let installed = home.programs("/bin/sh").installed();
+
+    // Then
+    assert!(installed.contains(&AgentKind::Cursor), "{installed:?}");
+}
+
+#[test]
 fn given_codex_with_an_account_when_asking_for_limits_then_its_answer_is_read() {
     // Given
     let home = Home::new();

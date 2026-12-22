@@ -31,12 +31,14 @@ enum Resume {
 struct Facts {
     label: &'static str,
     program: &'static str,
-    /// Other names of its process.
-    processes: &'static [&'static str],
-    /// Processes of its platform binaries start with this.
+    /// Its platform binaries are called this and the system, as in `codex-aarch64-apple-darwin`.
     prefix: Option<&'static str>,
-    /// Folder of its package, for agents that run as a script.
-    package: Option<&'static str>,
+    /// Part of the path of its script, for agents that run in an interpreter.
+    packages: &'static [&'static str],
+    /// Folder of its versions, for programs that are named after their version.
+    versions: Option<&'static str>,
+    /// Subcommands that run without a user, such as servers.
+    services: &'static [&'static str],
     prompt: Prompt,
     resume: Resume,
     model: Option<&'static str>,
@@ -50,53 +52,71 @@ impl AgentKind {
         const BASE: Facts = Facts {
             label: "",
             program: "",
-            processes: &[],
             prefix: None,
-            package: None,
+            packages: &[],
+            versions: None,
+            services: &["mcp"],
             prompt: Prompt::Argument,
             resume: Resume::Option("--resume"),
             model: Some("--model"),
         };
         match self {
-            Self::Claude => {
-                Facts { label: "Claude Code", program: "claude", package: Some("@anthropic-ai/claude-code"), ..BASE }
-            }
+            Self::Claude => Facts {
+                label: "Claude Code",
+                program: "claude",
+                packages: &["/node_modules/@anthropic-ai/claude-code/"],
+                versions: Some("/claude/versions/"),
+                ..BASE
+            },
             Self::Codex => Facts {
                 label: "Codex",
                 program: "codex",
                 prefix: Some("codex-"),
-                package: Some("@openai/codex"),
+                packages: &["/node_modules/@openai/codex/"],
+                services: &["app-server", "mcp-server", "exec-server", "remote-control", "mcp"],
                 resume: Resume::Command("resume"),
                 ..BASE
             },
-            Self::Grok => Facts { label: "Grok", program: "grok", prefix: Some("grok-"), ..BASE },
+            Self::Grok => Facts {
+                label: "Grok",
+                program: "grok",
+                prefix: Some("grok-"),
+                services: &["agent-host", "ah", "leader", "worker", "mcp"],
+                ..BASE
+            },
             Self::Pi => Facts {
                 label: "Pi",
                 program: "pi",
-                package: Some("pi-coding-agent"),
+                packages: &[
+                    "/node_modules/@earendil-works/pi-coding-agent/",
+                    "/node_modules/@mariozechner/pi-coding-agent/",
+                ],
                 resume: Resume::Option("--session"),
                 ..BASE
             },
             Self::Gemini => Facts {
                 label: "Gemini",
                 program: "gemini",
-                package: Some("@google/gemini-cli"),
+                packages: &["/node_modules/@google/gemini-cli/"],
                 prompt: Prompt::Option("--prompt-interactive"),
                 ..BASE
             },
             Self::Opencode => Facts {
                 label: "OpenCode",
                 program: "opencode",
-                package: Some("opencode-ai"),
+                packages: &["/node_modules/opencode-ai/"],
+                services: &["serve", "web", "service", "acp", "mcp"],
                 prompt: Prompt::Option("--prompt"),
                 resume: Resume::Option("--session"),
                 ..BASE
             },
-            Self::Cursor => Facts { label: "Cursor", program: "cursor-agent", ..BASE },
+            Self::Cursor => {
+                Facts { label: "Cursor", program: "cursor-agent", packages: &["/cursor-agent/versions/"], ..BASE }
+            }
             Self::Copilot => Facts {
                 label: "Copilot",
                 program: "copilot",
-                package: Some("@github/copilot"),
+                packages: &["/node_modules/@github/copilot/"],
                 prompt: Prompt::Option("-i"),
                 ..BASE
             },
@@ -127,6 +147,18 @@ impl AgentKind {
 
     pub fn program(self) -> &'static str {
         self.facts().program
+    }
+
+    /// How long after the Enter of a prompt a second one may be needed. Codex and OpenCode lose an Enter that arrives
+    /// before they have taken in the paste, Pi one that arrives while it is still starting.
+    pub fn submits_again_after(self) -> Option<std::time::Duration> {
+        let millis = match self {
+            Self::Codex => 1200,
+            Self::Opencode => 1000,
+            Self::Pi => 2000,
+            _ => return None,
+        };
+        Some(std::time::Duration::from_millis(millis))
     }
 
     /// Program and arguments that start it. None when a value would be read as an option.
@@ -168,42 +200,66 @@ pub struct LaunchOptions {
 }
 
 const INTERPRETERS: &[&str] = &["node", "bun", "deno", "nodejs"];
-/// Parts of an agent that run without a user.
-const SERVICES: &[&str] = &["app-server", "mcp-server", "exec-server", "mcp", "daemon", "serve"];
+/// Options of interpreters that take the next argument.
+const WITH_VALUE: &[&str] = &["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"];
+/// Agents may be started by a small script of that name.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn by_process(name: &str) -> Option<AgentKind> {
-    let name = name.trim_start_matches('-').to_lowercase();
+/// Upper case matters: `Claude` is the desktop application.
+fn by_program(path: &str) -> Option<AgentKind> {
+    let name = base_name(path);
+    let is_build = |rest: &str| ["darwin", "linux", "macos"].iter().any(|system| rest.contains(system));
     AgentKind::ALL.into_iter().find(|kind| {
         let facts = kind.facts();
         facts.program == name
-            || facts.processes.contains(&name.as_str())
-            || facts.prefix.is_some_and(|prefix| name.starts_with(prefix))
+            || facts.prefix.and_then(|prefix| name.strip_prefix(prefix)).is_some_and(is_build)
+            || facts.versions.is_some_and(|folder| path.contains(folder))
     })
 }
 
 fn by_script(path: &str) -> Option<AgentKind> {
-    let name = base_name(path);
-    let name = [".mjs", ".cjs", ".js", ".ts"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
-    let packaged = |kind: &AgentKind| kind.facts().package.is_some_and(|package| path.contains(package));
-    // `cli.js` or `index.js` say nothing, so the package decides. A bare name counts only without an ending.
-    AgentKind::ALL.into_iter().find(packaged).or_else(|| by_process(name).filter(|_| name == base_name(path)))
+    let packaged = |kind: &AgentKind| kind.facts().packages.iter().any(|package| path.contains(package));
+    // `cli.js` or `index.js` say nothing, so the package decides.
+    AgentKind::ALL.into_iter().find(packaged).or_else(|| by_program(path))
 }
 
-/// The agent behind a command line as `ps` prints it, arguments joined with spaces.
-pub fn recognize(command: &str) -> Option<AgentKind> {
-    let mut words = command.split_whitespace();
-    let program = base_name(words.next()?);
-    let kind = if INTERPRETERS.contains(&program) {
-        by_script(words.find(|word| !word.starts_with('-'))?)?
+/// Place of the script in the arguments of an interpreter or shell. None when it runs something else.
+fn script_at(program: &str, arguments: &[String]) -> Option<usize> {
+    let is_shell = SHELLS.contains(&program);
+    let mut at = 1;
+    while let Some(argument) = arguments.get(at).filter(|argument| argument.starts_with('-')) {
+        // `sh -c` runs a line of text.
+        if is_shell && !argument.starts_with("--") && argument.contains('c') {
+            return None;
+        }
+        at += if WITH_VALUE.contains(&argument.as_str()) { 2 } else { 1 };
+    }
+    (at < arguments.len()).then_some(at)
+}
+
+/// The agent a program is, from its arguments as it got them. The first one is the program itself.
+pub fn recognize(arguments: &[String]) -> Option<AgentKind> {
+    let first = arguments.first()?;
+    // A program that writes its own title leaves one text, `pi - app`. Only a path may contain spaces.
+    if arguments.len() == 1 && first.contains(' ') && !first.starts_with('/') {
+        return recognize(&first.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+    }
+    let program = base_name(first);
+    let (kind, at) = if INTERPRETERS.contains(&program) || SHELLS.contains(&program) {
+        let at = script_at(program, arguments)?;
+        (by_script(&arguments[at])?, at)
     } else {
-        by_process(program).or_else(|| by_script(command.split_whitespace().next()?))?
+        (by_program(first)?, 0)
     };
-    let service = words.find(|word| !word.starts_with('-')).is_some_and(|word| SERVICES.contains(&word));
-    (!service).then_some(kind)
+    // What follows `--` is a prompt, also when it is called `serve`.
+    let words = arguments[at + 1..].iter().take_while(|word| *word != "--");
+    let subcommand = words.into_iter().find(|word| !word.starts_with('-'));
+    let is_service = subcommand.is_some_and(|word| kind.facts().services.contains(&word.as_str()));
+    (!is_service).then_some(kind)
 }
 
 #[cfg(test)]
@@ -213,27 +269,47 @@ mod tests {
     use super::*;
 
     #[rstest]
-    #[case("claude", Some(AgentKind::Claude))]
-    #[case("/opt/homebrew/bin/claude --resume 1", Some(AgentKind::Claude))]
-    #[case("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", Some(AgentKind::Claude))]
-    #[case("node --max-old-space-size=8192 /opt/homebrew/bin/pi", Some(AgentKind::Pi))]
-    #[case("/x/vendor/codex-aarch64-apple-darwin -m a", Some(AgentKind::Codex))]
-    #[case("codex app-server", None)]
-    #[case("grok-macos-aarch64", Some(AgentKind::Grok))]
-    #[case("node /w/app/cli.js", None)]
-    #[case("node /w/app/pi.js", None)]
-    #[case("vim claude.md", None)]
-    #[case("-zsh", None)]
-    #[case("", None)]
-    fn given_command_line_when_recognizing_then_only_agents_match(
-        #[case] command: &str,
+    #[case(&["claude"], Some(AgentKind::Claude))]
+    #[case(&["/opt/homebrew/bin/claude", "--resume", "1"], Some(AgentKind::Claude))]
+    #[case(&["/home/me/.local/share/claude/versions/2.1.354"], Some(AgentKind::Claude))]
+    #[case(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], Some(AgentKind::Claude))]
+    #[case(&["node", "--max-old-space-size=8192", "/opt/homebrew/bin/pi"], Some(AgentKind::Pi))]
+    #[case(&["node", "-r", "/w/hook.js", "/opt/homebrew/bin/pi"], Some(AgentKind::Pi))]
+    #[case(&["/x/cursor-agent/versions/1/node", "/x/cursor-agent/versions/1/index.js"], Some(AgentKind::Cursor))]
+    #[case(&["/x/vendor/codex-aarch64-apple-darwin", "-m", "a"], Some(AgentKind::Codex))]
+    #[case(&["grok-macos-aarch64"], Some(AgentKind::Grok))]
+    #[case::script_that_starts_it(&["/bin/sh", "/home/me/bin/claude", "mine"], Some(AgentKind::Claude))]
+    #[case::folder_with_a_space(&["/Users/x/My Tools/bin/claude"], Some(AgentKind::Claude))]
+    #[case::script_in_a_folder_with_a_space(
+        &["node", "/Users/x/Application Support/node_modules/@google/gemini-cli/dist/index.js"],
+        Some(AgentKind::Gemini)
+    )]
+    #[case::own_title(&["pi - ~/w/app"], Some(AgentKind::Pi))]
+    #[case::prompt_called_like_a_service(&["codex", "--", "serve"], Some(AgentKind::Codex))]
+    #[case::prompt_that_begins_like_a_service(&["codex", "serve the docs"], Some(AgentKind::Codex))]
+    #[case::service_of_another_agent(&["claude", "serve"], Some(AgentKind::Claude))]
+    #[case(&["codex", "app-server"], None)]
+    #[case(&["codex", "--verbose", "mcp"], None)]
+    #[case::desktop_application(&["/Applications/Claude.app/Contents/MacOS/Claude"], None)]
+    #[case(&["node", "/x/node_modules/@github/copilot-language-server/dist/main.js", "--stdio"], None)]
+    #[case(&["node", "/w/src/pi-coding-agent/scripts/build.js"], None)]
+    #[case(&["grok-exporter"], None)]
+    #[case(&["node", "/w/app/cli.js"], None)]
+    #[case(&["node", "/w/app/pi.js"], None)]
+    #[case(&["/bin/zsh", "-lic", "\"$@\"", "/bin/zsh", "claude"], None)]
+    #[case(&["vim", "claude"], None)]
+    #[case(&["-zsh"], None)]
+    #[case(&[""], None)]
+    #[case(&[], None)]
+    fn given_arguments_of_a_program_when_recognizing_then_only_agents_match(
+        #[case] arguments: &[&str],
         #[case] expected: Option<AgentKind>,
     ) {
         // Given
-        let input = command;
+        let arguments: Vec<_> = arguments.iter().map(|argument| (*argument).to_owned()).collect();
 
         // When
-        let found = recognize(input);
+        let found = recognize(&arguments);
 
         // Then
         assert_eq!(found, expected);

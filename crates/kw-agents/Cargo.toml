@@ -12,6 +12,7 @@ layer = "adapter"
 workspace = true
 
 [dependencies]
+indexmap.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
 rustix.workspace = true

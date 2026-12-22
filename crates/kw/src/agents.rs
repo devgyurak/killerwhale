@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
 use kw_agents::{HookState, Hooks, LoginShell, Programs};
@@ -17,6 +17,9 @@ use kw_core::session::Session;
 
 use crate::hook::{now, windows};
 use crate::{App, Result, TIMED_OUT, absolute, attach, select, session_line};
+
+/// Longer than startup files of a shell usually take.
+const START_PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub struct Kind(AgentKind);
@@ -70,6 +73,9 @@ pub enum AgentCommand {
         /// Id of the agent or its terminal, name of the terminal, or the kind when only one runs.
         agent: String,
         text: Option<String>,
+        /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
+        #[arg(long)]
+        unsure: bool,
         /// Wait until the agent is done with it or needs you.
         #[arg(long)]
         wait: bool,
@@ -187,6 +193,26 @@ impl App {
         }
     }
 
+    /// Startup files of a shell may replace it, `exec tmux` for example. Then the agent and its prompt are lost.
+    fn until_found(&mut self, session: &Session) -> Result<()> {
+        let until = Instant::now() + START_PATIENCE;
+        while Instant::now() < until {
+            self.ask(&Request::FindAgents)?;
+            let state = self.state()?;
+            let is_over = !state.sessions.iter().any(|s| s.id == session.id && s.is_running());
+            if is_over || state.agents.iter().any(|agent| agent.session.as_ref() == Some(&session.id)) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        eprintln!(
+            "warning: no agent has started in this terminal yet; a startup file of your shell may have replaced the \
+             shell. Look at it with `kw terminal attach {}`",
+            session.id
+        );
+        Ok(())
+    }
+
     pub fn agent(mut self, command: AgentCommand) -> Result<ExitCode> {
         match command {
             AgentCommand::List => {
@@ -207,15 +233,16 @@ impl App {
                 let size = attach::window_size();
                 let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size };
                 let session = self.start_agent(new)?;
+                self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
             }
-            AgentCommand::Send { agent, text, wait, timeout } => {
+            AgentCommand::Send { agent, text, unsure, wait, timeout } => {
                 let agent = self.agent_named(&agent)?;
                 let text = piped(text.or_else(|| Some("-".into())))?.unwrap_or_default();
                 if text.trim().is_empty() {
                     return Err("nothing to send: the text is empty".into());
                 }
-                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text })?;
+                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure })?;
                 if wait {
                     return self.await_agent(Awaited::Agent(agent.id, Some(agent.status.since)), timeout);
                 }
@@ -241,6 +268,7 @@ impl App {
                 let (kind, dir, size) = (agent.kind, Some(agent.cwd), attach::window_size());
                 let new = NewAgent { kind, dir, workspace: None, prompt: None, model: None, resume, name: None, size };
                 let session = self.start_agent(new)?;
+                self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
             }
         }

@@ -5,12 +5,16 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
 use kw_core::agent::AgentKind;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 /// Marks a command as ours. A shell does nothing with it.
 const MARKER: &str = ": killerwhale-hook;";
 const PI: &str = include_str!("pi.ts");
+/// How our extension begins. A file without this belongs to somebody else.
+const PI_MARK: &[u8] = b"// Written by killerwhale.";
 
 const CLAUDE: &[AgentKind] = &[AgentKind::Claude];
 const CODEX: &[AgentKind] = &[AgentKind::Codex];
@@ -58,6 +62,8 @@ pub enum HookError {
     Unsupported(&'static str),
     #[error("{0} is not in the expected form, so it was not changed: {1}")]
     Unreadable(PathBuf, String),
+    #[error("{0} was not written by killerwhale, so it was not changed")]
+    Foreign(PathBuf),
     #[error("{0} was changed by another program just now; try again")]
     Changed(PathBuf),
     #[error("{0}: {1}")]
@@ -138,6 +144,21 @@ pub(crate) fn write_file(path: &Path, content: &[u8], before: Option<Option<&[u8
     result.inspect_err(|_| drop(std::fs::remove_file(&temporary)))
 }
 
+/// Deletes a file, or the link it is, unless its content is no longer the expected one. It is moved aside first, so a
+/// version somebody saves in between is not deleted.
+fn take_away(path: &Path, expected: &[u8]) -> Result<(), HookError> {
+    let failed = |e| HookError::Io(path.to_path_buf(), e);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let aside = path.with_file_name(format!(".{name}.killerwhale-{}", std::process::id()));
+    std::fs::rename(path, &aside).map_err(failed)?;
+    if std::fs::read(&aside).is_ok_and(|content| content == expected) {
+        return std::fs::remove_file(&aside).map_err(failed);
+    }
+    // Never over a file that is there again.
+    std::fs::hard_link(&aside, path).and_then(|()| std::fs::remove_file(&aside)).map_err(failed)?;
+    Err(HookError::Changed(path.to_path_buf()))
+}
+
 /// None when there is certainly no such file.
 fn read(path: &Path) -> Result<Option<Vec<u8>>, HookError> {
     match std::fs::read(path) {
@@ -213,48 +234,81 @@ impl Hooks {
         })
     }
 
-    /// Content of the file with or without our entries. None when nothing else is left in it.
+    /// Nobody else has a reason to write to this file.
+    fn is_own(kind: AgentKind) -> bool {
+        matches!(kind, AgentKind::Grok | AgentKind::Pi)
+    }
+
+    /// Content of the file with or without our entries. None when nothing else is left in it. Settings other than the
+    /// hooks keep their text to the letter.
     fn edited(&self, kind: AgentKind, before: Option<&[u8]>, installed: bool) -> Result<Option<Vec<u8>>, HookError> {
-        if kind == AgentKind::Pi {
-            return Ok(installed.then(|| pi_extension(&self.cli).into_bytes()));
-        }
         let path = self.file(kind)?;
+        if kind == AgentKind::Pi {
+            return match before {
+                Some(before) if !before.starts_with(PI_MARK) && installed => Err(HookError::Foreign(path)),
+                Some(before) if !before.starts_with(PI_MARK) => Ok(Some(before.to_vec())),
+                _ => Ok(installed.then(|| pi_extension(&self.cli).into_bytes())),
+            };
+        }
         let refuse = |why: String| HookError::Unreadable(path.clone(), why);
         let text = before.unwrap_or_default();
         let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).trim_ascii();
-        let old = if text.is_empty() {
-            Map::new()
-        } else {
-            match serde_json::from_slice(text).map_err(|e| refuse(e.to_string()))? {
-                Value::Object(settings) => settings,
-                _ => return Err(refuse("not an object".into())),
-            }
-        };
-        let mut settings = old.clone();
-        if installed {
-            with_ours(&mut settings, kind, &hook_command(kind, &self.cli)).map_err(refuse)?;
-        } else {
-            without_ours(&mut settings).map_err(refuse)?;
+        let text = if text.is_empty() { b"{}" } else { text };
+        let mut settings: IndexMap<String, Box<RawValue>> =
+            serde_json::from_slice(text).map_err(|e| refuse(e.to_string()))?;
+        let mut hooks = Map::new();
+        if let Some(raw) = settings.get("hooks") {
+            hooks.insert("hooks".into(), serde_json::from_str(raw.get()).map_err(|e| refuse(e.to_string()))?);
         }
-        if settings == old {
+        let old = hooks.clone();
+        if installed {
+            with_ours(&mut hooks, kind, &hook_command(kind, &self.cli)).map_err(refuse)?;
+        } else {
+            without_ours(&mut hooks).map_err(refuse)?;
+        }
+        if hooks == old {
             return Ok(before.map(<[u8]>::to_vec));
+        }
+        if let Some(hooks) = hooks.get("hooks") {
+            let text = serde_json::to_string_pretty(hooks).map_err(|e| refuse(e.to_string()))?;
+            let raw = RawValue::from_string(text.replace('\n', "\n  ")).map_err(|e| refuse(e.to_string()))?;
+            settings.insert("hooks".into(), raw);
+        } else {
+            settings.shift_remove("hooks");
         }
         if settings.is_empty() {
             return Ok(None);
         }
-        let mut text = serde_json::to_vec_pretty(&settings).map_err(|e| refuse(e.to_string()))?;
-        text.push(b'\n');
-        Ok(Some(text))
+        let lines: Vec<_> =
+            settings.iter().map(|(name, value)| format!("  {}: {}", Value::from(name.as_str()), value.get())).collect();
+        Ok(Some(format!("{{\n{}\n}}\n", lines.join(",\n")).into_bytes()))
     }
 
     pub fn state(&self, kind: AgentKind) -> Result<HookState, HookError> {
         let Some(content) = read(&self.file(kind)?)? else { return Ok(HookState::Missing) };
         let is_same = |installed| Ok(self.edited(kind, Some(&content), installed)?.as_ref() == Some(&content));
-        Ok(match (is_same(true)?, is_same(false)?) {
-            (true, _) => HookState::Installed,
-            (false, true) => HookState::Missing,
-            (false, false) => HookState::Outdated,
-        })
+        if is_same(false)? {
+            return Ok(HookState::Missing);
+        }
+        Ok(if is_same(true)? { HookState::Installed } else { HookState::Outdated })
+    }
+
+    /// What the file was before we first changed it.
+    fn backup(&self, kind: AgentKind) -> PathBuf {
+        self.backups.join(format!("{}-hooks", kind.id()))
+    }
+
+    /// What we wrote last, after a line that says whether there was a file before.
+    fn note(&self, kind: AgentKind) -> PathBuf {
+        self.backups.join(format!("{}-hooks.installed", kind.id()))
+    }
+
+    /// Whether the file is new, and what we wrote.
+    fn noted(&self, kind: AgentKind) -> Option<(bool, Vec<u8>)> {
+        // Without the note the entries are taken out one by one.
+        let note = read(&self.note(kind)).ok()??;
+        let end = note.iter().position(|b| *b == b'\n')?;
+        Some((note.starts_with(b"new"), note.get(end + 1..)?.to_vec()))
     }
 
     /// Adds or removes our entries and returns the file. Nothing is written when it is already as it should be.
@@ -265,15 +319,34 @@ impl Hooks {
         if after == before {
             return Ok(path);
         }
-        if let Some(before) = &before {
-            write_file(&self.backups.join(format!("{}-hooks", kind.id())), before, None)?;
+        let noted = self.noted(kind);
+        let is_new = noted.as_ref().is_some_and(|(is_new, _)| *is_new);
+        let is_untouched = noted.is_some_and(|(_, written)| before.as_ref() == Some(&written));
+        if let (true, Some(after)) = (installed, &after) {
+            let mut is_new = is_new;
+            if !is_untouched {
+                // Without our entries, should there be some of another version.
+                let original = self.edited(kind, before.as_deref(), false)?;
+                is_new = original.is_none();
+                if let Some(original) = original {
+                    write_file(&self.backup(kind), &original, None)?;
+                }
+            }
+            let note = [if is_new { &b"new\n"[..] } else { b"changed\n" }, after].concat();
+            write_file(&self.note(kind), &note, None)?;
+            write_file(&path, after, Some(before.as_deref()))?;
+            return Ok(path);
         }
-        if let Some(after) = after {
-            write_file(&path, &after, Some(before.as_deref()))?;
-        } else {
-            let failed = |e| HookError::Io(path.clone(), e);
-            std::fs::remove_file(std::fs::canonicalize(&path).map_err(failed)?).map_err(failed)?;
+        let original = if is_untouched && !is_new { read(&self.backup(kind))? } else { None };
+        let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+        match (original.or(after), &before) {
+            (Some(after), _) => write_file(&path, &after, Some(before.as_deref()))?,
+            (None, Some(before)) if Self::is_own(kind) || (is_new && !is_link) => take_away(&path, before)?,
+            // The user had this file. It may be a link into a repository with their configuration.
+            (None, _) => write_file(&path, b"{}\n", Some(before.as_deref()))?,
         }
+        // It only saves work.
+        let _ = std::fs::remove_file(self.note(kind));
         Ok(path)
     }
 }

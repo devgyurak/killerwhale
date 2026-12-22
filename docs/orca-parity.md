@@ -40,6 +40,10 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
+| Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
+| Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
+| A lost Enter is repeated once, after 1 to 2 seconds without a report; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
+| A prompt to an agent that has not told what it is doing needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
 | Limits come from the agents only | We never touch their tokens |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
@@ -65,7 +69,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
-- The function is `kw_core::project::owner`, which picks with `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: started in every kind of folder, moving while they run, and outside every workspace.
+- The function is `kw_core::project::owner`, which picks with `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: each supported one in a subfolder of a worktree without hooks, every kind of folder, moving while they run, and outside every workspace. `crates/kw/tests/cli.rs` finds a real process in a subfolder.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).

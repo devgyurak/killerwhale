@@ -82,24 +82,31 @@ impl Session {
     }
 }
 
-/// Splits a command line into the name of the program and its arguments.
-fn program(command: &str) -> (&str, impl Iterator<Item = &str>) {
-    let mut words = command.split_whitespace();
-    let name = words.next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-    (name.trim_start_matches('-'), words)
+/// Name of the program in a list of arguments.
+fn program(arguments: &[String]) -> &str {
+    let path = arguments.first().map_or("", String::as_str);
+    path.rsplit('/').next().unwrap_or_default().trim_start_matches('-')
 }
 
-fn is_shell(command: &str) -> bool {
-    matches!(program(command).0, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu")
+/// Is it a shell, whatever it runs?
+pub fn is_shell(arguments: &[String]) -> bool {
+    let shells = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"];
+    shells.contains(&program(arguments))
 }
 
 /// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
-pub fn is_bystander(command: &str, has_terminal: bool, parent: Option<&str>) -> bool {
-    let (name, mut arguments) = program(command);
+pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[String]>) -> bool {
     // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
     // started by another shell.
-    let waits = has_terminal && is_shell(command) && !parent.is_some_and(is_shell);
-    name == "kw" || (waits && arguments.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
+    let waits = has_terminal && is_shell(arguments) && !parent.is_some_and(is_shell);
+    let is_plain = |word: &String| matches!(word.as_str(), "-l" | "-i" | "-il" | "-li" | "--login");
+    program(arguments) == "kw" || (waits && arguments.iter().skip(1).all(is_plain))
+}
+
+/// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
+/// keyboard protocol of kitty sends them?
+pub fn is_interrupt(typed: &[u8]) -> bool {
+    matches!(typed, b"\x1b" | b"\x03" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
 }
 
 #[cfg(test)]
@@ -179,12 +186,45 @@ mod tests {
         #[case] expected: bool,
     ) {
         // Given
-        let running = command;
+        let [running, parent] = [command, parent].map(|line| line.split(' ').map(str::to_owned).collect::<Vec<_>>());
 
         // When
-        let bystander = is_bystander(running, has_terminal, Some(parent));
+        let bystander = is_bystander(&running, has_terminal, Some(&parent));
 
         // Then
         assert_eq!(bystander, expected);
+    }
+
+    #[test]
+    fn given_text_with_control_characters_when_pasting_then_it_cannot_end_the_paste_or_press_a_key() {
+        // Given
+        let text = "one\r\ntwo\x1b[201~\rrm -rf x\x03\u{9b}201~\tend";
+
+        // When
+        let bytes = paste(text);
+
+        // Then
+        assert_eq!(String::from_utf8(bytes).unwrap(), "\x1b[200~one\ntwo[201~rm -rf x201~\tend\x1b[201~");
+    }
+
+    #[rstest::rstest]
+    #[case(b"\x1b", true)]
+    #[case(b"\x03", true)]
+    #[case(b"\x1b[27u", true)]
+    #[case::arrow_key(b"\x1b[A", false)]
+    #[case::pasted_text(b"\x1b[200~x\x1b[201~", false)]
+    #[case(b"y", false)]
+    fn given_typed_bytes_when_looking_for_an_interrupt_then_only_escape_and_ctrl_c_count(
+        #[case] typed: &[u8],
+        #[case] expected: bool,
+    ) {
+        // Given
+        let bytes = typed;
+
+        // When
+        let interrupts = is_interrupt(bytes);
+
+        // Then
+        assert_eq!(interrupts, expected);
     }
 }

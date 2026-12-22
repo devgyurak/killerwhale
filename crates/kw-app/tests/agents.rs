@@ -35,10 +35,11 @@ fn places() -> Vec<Place> {
 }
 
 /// A monorepo at `/w/app` with a worktree at `/w/fix`.
-fn owner(dir: &Path) -> Option<WorkspaceId> {
+fn owner(dir: &Path) -> Option<Option<WorkspaceId>> {
     let roots = [("/w/app", "ws_app"), ("/w/fix", "ws_fix")];
     let roots = roots.map(|(root, id)| (CanonicalPath::new(root).unwrap(), id));
-    innermost(&CanonicalPath::new(dir).ok()?, roots.iter().map(|(root, id)| (root, *id))).map(WorkspaceId::new)
+    let dir = CanonicalPath::new(dir).ok()?;
+    Some(innermost(&dir, roots.iter().map(|(root, id)| (root, *id))).map(WorkspaceId::new))
 }
 
 fn open(ports: &AgentPorts) -> Agents {
@@ -105,8 +106,7 @@ fn given_running_agent_when_it_moves_to_another_folder_then_it_stays_the_same_ag
     let before = s.only();
 
     // When
-    s.processes.end(200);
-    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.processes.move_to(200, "/w/fix/packages");
     s.report(200, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/w/fix/packages"}));
     s.scan();
 
@@ -132,7 +132,7 @@ fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_t
 }
 
 #[test]
-fn given_agents_in_other_terminals_when_looking_then_only_those_in_a_workspace_somebody_uses_count() {
+fn given_agents_elsewhere_when_looking_then_those_somebody_uses_count_also_outside_every_workspace() {
     // Given
     let s = setup();
     s.processes.run(300, 1, 300, "claude", "/w/fix/packages/web");
@@ -144,8 +144,8 @@ fn given_agents_in_other_terminals_when_looking_then_only_those_in_a_workspace_s
     s.scan();
 
     // Then
-    let agent = s.only();
-    assert_eq!((agent.pid, agent.session, agent.workspace), (Some(300), None, Some(WorkspaceId::new("ws_fix"))));
+    let found: Vec<_> = s.agents.all().into_iter().map(|a| (a.pid, a.session, a.workspace)).collect();
+    assert_eq!(found, [(Some(300), None, Some(WorkspaceId::new("ws_fix"))), (Some(301), None, None)]);
 }
 
 #[test]
@@ -180,7 +180,8 @@ fn given_killerwhale_started_from_an_agent_when_looking_then_agents_in_its_termi
     s.scan();
 
     // Then
-    assert_eq!(s.only().pid, Some(200));
+    let places: Vec<_> = s.agents.all().into_iter().map(|agent| (agent.pid, agent.session)).collect();
+    assert_eq!(places, [(Some(50), None), (Some(200), Some(session()))]);
 }
 
 #[test]
@@ -284,4 +285,117 @@ fn given_status_reported_through_the_terminal_when_its_agent_is_found_later_then
     assert_eq!(before, Activity::NeedsYou(Need::Question));
     assert_eq!(s.only().status.activity, Activity::Done(Outcome::Completed));
     assert!(s.only().wants_attention());
+}
+
+#[rstest]
+#[case(AgentKind::Claude, "claude")]
+#[case(AgentKind::Codex, "codex -- serve")]
+#[case(AgentKind::Grok, "grok")]
+#[case(AgentKind::Pi, "node /opt/bin/pi")]
+#[case(AgentKind::Gemini, "node /usr/lib/node_modules/@google/gemini-cli/dist/index.js")]
+#[case(AgentKind::Opencode, "opencode")]
+#[case(AgentKind::Cursor, "/x/cursor-agent/versions/1/node /x/cursor-agent/versions/1/index.js")]
+#[case(AgentKind::Copilot, "copilot")]
+fn given_each_agent_in_a_subfolder_without_hooks_when_looking_then_it_belongs_to_the_worktree(
+    #[case] kind: AgentKind,
+    #[case] command: &str,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, command, "/w/fix/packages/web");
+
+    // When
+    s.scan();
+
+    // Then
+    assert_eq!((s.only().kind, s.only().workspace), (kind, Some(WorkspaceId::new("ws_fix"))));
+}
+
+#[rstest]
+#[case::next_look(Setup::scan)]
+#[case::hook_before_the_next_look(|s: &Setup| s.report(300, &json!({"hook_event_name": "Stop", "session_id": "c2"})))]
+fn given_new_agent_with_the_number_of_an_old_one_when_noticed_then_it_is_another_agent_in_its_own_place(
+    #[case] notice: fn(&Setup),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(300, 1, 300, "claude", "/w/app");
+    s.scan();
+    let old = s.only();
+    s.processes.end(300);
+    s.processes.run(300, 1, 300, "claude", "/w/fix/packages");
+
+    // When
+    notice(&s);
+
+    // Then
+    let new = s.only();
+    assert_ne!(new.id, old.id);
+    assert_eq!(new.workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
+#[test]
+fn given_folder_or_workspace_that_cannot_be_told_when_looking_again_then_the_agent_is_found_and_placed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "");
+    s.scan();
+    let without_folder = s.agents.all().len();
+    s.processes.move_to(200, "/w/fix/packages");
+    s.agents.scan(&places(), &|_| None);
+    let without_owner = s.only().workspace;
+
+    // When
+    s.scan();
+
+    // Then
+    assert_eq!((without_folder, without_owner), (0, None));
+    assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
+#[test]
+fn given_agent_elsewhere_when_its_project_is_removed_and_added_again_then_it_is_listed_all_the_time() {
+    // Given
+    let s = setup();
+    s.processes.run(300, 1, 300, "claude", "/w/fix/packages");
+    s.scan();
+
+    // When
+    s.agents.assign(|_| Some(None));
+    s.scan();
+    let removed = s.only().workspace;
+    s.agents.assign(owner);
+
+    // Then
+    assert_eq!((removed, s.only().workspace), (None, Some(WorkspaceId::new("ws_fix"))));
+}
+
+#[test]
+fn given_terminal_record_deleted_while_its_agent_lives_on_when_looking_then_the_agent_is_found_again() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.scan();
+
+    // When
+    s.agents.forget(&session());
+    s.agents.scan(&[], &owner);
+
+    // Then
+    assert_eq!((s.only().session, s.only().workspace), (None, Some(WorkspaceId::new("ws_app"))));
+}
+
+#[test]
+fn given_hook_run_by_hand_in_a_shell_when_reported_then_the_shell_is_no_agent_until_one_replaces_it() {
+    // Given
+    let s = setup();
+    s.report(LEADER, &json!({"hook_event_name": "Stop"}));
+    let by_hand = s.agents.all().len();
+
+    // When
+    s.processes.become_program(LEADER, "claude");
+    s.scan();
+
+    // Then
+    assert_eq!((by_hand, s.only().pid), (0, Some(LEADER)));
 }

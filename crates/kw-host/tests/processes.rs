@@ -23,7 +23,41 @@ fn given_program_in_a_subfolder_when_listing_processes_then_its_folder_and_sessi
 
     // Then
     let listed = listed.unwrap();
-    assert_eq!((listed.parent, listed.command.as_str()), (std::process::id(), "/bin/sleep 60"));
+    assert_eq!((listed.parent, listed.arguments), (std::process::id(), vec!["/bin/sleep".to_owned(), "60".to_owned()]));
     assert_eq!(place, (Some(folder), SystemProcesses.session_of(std::process::id())));
     assert_eq!(SystemProcesses.cwd(child.id()), None);
+}
+
+#[test]
+fn given_arguments_with_spaces_when_listing_processes_then_each_stays_whole() {
+    // Given
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "read -r line", "/x/My Tools/claude", "fix  it", ""]).stdin(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+
+    // When
+    let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // Then
+    assert_eq!(listed.unwrap().arguments, ["/bin/sh", "-c", "read -r line", "/x/My Tools/claude", "fix  it"]);
+}
+
+#[test]
+fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_unknown_once_it_is_gone() {
+    // Given
+    let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+
+    // When
+    let starter = SystemProcesses.started(std::os::unix::process::parent_id());
+    let times = [(); 2].map(|()| SystemProcesses.started(child.id()));
+    let group = SystemProcesses.group_of(child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // Then
+    assert!(starter.is_some() && starter < times[0] && times[0] == times[1], "{starter:?} {times:?}");
+    assert_eq!(group, SystemProcesses.group_of(std::process::id()));
+    assert_eq!(SystemProcesses.started(child.id()), None);
 }

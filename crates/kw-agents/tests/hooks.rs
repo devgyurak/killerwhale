@@ -198,3 +198,75 @@ fn given_installed_hook_when_the_agent_runs_it_then_it_works_with_and_without_ki
     assert_eq!(without, (Some(0), String::new()));
     assert_eq!(with, (Some(0), "called hook codex\n".into()));
 }
+
+/// The way somebody who writes by hand formats it, with numbers a computer would change.
+const BY_HAND: &str = "{ \"big\": 12345678901234567890123, \"small\": 1e2,\n\t\"hooks\": {\"PreToolUse\": []} }";
+
+#[rstest]
+#[case::by_hand(BY_HAND)]
+#[case::empty_object("{}")]
+#[case::empty_file("")]
+fn given_settings_nobody_touched_since_when_removing_then_the_file_is_the_same_to_the_letter(#[case] content: &str) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", content);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!(read(&path), content);
+}
+
+#[test]
+fn given_settings_changed_after_the_installation_when_removing_then_the_changes_stay() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", BY_HAND);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    std::fs::write(&path, read(&path).replace("1e2", "3e2")).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!(read(&path), "{\n  \"big\": 12345678901234567890123,\n  \"small\": 3e2\n}\n");
+}
+
+#[test]
+fn given_link_to_empty_settings_when_installing_and_removing_then_link_and_file_stay() {
+    // Given
+    let s = setup();
+    let real = s.write("dotfiles/claude.json", "{}");
+    std::fs::create_dir_all(s.path(".claude")).unwrap();
+    let link = s.path(".claude/settings.json");
+    symlink(&real, &link).unwrap();
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    std::fs::write(&real, read(&real) + "\n").unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(read(&real), "{}\n");
+}
+
+#[test]
+fn given_extension_of_somebody_else_when_installing_and_removing_then_it_is_left_alone() {
+    // Given
+    let s = setup();
+    let path = s.write(".pi/agent/extensions/killerwhale.ts", "export default () => {};\n");
+
+    // When
+    let installed = s.hooks.set(AgentKind::Pi, true);
+    let removed = s.hooks.set(AgentKind::Pi, false);
+
+    // Then
+    assert!(installed.is_err() && removed.is_ok());
+    assert_eq!(s.hooks.state(AgentKind::Pi).unwrap(), HookState::Missing);
+    assert_eq!(read(&path), "export default () => {};\n");
+}

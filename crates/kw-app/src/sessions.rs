@@ -8,7 +8,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::Known;
-use kw_core::session::{GridSize, Session, SessionState, is_bystander};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -404,8 +404,21 @@ impl Sessions {
         Ok(Attachment { size: session.size, snapshot, events })
     }
 
+    /// Process group that reads what is typed into a terminal.
+    pub fn foreground(&self, id: &SessionId) -> Result<Option<u32>, Failure> {
+        Ok(self.live(id)?.foreground())
+    }
+
     pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        self.live(id)?.write(bytes).map_err(terminal_failure)
+        self.live(id)?.write(bytes).map_err(terminal_failure)?;
+        self.typed(id, bytes);
+        Ok(())
+    }
+
+    fn typed(&self, id: &SessionId, bytes: &[u8]) {
+        if is_interrupt(bytes) {
+            self.agents.interrupted(id);
+        }
     }
 
     /// Same for somebody who types or pastes: waits while the program does not read, so that nothing in the middle is
@@ -420,6 +433,7 @@ impl Sessions {
                 }
             }
         }
+        self.typed(id, bytes);
         Ok(())
     }
 
@@ -512,7 +526,7 @@ impl Sessions {
         let is_inside = |dir: PathBuf| dir.starts_with(path.as_path());
         let mut inside = Inside::default();
         for process in &running {
-            let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
+            let parent = parents.get(&process.parent).map(|parent| parent.arguments.as_slice());
             let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
             let here = processes.cwd(process.pid).map(is_inside);
             match (terminal, here) {
@@ -522,7 +536,7 @@ impl Sessions {
                     inside.unclear.insert(terminal.clone());
                 }
                 (None, here)
-                    if !is_bystander(&process.command, process.interactive, parent)
+                    if !is_bystander(&process.arguments, process.interactive, parent)
                         && here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true) =>
                 {
                     inside.others.push(process.pid);

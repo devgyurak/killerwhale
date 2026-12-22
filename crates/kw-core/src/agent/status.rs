@@ -69,6 +69,10 @@ pub enum Signal {
 const YIELD: Millis = 120_000;
 /// Hooks do not report every interruption. A title that rests this long after the last hook does.
 const SETTLE: Millis = 3_000;
+/// A title may show the last frame of its spinner after a question was asked.
+const LATE_FRAME: Millis = 1_000;
+/// Nobody can say what an agent does that has been silent for so long. Orca: `AGENT_STATUS_STALE_AFTER_MS`.
+const STALE: Millis = 30 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -91,6 +95,9 @@ pub struct Status {
     title_worked: bool,
     #[serde(default)]
     title_rested: Option<Millis>,
+    /// The user pressed a key that interrupts or closes a question, and nothing was reported since.
+    #[serde(default)]
+    escaped: Option<Millis>,
 }
 
 impl Status {
@@ -105,6 +112,7 @@ impl Status {
             pending: None,
             title_worked: false,
             title_rested: None,
+            escaped: None,
         }
     }
 
@@ -143,14 +151,26 @@ impl Status {
     /// Takes in a report. True when something visible changed.
     pub fn apply(&mut self, signal: Signal, source: Source, now: Millis) -> bool {
         let before = (self.activity, self.background, self.seen);
+        let was_resting = self.title_rested.is_some();
         if source == Source::Title {
             let working = signal == Signal::Working;
             self.title_worked |= working;
             self.title_rested = if working { None } else { self.title_rested.or(Some(now)) };
         }
         if source < self.source && now.saturating_sub(self.updated) < YIELD {
-            return self.settle(now);
+            // It rested while it asked. Work means that the user has answered, which hooks tell only after the work.
+            let answered = matches!(self.activity, Activity::NeedsYou(_))
+                && signal == Signal::Working
+                && was_resting
+                && now.saturating_sub(self.since) >= LATE_FRAME;
+            if answered {
+                self.escaped = None;
+                self.enter(Activity::Working, now);
+                return true;
+            }
+            return self.settle(now, true);
         }
+        self.escaped = None;
         self.source = source;
         self.updated = now;
         match signal {
@@ -185,12 +205,35 @@ impl Status {
         before != (self.activity, self.background, self.seen)
     }
 
-    /// Ends a turn that was interrupted without a hook. Call it now and then while hooks are the source.
-    pub fn settle(&mut self, now: Millis) -> bool {
-        let rested = self.title_worked && self.title_rested.is_some_and(|at| now.saturating_sub(at) >= SETTLE);
-        let quiet = now.saturating_sub(self.updated) >= SETTLE;
-        if self.activity == Activity::Working && !self.background && rested && quiet {
+    /// The user pressed Escape or Ctrl-C in the terminal of the agent. Not every agent reports what that ended.
+    pub fn interrupt(&mut self, now: Millis) {
+        self.escaped = Some(now);
+    }
+
+    /// Ends what ended without a report. Call it now and then. `is_ours`: we see its terminal, so a question stays until
+    /// it is answered there, however long that takes.
+    pub fn settle(&mut self, now: Millis, is_ours: bool) -> bool {
+        let long_ago = |at: Millis| now.saturating_sub(at) >= SETTLE;
+        let rested = self.title_worked && self.title_rested.is_some_and(long_ago);
+        let shows_work = self.title_worked && self.title_rested.is_none();
+        let escaped = self.escaped.is_some_and(long_ago);
+        let is_over = match self.activity {
+            Activity::Working => !self.background && (rested || (escaped && !shows_work)),
+            Activity::NeedsYou(_) => escaped,
+            _ => false,
+        };
+        if is_over && long_ago(self.updated) {
+            self.escaped = None;
             self.enter(Activity::Done(Outcome::Interrupted), now);
+            return true;
+        }
+        let is_stale = match self.activity {
+            Activity::Working => !shows_work,
+            Activity::NeedsYou(_) => !is_ours,
+            _ => false,
+        };
+        if is_stale && now.saturating_sub(self.updated.max(self.since)) >= STALE {
+            self.enter(Activity::Unknown, now);
             return true;
         }
         false
@@ -287,8 +330,8 @@ mod tests {
         ]);
 
         // When
-        let early = status.settle(6_000);
-        let later = status.settle(8_000);
+        let early = status.settle(6_000, true);
+        let later = status.settle(8_000, true);
 
         // Then
         assert_eq!((early, later), (false, true));
@@ -301,7 +344,7 @@ mod tests {
         let mut status = after(&[(0, Source::Hook, Signal::NewTurn), (10, Source::Title, Signal::Resting)]);
 
         // When
-        let settled = status.settle(60_000);
+        let settled = status.settle(60_000, true);
 
         // Then
         assert!(!settled);
@@ -320,5 +363,80 @@ mod tests {
 
         // Then
         assert_eq!((first, status.activity), (Activity::Idle, Activity::Done(Outcome::Completed)));
+    }
+
+    const ASKS: Signal = Signal::NeedsYou(Need::Permission);
+
+    #[test]
+    fn given_question_when_the_title_works_again_after_a_rest_then_it_was_answered() {
+        // Given
+        let mut status = after(&[
+            (0, Source::Hook, Signal::NewTurn),
+            (100, Source::Title, Signal::Working),
+            (5_000, Source::Hook, ASKS),
+            (5_100, Source::Title, Signal::Resting),
+        ]);
+
+        // When
+        status.apply(Signal::Working, Source::Title, 5_200);
+        let late_frame = status.activity;
+        status.apply(Signal::Resting, Source::Title, 5_300);
+        status.apply(Signal::Working, Source::Title, 9_000);
+
+        // Then
+        assert_eq!((late_frame, status.activity), (Activity::NeedsYou(Need::Permission), Activity::Working));
+    }
+
+    #[test]
+    fn given_question_when_the_user_closes_it_and_nothing_follows_then_the_turn_was_interrupted() {
+        // Given
+        let mut closed = after(&[(0, Source::Hook, Signal::NewTurn), (5_000, Source::Hook, ASKS)]);
+        let mut goes_on = closed.clone();
+        closed.interrupt(9_000);
+        goes_on.interrupt(9_000);
+        goes_on.apply(ASKS, Source::Hook, 9_500);
+
+        // When
+        let settled = [closed.settle(11_000, true), closed.settle(12_000, true), goes_on.settle(60_000, true)];
+
+        // Then
+        assert_eq!(settled, [false, true, false]);
+        assert_eq!(closed.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(goes_on.activity, Activity::NeedsYou(Need::Permission));
+    }
+
+    #[test]
+    fn given_working_agent_when_escape_only_closes_a_menu_then_its_title_keeps_it_working() {
+        // Given
+        let mut shown = after(&[(0, Source::Hook, Signal::NewTurn), (100, Source::Title, Signal::Working)]);
+        let mut without_title = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        shown.interrupt(10_000);
+        without_title.interrupt(10_000);
+
+        // When
+        let settled = (shown.settle(20_000, true), without_title.settle(20_000, true));
+
+        // Then
+        assert_eq!(settled, (false, true));
+        assert_eq!(shown.activity, Activity::Working);
+    }
+
+    #[test]
+    fn given_agent_that_is_silent_for_long_when_settling_then_only_what_we_can_still_see_is_claimed() {
+        // Given
+        let half_an_hour = 30 * 60 * 1000;
+        let mut working = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let mut asks_here = after(&[(0, Source::Hook, ASKS)]);
+        let mut asks_elsewhere = asks_here.clone();
+
+        // When
+        let early = working.settle(half_an_hour - 1, true);
+        let late = [working.settle(half_an_hour, true), asks_here.settle(half_an_hour, true)];
+        asks_elsewhere.settle(half_an_hour, false);
+
+        // Then
+        assert_eq!((early, late), (false, [true, false]));
+        assert_eq!((working.activity, asks_elsewhere.activity), (Activity::Unknown, Activity::Unknown));
+        assert_eq!(asks_here.activity, Activity::NeedsYou(Need::Permission));
     }
 }

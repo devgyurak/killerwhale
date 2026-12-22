@@ -17,6 +17,9 @@ use crate::shell::{LoginShell, run};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
+/// Where programs often are, for when the shell of the user does not tell.
+const FOLDERS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+const HOME_FOLDERS: &[&str] = &[".local/bin", ".grok/bin", ".bun/bin", ".cargo/bin"];
 
 pub struct Programs {
     /// The `kw` program.
@@ -26,18 +29,32 @@ pub struct Programs {
     pub shell: LoginShell,
 }
 
+impl Programs {
+    fn is_in_a_usual_folder(&self, program: &str) -> bool {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let known = FOLDERS.iter().map(PathBuf::from);
+        let own = HOME_FOLDERS.iter().map(|folder| self.shell.home().join(folder));
+        std::env::split_paths(&path).chain(known).chain(own).any(|folder| folder.join(program).is_file())
+    }
+}
+
 impl AgentPrograms for Programs {
     fn installed(&self) -> Vec<AgentKind> {
         let script = format!(
-            r#"for name in "$@"; do command -v -- "$name" >/dev/null 2>&1 && printf '{FOUND}%s\n' "$name"; done; true"#
+            r#"for name in "$@"; do command -v -- "$name" >/dev/null 2>&1 && printf '{FOUND}%s\n' "$name"; done; echo {FOUND}"#
         );
-        let fish = format!("for name in $argv; command -q $name; and echo {FOUND}$name; end; true");
+        let fish = format!("for name in $argv; command -q $name; and echo {FOUND}$name; end; echo {FOUND}");
         let programs = AgentKind::ALL.map(AgentKind::program);
         let output = run(&mut self.shell.script(&script, &fish, &programs), b"", SHELL_TIMEOUT);
         let output = output.unwrap_or_default();
         let output = String::from_utf8_lossy(&output);
         let found: Vec<_> = output.lines().filter_map(|line| line.trim().strip_prefix(FOUND)).collect();
-        AgentKind::ALL.into_iter().filter(|kind| found.contains(&kind.program())).collect()
+        // The end of the list is missing when a startup file has replaced the shell, `exec tmux` for example.
+        let is_complete = found.contains(&"");
+        let is_there = |kind: &AgentKind| {
+            if is_complete { found.contains(&kind.program()) } else { self.is_in_a_usual_folder(kind.program()) }
+        };
+        AgentKind::ALL.into_iter().filter(is_there).collect()
     }
 
     fn in_shell(&self, command: &[String]) -> Vec<String> {
