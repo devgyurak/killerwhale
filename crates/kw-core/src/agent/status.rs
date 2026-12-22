@@ -170,6 +170,13 @@ impl Status {
             }
             return self.settle(now, true);
         }
+        if source < self.source
+            && signal == Signal::Resting
+            && matches!(self.activity, Activity::Idle | Activity::Done(_))
+        {
+            // Nothing new, so the better source still stands.
+            return false;
+        }
         self.escaped = None;
         self.source = source;
         self.updated = now;
@@ -318,6 +325,19 @@ mod tests {
         // Then
         assert_eq!(soon, Activity::NeedsYou(Need::Permission));
         assert_eq!((status.activity, status.source), (Activity::Working, Source::Title));
+    }
+
+    #[test]
+    fn given_finished_turn_when_the_title_rests_much_later_then_the_hooks_are_still_the_source() {
+        // Given
+        let mut status = Status::found(0);
+        status.apply(Signal::Finished { outcome: Outcome::Completed, background: false }, Source::Hook, 0);
+
+        // When
+        let changed = status.apply(Signal::Resting, Source::Title, YIELD * 2);
+
+        // Then
+        assert_eq!((changed, status.source, status.updated), (false, Source::Hook, 0));
     }
 
     #[test]

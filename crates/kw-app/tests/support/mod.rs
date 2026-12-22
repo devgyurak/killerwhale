@@ -88,7 +88,7 @@ struct Made {
 
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
-pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64);
+pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64, AtomicU64);
 
 impl FakeProcesses {
     pub fn clear(&self) {
@@ -127,6 +127,11 @@ impl FakeProcesses {
         self.change(pid, |made| made.process.interactive = false);
     }
 
+    /// How often the processes were listed.
+    pub fn lists(&self) -> u64 {
+        self.2.load(Ordering::SeqCst)
+    }
+
     pub fn end(&self, pid: u32) {
         self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|made| made.process.pid != pid));
     }
@@ -142,6 +147,7 @@ impl FakeProcesses {
 
 impl Processes for FakeProcesses {
     fn list(&self) -> std::io::Result<Vec<Process>> {
+        self.2.fetch_add(1, Ordering::SeqCst);
         let all = self.0.lock().unwrap();
         let all = all.as_ref().ok_or_else(|| std::io::Error::other("not told"))?;
         Ok(all.iter().map(|made| made.process.clone()).collect())

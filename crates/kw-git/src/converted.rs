@@ -55,14 +55,25 @@ fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|record| !record.is_empty())
 }
 
+/// Permissions a new file gets here.
+fn usual_mode(folder: &Path) -> Result<u32> {
+    let file = folder.join("mode");
+    std::fs::File::create(&file)?;
+    let mode = file.metadata()?.mode();
+    std::fs::remove_file(file)?;
+    Ok(mode)
+}
+
 impl SystemGit {
-    /// Files of the snapshot that git may not bring back byte for byte.
+    /// Files of the snapshot that git may not bring back as they were: byte for byte, and closed to others.
     pub(crate) fn converted(
         &self,
         worktree: &Path,
         snapshot: &Snapshot,
     ) -> std::result::Result<Vec<PathBuf>, GitError> {
-        let (_scratch, index) = self.scratch(&self.git_dir(worktree)?)?;
+        let (scratch, index) = self.scratch(&self.git_dir(worktree)?)?;
+        let usual = usual_mode(scratch.path()).map_err(|e| io_failed("temporary file", e))?;
+        let is_closed = |path: &Path| path.symlink_metadata().is_ok_and(|meta| usual & !meta.mode() & 0o077 != 0);
         self.ok(Invocation::write(worktree, &["read-tree", &snapshot.work]).env("GIT_INDEX_FILE", index.path()))?;
         let list = |args: &[&str]| self.ok(Invocation::read(worktree, args).env("GIT_INDEX_FILE", index.path()));
         let mut found = BTreeSet::new();
@@ -80,11 +91,43 @@ impl SystemGit {
             let Some(tab) = record.iter().position(|b| *b == b'\t') else {
                 return Err(GitError::Failed { command: "ls-files".into(), message: "unexpected output".into() });
             };
-            if may_change(&String::from_utf8_lossy(&record[..tab]), writes_crlf) {
-                found.insert(output_path(&record[tab + 1..]));
+            let path = output_path(&record[tab + 1..]);
+            if may_change(&String::from_utf8_lossy(&record[..tab]), writes_crlf) || is_closed(&worktree.join(&path)) {
+                found.insert(path);
             }
         }
         Ok(found.into_iter().filter(|path| is_file(&worktree.join(path))).collect())
+    }
+
+    /// Is every kept file that is in the worktree already as it was kept, or as git writes it? git may not see an edit there.
+    pub(crate) fn is_free_of_edits(
+        &self,
+        worktree: &Path,
+        aside: &Path,
+        snapshot: &Snapshot,
+    ) -> std::result::Result<bool, GitError> {
+        if aside.symlink_metadata().is_err() {
+            return Ok(true);
+        }
+        let stored = self.ok(Invocation::read(worktree, &["ls-tree", "-r", "-z", "--name-only", &snapshot.work]))?;
+        for path in records(&stored).map(output_path).filter(|path| is_file(&aside.join(path))) {
+            let (kept, target) = (aside.join(&path), worktree.join(&path));
+            if !is_file(&target) || is_same_inode(&kept, &target) {
+                continue;
+            }
+            let read = |file: &Path| std::fs::read(file).map_err(|e| io_failed("compare a file", e));
+            let now = read(&target)?;
+            let is_written_by_git = |commit: &str| {
+                let mut object = std::ffi::OsString::from(format!("{commit}:"));
+                object.push(&path);
+                let written = self.call(Invocation::read(worktree, &["cat-file", "--filters"]).arg(object))?;
+                Ok::<_, GitError>(written.success && written.stdout == now)
+            };
+            if now != read(&kept)? && !is_written_by_git(&snapshot.work)? && !is_written_by_git(&snapshot.head)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Replaces what git has just checked out by the kept files. The index holds the tree of the snapshot.

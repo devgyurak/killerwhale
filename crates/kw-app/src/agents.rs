@@ -6,11 +6,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{Agent, AgentKind, Signal, Source, Status, read_hook, read_title, recognize};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
+use kw_core::project::Millis;
 use kw_core::removal::Known;
 use kw_core::session::is_shell;
 use serde::Serialize;
@@ -41,6 +43,10 @@ pub struct Place {
     pub leader: u32,
     pub title: String,
 }
+
+/// The terminals that run now. Asked for only after the processes were listed: an agent in that list may be in a terminal
+/// that did not exist a moment before.
+pub type Places<'a> = &'a dyn Fn() -> Vec<Place>;
 
 /// The workspace that owns a folder, or None when it cannot be told right now.
 pub type Owner<'a> = &'a dyn Fn(&Path) -> Option<Option<WorkspaceId>>;
@@ -93,6 +99,25 @@ impl Table {
         own.max_by_key(|agent| agent.started_at)
     }
 
+    /// Notes that an agent is in this terminal.
+    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis) -> Vec<Change> {
+        agent.session = Some(place.session.clone());
+        if let Some(signal) = read_title(agent.kind, &place.title) {
+            agent.status.apply(signal, Source::Title, now);
+        }
+        if let Some(signal) = self.early.remove(&place.session) {
+            agent.status.apply(signal, Source::Program, now);
+        }
+        // Only the last agent of a terminal can be resumed.
+        let mut changes = Vec::new();
+        self.records.retain(|id, old| {
+            let replaced = !old.is_alive() && old.session == agent.session;
+            changes.extend(replaced.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
+            !replaced
+        });
+        changes
+    }
+
     /// Forgets processes that lead to an agent without a living record, or it would never be found again.
     fn prune(&mut self) {
         let alive: HashSet<_> = self.alive().filter_map(|agent| agent.pid).collect();
@@ -108,6 +133,8 @@ pub struct Agents {
     table: Mutex<Table>,
     /// One look at the processes at a time.
     scanning: Mutex<()>,
+    /// How many looks have begun.
+    scans: AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -131,6 +158,12 @@ enum Family {
     /// It belongs to an agent that another agent started.
     Nested,
     None,
+}
+
+/// Where to stop looking for parents. A terminal may have started a moment ago and not be known yet, but all of them are
+/// children of this process.
+fn tops(places: &[Place]) -> HashSet<u32> {
+    places.iter().map(|place| place.leader).chain([std::process::id()]).collect()
 }
 
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
@@ -180,7 +213,7 @@ impl Agents {
             }
         }
         ports.store.commit(&updates).map_err(failed)?;
-        Ok(Self { ports, changes, table: Mutex::new(table), scanning: Mutex::new(()) })
+        Ok(Self { ports, changes, table: Mutex::new(table), scanning: Mutex::new(()), scans: AtomicU64::new(0) })
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -211,7 +244,7 @@ impl Agents {
     }
 
     /// An event from a hook of the agent whose process is `pid`.
-    pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: &[Place], owner: Owner<'_>) {
+    pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
         self.forget_reused(pid);
         if !self.is_known(pid) && !self.look_up(kind, pid, event, places, owner) {
             return;
@@ -247,14 +280,15 @@ impl Agents {
     }
 
     /// Finds the agent a hook speaks for. False when it is none of ours.
-    fn look_up(&self, kind: AgentKind, pid: u32, event: &Value, places: &[Place], owner: Owner<'_>) -> bool {
+    fn look_up(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) -> bool {
         if self.table().seen.get(&pid).is_some_and(|seen| seen.root.is_none()) {
             return false;
         }
         let started = self.ports.processes.started(pid);
         let Ok(processes) = self.ports.processes.list() else { return false };
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
-        let leaders = places.iter().map(|place| place.leader).collect();
+        let places = places();
+        let leaders = tops(&places);
         let (root, kind) = match family(&by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
             // Somebody tries the hook by hand. The shell may still become an agent.
@@ -268,7 +302,7 @@ impl Agents {
         };
         let Some(process) = by_pid.get(&root) else { return false };
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, kind, said, places, owner) };
+        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, kind, said, &places, owner) };
         self.remember(pid, started, met, root);
         met == Met::Yes
     }
@@ -316,7 +350,7 @@ impl Agents {
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
-            session: place.map(|place| place.session.clone()),
+            session: None,
             workspace: workspace.clone().flatten(),
             cwd,
             conversation: None,
@@ -335,27 +369,31 @@ impl Agents {
             table.unplaced.insert(agent.id.clone());
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
-        let mut changes = Vec::new();
-        if let Some(place) = place {
-            if let Some(signal) = read_title(kind, &place.title) {
-                agent.status.apply(signal, Source::Title, now);
-            }
-            if let Some(signal) = table.early.remove(&place.session) {
-                agent.status.apply(signal, Source::Program, now);
-            }
-            // Only the last agent of a terminal can be resumed.
-            table.records.retain(|id, old| {
-                let replaced = !old.is_alive() && old.session == agent.session;
-                changes.extend(replaced.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
-                !replaced
-            });
-        }
+        let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
         changes.extend(record(&agent));
         table.records.insert(agent.id.clone(), agent);
         self.save(changes);
         drop(table);
         self.changes.announce();
         Met::Yes
+    }
+
+    /// A terminal is known only a moment after its first process runs, and an agent may be found in between.
+    fn settle_in(&self, places: &[Place]) {
+        let outside: Vec<_> = self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| a.pid).collect();
+        for pid in outside {
+            let leader = self.ports.processes.session_of(pid);
+            let Some(place) = places.iter().find(|place| Some(place.leader) == leader) else { continue };
+            let now = self.ports.clock.now();
+            let mut table = self.table();
+            let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
+            let mut changes = table.enter(&mut agent, place, now);
+            changes.extend(record(&agent));
+            table.records.insert(agent.id.clone(), agent);
+            self.save(changes);
+            drop(table);
+            self.changes.announce();
+        }
     }
 
     /// Asks again for the workspace of agents for which it could not be told.
@@ -381,8 +419,14 @@ impl Agents {
     }
 
     /// Looks at the running processes: finds new agents, and ends the ones that are gone.
-    pub fn scan(&self, places: &[Place], owner: Owner<'_>) {
+    pub fn scan(&self, places: Places<'_>, owner: Owner<'_>) {
+        let asked = self.scans.load(Ordering::SeqCst);
         let _one = lock(&self.scanning);
+        if self.scans.load(Ordering::SeqCst) != asked {
+            // Another one has begun and ended since we were asked. It saw everything there was to see.
+            return;
+        }
+        self.scans.fetch_add(1, Ordering::SeqCst);
         // Taken first: an agent met after the list was made is not in it, and not gone either.
         let tracked: Vec<_> = self.table().alive().map(|agent| (agent.id.clone(), agent.pid, agent.kind)).collect();
         let Ok(processes) = self.ports.processes.list() else {
@@ -404,7 +448,9 @@ impl Agents {
         }
         self.place(owner);
 
-        let leaders = places.iter().map(|place| place.leader).collect();
+        let places = places();
+        self.settle_in(&places);
+        let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
             if self.is_known(process.pid) || self.table().seen.contains_key(&process.pid) {
                 continue;
@@ -416,7 +462,7 @@ impl Agents {
             };
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
-                Some((root, kind)) => self.meet(root, kind, None, places, owner),
+                Some((root, kind)) => self.meet(root, kind, None, &places, owner),
                 None => Met::No,
             };
             self.remember(process.pid, started, met, found.map_or(process.pid, |(root, _)| root.pid));
@@ -586,7 +632,7 @@ impl Agents {
         }
     }
 
-    pub fn now(&self) -> kw_core::project::Millis {
+    pub fn now(&self) -> Millis {
         self.ports.clock.now()
     }
 }

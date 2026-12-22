@@ -15,6 +15,17 @@ pub struct Snapshot {
     pub head: String,
     pub index: String,
     pub work: String,
+    /// Set when the worktree showed only a part of the repository.
+    #[serde(default)]
+    pub sparse: Option<Sparse>,
+}
+
+/// Which files of the repository a worktree has on disk (`git sparse-checkout`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sparse {
+    pub patterns: String,
+    /// The patterns name folders only.
+    pub cone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use rstest::rstest;
+
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
@@ -509,14 +511,22 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     assert!(pong.contains("pid"), "{pong}");
 }
 
-#[test]
-fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_then_it_belongs_there() {
+#[rstest]
+#[case::ordinary_repository(&["init", "-q"])]
+#[case::git_data_in_another_folder(&["init", "-q", "--separate-git-dir", "../data.git"])]
+fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_then_it_belongs_there(
+    #[case] init: &[&str],
+) {
     // Given
     let world = World::new();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path("app")).args(args).status()
+    };
+    git(init).unwrap();
     world.kw("app", &["project", "add"]);
-    let mut git = Command::new("git");
-    isolated(&mut git, &world.path(""));
-    let added = git.current_dir(world.path("app")).args(["worktree", "add", "-q", ".claude/worktrees/task"]).status();
+    let added = git(&["worktree", "add", "-q", ".claude/worktrees/task"]);
 
     // When
     let current = world.kw("app/.claude/worktrees/task/packages/web", &["worktree", "current"]);
@@ -579,6 +589,30 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
     let workspace = world.kw("kw/worktrees/app/fix", &["worktree", "current"]);
     let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
     assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+}
+
+#[test]
+fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
+    // Given
+    let world = World::with_agent();
+    let start = || world.id("app/packages/web", &["agent", "start", "claude"]);
+
+    // When
+    let mut terminals: Vec<_> = std::thread::scope(|scope| {
+        let started = [(); 6].map(|()| scope.spawn(start));
+        started.map(|agent| agent.join().unwrap()).into()
+    });
+    world.kw("", &["agent", "list"]);
+
+    // Then
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    // Whoever runs the tests may have agents of their own.
+    let home = world.path("app");
+    let ours = agents.as_array().unwrap().iter().filter(|a| Path::new(a["cwd"].as_str().unwrap()).starts_with(&home));
+    let mut places: Vec<_> = ours.map(|a| a["session"].as_str().unwrap_or("nowhere").to_owned()).collect();
+    places.sort();
+    terminals.sort();
+    assert_eq!(places, terminals);
 }
 
 #[test]
@@ -650,7 +684,8 @@ fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
 
     // Then
     assert_eq!(code, Some(0));
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    // One second, and what a busy machine adds.
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]

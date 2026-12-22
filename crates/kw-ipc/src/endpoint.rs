@@ -103,7 +103,12 @@ impl Endpoint {
     pub(crate) fn connect(&self) -> io::Result<UnixStream> {
         let stream = UnixStream::connect(self.socket())?;
         // Someone else could have prepared the folder in /tmp before we did.
-        if !is_own(&stream)? {
+        let is_own = is_own(&stream).map_err(|e| match e.kind() {
+            // Closed while we looked at it.
+            ErrorKind::InvalidInput | ErrorKind::NotConnected => ErrorKind::ConnectionRefused.into(),
+            _ => e,
+        })?;
+        if !is_own {
             return Err(io::Error::new(ErrorKind::PermissionDenied, "the socket belongs to another user"));
         }
         Ok(stream)

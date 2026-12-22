@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{Git, GitError};
-use kw_core::archive::{Archive, Snapshot};
+use kw_core::archive::{Archive, Snapshot, Sparse};
 use kw_core::path::CanonicalPath;
 
 use crate::ignored::merge;
@@ -76,7 +76,10 @@ impl SystemGit {
         }
         let staged = self.ok(Invocation::write(worktree, &["write-tree"]).env("GIT_INDEX_FILE", &index.0))?;
         let links = self.gitlinks(worktree, Some(&index.0))?;
-        let add = ["-c", "core.fsync=all", "-c", "core.fsmonitor=false", "add", "--all", "--", ":/"];
+        // Without `--sparse` git leaves out changed files that a sparse checkout does not show, and says nothing.
+        let is_sparse = self.flag(worktree, "core.sparseCheckout")? == Some(true);
+        let all: &[&str] = if is_sparse { &["add", "--all", "--sparse"] } else { &["add", "--all"] };
+        let add = [&["-c", "core.fsync=all", "-c", "core.fsmonitor=false"], all, &["--", ":/"]].concat();
         self.ok(Invocation::write(worktree, &add).env("GIT_INDEX_FILE", &index.0))?;
         if self.gitlinks(worktree, Some(&index.0))?.iter().any(|link| !links.contains(link)) {
             // A nested repository is stored as a commit id, not as its contents.
@@ -103,13 +106,66 @@ impl SystemGit {
         let work = self.commit_tree(worktree, &trees.work, &[&trees.head, &index], "killerwhale: archive")?;
         // An empty old value means "create only if absent".
         self.ok(Invocation::write(worktree, &["update-ref", ref_name, &work, ""]))?;
-        Ok(Snapshot { head: trees.head, index, work })
+        Ok(Snapshot { head: trees.head, index, work, sparse: self.sparse_of(worktree)? })
+    }
+
+    /// A setting of git that is on or off. None when it is not set.
+    fn flag(&self, dir: &Path, name: &str) -> Result<Option<bool>, GitError> {
+        let value = self.call(Invocation::read(dir, &["config", "--type=bool", "--get", name]))?;
+        Ok(value.success.then(|| text(&value.stdout) == "true"))
+    }
+
+    fn sparse_file(&self, worktree: &Path) -> Result<PathBuf, GitError> {
+        Ok(self.git_dir(worktree)?.join("info/sparse-checkout"))
+    }
+
+    fn sparse_of(&self, worktree: &Path) -> Result<Option<Sparse>, GitError> {
+        if self.flag(worktree, "core.sparseCheckout")? != Some(true) {
+            return Ok(None);
+        }
+        match std::fs::read_to_string(self.sparse_file(worktree)?) {
+            Ok(patterns) => {
+                let cone = self.flag(worktree, "core.sparseCheckoutCone")? == Some(true);
+                Ok(Some(Sparse { patterns, cone }))
+            }
+            // Without patterns git shows everything.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_failed("patterns of the sparse checkout", e)),
+        }
+    }
+
+    /// A new worktree takes over what the main one shows, which may be less than the archived one did.
+    fn restore_sparse(&self, worktree: &Path, sparse: Option<&Sparse>) -> Result<(), GitError> {
+        let is_on = self.flag(worktree, "core.sparseCheckout")? == Some(true);
+        let set = |name: &str, on: bool| {
+            self.ok(Invocation::write(worktree, &["config", "--worktree", name, if on { "true" } else { "false" }]))
+        };
+        match sparse {
+            None if is_on => set("core.sparseCheckout", false).map(drop),
+            None => Ok(()),
+            Some(sparse) => {
+                let file = self.sparse_file(worktree)?;
+                let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+                let written = written.and_then(|()| std::fs::write(&file, &sparse.patterns));
+                written.map_err(|e| io_failed("patterns of the sparse checkout", e))?;
+                set("core.sparseCheckoutCone", sparse.cone)?;
+                set("core.sparseCheckout", true).map(drop)
+            }
+        }
     }
 
     pub(crate) fn matches_snapshot(&self, worktree: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
         let now = self.capture(worktree)?;
         let (index, work) = (self.tree_of(worktree, &snapshot.index)?, self.tree_of(worktree, &snapshot.work)?);
         Ok(now.head == snapshot.head && now.index == index && now.work == work)
+    }
+
+    /// Is everything there that the snapshot has? A hook, or whoever works there already, may have added more.
+    fn has_all_of(&self, worktree: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
+        let now = self.capture(worktree)?;
+        let compare = ["diff-tree", "-r", "--no-renames", "--diff-filter=a", "--name-only", &snapshot.work, &now.work];
+        let differs = !self.ok(Invocation::read(worktree, &compare))?.is_empty();
+        Ok(now.head == snapshot.head && now.index == self.tree_of(worktree, &snapshot.index)? && !differs)
     }
 
     fn tree_of(&self, dir: &Path, commit: &str) -> Result<String, GitError> {
@@ -145,7 +201,7 @@ impl SystemGit {
         } else if !self.is_restored(path, snapshot) {
             // Without our note somebody else made this worktree, and what is missing there was deleted on purpose.
             let is_ours = std::fs::read(&started).is_ok_and(|noted| noted == place);
-            if !is_ours || !self.is_half_restored(repo, path, branch, snapshot).unwrap_or(false) {
+            if !is_ours || !self.is_half_restored(repo, path, branch, &aside, snapshot).unwrap_or(false) {
                 return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
             }
             self.fill(path, &aside, snapshot)?;
@@ -183,12 +239,32 @@ impl SystemGit {
 
     /// Can be repeated when it fails.
     fn fill(&self, path: &Path, aside: &Path, snapshot: &Snapshot) -> Result<(), GitError> {
-        self.ok(Invocation::write(path, &["read-tree", "--reset", "-u", &snapshot.work]))?;
-        self.put_converted_back(path, aside)?;
-        self.ok(Invocation::write(path, &["read-tree", &snapshot.index]))?;
-        // Only refreshes file times. It exits with 1 when files differ, so the result is ignored.
-        self.call(Invocation::write(path, &["update-index", "-q", "--refresh"]))?;
+        // At worst more files are there than before.
+        let _ = self.restore_sparse(path, snapshot.sparse.as_ref());
+        self.write_files(path, aside, snapshot, &[])?;
+        // Changed files can be outside of what a sparse checkout shows, and then git leaves them out without a word.
+        if !self.has_all_of(path, snapshot)? {
+            self.write_files(path, aside, snapshot, &["-c", "core.sparseCheckout=false"])?;
+            if !self.has_all_of(path, snapshot)? {
+                let message = "git did not bring back every file; the archive is kept";
+                return Err(GitError::Refused(format!("{message}. Its files are in commit {}", snapshot.work)));
+            }
+        }
         std::fs::write(self.git_dir(path)?.join(RESTORED), &snapshot.work).map_err(|e| io_failed("restore", e))
+    }
+
+    fn write_files(&self, path: &Path, aside: &Path, snapshot: &Snapshot, options: &[&str]) -> Result<(), GitError> {
+        let read_tree = |args: &[&str]| self.ok(Invocation::write(path, &[options, &["read-tree"], args].concat()));
+        read_tree(&["--reset", "-u", &snapshot.work])?;
+        self.put_converted_back(path, aside)?;
+        read_tree(&[&snapshot.index])?;
+        if self.flag(path, "core.sparseCheckout")? == Some(true) {
+            // Marks what is left out on purpose, and removes what is too much. Changed files stay. Where it fails, files
+            // that are missing or too many show.
+            self.call(Invocation::write(path, &["sparse-checkout", "reapply"]))?;
+        }
+        // Only refreshes file times. It exits with 1 when files differ, so the result is ignored.
+        self.call(Invocation::write(path, &["update-index", "-q", "--refresh"])).map(drop)
     }
 
     /// An earlier attempt got this far. Whatever was changed since then is the user's work.
@@ -203,6 +279,7 @@ impl SystemGit {
         repo: &CanonicalPath,
         path: &Path,
         branch: Option<&str>,
+        aside: &Path,
         snapshot: &Snapshot,
     ) -> Result<bool, GitError> {
         if !self.is_worktree(repo, path) || self.commit_of(path, "HEAD")?.as_ref() != Some(&snapshot.head) {
@@ -211,6 +288,9 @@ impl SystemGit {
         // We check out the branch of the snapshot or none.
         let current = self.symbolic_ref(path, "HEAD")?;
         if current.is_some_and(|name| name.strip_prefix("refs/heads/") != branch) {
+            return Ok(false);
+        }
+        if !self.is_free_of_edits(path, aside, snapshot)? {
             return Ok(false);
         }
         let dir = self.git_dir(path)?;

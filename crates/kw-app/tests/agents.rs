@@ -61,11 +61,11 @@ fn setup() -> Setup {
 
 impl Setup {
     fn scan(&self) {
-        self.agents.scan(&places(), &owner);
+        self.agents.scan(&places, &owner);
     }
 
     fn report(&self, pid: u32, event: &serde_json::Value) {
-        self.agents.report(AgentKind::Claude, pid, event, &places(), &owner);
+        self.agents.report(AgentKind::Claude, pid, event, &places, &owner);
     }
 
     fn only(&self) -> Agent {
@@ -347,7 +347,7 @@ fn given_folder_or_workspace_that_cannot_be_told_when_looking_again_then_the_age
     s.scan();
     let without_folder = s.agents.all().len();
     s.processes.move_to(200, "/w/fix/packages");
-    s.agents.scan(&places(), &|_| None);
+    s.agents.scan(&places, &|_| None);
     let without_owner = s.only().workspace;
 
     // When
@@ -384,7 +384,7 @@ fn given_terminal_record_deleted_while_its_agent_lives_on_when_looking_then_the_
 
     // When
     s.agents.forget(&session());
-    s.agents.scan(&[], &owner);
+    s.agents.scan(&Vec::new, &owner);
 
     // Then
     assert_eq!((s.only().session, s.only().workspace), (None, Some(WorkspaceId::new("ws_app"))));
@@ -403,4 +403,31 @@ fn given_hook_run_by_hand_in_a_shell_when_reported_then_the_shell_is_no_agent_un
 
     // Then
     assert_eq!((by_hand, s.only().pid), (0, Some(LEADER)));
+}
+
+#[rstest]
+#[case::the_terminal_started_after_the_look_began(true)]
+#[case::the_agent_was_found_before_its_terminal_was_known(false)]
+fn given_terminal_that_becomes_known_late_when_looking_then_the_agent_is_in_it(
+    #[case] is_known_at_the_first_look: bool,
+) {
+    // Given
+    let s = setup();
+    let looks = std::cell::Cell::new(0);
+    let late = || {
+        looks.set(looks.get() + 1);
+        // The processes must have been listed before the terminals are asked for.
+        let is_known = s.processes.lists() >= looks.get() && (is_known_at_the_first_look || looks.get() > 1);
+        places().into_iter().filter(|_| is_known).collect()
+    };
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+
+    // When
+    s.agents.scan(&late, &owner);
+    let first = s.only();
+    s.agents.scan(&late, &owner);
+
+    // Then
+    assert_eq!(first.session.is_some(), is_known_at_the_first_look);
+    assert_eq!((s.only().id, s.only().session), (first.id, Some(session())));
 }

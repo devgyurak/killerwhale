@@ -269,6 +269,92 @@ fn given_files_git_stores_differently_when_archiving_then_restoring_brings_back_
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }
 
+/// Files on disk, without git's own.
+fn files(dir: &Path) -> Vec<String> {
+    let found = std::process::Command::new("find").args([".", "-type", "f"]).current_dir(dir).output().unwrap();
+    let mut found: Vec<_> = String::from_utf8(found.stdout).unwrap().lines().map(str::to_owned).collect();
+    found.sort();
+    found
+}
+
+/// The worktree gets the patterns of the main one, which shows only `packages`. `commands` change that, before or after
+/// the edits.
+#[rstest]
+#[case::nothing_else(&[], &[], &["packages/web/src/main.ts"])]
+#[case::one_more_folder(&["sparse-checkout add docs"], &[], &["docs/readme.md", "docs/notes.md"])]
+#[case::everything(&["sparse-checkout disable"], &[], &["docs/readme.md", "docs/notes.md", "tools/new.sh"])]
+#[case::changed_file_that_is_left_out(
+    &["sparse-checkout disable"],
+    &["sparse-checkout set packages"],
+    &["docs/readme.md", "packages/web/src/main.ts"]
+)]
+#[case::patterns_of_files(&["sparse-checkout set --no-cone *.md"], &[], &["docs/readme.md"])]
+fn given_worktree_that_shows_a_part_of_the_repository_when_archiving_then_restoring_brings_back_the_same_files(
+    #[case] before_edits: &[&str],
+    #[case] after_edits: &[&str],
+    #[case] edited: &[&str],
+) {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join("docs/readme.md"), "docs\n");
+    write(&s.repo.join("docs/plan.md"), "plan\n");
+    git(&s.repo, &["add", "-A"]);
+    git(&s.repo, &["commit", "-q", "-m", "docs"]);
+    git(&s.repo, &["sparse-checkout", "set", "packages"]);
+    let (id, path) = s.create("fix");
+    let run = |command: &&str| drop(git(&path, &command.split(' ').collect::<Vec<_>>()));
+    before_edits.iter().for_each(run);
+    edited.iter().for_each(|name| write(&path.join(name), "edited\n"));
+    after_edits.iter().for_each(run);
+    let before = (status(&path), files(&path), git(&path, &["ls-files", "-t"]));
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!((status(&path), files(&path), git(&path, &["ls-files", "-t"])), before);
+    assert_eq!(edited.iter().filter(|name| read(&path.join(name)) == "edited\n").count(), edited.len());
+}
+
+#[test]
+fn given_edit_that_a_filter_hides_when_a_cut_off_restore_is_repeated_then_it_is_not_overwritten() {
+    // Given
+    let mut s = setup();
+    with_conversions(&s);
+    let (id, path) = s.create("fix");
+    write(&path.join("app.conf"), "key=changed\n");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    cut_off_restore(&s, &path);
+    write(&path.join("app.conf"), "key=usersecret\n");
+
+    // When
+    let result = s.service.restore(&archive);
+
+    // Then
+    assert!(result.unwrap_err().to_string().contains("already taken"));
+    assert_eq!(read(&path.join("app.conf")), "key=usersecret\n");
+    assert_eq!(s.service.archives().len(), 1);
+}
+
+#[test]
+fn given_files_closed_to_others_when_archiving_then_they_come_back_closed() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("notes.txt"), "private\n");
+    set_mode(&path.join("notes.txt"), 0o600);
+    set_mode(&path.join("packages/web/src/main.ts"), 0o640);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    let mode = |name: &str| std::os::unix::fs::MetadataExt::mode(&path.join(name).metadata().unwrap()) & 0o777;
+    assert_eq!((mode("notes.txt"), mode("packages/web/src/main.ts")), (0o600, 0o640));
+}
+
 #[test]
 fn given_staged_unstaged_and_untracked_work_when_archiving_then_restore_brings_all_back() {
     // Given

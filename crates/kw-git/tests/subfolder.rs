@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use kw_app::workspaces::{Owner, WorkspaceError, Workspaces};
 use kw_core::path::CanonicalPath;
 use kw_core::project::ProjectKind;
+use kw_core::removal::RemovalMode;
 use rstest::rstest;
 use support::{World, git, write};
 
@@ -252,4 +253,73 @@ fn given_deleted_worktree_whose_folder_was_made_again_when_resolving_then_it_bel
 
     // Then
     assert_eq!(owner_path(&service, linked.join("packages/web")), repo);
+}
+
+/// A repository whose git data is somewhere else, with a worktree that an agent made.
+fn with_separate_data(world: &World) -> (PathBuf, PathBuf) {
+    let repo = world.monorepo("app");
+    git(&repo, &["init", "-q", "--separate-git-dir", world.path("data.git").to_str().unwrap()]);
+    let linked = repo.join(".worktrees/task");
+    git(&repo, &["worktree", "add", "-q", "-b", "task", linked.to_str().unwrap()]);
+    (repo, linked)
+}
+
+#[test]
+fn given_repository_with_separate_git_data_when_working_in_its_worktree_then_it_is_recognized_and_can_be_archived() {
+    // Given
+    let world = World::new();
+    let (repo, linked) = with_separate_data(&world);
+    let mut service = world.service();
+    let project = service.add_project(&repo, false).unwrap();
+
+    // When
+    let again = service.add_project(&linked.join("packages/web"), false).unwrap();
+    let Owner::Workspace(id) = service.owner_of(&linked.join("packages/web/src")).unwrap() else { panic!("no owner") };
+    let archive = service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let is_gone = !linked.exists();
+    service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(again, project);
+    assert!(is_gone);
+    assert_eq!(owner_path(&service, linked.join("packages/web")), linked);
+}
+
+#[test]
+fn given_unknown_repository_with_separate_git_data_when_adding_its_worktree_then_the_user_is_told_what_to_add() {
+    // Given
+    let world = World::new();
+    let (_, linked) = with_separate_data(&world);
+    let mut service = world.service();
+
+    // When
+    let result = service.add_project(&linked, false);
+
+    // Then
+    assert!(result.unwrap_err().to_string().contains("add that folder"));
+}
+
+/// Every checkout of a bare repository is a linked worktree. The repository itself stays, so none of them is the main one.
+#[test]
+fn given_bare_repository_when_its_only_checkout_is_archived_then_it_can_be_restored_with_its_changes() {
+    // Given
+    let world = World::new();
+    let source = world.monorepo("source");
+    let (bare, checkout) = (world.path("app.git"), world.path("checkout"));
+    git(&source, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    git(&bare, &["worktree", "add", "-q", checkout.to_str().unwrap(), "main"]);
+    let mut service = world.service();
+    service.add_project(&checkout.join("packages/web"), false).unwrap();
+    write(&checkout.join("packages/web/draft.txt"), "only here");
+    let Owner::Workspace(id) = service.owner_of(&checkout.join("packages")).unwrap() else { panic!("no owner") };
+
+    // When
+    let archive = service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let is_gone = !checkout.exists();
+    service.restore(&archive).unwrap();
+
+    // Then
+    assert!(is_gone);
+    assert_eq!(std::fs::read_to_string(checkout.join("packages/web/draft.txt")).unwrap(), "only here");
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "main");
 }

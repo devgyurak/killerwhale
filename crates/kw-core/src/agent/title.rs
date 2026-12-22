@@ -9,6 +9,11 @@ fn is_spinner(c: char) -> bool {
 
 const WAITING: &[&str] = &["action required", "permission", "waiting"];
 
+/// Does the title tell when the agent asks something? The others look like they rest.
+pub fn title_shows_questions(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Codex | AgentKind::Gemini)
+}
+
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     let title = title.trim();
