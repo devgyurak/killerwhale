@@ -12,6 +12,8 @@ function setup(hook) {
   return { handlers, messages };
 }
 
+const ctx = (id = "one") => ({ sessionManager: { getSessionId: () => id }, ui: { notify() {} } });
+
 test("Given a denied hook When Pi calls a tool Then execution is blocked", async () => {
   // Given
   const { handlers } = setup(async () => ({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "secret" } }));
@@ -47,7 +49,7 @@ test("Given a blocked Stop gate When Pi finishes Then corrections are queued", a
   // Given
   const { handlers, messages } = setup(async () => ({ decision: "block", reason: "fix docs" }));
   // When
-  await handlers.get("agent_end")({ messages: [] }, {});
+  await handlers.get("agent_end")({ messages: [] }, ctx());
   // Then
   assert.deepEqual(messages, [["fix docs", { deliverAs: "followUp" }]]);
 });
@@ -56,7 +58,7 @@ test("Given a passing Stop gate When Pi finishes Then no new turn is queued", as
   // Given
   const { handlers, messages } = setup(async () => ({}));
   // When
-  await handlers.get("agent_end")({ messages: [] }, {});
+  await handlers.get("agent_end")({ messages: [] }, ctx());
   // Then
   assert.deepEqual(messages, []);
 });
@@ -76,7 +78,7 @@ test("Given user cancellation When Pi ends Then the Stop gate cannot restart wor
   let called = false;
   const { handlers, messages } = setup(async () => { called = true; return { decision: "block", reason: "fix" }; });
   // When
-  await handlers.get("agent_end")({ messages: [{ role: "assistant", stopReason: "aborted" }] }, {});
+  await handlers.get("agent_end")({ messages: [{ role: "assistant", stopReason: "aborted" }] }, ctx());
   // Then
   assert.equal(called, false);
   assert.deepEqual(messages, []);
@@ -87,7 +89,7 @@ test("Given a provider error When Pi ends Then the Stop gate cannot retry model 
   let called = false;
   const { handlers, messages } = setup(async () => { called = true; return { decision: "block", reason: "fix" }; });
   // When
-  await handlers.get("agent_end")({ messages: [{ role: "assistant", stopReason: "error" }] }, {});
+  await handlers.get("agent_end")({ messages: [{ role: "assistant", stopReason: "error" }] }, ctx());
   // Then
   assert.equal(called, false);
   assert.deepEqual(messages, []);
@@ -121,4 +123,15 @@ test("Given Pi path aliases When normalizing Then home and Unicode spaces match 
   // Then
   assert.equal(homePath, join(homedir(), ".env"));
   assert.equal(unicodePath, "/tmp/project/folder name/file.py");
+});
+
+test("Given another Pi session When it finishes Then the gate counts it separately", async () => {
+  // Given
+  const sessions = [];
+  const { handlers } = setup(async (_script, input) => { sessions.push(input.session_id); return {}; });
+  // When
+  await handlers.get("agent_end")({ messages: [] }, ctx("one"));
+  await handlers.get("agent_end")({ messages: [] }, ctx("two"));
+  // Then
+  assert.deepEqual(sessions, ["pi-one", "pi-two"]);
 });

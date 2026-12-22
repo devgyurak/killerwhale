@@ -68,7 +68,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}reset\b{_SEG}\s--hard\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
-            rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:\s+-\S+)*\s+[^\s;&|<>-][^\s;&|<>]*\s+(?:--\s+)?[^\s;&|<>\d-]|"  # a branch and a file
+            rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
             rf"{_GIT}branch\b(?:{_SEG}\s-[a-zA-Z]*D|(?={_SEG}\s(?:-[a-zA-Z]*d|--delete\b))(?={_SEG}\s(?:-[a-zA-Z]*f|--force\b)))"
         ),
@@ -85,7 +85,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"\b(?:(?:cat|less|more|head|tail|bat|strings|xxd|base64|cp|scp|rsync)\b|"
-            rf"(?:jq|sed|awk|grep|rg)\b(?:\s+-\S+)*\s+(?!-){_ARG}){_SEG}"  # their first argument is a pattern, not a file
+            rf"(?:jq|sed|awk|[ef]?grep|rg)\b(?:\s+-\S+)*\s+(?!-){_ARG}){_SEG}"  # their first argument is a pattern, not a file
             rf"(?:\s|/|@|[\"'])(?:{_ENV}|{_KEY}|{_CREDENTIAL}|(?<=\s)secrets/\S+)(?=[\s\"']|$)",
             re.IGNORECASE,
         ),
@@ -100,7 +100,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def _unless_ours(match: re.Match[str]) -> str:
     """A worktree of this repository in a temporary folder still shares its branches and stash."""
-    if "$" in match["dir"] or "`" in match["dir"]:  # cannot tell which folder that is
+    if re.search(r"[$`]|\\[\"']$", match["dir"]):  # cannot tell which folder that is
         return match.group()
     folder = Path(shlex.split(match["dir"])[0])
     return match.group() if folder.is_dir() and own_tree(folder) else ""

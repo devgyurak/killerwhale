@@ -381,6 +381,15 @@ def working_report(doc_map: DocMap | None = None) -> Report:
     return build_report(working_changes(), doc_map, acks, fps)
 
 
+def branch_report(base: str) -> Report:
+    """What the commits since `base` left undone. A doc that is being edited now is on its way."""
+    doc_map, commits = load_map(), f"{base}..HEAD"
+    report = build_report(range_changes(commits), doc_map, range_acks(commits, doc_map), {})
+    for doc in working_changes():
+        report.missing.pop(doc, None)
+    return report
+
+
 # ------------------------------------------------------------------ CLI
 
 

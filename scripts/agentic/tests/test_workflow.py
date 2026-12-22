@@ -97,6 +97,8 @@ class GuardCommands(unittest.TestCase):
             "git branch -fd topic",
             "git branch --delete -f topic",
             "git checkout HEAD README.md",
+            'git -C "/tmp/a\\" reset --hard',
+            "egrep KEY .env",
             "SKIP=doc-sync git commit -m x",
             "git -c core.hookspath=/dev/null commit -m x",
             "git config core.hooksPath /dev/null",
@@ -150,6 +152,9 @@ class GuardCommands(unittest.TestCase):
             "git checkout -b fix origin/main",
             "git checkout main 2>/dev/null",
             "git checkout -q main && ls",
+            "git checkout main\ngit pull",
+            "git checkout main # and back",
+            "git checkout $(git merge-base HEAD develop)",
             "git branch -f topic main",
             "git branch -d merged",
             'grep -n ".env" scripts/a.py',
@@ -620,9 +625,17 @@ class ScratchRepo(unittest.TestCase):
         self.git("branch", "-f", "develop")
         self.git("checkout", "-q", "-b", "topic")
         (self.repo / "crates/kw-new").mkdir(parents=True)
-        (self.repo / "crates/kw-new/Cargo.toml").write_text("[package]\n", encoding="utf-8")
+        crate = '[package]\nname = "kw-new"\n[package.metadata.killerwhale]\nlayer = "core"\n[lints]\nworkspace = true\n'
+        (self.repo / "crates/kw-new/Cargo.toml").write_text(crate, encoding="utf-8")
+        lints = "".join(
+            f"[workspace.lints.{group}]\n" + "".join(f'{key} = "deny"\n' for key in keys) for group, keys in lint_crates.REQUIRED_LINTS.items()
+        )
+        (self.repo / "Cargo.toml").write_text(lints, encoding="utf-8")
+        with (self.repo / "docs/doc-map.toml").open("a") as doc_map:
+            doc_map.write('\n[[rule]]\nwhy = "x"\ncode = ["crates/kw-new/**", "Cargo.toml"]\ndocs = ["docs/architecture.md"]\n')
+        ack = "\n\nDocs-Ack: docs/architecture.md: test"
         self.git("add", "-A")
-        self.git("commit", "-q", "--no-verify", "-m", "rust")
+        self.git("commit", "-q", "--no-verify", "-m", "rust" + ack)
         with patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
             self.assertIn("broken", self.stop(self.repo, "a")["reason"])
             cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -630,11 +643,37 @@ class ScratchRepo(unittest.TestCase):
             cargo.write_text("#!/bin/sh\necho again; exit 1\n", encoding="utf-8")
             self.assertEqual(self.stop(self.repo, "a"), {}, "unchanged code that passed is not checked again")
             (self.repo / "crates/kw-new/a.rs").write_text("fn a() {}\n", encoding="utf-8")
-            self.commit("more")
+            self.commit("more" + ack)
             results = [self.stop(self.repo, "a").get("decision") for _ in range(4)]
             self.assertEqual(results, ["block", "block", "block", None])
             cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             self.assertIn("did not run again", self.stop(self.repo, "a")["systemMessage"])
+
+    def test_given_docs_left_behind_by_a_commit_when_stopping_then_it_blocks_until_they_follow(self) -> None:
+        self.git("branch", "-f", "develop")
+        self.git("checkout", "-q", "-b", "topic")
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as script:
+            script.write("# x\n")
+        self.commit("no docs")
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
+        with (self.repo / "docs/agentic-workflow.md").open("a") as doc:
+            doc.write("\nMore.\n")
+        self.assertEqual(self.stop(self.repo, "a"), {})
+
+    def test_given_root_build_script_when_it_changes_then_rust_counts_as_changed(self) -> None:
+        before = stop_gate.rust_fingerprint(self.repo)
+        (self.repo / "docs/architecture.md").write_text("x\n", encoding="utf-8")
+        self.assertEqual(stop_gate.rust_fingerprint(self.repo), before)
+        (self.repo / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+        self.assertNotEqual(stop_gate.rust_fingerprint(self.repo), before)
+
+    def test_given_deleted_source_when_editing_then_its_copies_go_too(self) -> None:
+        source, copy = self.repo / ".claude/agents/orca-scout.md", self.repo / ".codex/agents/orca_scout.toml"
+        self.assertTrue(copy.is_file())
+        source.unlink()
+        payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(source)}}
+        self.script("scripts/agent-hooks/post_edit.py", payload=payload)
+        self.assertFalse(copy.exists())
 
     def test_given_patch_across_two_worktrees_when_editing_then_both_are_checked(self) -> None:
         worktree = self.base / "linked"
@@ -766,6 +805,10 @@ class ScratchRepo(unittest.TestCase):
         path.write_text("second", encoding="utf-8")
         sync_agent_assets._put_back(old, path)
         self.assertEqual((path.read_text(), (self.base / "a.md.edited").read_text()), ("second", "first"))
+        old.unlink()
+        old.write_text("third", encoding="utf-8")
+        sync_agent_assets._put_back(old, path)
+        self.assertEqual([(self.base / f"a.md.edited{n}").read_text() for n in ("", "1")], ["first", "third"])
 
     def test_given_uncommitted_generated_output_when_source_changes_again_then_it_is_updated(self) -> None:
         source = self.repo / ".claude/rules/rust.md"

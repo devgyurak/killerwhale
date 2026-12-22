@@ -71,6 +71,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
   let startContext = "";
   let hookFailures = 0;
   pi.on("session_start", async () => {
+    hookFailures = 0;
     try { startContext = message(await hook("session_start.py", { cwd: root })); }
     catch (error) { startContext = `Workflow start hook failed: ${String(error)}`; }
   });
@@ -111,7 +112,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     if (event.messages.some((entry) => entry.role === "assistant"
       && (entry.stopReason === "aborted" || entry.stopReason === "error"))) return;
     try {
-      const output = await hook("stop_gate.py", { cwd: root, session_id: `pi-${process.pid}` });
+      const output = await hook("stop_gate.py", { cwd: root, session_id: `pi-${ctx.sessionManager.getSessionId()}` });
       hookFailures = 0;
       if (output.decision === "block") pi.sendUserMessage(message(output), { deliverAs: "followUp" });
       else if (output.systemMessage) ctx.ui.notify(output.systemMessage, "warning");

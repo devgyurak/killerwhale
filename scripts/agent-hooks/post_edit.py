@@ -33,7 +33,8 @@ def main() -> None:
     payload = read_payload()
     root = OWN_ROOT
     edited = targets(payload)
-    paths = [p for tree, p in edited if tree == root and (root / p).is_file()]
+    own = [p for tree, p in edited if tree == root]
+    paths = [p for p in own if (root / p).is_file()]
     blockers: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []
@@ -67,7 +68,7 @@ def main() -> None:
                 if docs
                 else f"{posix} has no mapping in docs/doc-map.toml. Map the doc that describes it."
             )
-    if any(p.as_posix().startswith(ASSET_SOURCES) for p in paths):
+    if any(p.as_posix().startswith(ASSET_SOURCES) for p in own):  # a deleted source also takes its copies along
         result = sync_agent_assets.sync()
         notes.append(f"Regenerated Codex and Pi assets from the sources ({len(result.written)} files).")
         if left := result.render_left():

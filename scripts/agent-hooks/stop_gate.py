@@ -45,7 +45,8 @@ INHERITED = re.compile(
     r"PKG_CONFIG_PATH|(?i:https?_proxy|all_proxy|no_proxy)|SSL_CERT_\w+|CARGO_(?:HOME|TARGET_DIR|BUILD_\w+|NET_\w+)|RUST\w*|ZIG|LIBGHOSTTY\w*"
 )
 STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
-RUST_PATHS = ("crates/", ".cargo/", ".config/", "Cargo.", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml")
+# Everything else may be read by a build script or a test
+NOT_RUST = ("docs/", "scripts/agentic/", "scripts/agent-hooks/", ".claude/", ".agents/", ".codex/", ".grok/", ".pi/", ".github/")
 
 
 def isolated_env(home: str) -> dict[str, str]:
@@ -92,11 +93,15 @@ def rust_problems(root: Path) -> list[str]:
     return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root))]
 
 
+def is_build_input(path: str) -> bool:
+    return bool(path) and not path.startswith(NOT_RUST) and not (path.endswith(".md") and "/" not in path)
+
+
 def rust_fingerprint(root: Path) -> str:
     """Identifies the Rust code as it is on disk."""
     listed = subprocess.run(["git", "ls-files", "-coz", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
     digest = hashlib.sha256()
-    for name in sorted({n for n in listed.split(b"\0") if n.startswith(tuple(p.encode() for p in RUST_PATHS))}):
+    for name in sorted({n for n in listed.split(b"\0") if is_build_input(os.fsdecode(n))}):
         file = root / os.fsdecode(name)
         digest.update(name + b"\0" + (hashlib.sha256(file.read_bytes()).digest() if file.is_file() else b"-"))
     return digest.hexdigest()
@@ -112,7 +117,7 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None) -> 
     """Looks at the code and not only at uncommitted changes, or committing first would skip the tests."""
     if not any(root.glob("crates/*/Cargo.toml")):
         return []
-    if not any(p.startswith(RUST_PATHS) for p in changed) and is_merged(root):
+    if not any(map(is_build_input, changed)) and is_merged(root):
         return []
     passed = doc_sync.state_dir() / "stop-gate" / "rust-passed"
     current = rust_fingerprint(root)
@@ -137,9 +142,12 @@ def identity(problem: str) -> str:
     return "".join(c for c in problem if not c.isdigit())  # numbers such as compile times differ every run
 
 
-def doc_problems() -> list[str]:
-    report = doc_sync.working_report()
-    return [] if report.ok else [report.render()]
+def doc_problems(root: Path) -> list[str]:
+    reports = [doc_sync.working_report()]
+    has_develop = subprocess.run(["git", "rev-parse", "-q", "--verify", "develop"], cwd=root, capture_output=True, check=False)
+    if has_develop.returncode == 0:
+        reports.append(doc_sync.branch_report("develop"))
+    return list(dict.fromkeys(report.render() for report in reports if not report.ok))
 
 
 def attempt(check: Callable[[], list[str]]) -> list[str]:
@@ -154,13 +162,14 @@ def attempt(check: Callable[[], list[str]]) -> list[str]:
 
 def collect_problems(root: Path, changed: list[str], released: str | None = None) -> list[str]:
     checks: tuple[tuple[str, Callable[[], list[str]]], ...] = (
-        ("Doc sync", doc_problems),
+        ("Doc sync", lambda: doc_problems(root)),
         ("Test rules · .claude/rules/testing.md", lambda: [v for f in lint_tests.collect() for v in lint_tests.lint_file(f)]),
         ("Crate layers · docs/architecture.md#layers", lint_crates.check),
         ("Language · .claude/rules/docs.md", lint_language.check),
         ("Generated-file drift · run scripts/agentic/sync_agent_assets.py", sync_agent_assets.drift),
     )
-    problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))] if changed else []
+    due = changed or not is_merged(root)  # committing first must not skip them
+    problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))] if due else []
     return problems + attempt(lambda: rust_checks(root, changed, released))
 
 

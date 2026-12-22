@@ -18,6 +18,7 @@ import os
 import tempfile
 
 import hashlib
+import itertools
 import json
 import subprocess
 import sys
@@ -126,10 +127,14 @@ def _linked(path: Path) -> bool:
 
 
 def _put_back(old: Path, path: Path) -> None:
-    try:
-        os.link(old, path)
-    except FileExistsError:  # an editor saved again in the meantime. Both versions stay
-        os.rename(old, path.with_name(f"{path.name}.edited"))
+    # when an editor saved again in the meantime, every version stays
+    beside = (path.with_name(f"{path.name}.edited{number or ''}") for number in itertools.count())
+    for place in itertools.chain([path], beside):
+        try:
+            os.link(old, place)
+            return
+        except FileExistsError:
+            continue
 
 
 def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:
