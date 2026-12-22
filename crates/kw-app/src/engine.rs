@@ -297,7 +297,11 @@ impl Engine {
                 }
             }
             Request::RestoreArchive { archive } => {
-                Reply::Workspace(self.change(|w| w.restore(&archive).and_then(|id| w.workspace(&id).cloned()))?)
+                let (workspace, missing) = self.change(|w| {
+                    let restored = w.restore(&archive)?;
+                    Ok((w.workspace(&restored.workspace)?.clone(), restored.missing))
+                })?;
+                Reply::Restored { workspace: Box::new(workspace), missing }
             }
             Request::DiscardArchive { archive } => {
                 self.change(|w| w.discard_archive(&archive))?;

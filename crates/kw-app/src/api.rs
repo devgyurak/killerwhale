@@ -154,6 +154,12 @@ pub enum Reply {
         blockers: Vec<Blocker>,
     },
     /// Set when the workspace was archived.
+    Restored {
+        workspace: Box<Workspace>,
+        /// Folder with the files git could not store, if somebody has deleted it.
+        #[serde(default, with = "any_path::option")]
+        missing: Option<PathBuf>,
+    },
     Removed {
         archive: Option<ArchiveId>,
         /// Where what could not be deleted is.
