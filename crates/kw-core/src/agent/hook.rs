@@ -133,6 +133,14 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     let finished = |outcome| Some(Signal::Finished { outcome, background: has_background_work(payload) });
     let working = || Some(if child { Signal::ChildWorking } else { Signal::Working });
     match event {
+        // Some of these are the only event at the end of a subagent. When it does not list what still runs, something may.
+        // Orca: `claude-events.ts` and `codex-events.ts`, where children never decide about the turn.
+        "stop" | "stopfailure" | "stopcancelled" | "interrupt" if child => {
+            let lists_all = payload.get("background_tasks").or_else(|| payload.get("backgroundTasks")).is_some();
+            Some(Signal::ChildFinished { background: !lists_all || has_background_work(payload) })
+        }
+        "sessionstart" | "sessionend" if child => None,
+        "userpromptsubmit" if child => Some(Signal::ChildWorking),
         // Compacting restarts the session in the middle of a turn.
         "sessionstart" => (text(payload, &["source"]) != Some("compact")).then_some(Signal::Started),
         "userpromptsubmit" | "beforeagent" | "beforeagentstart" | "agentstart" => Some(Signal::NewTurn),
@@ -170,6 +178,7 @@ fn call(event: &str, payload: &Value) -> Call {
     Call {
         agent: text(payload, &["agent_id", "agentId"]).map(str::to_owned),
         id: dialog.or_else(|| text(payload, &["tool_use_id", "toolUseId"])).map(str::to_owned),
+        tool: text(payload, &["tool_name", "toolName", "name"]).filter(|_| dialog.is_none()).map(str::to_owned),
         input: input_mark(payload),
     }
 }
@@ -254,14 +263,16 @@ pub fn shorten(payload: &Value) -> Value {
 pub fn read_hook(kind: AgentKind, payload: &Value) -> Option<HookReport> {
     let event = plain(text(payload, &["hook_event_name", "hookEventName", "event", "type"])?);
     let signal = signal(kind, &event, payload);
+    let call = call(&event, payload);
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     Some(HookReport {
-        conversation: text(payload, &["session_id", "sessionId"]).map(str::to_owned),
+        // A subagent can have a conversation of its own.
+        conversation: text(payload, &["session_id", "sessionId"]).filter(|_| call.agent.is_none()).map(str::to_owned),
         cwd: text(payload, &["cwd", "workspaceRoot"]).filter(|dir| dir.starts_with('/')).map(PathBuf::from),
         task: prompt.and_then(task),
         signal,
         crew: crew(&event, payload),
-        call: call(&event, payload),
+        call,
     })
 }
 
@@ -271,6 +282,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent::{Activity, Source, Status};
 
     const DONE: Signal = Signal::Finished { outcome: Outcome::Completed, background: false };
 
@@ -284,6 +296,10 @@ mod tests {
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": []}), Some(DONE))]
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"status": "running"}]}), Some(Signal::Finished { outcome: Outcome::Completed, background: true }))]
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"status": "completed"}]}), Some(DONE))]
+    #[case(AgentKind::Claude, json!({"hook_event_name": "StopFailure", "agent_id": "a"}), Some(Signal::ChildFinished { background: true }))]
+    #[case(AgentKind::Codex, json!({"hook_event_name": "Stop", "agent_id": "a"}), Some(Signal::ChildFinished { background: true }))]
+    #[case(AgentKind::Codex, json!({"hook_event_name": "UserPromptSubmit", "agent_id": "a", "prompt": "x"}), Some(Signal::ChildWorking))]
+    #[case(AgentKind::Codex, json!({"hook_event_name": "SessionStart", "agent_id": "a"}), None)]
     #[case(AgentKind::Claude, json!({"hook_event_name": "SessionStart", "source": "compact"}), None)]
     #[case(AgentKind::Claude, json!({"hook_event_name": "PreCompact"}), None)]
     #[case(AgentKind::Codex, json!({"hook_event_name": "PreToolUse", "tool_name": "request_user_input"}), Some(Signal::NeedsYou(Need::Question)))]
@@ -417,15 +433,47 @@ mod tests {
     }
 
     #[test]
-    fn given_dialog_of_a_server_when_a_tool_ends_then_it_is_another_call() {
+    fn given_event_of_a_subagent_when_reading_then_its_conversation_is_not_the_one_of_the_agent() {
         // Given
-        let event = |name: &str| json!({"hook_event_name": name, "tool_use_id": "t1"});
+        let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "c2", "agent_id": "a"});
 
         // When
-        let calls = ["Elicitation", "ElicitationResult", "PostToolUse"]
-            .map(|name| read_hook(AgentKind::Claude, &event(name)).unwrap().call.id);
+        let report = read_hook(AgentKind::Codex, &event).unwrap();
 
         // Then
-        assert_eq!(calls, [Some("elicitation".into()), Some("elicitation".into()), Some("t1".to_owned())]);
+        assert_eq!(report.conversation, None);
+    }
+
+    #[rstest]
+    #[case::dialog_and_a_tool_without_an_id(
+        json!({"event": "ui_prompt_start"}), json!({"event": "tool_execution_end", "tool_name": "bash"}), true)]
+    #[case::dialog_and_its_end(json!({"event": "ui_prompt_start"}), json!({"event": "ui_prompt_end"}), false)]
+    #[case::server_and_a_tool(
+        json!({"event": "Elicitation"}), json!({"event": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}), true)]
+    #[case::server_and_its_answer(json!({"event": "Elicitation"}), json!({"event": "ElicitationResult"}), false)]
+    #[case::other_tool_with_the_same_input(
+        json!({"event": "PermissionRequest", "tool_name": "delete", "tool_input": {"id": 1}}),
+        json!({"event": "PostToolUse", "tool_name": "get", "tool_input": {"id": 1}, "tool_use_id": "t1"}), true)]
+    #[case::the_tool_that_asked(
+        json!({"event": "PermissionRequest", "tool_name": "delete", "tool_input": {"id": 1}}),
+        json!({"event": "PostToolUse", "tool_name": "delete", "tool_input": {"id": 1}, "tool_use_id": "t1"}), false)]
+    #[case::question_that_names_nothing(
+        json!({"event": "PermissionRequest"}), json!({"event": "PostToolUse", "tool_name": "Bash"}), false)]
+    fn given_open_question_when_an_event_follows_then_only_its_own_call_ends_it(
+        #[case] asks: Value,
+        #[case] follows: Value,
+        #[case] is_open: bool,
+    ) {
+        // Given
+        let read = |payload: &Value| read_hook(AgentKind::Pi, &shorten(payload)).unwrap();
+        let (asks, follows) = (read(&asks), read(&follows));
+        let mut status = Status::found(0);
+        status.apply_call(asks.signal.unwrap(), &asks.call, Source::Hook, 1);
+
+        // When
+        status.apply_call(follows.signal.unwrap(), &follows.call, Source::Hook, 2);
+
+        // Then
+        assert_eq!(matches!(status.activity, Activity::NeedsYou(_)), is_open);
     }
 }

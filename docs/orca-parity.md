@@ -47,7 +47,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
 | A lost Enter is repeated once, after 1 to 2 seconds without a report, but not after a command such as `/model`; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
 | A prompt to an agent that has not told what it is doing, or whose title would not show a question, needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
-| While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins | A prompt typed too early would answer it |
+| While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins. Calls are told apart by id, tool, and input | A prompt typed too early would answer it |
 | Limits come from the agents only | We never touch their tokens |
 | Workers are named by their terminal, so a report needs no ids; Orca asks for task, dispatch, and outcome | An agent cannot mix up what it does not have to repeat |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |

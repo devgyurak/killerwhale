@@ -265,6 +265,7 @@ impl Agents {
             changed = true;
         }
         if report.task.is_some() {
+            agent.status.prompted();
             changed |= agent.task != report.task;
             agent.task = report.task;
         }

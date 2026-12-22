@@ -273,10 +273,10 @@ impl Engine {
         self.sessions.get(&session.id)
     }
 
-    /// Command that continues the conversation of an agent. None when there is none to continue.
-    fn resume(&self, agent: &Agent) -> Option<Vec<String>> {
+    /// Command that starts an agent again. It continues its conversation, unless it never told which one it had.
+    fn again(&self, agent: &Agent) -> Option<Vec<String>> {
         let options = LaunchOptions {
-            resume: Some(agent.conversation.clone()?),
+            resume: agent.conversation.clone(),
             extra: self.programs.reporting(agent.kind),
             ..LaunchOptions::default()
         };
@@ -520,10 +520,10 @@ impl Engine {
             Request::RestartSession { session, size } => {
                 let last = self.sessions.get(&session)?;
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
-                let resume = cut_off.as_ref().and_then(|agent| Some((agent, self.resume(agent)?)));
+                let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
-                let (dir, first) = resume.map_or((dir, None), |(agent, command)| (agent.cwd.clone(), Some(command)));
+                let (dir, first) = again.map_or((dir, None), |(agent, command)| (agent.cwd.clone(), Some(command)));
                 let dir = self.real(&dir)?;
                 let workspace = self.current_owner_of(&dir)?;
                 self.sessions.restart(&session, dir, workspace.as_ref(), size, first)?;

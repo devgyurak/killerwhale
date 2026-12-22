@@ -71,6 +71,8 @@ pub struct Call {
     /// Subagent that made it. None for the main agent.
     pub agent: Option<String>,
     pub id: Option<String>,
+    #[serde(default)]
+    pub tool: Option<String>,
     /// Stands for the input of the tool.
     pub input: Option<String>,
 }
@@ -79,8 +81,15 @@ impl Call {
     /// Can it be the same one? A report that tells nothing else is about the whole turn of its agent.
     fn is_same(&self, other: &Self) -> bool {
         let same = |own: &Option<String>, others: &Option<String>| Some(own.as_ref()? == others.as_ref()?);
+        let is_vague = |call: &Self| (&call.id, &call.tool, &call.input) == (&None, &None, &None);
+        let same_tool = same(&self.tool, &other.tool);
+        // Different tools can have the same input.
+        let same_use = || same(&self.input, &other.input).map(|input| input && same_tool != Some(false));
         self.agent == other.agent
-            && same(&self.id, &other.id).or_else(|| same(&self.input, &other.input)).unwrap_or(true)
+            && same(&self.id, &other.id)
+                .or_else(same_use)
+                .or(same_tool)
+                .unwrap_or_else(|| is_vague(self) || is_vague(other))
     }
 }
 
@@ -286,6 +295,11 @@ impl Status {
         before != (self.activity, self.background, self.seen)
     }
 
+    /// The user has written a prompt, which they cannot while a dialog is open.
+    pub fn prompted(&mut self) {
+        self.asked.clear();
+    }
+
     /// The user pressed Escape or Ctrl-C in the terminal of the agent. Not every agent reports what that ended.
     pub fn interrupt(&mut self, now: Millis) {
         self.escaped = Some(now);
@@ -298,10 +312,15 @@ impl Status {
         let rested = self.title_worked && self.title_rested.is_some_and(long_ago);
         let shows_work = self.title_worked && self.title_rested.is_none();
         let escaped = self.escaped.is_some_and(long_ago);
+        if escaped && self.asked.len() > 1 && long_ago(self.updated) {
+            // One key closes one dialog, and they are shown in the order in which they were opened.
+            self.escaped = None;
+            self.asked.remove(0);
+            return false;
+        }
         let is_over = match self.activity {
             Activity::Working => !self.background && (rested || (escaped && !shows_work)),
-            // One key closes one question.
-            Activity::NeedsYou(_) => escaped && self.asked.len() <= 1,
+            Activity::NeedsYou(_) => escaped,
             _ => false,
         };
         if is_over && long_ago(self.updated) {
@@ -540,7 +559,7 @@ mod tests {
 
     fn call(agent: &str, id: &str, input: &str) -> Call {
         let known = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
-        Call { agent: known(agent), id: known(id), input: known(input) }
+        Call { agent: known(agent), id: known(id), tool: None, input: known(input) }
     }
 
     /// Orca: `isParallelSiblingCompletionDuringQuestion` and the wait of a child in
@@ -594,6 +613,41 @@ mod tests {
         // Then
         assert_eq!((first, second), (Activity::NeedsYou(Need::Permission), Activity::Working));
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_two_open_questions_when_escape_is_pressed_for_each_then_the_second_one_ends_the_work() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a", "", "x"), Source::Hook, 3);
+        status.apply_call(PERMISSION, &call("b", "", "y"), Source::Hook, 4);
+
+        // When
+        status.interrupt(1_000);
+        status.settle(10_000, true);
+        let first = status.activity;
+        status.settle(20_000, true);
+        let second = status.activity;
+        status.interrupt(21_000);
+        status.settle(30_000, true);
+
+        // Then
+        assert_eq!((first, second), (Activity::NeedsYou(Need::Permission), Activity::NeedsYou(Need::Permission)));
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+    }
+
+    #[test]
+    fn given_dismissed_question_of_a_subagent_when_the_user_writes_a_prompt_then_the_agent_works() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &call("a", "", "x"), Source::Hook, 2);
+
+        // When
+        status.prompted();
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // Then
+        assert_eq!(status.activity, Activity::Working);
     }
 
     #[rstest]
