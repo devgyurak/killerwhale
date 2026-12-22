@@ -272,6 +272,36 @@ fn given_background_job_holding_the_terminal_when_shell_ends_then_session_still_
     assert_eq!(code, Some(3));
 }
 
+/// Whoever hears about new titles is slow, and with that the screen.
+fn start_slowly(script: &str) -> (Arc<dyn Terminal>, Receiver<TerminalNotice>) {
+    let (sender, notices) = mpsc::channel();
+    let hear = move |notice| {
+        if matches!(notice, TerminalNotice::Title(_)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(sender.send(notice));
+    };
+    (PtyTerminals.spawn(&spec(script), Box::new(hear)).unwrap(), notices)
+}
+
+fn last_screen(notice: TerminalNotice) -> Option<Vec<u8>> {
+    if let TerminalNotice::Exited { screen, .. } = notice { screen } else { None }
+}
+
+#[test]
+fn given_screen_that_falls_behind_when_the_program_ends_then_its_last_words_are_not_lost() {
+    // Given
+    let script = r"i=0; while [ $i -lt 60 ]; do printf '\033]2;%s\007' $i; i=$((i+1)); done; printf 'last words'";
+    let (_terminal, notices) = start_slowly(script);
+
+    // When
+    let last = notices.iter().find_map(last_screen);
+
+    // Then
+    let screen = PtyTerminals.text_of(&last.unwrap()).unwrap();
+    assert!(screen.contains("last words"), "{screen}");
+}
+
 #[test]
 fn given_dropped_handle_when_program_runs_then_it_is_ended() {
     // Given

@@ -858,6 +858,36 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
 }
 
+/// git goes on listing the old one: it only looks whether there is a `.git`, and for a locked one not even that.
+#[rstest]
+#[case::locked(&["--lock"], &["library", "app"])]
+#[case::found_last(&[], &["library", "app"])]
+#[case::found_first(&[], &["app", "library"])]
+fn given_worktree_replaced_by_one_of_another_project_when_starting_below_it_then_the_new_one_owns_it(
+    #[case] options: &[&str],
+    #[case] order: &[&str],
+) {
+    // Given
+    let world = World::new();
+    let git = |dir: &str, args: &[&str]| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        assert!(git.current_dir(world.path(dir)).args(args).status().unwrap().success());
+    };
+    git("", &["clone", "-q", "app", "library"]);
+    git("app", &[&["worktree", "add", "-q", "-b", "old"], options, &["../place"]].concat());
+    order.iter().for_each(|project| drop(world.kw(project, &["project", "add"])));
+    std::fs::remove_dir_all(world.path("place")).unwrap();
+    git("library", &["worktree", "add", "-q", "-b", "new", "../place"]);
+
+    // When
+    let current: serde_json::Value =
+        serde_json::from_str(&world.kw("place/packages/web", &["--json", "worktree", "current"])).unwrap();
+
+    // Then
+    assert_eq!(current["branch"], "new", "{current}");
+}
+
 /// The disk with the repository of the deleted worktree may be gone, too.
 #[test]
 fn given_former_worktree_of_a_repository_that_is_gone_when_starting_in_its_folder_then_the_one_around_it_owns_it() {
@@ -958,6 +988,54 @@ fn given_worktree_that_became_a_plain_folder_while_no_daemon_ran_when_one_starts
 }
 
 #[test]
+fn given_folder_that_became_a_worktree_while_no_daemon_ran_when_one_starts_then_its_terminals_move() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    world.kw("", &["daemon", "stop", "--force"]);
+    std::fs::remove_dir_all(world.path("app/trees")).unwrap();
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+
+    // When
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    let fix = find(&state["workspaces"], |w| w["is_main"] == false);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], fix["id"]);
+}
+
+#[rstest]
+#[case::by_name("fix", "kw/worktrees/app/fix")]
+#[case::by_its_path("kw/worktrees/app/fix", "kw/worktrees/app/fix")]
+#[case::by_a_folder_below("kw/worktrees/app/fix/packages/web", "kw/worktrees/app/fix/packages/web")]
+fn given_worktree_named_in_some_way_when_creating_a_terminal_then_it_starts_in_the_folder_that_was_named(
+    #[case] named: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let named = if_path(&world, named);
+
+    // When
+    let terminal = world.id("", &["terminal", "create", "--worktree", &named, "--", "sleep", "60"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let real = world.path(expected).canonicalize().unwrap();
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["start_dir"].as_str(), real.to_str());
+}
+
+fn if_path(world: &World, named: &str) -> String {
+    if named.contains('/') { world.path(named).to_str().unwrap().to_owned() } else { named.to_owned() }
+}
+
+#[test]
 fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_ends() {
     // Given
     let world = World::new();
@@ -972,6 +1050,11 @@ fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_end
     // Then
     assert!(world.path("kw/worktrees/app/fix/packages").exists());
     assert!(world.kw("", &["terminal", "list"]).contains("running"));
+}
+
+/// The kernel of macOS sets this one itself when a terminal reads lines again.
+fn chosen_modes(modes: &rustix::termios::Termios) -> rustix::termios::LocalModes {
+    modes.local_modes - rustix::termios::LocalModes::PENDIN
 }
 
 #[test]
@@ -999,7 +1082,7 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
 
     // Then
     let after = rustix::termios::tcgetattr(&inner).unwrap();
-    let modes = [&before, &during, &after].map(|t| t.local_modes);
+    let modes = [&before, &during, &after].map(chosen_modes);
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(15));
     assert!(modes[0] == modes[2] && modes[0] != modes[1], "{modes:?}");
 }

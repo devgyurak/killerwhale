@@ -54,10 +54,22 @@ struct Table {
 }
 
 impl Table {
-    /// Does the terminal belong to the workspace, or has it moved there?
+    /// Does the terminal belong to the workspace, or say that it has moved there? Any program can print that, so it counts
+    /// only when the system does not tell where the programs are.
     fn is_at(&self, id: &SessionId, workspace: &WorkspaceId) -> bool {
-        let own = self.records.get(id).and_then(|session| session.workspace.as_ref());
-        own == Some(workspace) || self.standing.get(id) == Some(workspace)
+        self.belongs(id, workspace) || self.standing.get(id) == Some(workspace)
+    }
+
+    /// Same, with what the system tells.
+    fn is_in(&self, id: &SessionId, workspace: &Workspace, inside: Option<&Inside>) -> bool {
+        match inside {
+            Some(inside) => self.belongs(id, &workspace.id) || inside.terminals.contains(id),
+            None => self.is_at(id, &workspace.id),
+        }
+    }
+
+    fn belongs(&self, id: &SessionId, workspace: &WorkspaceId) -> bool {
+        self.records.get(id).and_then(|session| session.workspace.as_ref()) == Some(workspace)
     }
 
     /// First processes of the terminals.
@@ -477,20 +489,27 @@ impl Sessions {
     /// many terminals may still be there, because they have a program that hides its folder.
     pub fn end_all_in(&self, workspace: &Workspace, timeout: std::time::Duration) -> Result<u32, Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
-        let mut told = HashSet::new();
+        let (mut told, mut wanted) = (HashSet::new(), None);
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
-            let inside = self.inside(workspace).unwrap_or_default();
+            let found = self.inside(workspace);
             let of_agents = self.with_agents_of(workspace);
             let left: Vec<_> = {
                 let table = self.table();
                 let ids = table.live.keys().chain(&table.starting);
-                let ours = ids.filter(|id| {
-                    table.is_at(id, &workspace.id) || inside.terminals.contains(*id) || of_agents.contains(*id)
-                });
+                let ours = ids.filter(|id| table.is_in(id, workspace, found.as_ref()) || of_agents.contains(*id));
                 ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
+            let inside = found.unwrap_or_default();
             let mut pids = inside.others;
+            // The user has confirmed the end of those that were there, and not of one that comes meanwhile.
+            let is_new = |id: &SessionId| wanted.as_ref().is_some_and(|wanted: &HashSet<_>| !wanted.contains(id));
+            if left.iter().any(|(id, _)| is_new(id)) {
+                let new = left.iter().filter(|(id, _)| is_new(id));
+                pids.extend(new.filter_map(|(_, terminal)| terminal.as_ref()?.leader()));
+                return Err(pids);
+            }
+            wanted.get_or_insert_with(|| left.iter().map(|(id, _)| id.clone()).collect());
             for (id, terminal) in &left {
                 let Some(terminal) = terminal else { continue };
                 pids.extend(terminal.leader());
@@ -510,10 +529,8 @@ impl Sessions {
 
     /// Would `end_all_in` end this terminal?
     pub fn is_in(&self, id: &SessionId, workspace: &Workspace) -> bool {
-        let inside = self.inside(workspace).unwrap_or_default();
-        inside.terminals.contains(id)
-            || self.with_agents_of(workspace).contains(id)
-            || self.table().is_at(id, &workspace.id)
+        let inside = self.inside(workspace);
+        self.with_agents_of(workspace).contains(id) || self.table().is_in(id, workspace, inside.as_ref())
     }
 
     /// Terminals with an agent that belongs to a workspace. They count for it also when they have moved elsewhere for now.
@@ -737,7 +754,7 @@ impl LiveSessions for Sessions {
         {
             let table = self.table();
             let ids = table.live.keys().chain(&table.starting);
-            terminals.extend(ids.filter(|id| table.is_at(id, &workspace.id)).cloned());
+            terminals.extend(ids.filter(|id| table.belongs(id, &workspace.id)).cloned());
         }
         // They count also when they have moved elsewhere for now.
         let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return Known::Unknown };

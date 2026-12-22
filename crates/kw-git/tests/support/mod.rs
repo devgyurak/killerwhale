@@ -95,7 +95,7 @@ impl World {
     pub fn monorepo(&self, name: &str) -> PathBuf {
         let root = self.path(name);
         write(&root.join("packages/web/src/main.ts"), "one\n");
-        write(&root.join(".gitignore"), "node_modules/\n.env\n");
+        write(&root.join(".gitignore"), "node_modules/\ntarget/\n.env\n");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "init"]);

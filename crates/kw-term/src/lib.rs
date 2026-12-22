@@ -38,6 +38,10 @@ const CLIENT_BACKLOG: usize = 512;
 const MAX_PENDING_INPUT: usize = 16 * 1024 * 1024;
 /// How long to keep reading after the program ended, for output still in the kernel.
 const DRAIN: Duration = Duration::from_millis(200);
+/// How long the reader may take for the next piece after that.
+const NEXT_OUTPUT: Duration = Duration::from_millis(20);
+/// Pieces of output the kernel may hold.
+const KERNEL_OUTPUT: usize = 8;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
@@ -261,13 +265,20 @@ impl ScreenLoop {
     fn run(mut self, requests: &Receiver<Request>) {
         let mut exited: Option<(Option<i32>, Instant)> = None;
         let mut drained = false;
+        // What the program can have printed before its end and nobody has read yet: the queue, and what the kernel holds.
+        let mut unread = PENDING_OUTPUT + KERNEL_OUTPUT;
         loop {
             let request = match exited {
                 None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some((_, until)) => requests.recv_timeout(until.saturating_duration_since(Instant::now())),
+                Some((_, until)) => {
+                    requests.recv_timeout(until.saturating_duration_since(Instant::now()).max(NEXT_OUTPUT))
+                }
             };
             match request {
-                Ok(Request::Output(bytes)) => self.output(&bytes),
+                Ok(Request::Output(bytes)) => {
+                    unread -= usize::from(exited.is_some() && unread > 0);
+                    self.output(&bytes);
+                }
                 Ok(Request::Resize(size)) => self.resize(size),
                 Ok(Request::Attach(reply)) => drop(reply.send(self.attach())),
                 Ok(Request::Text(reply)) => drop(reply.send(self.screen.text())),
@@ -276,8 +287,8 @@ impl ScreenLoop {
                 Ok(Request::OutputEnded) => drained = true,
                 Err(_) => break,
             }
-            // A background job may keep the terminal open forever, so the time limit applies even while it prints.
-            if exited.is_some_and(|(_, until)| drained || Instant::now() >= until) {
+            // A background job may keep the terminal open and print forever.
+            if exited.is_some_and(|(_, until)| drained || (unread == 0 && Instant::now() >= until)) {
                 break;
             }
         }

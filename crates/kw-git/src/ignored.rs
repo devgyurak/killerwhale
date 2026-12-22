@@ -1,7 +1,7 @@
 //! Ignored files in an archived worktree. git cannot store them, so those worth keeping stay on disk.
 
-use std::collections::HashSet;
-use std::fs::File;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read, Result};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -11,28 +11,9 @@ use kw_core::git::{ChangeKind, Status};
 
 use crate::converted::is_same_inode;
 
-/// How a folder shows that a program made all of it and can do so again.
-enum Proof {
-    /// The tag of cache folders.
-    Tag,
-    /// One of these files, written at the end of the installation, and nothing that was changed after it: people patch
-    /// packages in place.
-    Installed(&'static [&'static str]),
-}
-
-/// Folders that installing or building brings back. Others stay, also `build`, `dist` and `venv`: a name alone does not tell
-/// whether somebody has put something into them, and keeping them costs nothing but space.
-const REBUILDABLE: &[(&str, Proof)] = &[
-    ("node_modules", Proof::Installed(&[".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml"])),
-    ("Pods", Proof::Installed(&["Manifest.lock"])),
-    ("target", Proof::Tag),
-    (".tox", Proof::Tag),
-    (".pytest_cache", Proof::Tag),
-    (".mypy_cache", Proof::Tag),
-    (".ruff_cache", Proof::Tag),
-];
-/// Where tools keep what they made from the packages, long after the installation.
-const PACKAGE_CACHES: &[&str] = &[".cache", ".vite", ".vite-temp"];
+/// Folders that building and testing brings back, when they have the tag of a cache. Everything else stays, also
+/// `node_modules`: nothing tells whether somebody has patched a package, and keeping it costs nothing but space.
+const REBUILDABLE: &[&str] = &["target", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 
 /// Ignored files and folders, relative to the worktree.
 #[derive(Debug, Default)]
@@ -60,40 +41,15 @@ fn has_cache_tag(folder: &Path) -> bool {
     is_file && File::open(tag).and_then(|mut file| file.read_exact(&mut begin)).is_ok() && begin == CACHE_SIGNATURE
 }
 
-/// True when nothing in it is newer than the end of its installation.
-fn is_as_installed(folder: &Path, records: &[&str]) -> Result<bool> {
-    let changed = |path: &Path| path.symlink_metadata()?.modified();
-    let Some(installed) = records.iter().find_map(|name| changed(&folder.join(name)).ok()) else { return Ok(false) };
-    let mut open = vec![folder.to_path_buf()];
-    while let Some(next) = open.pop() {
-        for entry in std::fs::read_dir(&next)? {
-            let entry = entry?;
-            // The time of a folder says only that something was added or removed, which its files show, or that a tool has
-            // made its own cache in it.
-            if !entry.file_type()?.is_dir() {
-                if changed(&entry.path())? > installed {
-                    return Ok(false);
-                }
-            } else if next != folder || !PACKAGE_CACHES.iter().any(|name| entry.file_name() == *name) {
-                open.push(entry.path());
-            }
-        }
-    }
-    Ok(true)
-}
-
 fn is_rebuildable(worktree: &Path, path: &Path) -> bool {
-    let name = path.file_name().map(OsStrExt::as_bytes).unwrap_or_default();
+    let name = path.file_name().unwrap_or_default();
     if !path.as_os_str().as_bytes().ends_with(b"/") {
-        return name == b".DS_Store" || name.ends_with(b".pyc");
+        return name == ".DS_Store" || name.as_bytes().ends_with(b".pyc");
     }
     let folder = worktree.join(path);
-    let is_proven = |proof: &Proof| match proof {
-        Proof::Tag => has_cache_tag(&folder),
-        Proof::Installed(records) => is_as_installed(&folder, records).unwrap_or(false),
-    };
-    REBUILDABLE.iter().any(|(own, proof)| own.as_bytes() == name && is_proven(proof))
-        // Somebody may have cloned a repository into it. What cannot be read is kept.
+    // Somebody may have cloned a repository into it. What cannot be read is kept.
+    REBUILDABLE.iter().any(|own| name == *own)
+        && has_cache_tag(&folder)
         && !may_hold_repository(&folder).unwrap_or(true)
 }
 
@@ -116,8 +72,8 @@ fn may_hold_repository(folder: &Path) -> Result<bool> {
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     files: HashSet<(u64, u64)>,
-    /// Folders that contain them.
-    above: HashSet<(u64, u64)>,
+    /// Folders that may go whatever happens in them.
+    dropped: HashSet<(u64, u64)>,
 }
 
 fn identity(path: &Path) -> Result<(u64, u64)> {
@@ -126,44 +82,63 @@ fn identity(path: &Path) -> Result<(u64, u64)> {
 }
 
 impl Kept {
-    /// Fails when one of them cannot be found.
-    pub(crate) fn find(folder: &Path, paths: &[PathBuf]) -> Result<Self> {
-        let mut kept = Self::default();
-        for path in paths {
-            kept.files.insert(identity(&folder.join(path))?);
-            for parent in path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()) {
-                kept.above.insert(identity(&folder.join(parent))?);
-            }
-        }
-        Ok(kept)
+    /// Fails when one of `paths` cannot be found.
+    pub(crate) fn find(folder: &Path, paths: &[PathBuf], dropped: &[PathBuf]) -> Result<Self> {
+        let files = paths.iter().map(|path| identity(&folder.join(path))).collect::<Result<_>>()?;
+        let dropped = dropped.iter().filter_map(|path| identity(&folder.join(path)).ok()).collect();
+        Ok(Self { files, dropped })
     }
 }
 
-/// Deletes a folder except what is kept. False when something could not be deleted.
-pub(crate) fn delete_except(folder: &Path, kept: &Kept) -> bool {
-    if kept.files.is_empty() {
-        return !matches!(std::fs::remove_dir_all(folder), Err(e) if e.kind() != ErrorKind::NotFound);
+/// How every file was when the last look at a folder began. A program that has a file open can still save into it after
+/// the folder was moved, and nobody else has that version.
+pub(crate) struct Seen(HashMap<(u64, u64), (i64, i64, u64)>);
+
+impl Seen {
+    pub(crate) fn of(folder: &Path) -> Self {
+        let (mut seen, mut open) = (HashMap::new(), vec![folder.to_path_buf()]);
+        while let Some(next) = open.pop() {
+            // What cannot be read cannot be deleted either.
+            for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => open.push(entry.path()),
+                    Ok(meta) => drop(seen.insert((meta.dev(), meta.ino()), version(&meta))),
+                    Err(_) => {}
+                }
+            }
+        }
+        Self(seen)
     }
+}
+
+fn version(meta: &Metadata) -> (i64, i64, u64) {
+    (meta.mtime(), meta.mtime_nsec(), meta.len())
+}
+
+/// Deletes a folder except what is kept, and what has changed since `seen`. False when anything else than what is kept
+/// stays: it could not be deleted, or was saved later.
+pub(crate) fn delete_except(folder: &Path, kept: &Kept, seen: &Seen) -> bool {
+    let is_done = |result: Result<()>| !matches!(result, Err(e) if e.kind() != ErrorKind::NotFound);
     let Ok(entries) = std::fs::read_dir(folder) else { return false };
     let mut clean = true;
     for entry in entries {
         let Ok(path) = entry.map(|entry| entry.path()) else { return false };
-        let Ok(own) = identity(&path) else {
-            clean = false;
-            continue;
-        };
+        // Not through a link: that is a file here.
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        let own = (meta.dev(), meta.ino());
         if kept.files.contains(&own) {
             continue;
         }
-        // Not through a link: that is a file here.
-        let is_dir = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        clean &= match (is_dir, kept.above.contains(&own)) {
-            (true, true) => delete_except(&path, kept),
-            (true, false) => std::fs::remove_dir_all(&path).is_ok(),
-            (false, _) => std::fs::remove_file(&path).is_ok(),
+        clean &= match meta.is_dir() {
+            true if kept.dropped.contains(&own) => is_done(std::fs::remove_dir_all(&path)),
+            true => delete_except(&path, kept, seen),
+            false if seen.0.get(&own) != Some(&version(&meta)) => false,
+            false => is_done(std::fs::remove_file(&path)),
         };
     }
-    clean
+    // It is not empty when something in it stays.
+    let gone = std::fs::remove_dir(folder);
+    clean && !matches!(gone, Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty))
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -198,4 +173,39 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
         }
     }
     std::fs::remove_dir(from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that has a file open saves into it also after the folder was moved.
+    #[test]
+    fn given_files_saved_after_the_last_look_when_deleting_then_only_they_stay() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("fix");
+        std::fs::create_dir_all(folder.join("packages/web")).unwrap();
+        std::fs::create_dir_all(folder.join("target")).unwrap();
+        let names = ["packages/web/saved.ts", "packages/web/same.ts", "target/cache", "README.md"];
+        names.iter().for_each(|name| std::fs::write(folder.join(name), "before").unwrap());
+        let seen = Seen::of(&folder);
+        let kept = Kept::find(&folder, &[], &[PathBuf::from("target/")]).unwrap();
+        std::fs::write(folder.join("packages/web/saved.ts"), "after!").unwrap();
+        std::fs::write(folder.join("packages/web/new.ts"), "new").unwrap();
+        std::fs::write(folder.join("target/cache"), "after!").unwrap();
+
+        // When
+        let clean = delete_except(&folder, &kept, &seen);
+
+        // Then
+        let left = |folder: &Path| {
+            let mut names: Vec<_> = folder.read_dir().unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        assert!(!clean);
+        assert_eq!(left(&folder), ["packages"]);
+        assert_eq!(left(&folder.join("packages/web")), ["new.ts", "saved.ts"]);
+    }
 }

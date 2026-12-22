@@ -10,7 +10,7 @@ use kw_core::path::CanonicalPath;
 use crate::converted::records;
 use crate::ignored::merge;
 use crate::run::{Invocation, Output};
-use crate::{SystemGit, record_path, second_place, text};
+use crate::{SystemGit, real_place, record_path, second_place, text};
 
 /// In the git folder of a restored worktree. Names the snapshot it came from.
 const RESTORED: &str = "killerwhale-restored";
@@ -199,6 +199,9 @@ impl SystemGit {
                 _ => {}
             }
         }
+        if self.put_back(repo.as_path(), path, &aside, snapshot)? {
+            return Ok(());
+        }
         if path.symlink_metadata().is_err() {
             std::fs::write(&started, place).map_err(|e| io_failed("restore", e))?;
             let made = self.check_out(repo, path, branch, snapshot);
@@ -224,6 +227,28 @@ impl SystemGit {
         }
     }
 
+    /// The removal was cut off after the worktree was moved and before git forgot it, so all of it is still there.
+    fn put_back(&self, repo: &Path, path: &Path, aside: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
+        if path.symlink_metadata().is_ok() || aside.join(".git").symlink_metadata().is_err() {
+            return Ok(false);
+        }
+        // git may have noticed the move. An entry of the same name can also be that of another worktree by now.
+        let is_own = |entry: &Path| {
+            let link = std::fs::read(entry.join("gitdir")).unwrap_or_default();
+            let link = entry.join(crate::output_path(&link));
+            [path, aside].iter().any(|place| link.parent().and_then(real_place) == real_place(place))
+        };
+        let is_whole = self.registration(repo, aside).is_ok_and(|entry| is_own(&entry))
+            && self.commit_of(aside, "HEAD")?.as_ref() == Some(&snapshot.head);
+        if !is_whole {
+            return Ok(false);
+        }
+        std::fs::rename(aside, path).map_err(|e| io_failed("move the worktree back", e))?;
+        // It is complete also when git keeps the other place in mind.
+        let _ = self.ok(Invocation::write(repo, &["worktree", "repair", "--"]).arg(path));
+        Ok(true)
+    }
+
     fn check_out(
         &self,
         repo: &CanonicalPath,
@@ -240,11 +265,12 @@ impl SystemGit {
         // No checkout means no hook, too. One could write over what the archive brings back, and it ran when the worktree
         // was created.
         let add = Invocation::write(repo.as_path(), &["worktree", "add", "--no-checkout"]);
-        let add = match branch.filter(unchanged) {
+        let branch = branch.filter(unchanged);
+        let add = match branch {
             Some(name) => add.arg("--").arg(path).arg(name),
             None => add.arg("--detach").arg("--").arg(path).arg(&snapshot.head),
         };
-        self.ok(add).map(drop).inspect_err(|_| self.roll_back(repo, path))
+        self.ok(add).map(drop).inspect_err(|_| self.roll_back(repo, path, branch, &snapshot.head))
     }
 
     /// Can be repeated when it fails.
@@ -329,7 +355,7 @@ impl SystemGit {
             Ok([
                 names(&["diff-files", "--name-only", "-z", "--diff-filter=d"])?,
                 names(&["diff-files", "--name-only", "-z", "--diff-filter=D"])?,
-                names(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+                names(&["ls-files", "--others", "-z"])?,
             ])
         };
         let ([edited, absent, extra], [edited_head, _, extra_head]) =

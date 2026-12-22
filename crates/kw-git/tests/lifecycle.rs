@@ -6,8 +6,11 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
+use kw_app::ports::{Git, NewWorktree};
 use kw_app::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::path::CanonicalPath;
 use kw_core::removal::{Blocker, Known, RemovalMode};
 use rstest::rstest;
 use support::{World, git, read, write};
@@ -237,6 +240,7 @@ fn with_conversions(s: &Setup) {
 }
 
 /// The first one has as many bytes as before, so git does not see that it changed.
+const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 const CONVERTED: [(&str, &str); 6] = [
     ("app.conf", "key=changed\n"),
     ("packages/web/new.conf", "key=untracked\n"),
@@ -596,16 +600,16 @@ fn given_folder_git_cannot_delete_when_archiving_then_archive_is_kept_and_leftov
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
-    write(&path.join("node_modules/locked/file"), "x");
-    write(&path.join("node_modules/.package-lock.json"), "{}");
-    set_mode(&path.join("node_modules/locked"), 0o500);
+    write(&path.join("target/locked/file"), "x");
+    write(&path.join("target/CACHEDIR.TAG"), CACHE_TAG);
+    set_mode(&path.join("target/locked"), 0o500);
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
 
     // Then
     let leftover = removed.leftover.unwrap();
-    set_mode(&leftover.join("node_modules/locked"), 0o700);
+    set_mode(&leftover.join("target/locked"), 0o700);
     assert!(!path.exists());
     assert!(s.service.restore(&removed.archive.unwrap()).is_ok());
 }
@@ -645,6 +649,26 @@ fn given_tag_named_main_when_creating_without_base_then_current_branch_is_used()
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "trunk"]));
 }
 
+/// Another program may do both while the worktree is being archived.
+#[test]
+fn given_edit_that_is_hidden_from_git_after_the_check_when_archiving_then_it_is_not_lost() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let (file, worktree) = (path.join("packages/web/src/main.ts"), path.clone());
+    s.world.after_inspection(move || {
+        git(&worktree, &["update-index", "--assume-unchanged", "packages/web/src/main.ts"]);
+        write(&worktree.join("packages/web/src/main.ts"), "only here");
+    });
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(read(&file), "only here");
+}
+
 #[test]
 fn given_only_live_terminals_confirmed_when_a_file_appears_then_deleting_does_not_take_it() {
     // Given
@@ -667,9 +691,8 @@ fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_afte
     let mut s = setup();
     let (id, path) = s.create("fix");
     write(&path.join("packages/web/.env"), "KEY=1");
-    write(&path.join("node_modules/a/index.js"), "x");
-    write(&path.join("node_modules/.package-lock.json"), "{}");
-    write(&path.join("node_modules/.cache/later.json"), "{}");
+    write(&path.join("node_modules/a/index.js"), "patched");
+    write(&path.join("target/CACHEDIR.TAG"), CACHE_TAG);
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -678,36 +701,14 @@ fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_afte
 
     // Then
     assert!(gone);
-    assert_eq!((removed.dropped, removed.leftover), (vec!["node_modules/".into()], None));
+    assert_eq!((removed.dropped, removed.leftover), (vec!["target/".into()], None));
     assert_eq!(read(&path.join("packages/web/.env")), "KEY=1");
     assert_eq!(read(&path.join("packages/web/src/main.ts")), "one\n");
-    assert!(!path.join("node_modules").exists());
+    assert_eq!(
+        (read(&path.join("node_modules/a/index.js")).as_str(), path.join("target").exists()),
+        ("patched", false)
+    );
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
-}
-
-#[rstest]
-#[case::patched_package(".package-lock.json", "a/index.js")]
-#[case::patched_package_of_pnpm(".modules.yaml", ".pnpm/a@1/node_modules/a/index.js")]
-#[case::folder_nothing_was_installed_into("README", "a/index.js")]
-fn given_packages_somebody_may_have_changed_when_archiving_then_they_are_kept(
-    #[case] record: &str,
-    #[case] changed: &str,
-) {
-    // Given
-    let mut s = setup();
-    let (id, path) = s.create("fix");
-    let folder = path.join("node_modules");
-    write(&folder.join(record), "{}");
-    std::process::Command::new("touch").args(["-t", "202001010000"]).arg(folder.join(record)).status().unwrap();
-    write(&folder.join(changed), "patched");
-
-    // When
-    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
-    s.service.restore(&removed.archive.unwrap()).unwrap();
-
-    // Then
-    assert_eq!(removed.dropped, Vec::<PathBuf>::new());
-    assert_eq!(read(&folder.join(changed)), "patched");
 }
 
 #[test]
@@ -715,9 +716,9 @@ fn given_bare_repository_in_an_ignored_folder_when_archiving_then_the_folder_is_
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
-    let mirror = path.join("node_modules/vendor/mirror");
+    let mirror = path.join("target/vendor/mirror");
     git(&s.repo, &["init", "-q", "--bare", mirror.to_str().unwrap()]);
-    write(&path.join("node_modules/.package-lock.json"), "{}");
+    write(&path.join("target/CACHEDIR.TAG"), CACHE_TAG);
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -732,10 +733,10 @@ fn given_repository_deep_in_an_ignored_folder_when_archiving_then_the_folder_is_
     // Given
     let mut s = setup();
     let (id, path) = s.create("fix");
-    let fork = path.join("node_modules/vendor/fork");
+    let fork = path.join("target/vendor/fork");
     write(&fork.join("a.txt"), "only here");
     git(&fork, &["init", "-q"]);
-    write(&path.join("node_modules/.package-lock.json"), "{}");
+    write(&path.join("target/CACHEDIR.TAG"), CACHE_TAG);
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -815,6 +816,60 @@ fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
     assert_eq!(removed.archive, None);
     assert_eq!(s.service.all().len(), 1);
     assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
+}
+
+/// Its disk was not mounted when the user confirmed that it is gone.
+#[test]
+fn given_missing_folder_that_is_back_when_removing_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let away = s.world.path("away");
+    std::fs::rename(&path, &away).unwrap();
+    let back = path.clone();
+    s.world.after_inspection(move || std::fs::rename(away, back).unwrap());
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(read(&path.join("packages/web/src/main.ts")), "one\n");
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 2);
+}
+
+#[test]
+fn given_two_folders_deleted_by_hand_when_removing_one_then_the_other_stays_on_the_list() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let (_, other) = s.create("other");
+    [&path, &other].into_iter().for_each(|path| std::fs::remove_dir_all(path).unwrap());
+
+    // When
+    s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]).unwrap();
+
+    // Then
+    let list = git(&s.repo, &["worktree", "list"]);
+    assert!(list.contains("other") && !list.contains("fix"), "{list}");
+}
+
+/// Another program has made one there after we looked whether the place is free.
+#[test]
+fn given_worktree_of_somebody_else_at_the_place_when_creating_then_it_fails_and_theirs_stays() {
+    // Given
+    let s = setup();
+    let place = s.world.path("place");
+    git(&s.repo, &["worktree", "add", "-q", "-b", "theirs", place.to_str().unwrap()]);
+    let repo = CanonicalPath::new(&s.repo).unwrap();
+
+    // When
+    let new = NewWorktree { repo: &repo, path: &place, branch: "ours", base: "main" };
+    let result = support::git_adapter().add_worktree(&new);
+
+    // Then
+    assert!(result.is_err());
+    assert_eq!(git(&place, &["branch", "--show-current"]), "theirs");
 }
 
 #[test]
@@ -922,7 +977,7 @@ fn given_ignored_folders_with_common_names_when_archiving_then_only_a_proven_cac
     let (id, path) = s.create("fix");
     let files = ["out/results.json", "notes/target/plan.txt", "target/debug/app"].map(|name| path.join(name));
     files.iter().for_each(|file| write(file, "mine"));
-    write(&path.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+    write(&path.join("target/CACHEDIR.TAG"), CACHE_TAG);
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -1106,6 +1161,47 @@ fn given_recreated_worktree_with_something_staged_when_restoring_then_it_is_left
     // Then
     assert!(restored.is_err());
     assert_eq!(git(&path, &["show", ":staged.txt"]), "only in the index");
+}
+
+#[test]
+fn given_removal_cut_off_before_git_forgot_the_worktree_when_restoring_then_it_is_back_as_it_was() {
+    // Given
+    let mut s = setup();
+    let (_, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    write(&path.join("staged.txt"), "staged");
+    git(&path, &["add", "staged.txt"]);
+    let (repo, place) = (CanonicalPath::new(&s.repo).unwrap(), CanonicalPath::new(&path).unwrap());
+    let snapshot = support::git_adapter().snapshot(&place, "refs/killerwhale/archive/x").unwrap();
+    std::fs::rename(&path, Archive::aside(&path, &snapshot).unwrap()).unwrap();
+
+    // When
+    support::git_adapter().restore(&repo, &path, Some("fix"), &snapshot).unwrap();
+
+    // Then
+    assert_eq!((read(&path.join(".env")).as_str(), status(&path).as_str()), ("KEY=1", "A  staged.txt"));
+    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 2);
+}
+
+/// The archive has a file that the rules ignore, and somebody has made another one of that name.
+#[test]
+fn given_ignored_file_made_after_an_interrupted_restore_when_restoring_again_then_it_is_not_replaced() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "archived");
+    git(&path, &["add", "-f", ".env"]);
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    cut_off_restore(&s, &path);
+    write(&path.join(".env"), "newer");
+
+    // When
+    let restored = s.service.restore(&archive);
+
+    // Then
+    assert!(restored.is_err());
+    assert_eq!(read(&path.join(".env")), "newer");
 }
 
 #[test]

@@ -77,7 +77,7 @@ pub struct Removed {
     pub archive: Option<ArchiveId>,
     /// Folder that could not be deleted completely.
     pub leftover: Option<PathBuf>,
-    /// Ignored folders the archive does not have, such as `node_modules`.
+    /// Caches the archive does not have.
     pub dropped: Vec<PathBuf>,
     /// Merged branch that was deleted with the worktree.
     pub branch: Option<String>,
@@ -516,7 +516,7 @@ impl Workspaces {
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
         let removed = match mode {
-            RemovalMode::Archive => self.archive(&root, workspace)?,
+            RemovalMode::Archive => self.archive(&root, workspace, plan.seen.hidden_changes == Known::Yes(true))?,
             RemovalMode::Delete => {
                 let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
                 let Retired { leftover, branch, preserved, .. } = retired;
@@ -528,7 +528,13 @@ impl Workspaces {
         Ok(removed)
     }
 
-    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
+    /// `may_hide`: the user has confirmed that git does not see every change.
+    fn archive(
+        &mut self,
+        root: &CanonicalPath,
+        workspace: Workspace,
+        may_hide: bool,
+    ) -> Result<Removed, WorkspaceError> {
         let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
         let ref_name = Archive::ref_name(&id);
         let snapshot = self.ports.git.snapshot(&workspace.path, &ref_name)?;
@@ -542,7 +548,7 @@ impl Workspaces {
         };
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
-        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
+        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot, may_hide) {
             Ok(Retired { leftover, kept, dropped, .. }) => {
                 archive.kept = kept;
                 self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
