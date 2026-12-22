@@ -80,12 +80,20 @@ class GuardCommands(unittest.TestCase):
             "git checkout -f main",
             "git switch --discard-changes main",
             "git restore src/a.rs",
+            "git restore --staged --worktree src/a.rs",
+            "git restore -SW src/a.rs",
             "git stash drop",
             "git branch -D topic",
             "SKIP=doc-sync git commit -m x",
             "git -c core.hookspath=/dev/null commit -m x",
             "git config core.hooksPath /dev/null",
             "pre-commit uninstall",
+            "git config --unset core.hooksPath",
+            "git -C /tmp/clone push --force",
+            "git -C /tmp/clone status; git reset --hard",
+            "grep -rn 'a b' scripts && git push --force",
+            'grep "$(git push --force)" a.txt',
+            "HOME=/tmp/x true; echo x > /Users/someone/.claude/settings.json",
             "rm -rf ~/.config/ghostty",
             "echo x > ~/.claude/settings.json",
             "cp a.json ~/.codex/config.toml",
@@ -125,6 +133,14 @@ class GuardCommands(unittest.TestCase):
             "cp ~/.config/ghostty/config fixtures/config",
             "cat ~/.ssh/id_ed25519.pub",
             "cat crates/app/src/secrets/mod.rs",
+            'grep -rn "git reset --hard" scripts/',
+            "rg -n 'git worktree remove --force' .upstream/orca/src",
+            'gh pr create --title x --body "explains git push --force"',
+            "git -C /private/tmp/clone worktree remove --force ../wt",
+            "git config --global --get user.name",
+            "git config core.hooksPath",
+            "git clean -nfd",
+            "export HOME=/tmp/h; echo x > $HOME/.claude/settings.json",
         ):
             with self.subTest(command):
                 self.assertEqual(guard_reason("Bash", {"command": command}), "")
@@ -175,6 +191,22 @@ class GuardPaths(unittest.TestCase):
 
     def test_given_agent_started_in_subfolder_when_writing_relative_path_then_it_is_denied(self) -> None:
         self.assertTrue(guard_reason("Write", {"file_path": "../.agents/rules/rust.md"}, cwd=ROOT / "docs"))
+
+
+    def test_given_temporary_home_when_writing_agent_settings_then_only_the_real_home_is_protected(self) -> None:
+        for home, denied in ((Path("/private/tmp/kw-test-home"), False), (Path.home(), True)):
+            with self.subTest(home):
+                self.assertEqual(bool(guard_reason("Write", {"file_path": str(home / ".claude/settings.json")})), denied)
+
+    def test_given_path_in_other_letter_case_when_guarding_then_it_is_still_judged(self) -> None:
+        other = Path(str(ROOT).swapcase())
+        if other.exists():  # only where the file system ignores case
+            self.assertTrue(guard_reason("Write", {"file_path": str(other / ".agents/rules/rust.md")}))
+
+    def test_given_reviewer_when_git_would_write_a_file_then_it_is_denied(self) -> None:
+        for command in ("git diff HEAD --output=a.rs", "git log --output a.rs", "git show --output=a.rs"):
+            with self.subTest(command), patch.dict(os.environ, {"KILLERWHALE_REVIEW": "1"}):
+                self.assertTrue(guard_reason("Bash", {"command": command}))
 
 
 class RepoRoot(unittest.TestCase):
@@ -246,6 +278,11 @@ class StopGateRunner(unittest.TestCase):
         script = f'[ "$HOME" != "{Path.home()}" ] && [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ -n "$CARGO_HOME" ]'
         self.assertIsNone(stop_gate.run(["sh", "-c", script], ROOT))
 
+    def test_given_personal_profiles_when_running_then_they_are_not_passed_on(self) -> None:
+        with patch.dict(os.environ, {"CODEX_HOME": "/x", "XDG_CONFIG_HOME": "/x", "GITHUB_TOKEN": "x", "CARGO_REGISTRY_TOKEN": "x"}):
+            env = stop_gate.isolated_env("/tmp/home")
+        self.assertFalse({"CODEX_HOME", "XDG_CONFIG_HOME", "GITHUB_TOKEN", "CARGO_REGISTRY_TOKEN"} & env.keys())
+
     def test_given_timeout_when_running_then_grandchildren_are_ended_too(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "pid"
@@ -253,6 +290,16 @@ class StopGateRunner(unittest.TestCase):
             self.assertIn("Timed out", failure or "")
             state = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text().strip()], capture_output=True, text=True)
             self.assertIn(state.stdout.strip()[:1], {"", "Z"})
+
+
+    def test_given_silent_failure_when_running_then_it_is_not_a_pass(self) -> None:
+        self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT) or "")
+
+    def test_given_two_runs_of_the_same_failing_tests_when_comparing_then_they_are_the_same_problem(self) -> None:
+        run = "Nextest run ID {}\n  FAIL [   0.0{}s] (1/2) kw a::{}\n  FAIL [   0.02s] (2/2) kw a::{}\n"
+        first, second, other = run.format("ab-1", 1, "x", "y"), run.format("cd-2", 5, "y", "x"), run.format("ab-1", 1, "x", "z")
+        self.assertEqual(stop_gate.identity(first), stop_gate.identity(second))
+        self.assertNotEqual(stop_gate.identity(first), stop_gate.identity(other))
 
 
 class RustMask(unittest.TestCase):
@@ -430,6 +477,76 @@ class ScratchRepo(unittest.TestCase):
             payload["tool_input"] = {"file_path": str(worktree / path)}
             out = self.script("scripts/agent-hooks/guard.py", payload=payload)
             self.assertEqual("deny" in out.stdout, denied, path)
+
+    def test_given_hooks_that_hand_back_when_editing_then_it_ends(self) -> None:
+        worktree = self.base / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        # as an older version of the hooks did: it goes by cwd
+        back = f"import subprocess, sys\nsys.exit(subprocess.run([sys.executable, '{self.repo}/scripts/agent-hooks/post_edit.py']).returncode)\n"
+        (worktree / "scripts/agent-hooks/post_edit.py").write_text(back, encoding="utf-8")
+        payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(worktree / "docs/architecture.md")}}
+        self.assertEqual(self.script("scripts/agent-hooks/post_edit.py", payload=payload).returncode, 0)
+
+    def test_given_broken_checker_when_hooks_run_then_they_block(self) -> None:
+        (self.repo / "scripts/agentic/lint_crates.py").write_text("def broken(:\n", encoding="utf-8")
+        self.assertIn("SyntaxError", self.stop(self.repo, "a")["reason"])
+        payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "docs/architecture.md")}}
+        self.assertIn("SyntaxError", self.script("scripts/agent-hooks/post_edit.py", payload=payload).stdout)
+
+    def test_given_failing_rust_that_was_committed_when_stopping_then_it_is_still_checked(self) -> None:
+        tools = self.base / "tools"
+        tools.mkdir()
+        cargo = tools / "cargo"
+        cargo.write_text("#!/bin/sh\necho broken; exit 1\n", encoding="utf-8")
+        cargo.chmod(0o755)
+        self.git("branch", "-f", "develop")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.repo / "crates/kw-new").mkdir(parents=True)
+        (self.repo / "crates/kw-new/Cargo.toml").write_text("[package]\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "rust")
+        with patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+            self.assertIn("broken", self.stop(self.repo, "a")["reason"])
+            cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            self.assertEqual(self.stop(self.repo, "a"), {})
+            cargo.write_text("#!/bin/sh\necho again; exit 1\n", encoding="utf-8")
+            self.assertEqual(self.stop(self.repo, "a"), {}, "unchanged code that passed is not checked again")
+
+    def test_given_patch_across_two_worktrees_when_editing_then_both_are_checked(self) -> None:
+        worktree = self.base / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        for tree, link in ((self.repo, "here.md"), (worktree, "there.md")):
+            (tree / "docs/architecture.md").write_text(f"[x]({link})\n", encoding="utf-8")
+        body = f"*** Begin Patch\n*** Update File: docs/architecture.md\n+x\n*** Update File: {worktree}/docs/architecture.md\n+x\n*** End Patch"
+        payload = {"cwd": str(self.repo), "tool_name": "apply_patch", "tool_input": {"command": body}}
+        reason = json.loads(self.script("scripts/agent-hooks/post_edit.py", payload=payload).stdout)["reason"]
+        self.assertIn("here.md", reason)
+        self.assertIn("there.md", reason)
+
+    def test_given_generated_path_is_a_symlink_when_syncing_then_its_target_is_untouched(self) -> None:
+        outside = self.base / "personal.json"
+        (self.repo / ".pi/settings.json").unlink()
+        (self.repo / ".pi/settings.json").symlink_to(outside)
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertIn(".pi/settings.json", out.stdout)
+        self.assertFalse(outside.exists())
+
+    def test_given_conflict_resolved_with_new_code_when_merging_then_old_ack_expires(self) -> None:
+        script = self.repo / "scripts/agentic/orca_ref.sh"
+        original = script.read_text(encoding="utf-8")
+        self.git("checkout", "-q", "-b", "topic")
+        script.write_text(original + "# topic\n", encoding="utf-8")
+        self.commit("feat: x\n\nDocs-Ack: docs/agentic-workflow.md: comment only")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "topic")
+        script.write_text(original + "# something else\n", encoding="utf-8")
+        self.git("add", "-A")
+        message = self.base / "msg"
+        message.write_text("Merge topic\n", encoding="utf-8")
+        check = ("scripts/agentic/doc_sync.py", "check", "--staged", "--commit-msg", str(message))
+        self.assertEqual(self.script(*check).returncode, 1)
+        self.git("commit", "-q", "-m", "Merge topic")
+        self.assertEqual(self.script("scripts/agentic/doc_sync.py", "check", "--range", "main~1..HEAD").returncode, 1)
 
     def test_given_unparsable_files_when_stopping_then_the_gate_blocks_instead_of_crashing(self) -> None:
         for path, content in (("docs/doc-map.toml", b"[[["), (".claude/agents/helper.md", b"---\nname: x\n---\n"), ("docs/bad.md", b"\xff\xfe")):

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Stop gate — run deterministic checks before "done", and prevent stopping if they fail.
 
-Only when the work tree has changes: doc sync, test rules, crate layers, language, generated-file drift. If Rust code
-changed, also cargo fmt --check, clippy -D warnings, and tests.
+Only when the work tree has changes: doc sync, test rules, crate layers, language, generated-file drift. If the Rust code
+is not what last passed here, committed or not, also cargo fmt --check, clippy -D warnings, and tests.
 
 After blocking 3 times in a row for the same problem, stopping is allowed to avoid an infinite loop, and the user is
-warned. The commit hooks and CI block it again.
+warned. The commit hooks and CI block it again. After blocking MAX_BLOCKS times in a row for whatever reason, it is allowed too.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -24,21 +25,34 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
-import doc_sync  # noqa: E402
-import lint_crates  # noqa: E402
-import lint_language  # noqa: E402
-import lint_tests  # noqa: E402
-import sync_agent_assets  # noqa: E402
-from _hookio import allow, block, hand_over, notice, read_payload  # noqa: E402
+try:
+    import doc_sync
+    import lint_crates
+    import lint_language
+    import lint_tests
+    import sync_agent_assets
+except Exception as exc:  # the agent may have broken one of them. Exiting with an error would let it stop
+    failure = f"The stop gate cannot start, so nothing was checked: {type(exc).__name__}: {exc}"
+    # there is no counter without these modules, so block once per turn
+    again = '"stop_hook_active": true' in json.dumps(json.loads(sys.stdin.read() or "{}"))
+    print(json.dumps({"systemMessage": failure} if again else {"decision": "block", "reason": failure}))
+    sys.exit(0)
+from _hookio import OWN_ROOT, allow, block, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
 
 MAX_CONSECUTIVE_BLOCKS = 3
+MAX_BLOCKS = 12
+# everything else could point a test at a personal profile (CODEX_HOME, XDG_CONFIG_HOME) or hold a token
+INHERITED = re.compile(
+    r"PATH|TMPDIR|TERM|LANG|LC_\w+|USER|LOGNAME|SHELL|DEVELOPER_DIR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CXX|LIBRARY_PATH|"
+    r"PKG_CONFIG_PATH|(?i:https?_proxy|all_proxy|no_proxy)|SSL_CERT_\w+|CARGO_(?:HOME|TARGET_DIR|BUILD_\w+|NET_\w+)|RUST\w*|ZIG|LIBGHOSTTY\w*"
+)
 RUST_PATHS = ("crates/", ".cargo/", ".config/", "Cargo.", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml")
 
 
 def isolated_env(home: str) -> dict[str, str]:
     """A test that forgot to use a temporary HOME must not reach the user's settings: this gate runs it unattended."""
     real = Path.home()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "ORCA_", "KILLERWHALE_"))}
+    env = {k: v for k, v in os.environ.items() if INHERITED.fullmatch(k)}
     env.setdefault("CARGO_HOME", str(real / ".cargo"))
     env.setdefault("RUSTUP_HOME", str(real / ".rustup"))
     return env | {"HOME": home, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
@@ -59,7 +73,7 @@ def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
             process.wait()
             return f"Timed out ({timeout}s): {' '.join(cmd)}"
         log.seek(0)
-        return log.read().decode(errors="replace").strip()[-3000:] if code else None
+        return (log.read().decode(errors="replace").strip()[-3000:] or f"Exit code {code} without output") if code else None
 
 
 def rust_problems(root: Path) -> list[str]:
@@ -74,6 +88,49 @@ def rust_problems(root: Path) -> list[str]:
         ("tests", test),
     )
     return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root))]
+
+
+def rust_fingerprint(root: Path) -> str:
+    """Identifies the Rust code as it is on disk."""
+    listed = subprocess.run(["git", "ls-files", "-coz", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
+    digest = hashlib.sha256()
+    for name in sorted({n for n in listed.split(b"\0") if n.startswith(tuple(p.encode() for p in RUST_PATHS))}):
+        file = root / os.fsdecode(name)
+        digest.update(name + b"\0" + (hashlib.sha256(file.read_bytes()).digest() if file.is_file() else b"-"))
+    return digest.hexdigest()
+
+
+def is_merged(root: Path) -> bool:
+    """Is everything committed here already in develop, where both reviews have passed?"""
+    cmd = ["git", "merge-base", "--is-ancestor", "HEAD", "develop"]
+    return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
+
+
+def rust_checks(root: Path, changed: list[str]) -> list[str]:
+    """Looks at the code and not only at uncommitted changes, or committing first would skip the tests."""
+    if not any(root.glob("crates/*/Cargo.toml")):
+        return []
+    if not any(p.startswith(RUST_PATHS) for p in changed) and is_merged(root):
+        return []
+    passed = doc_sync.state_dir() / "stop-gate" / "rust-passed"
+    current = rust_fingerprint(root)
+    if passed.is_file() and passed.read_text(encoding="utf-8") == current:
+        return []
+    problems = rust_problems(root)
+    if not problems:
+        passed.parent.mkdir(exist_ok=True)
+        passed.write_text(current, encoding="utf-8")
+    return problems
+
+
+_FAILED_TEST_RE = re.compile(r"^\s*(?:(?:FAIL|TIMEOUT|LEAK|SIG\w+)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(.+)|test (\S+) \.\.\. FAILED)$", re.MULTILINE)
+
+
+def identity(problem: str) -> str:
+    """The same for the same problem in two runs. Test output holds run ids and comes in any order, so its failed tests count."""
+    if failed := {a or b for a, b in _FAILED_TEST_RE.findall(problem)}:
+        return "\n".join(sorted(failed))
+    return "".join(c for c in problem if not c.isdigit())  # numbers such as compile times differ every run
 
 
 def doc_problems() -> list[str]:
@@ -99,10 +156,8 @@ def collect_problems(root: Path, changed: list[str]) -> list[str]:
         ("Language · .claude/rules/docs.md", lint_language.check),
         ("Generated-file drift · run scripts/agentic/sync_agent_assets.py", sync_agent_assets.drift),
     )
-    problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))]
-    if any(p.startswith(RUST_PATHS) for p in changed) and any(root.glob("crates/*/Cargo.toml")):
-        problems += rust_problems(root)
-    return problems
+    problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))] if changed else []
+    return problems + attempt(lambda: rust_checks(root, changed))
 
 
 def main() -> None:
@@ -110,29 +165,31 @@ def main() -> None:
     # Cross reviewer sessions (cross_review.sh) are read-only. Grok also calls Stop when the session closes (reason ≠ end_turn).
     if os.environ.get("KILLERWHALE_REVIEW") == "1" or payload.get("reason", "end_turn") != "end_turn":
         allow()
-    root = hand_over(payload)
+    root = repo_root(payload)
+    if root != OWN_ROOT:
+        emit(run_twin(root, payload))
     session = str(payload.get("session_id") or payload.get("sessionId") or "unknown")
     state_file = doc_sync.state_dir() / "stop-gate" / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
     try:
         changed = doc_sync.working_changes()
-        problems = collect_problems(root, changed) if changed else []
+        problems = collect_problems(root, changed)
     except doc_sync.GitError as exc:
         problems = [f"[git] Could not determine the changes, so nothing was checked\n{exc}"]
     if not problems:
         state_file.unlink(missing_ok=True)
         allow()
 
-    # numbers such as compile times differ every run, so drop them when comparing problems
-    digest = hashlib.sha256("".join(c for c in "\n".join(problems) if not c.isdigit()).encode()).hexdigest()
+    digest = hashlib.sha256("\n".join(map(identity, problems)).encode()).hexdigest()
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         state = {}
     count = state.get("count", 0) + 1 if state.get("digest") == digest else 1
+    total = state.get("total", 0) + 1
     state_file.parent.mkdir(exist_ok=True)
-    state_file.write_text(json.dumps({"digest": digest, "count": count}), encoding="utf-8")
+    state_file.write_text(json.dumps({"digest": digest, "count": count, "total": total}), encoding="utf-8")
     body = "\n\n".join(problems)[:8000]
-    if count > MAX_CONSECUTIVE_BLOCKS:
+    if count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS:
         notice("The stop gate failed repeatedly on the same problem and allowed stopping. Commit hooks and CI will block it again.\n" + body)
     block("Resolve the following before finishing (docs/agentic-workflow.md#hooks):\n\n" + body)
 

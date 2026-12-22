@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -44,25 +45,31 @@ _ARG = r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
 # skip global options between git and the subcommand (-C path, -c key=value, --work-tree path, etc.)
 _GIT = rf"\bgit\s+(?:(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))\s+{_ARG}|-[\w-]+(?:={_ARG})?)\s+)*"
 _SEG = r"[^;&|\n]*"  # options count only within the same command segment
+_LOSES_WORK = "Uncommitted work would be lost — check what would be deleted and ask the user"
+_REAL_SETTINGS = "These are the user's real settings. Develop and test with a temporary HOME"
+_TEMPORARY_REPO_RE = re.compile(rf"\bgit\s+-C\s+[\"']?(?:/private)?/(?:tmp|var/folders)/{_SEG}")
+_HOME_REPLACED_RE = re.compile(r"(?:^|[;&|\n]\s*|\bexport\s+)HOME=[^\s;&|]+[ \t]*(?:$|[;&\n])")
+_HOME_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/")
+_REVIEW_WRITES_RE = re.compile(rf"\bgit\b{_SEG}\s--out")
 COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"\bgit\b{_SEG}\s--no-verify\b|{_GIT}commit\b{_SEG}\s-[a-zA-Z]*n[a-zA-Z]*\b|\b(?i:core\.hooksPath)\s*=|"
-            rf"{_GIT}config\b(?!{_SEG}\s(?:--)?get\b){_SEG}\b(?i:core\.hooksPath)\b|\bSKIP=\S+\s+{_SEG}\bgit\b|\bpre-commit\s+uninstall\b"
+            rf"{_GIT}config\b(?!{_SEG}\s(?:--)?get\b)(?:{_SEG}\b(?i:core\.hooksPath)[ \t]+[^\s;&|]|{_SEG}\s(?:--)?unset(?:-all)?\s{_SEG}\b(?i:core\.hooksPath)\b)|\bSKIP=\S+\s+{_SEG}\bgit\b|\bpre-commit\s+uninstall\b"
         ),
         "Bypassing git hooks is forbidden — fix what the hook blocked",
     ),
     (re.compile(rf"{_GIT}push\b{_SEG}\s(?:--force\b|--force-with-lease\b|-[a-zA-Z]*f\b|\+\S)"), "force push is forbidden"),
     (
         re.compile(
-            rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b{_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
+            rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}reset\b{_SEG}\s--hard\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
-            rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!{_SEG}\s(?:--staged|-S)\b)|"
+            rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}stash\s+(?:drop|clear)\b|{_GIT}branch\b{_SEG}\s(?:-D\b|--delete\s+--force\b)"
         ),
-        "Uncommitted work would be lost — check what would be deleted and ask the user",
+        _LOSES_WORK,
     ),
-    (re.compile(rf"{_GIT}config\b{_SEG}\s--(?:global|system)\b"), "Changing the user's global git config is forbidden"),
+    (re.compile(rf"{_GIT}config\b(?!{_SEG}\s(?:--get(?:-\w+)?|--list|-l|get|list)\b){_SEG}\s--(?:global|system)\b"), "Changing the user's global git config is forbidden"),
     (
         re.compile(rf"\b(?:pkill|killall)\b{_SEG}\b(?:ghostty|orca|orcad|claude|codex|grok|pi|tmux|zsh)\b", re.IGNORECASE),
         "Killing processes by name also kills the user's terminals and agents — terminate only PIDs you started",
@@ -81,7 +88,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(rf">\s*[\"']?{_USER_CONFIG}|\b(?:rm|mv|tee|truncate|sed\s+-i\S*)\s{_SEG}[\"']?{_USER_CONFIG}|\b(?:cp|ln)\s{_SEG}\s[\"']?{_USER_CONFIG}\S*\s*(?:$|[;&|])"),
-        "These are the user's real settings. Develop and test with a temporary HOME",
+        _REAL_SETTINGS,
     ),
 )
 
@@ -97,7 +104,7 @@ def main() -> None:
             deny(f"{path} is a generated file. Edit the source in .claude/ or scripts/agentic/ and run sync_agent_assets.py.")
         if write and UPSTREAM_RE.search(path):
             deny(f"{path} is the pinned Orca reference copy. Do not edit it; implement in crates/.")
-        if write and root is None and USER_CONFIG_RE.search(path):
+        if write and root is None and target.is_relative_to(Path.home().resolve()) and USER_CONFIG_RE.search(path):
             deny(f"This is the user's real settings file: {path}. Develop and test with a temporary HOME, and if needed ask the user to change it.")
         if not write and root is None and CREDENTIAL_DIR_RE.search(path):
             deny(f"{path} holds credentials. Name the file you need instead of searching the folder.")
@@ -106,8 +113,15 @@ def main() -> None:
     if isinstance(pattern_glob, str) and SECRET_PATH_RE.search(pattern_glob.rstrip(".*")):
         deny(f"Blocked a search for secret files: {pattern_glob}")
     command = extract_command(payload)
+    if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):
+        deny("Reviewers do not write files")
     for pattern, reason in COMMANDS:
-        if pattern.search(command):
+        text = command
+        if reason == _LOSES_WORK:
+            text = _TEMPORARY_REPO_RE.sub("", text)
+        elif reason == _REAL_SETTINGS and _HOME_REPLACED_RE.search(text):
+            text = _HOME_RE.sub("/temporary/", text)
+        if pattern.search(text):
             deny(f"Blocked command: {reason}")
     allow()
 

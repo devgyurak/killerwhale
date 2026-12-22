@@ -14,6 +14,8 @@ Usage: sync_agent_assets.py [--check]    --check changes nothing and exits 1 if 
 """
 
 from __future__ import annotations
+import os
+import tempfile
 
 import hashlib
 import json
@@ -88,7 +90,7 @@ def _orphan_copies(expected: dict[Path, bytes]) -> list[Path]:
 
 def drift() -> list[str]:
     expected = expected_files()
-    changed = [p for p, content in expected.items() if not p.is_file() or p.read_bytes() != content]
+    changed = [p for p, content in expected.items() if _linked(p) or not p.is_file() or p.read_bytes() != content]
     return [_rel(p) for p in [*changed, *_stale_marked(expected), *_orphan_copies(expected)]]
 
 
@@ -111,6 +113,25 @@ def _record_file() -> Path | None:
     return Path(out.strip()) if out else None
 
 
+def _linked(path: Path) -> bool:
+    """Is the file or a folder above it a symlink? Writing would then change something outside this repository."""
+    return any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(ROOT) and p != ROOT)
+
+
+def _write(path: Path, content: bytes) -> None:
+    """Replaces the file in one step, so a reader never sees half of it and a link put there meanwhile is not followed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "wb") as f:
+            f.write(content)
+        os.chmod(name, 0o644)
+        os.replace(name, path)
+    except OSError:
+        os.unlink(name)
+        raise
+
+
 def _ours(path: Path, recorded: dict[str, str]) -> bool:
     """Is nothing lost by overwriting or deleting? The content is what we last wrote, or what was committed."""
     if recorded.get(_rel(path)) == _digest(path.read_bytes()):
@@ -128,7 +149,7 @@ class SyncResult:
     def render_left(self) -> str:
         parts = []
         if self.conflicts:
-            parts.append("Generated files not overwritten because of hand edits (move the edits to the source, delete the file, rerun):")
+            parts.append("Generated files not overwritten because of hand edits or symlinks (move the edits to the source, delete the file, rerun):")
             parts += self.conflicts
         if self.orphans:
             parts += ["Files with no source (delete if unneeded, otherwise move to .claude/):", *self.orphans]
@@ -144,16 +165,18 @@ def sync() -> SyncResult:
         recorded = {}
     result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
     for path, content in expected.items():
+        if _linked(path):
+            result.conflicts.append(_rel(path))
+            continue
         if path.is_file() and path.read_bytes() == content:
             continue
         if path.exists() and not (path.is_file() and _ours(path, recorded)):
             result.conflicts.append(_rel(path))
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        _write(path, content)
         result.written.append(_rel(path))
     for path in _stale_marked(expected):
-        if _ours(path, recorded):
+        if not _linked(path) and _ours(path, recorded):
             path.unlink()
             result.written.append(_rel(path))
         else:

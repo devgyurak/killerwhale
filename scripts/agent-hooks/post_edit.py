@@ -18,23 +18,35 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
-import doc_sync  # noqa: E402
-import lint_crates  # noqa: E402
-import lint_tests  # noqa: E402
-import sync_agent_assets  # noqa: E402
-from _hookio import allow, block, context, hand_over, read_payload, targets  # noqa: E402
+from _hookio import OWN_ROOT, allow, block, context, handed_over, notice, read_payload, run_twin, targets  # noqa: E402
 
 ASSET_SOURCES = (".claude/agents/", ".claude/skills/", ".claude/rules/", "scripts/agentic/sync_agent_assets.py")
 
 
 def main() -> None:
+    # here and not at the top: the edited file may be one of these, and a syntax error in it has to be reported
+    import doc_sync
+    import lint_crates
+    import lint_tests
+    import sync_agent_assets
+
     payload = read_payload()
-    root = hand_over(payload)
-    paths = [p for tree, p in targets(payload) if tree == root and (root / p).is_file()]
-    if not paths:
-        allow()
+    root = OWN_ROOT
+    edited = targets(payload)
+    paths = [p for tree, p in edited if tree == root and (root / p).is_file()]
     blockers: list[str] = []
     notes: list[str] = []
+    warnings: list[str] = []
+    # one patch can touch several worktrees; each is checked by its own hook, which does not pass it on again
+    others = {tree for tree, _ in edited if tree and tree != root} if not handed_over() else set()
+    for tree in sorted(others):
+        output = run_twin(tree, payload)
+        if output.get("decision") == "block":
+            blockers.append(f"In {tree}:\n{output.get('reason', '')}")
+        elif note := output.get("hookSpecificOutput", {}).get("additionalContext"):
+            notes.append(f"In {tree}:\n{note}")
+        elif warning := output.get("systemMessage"):
+            warnings.append(warning)
     doc_map = doc_sync.load_map()
 
     for path in paths:
@@ -64,7 +76,9 @@ def main() -> None:
     if blockers:
         block("\n\n".join(blockers + notes))
     if notes:
-        context("PostToolUse", "\n\n".join(notes))
+        context("PostToolUse", "\n\n".join(notes + warnings))
+    if warnings:
+        notice("\n".join(warnings))
     allow()
 
 

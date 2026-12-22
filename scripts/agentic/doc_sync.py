@@ -152,7 +152,7 @@ def range_changes(rev_range: str) -> list[str]:
 def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
     """Accept only acks in the commit that last changed the mapped code or in later commits."""
     log = _git(
-        "log", "--reverse", "--topo-order", "--no-renames", "--name-only",
+        "log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=combined",
         "--format=%x01%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
     acks: dict[str, str] = {}
@@ -162,6 +162,16 @@ def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
             for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
                 acks.pop(doc, None)
         acks |= trailer_acks(trailers)
+    return acks
+
+
+def incoming_acks(doc_map: DocMap) -> dict[str, str]:
+    """Acks of the commits being merged, except for code the merge itself changed again (conflict resolution)."""
+    acks = range_acks("HEAD..MERGE_HEAD", doc_map)
+    resolved = set(_git("diff", "--cached", "--name-only", "-z", "--no-renames", "MERGE_HEAD").split("\0"))
+    for path in resolved & set(staged_changes()):
+        for doc in doc_map.docs_for(path):
+            acks.pop(doc, None)
     return acks
 
 
@@ -408,7 +418,7 @@ def main(argv: list[str]) -> int:
                 msg = _git("interpret-trailers", "--parse", str(Path(rest[rest.index("--commit-msg") + 1]).resolve()))
             acks = trailer_acks(msg)
             if (ROOT / _git("rev-parse", "--git-path", "MERGE_HEAD").strip()).exists():
-                acks = range_acks("HEAD..MERGE_HEAD", doc_map) | acks  # acknowledged in the merged commits
+                acks = incoming_acks(doc_map) | acks
             report = build_report(staged_changes(), doc_map, acks, {})
         elif "--range" in rest:
             rng = rest[rest.index("--range") + 1]

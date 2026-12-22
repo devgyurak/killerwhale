@@ -7,6 +7,7 @@ Grok's camelCase) are absorbed here so there is only one set of hook scripts. St
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 OWN_ROOT = Path(__file__).resolve().parents[2]
+_HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}
 SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "run_terminal_command"}
 _PATH_KEYS = ("file_path", "path", "notebook_path", "target_file")
@@ -24,6 +26,9 @@ _HEREDOC_RE = re.compile(
 )
 # text of a commit message, unless it runs a command of its own
 _MESSAGE_RE = re.compile(r"""(\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
+# a quoted text with spaces after these is something to look for or to post, not a command
+_TEXT_ARGUMENT_RE = re.compile(r"""\b(?:grep|rg|gh)\b(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*'|[^;&|\n"'])*""")
+_QUOTED_TEXT_RE = re.compile(r""""(?:[^"\\`$]|\\.|\$(?!\())*\s(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*\s[^']*'""")
 _SHELL_RE = re.compile(r"\b(?:ba|z|da|k)?sh\b(?!\.)")
 
 
@@ -60,32 +65,39 @@ def _tree_of(path: Path) -> Path | None:
 
 
 def repo_root(payload: dict[str, Any]) -> Path:
-    """Root of the work tree being worked in: that of the edited file, otherwise that of cwd.
+    """Root of the work tree that contains cwd.
 
     CLAUDE_PROJECT_DIR is the folder the agent was started in and may not be the root, so it is not used. In another
     repository (.upstream/orca, a temporary repository), the repository containing this script is used.
     """
-    for root, _ in targets(payload):
-        if root:
-            return root
     cwd = payload.get("cwd")
     return (_own_tree(Path(cwd)) if isinstance(cwd, str) and Path(cwd).is_dir() else None) or OWN_ROOT
 
 
-def hand_over(payload: dict[str, Any]) -> Path:
-    """If the work is in another worktree of this repository, hand over to that worktree's hook. Else return the root.
+def handed_over() -> bool:
+    """Was this hook started by the hook of another worktree? It then hands nothing on, or two versions could go on forever."""
+    return _HANDED_OVER in os.environ
+
+
+def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Run the same hook in another worktree of this repository, with that branch's rules, and return its output.
 
     Hooks are invoked from the work tree where the session started, so without this the other worktree goes unchecked.
     """
-    root = repo_root(payload)
-    if root == OWN_ROOT:
-        return OWN_ROOT
     twin = root / "scripts/agent-hooks" / Path(sys.argv[0]).name
-    if not twin.is_file():  # branch from before the hooks. Do not check the starting work tree instead and report a pass
-        notice(f"Could not check with {twin.name}: {root} does not have this repository's hooks.")
-    out = subprocess.run([sys.executable, str(twin)], input=json.dumps(payload), stdout=subprocess.PIPE, text=True, check=False)
-    print(out.stdout, end="")
-    sys.exit(out.returncode)
+    if not twin.is_file():  # branch from before the hooks. Say so instead of reporting a pass
+        return {"systemMessage": f"Could not check with {twin.name}: {root} does not have this repository's hooks."}
+    if handed_over():
+        return {"systemMessage": f"Not checked: the hooks of {OWN_ROOT} and {root} disagree about which of them is responsible."}
+    env = os.environ | {_HANDED_OVER: "1"}
+    out = subprocess.run([sys.executable, str(twin)], input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
+    try:
+        result = json.loads(out.stdout or "{}")
+    except json.JSONDecodeError:
+        result = None
+    if out.returncode or not isinstance(result, dict):
+        return {"decision": "block", "reason": f"{twin} failed (exit {out.returncode}): {out.stderr[-1000:]}"}
+    return result
 
 
 def tool_name(payload: dict[str, Any]) -> str:
@@ -99,6 +111,12 @@ def tool_input(payload: dict[str, Any]) -> dict[str, Any]:
 
 def is_read(payload: dict[str, Any]) -> bool:
     return tool_name(payload).lower() in READ_TOOLS
+
+
+def _inside(path: Path, root: Path) -> Path:
+    """Path relative to the root, also when it is written in another letter case than the file system reports."""
+    top = next((p for p in (path, *path.parents) if p.exists() and p.samefile(root)), root)
+    return path.relative_to(top)
 
 
 def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
@@ -117,7 +135,7 @@ def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
         path = (base / Path(raw).expanduser()).resolve()
         # a repository nested in ours (.upstream/orca) is still ours to protect
         root = _tree_of(path) or (OWN_ROOT if path.is_relative_to(OWN_ROOT) else None)
-        target = (root, path.relative_to(root)) if root else (None, path)
+        target = (root, _inside(path, root)) if root else (None, path)
         if target not in result:
             result.append(target)
     return result
@@ -135,10 +153,11 @@ def extract_command(payload: dict[str, Any]) -> str:
     data = tool_input(payload)
     value = data.get("command") or data.get("cmd") or ""
     text = _without_heredoc_text(" ".join(map(str, value)) if isinstance(value, list) else str(value))
-    return _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
+    text = _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
+    return _TEXT_ARGUMENT_RE.sub(lambda m: _QUOTED_TEXT_RE.sub("TEXT", m.group()), text)
 
 
-def _emit(obj: dict[str, Any]) -> NoReturn:
+def emit(obj: dict[str, Any]) -> NoReturn:
     print(json.dumps(obj, ensure_ascii=False))
     sys.exit(0)
 
@@ -149,7 +168,7 @@ def allow() -> NoReturn:
 
 def deny(reason: str) -> NoReturn:
     """PreToolUse: block before execution and give the model the reason."""
-    _emit(
+    emit(
         {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -162,14 +181,14 @@ def deny(reason: str) -> NoReturn:
 
 def block(reason: str) -> NoReturn:
     """PostToolUse/Stop: send what to fix back to the model (on Stop, prevents stopping)."""
-    _emit({"decision": "block", "reason": reason})
+    emit({"decision": "block", "reason": reason})
 
 
 def context(event: str, message: str) -> NoReturn:
     """Add information to the model context without blocking."""
-    _emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}})
+    emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}})
 
 
 def notice(message: str) -> NoReturn:
     """Notice visible only to the user."""
-    _emit({"systemMessage": message})
+    emit({"systemMessage": message})

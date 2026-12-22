@@ -72,7 +72,7 @@ run_reviewer() { # <name> <result file>. ${a[@]+...} handles empty arrays with s
       python3 - > "$tmp/settings.json" <<'EOF'
 import json
 project = json.load(open(".claude/settings.json"))
-print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git diff --output:*)"]},
+print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git * --out*)"]},
                   "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]}}))
 EOF
       claude -p --no-session-persistence --setting-sources user --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
