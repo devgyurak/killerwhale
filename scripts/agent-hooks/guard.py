@@ -72,7 +72,8 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.)(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
-            rf"{_GIT}branch\b(?:{_SEG}\s-[a-zA-Z]*D|(?={_SEG}\s(?:-[a-zA-Z]*d|--delete\b))(?={_SEG}\s(?:-[a-zA-Z]*f|--force\b)))"
+            rf"{_GIT}branch\b{_SEG}\s(?:-[a-zA-Z]*[DMCf]|--force\b)|"
+            rf"{_GIT}switch\b{_SEG}\s(?:-[a-zA-Z]*C|--force-create\b)|{_GIT}(?:checkout|worktree\s+add)\b{_SEG}\s-[a-zA-Z]*B"  # moves a branch
         ),
         _LOSES_WORK,
     ),

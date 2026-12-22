@@ -39,6 +39,8 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
     failure = f"The stop gate cannot start, so nothing was checked: {type(exc).__name__}: {exc}"
     emit(block_a_few_times(read_payload(), failure))
 
+# seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
+LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 360, "tests": 360}
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
 # everything else could point a test at a personal profile (CODEX_HOME, XDG_CONFIG_HOME) or hold a token
@@ -86,7 +88,7 @@ def end_group(process: subprocess.Popen[bytes]) -> None:
     end_rest(process)
 
 
-def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
+def run(cmd: list[str], root: Path, timeout: int) -> str | None:
     """None on success, the tail of the output on failure."""
     with tempfile.TemporaryDirectory(prefix="killerwhale-gate-", ignore_cleanup_errors=True) as home, tempfile.TemporaryFile() as log:
         try:
@@ -118,13 +120,13 @@ def rust_problems(root: Path) -> list[str]:
         ("clippy", ["cargo", "clippy", "--workspace", "--locked", "--all-targets", "--quiet", "--", "-D", "warnings"]),
         ("tests", test),
     )
-    return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root))]
+    return [f"[{name}] {' '.join(cmd)}\n{failure}" for name, cmd in steps if (failure := run(cmd, root, LIMITS[name]))]
 
 
 def resolve(root: Path) -> list[str]:
     """Lets cargo update the lock file before the checks, so that a change during them is somebody else's."""
     cmd = ["cargo", "metadata", "--quiet", "--format-version=1"]
-    failure = run(cmd, root) if (root / "Cargo.toml").is_file() else None
+    failure = run(cmd, root, LIMITS["cargo metadata"]) if (root / "Cargo.toml").is_file() else None
     return [f"[cargo metadata] {' '.join(cmd)}\n{failure}"] if failure else []
 
 
@@ -170,10 +172,11 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None, fai
         return []
     if current == released:
         return [STILL_FAILING]
-    unresolved = resolve(root)
+    if unresolved := resolve(root):  # says nothing about the code, and may work the next time
+        return unresolved
     before = last_change(root)
     current = rust_fingerprint(root)
-    problems = unresolved or rust_problems(root)
+    problems = rust_problems(root)
     if touched := sorted({name for name, _ in set(before) ^ set(last_change(root))}):
         return [*problems, CHANGED + ", ".join(touched[:5])]
     if problems:
@@ -192,6 +195,8 @@ def identity(problem: str) -> str:
     """The same for the same problem in two runs. Test output holds run ids and comes in any order, so its failed tests count."""
     if failed := {a or b for a, b in _FAILED_TEST_RE.findall(problem)}:
         return "\n".join(sorted(failed))
+    if problem.startswith(CHANGED):
+        return CHANGED
     return "".join(c for c in problem if not c.isdigit())  # numbers such as compile times differ every run
 
 

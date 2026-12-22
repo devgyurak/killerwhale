@@ -66,6 +66,7 @@ def collect(root: Path = ROOT) -> list[Path]:
         and not name.startswith(SKIPPED_PREFIXES)
         and "target" not in Path(name).parts
         and (root / name).is_file()
+        and (root / name).resolve() == root.resolve() / name  # a link may lead to private files elsewhere
     ]
 
 

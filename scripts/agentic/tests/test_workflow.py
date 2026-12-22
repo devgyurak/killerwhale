@@ -95,6 +95,11 @@ class GuardCommands(unittest.TestCase):
             "git restore -SW src/a.rs",
             "git stash drop",
             "git branch -D topic",
+            "git branch -f topic main",
+            "git branch -M topic",
+            "git switch -C topic main",
+            "git checkout -q -B topic main",
+            "git worktree add -B topic ../t main",
             "git branch -fd topic",
             "git branch --delete -f topic",
             "git checkout HEAD README.md",
@@ -157,7 +162,6 @@ class GuardCommands(unittest.TestCase):
             "git checkout main # and back",
             "git checkout $(git merge-base HEAD develop)",
             'git checkout "$(git rev-parse origin/develop)"',
-            "git branch -f topic main",
             "git branch -d merged",
             'grep -n ".env" scripts/a.py',
             "cp ~/.config/ghostty/config fixtures/config",
@@ -370,7 +374,7 @@ class RustTestLint(unittest.TestCase):
 class StopGateRunner(unittest.TestCase):
     def test_given_command_when_running_then_it_sees_no_user_settings(self) -> None:
         script = f'[ "$HOME" != "{Path.home()}" ] && [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ -n "$CARGO_HOME" ]'
-        self.assertIsNone(stop_gate.run(["sh", "-c", script], ROOT))
+        self.assertIsNone(stop_gate.run(["sh", "-c", script], ROOT, timeout=60))
 
     def test_given_personal_profiles_when_running_then_they_are_not_passed_on(self) -> None:
         with patch.dict(os.environ, {"CODEX_HOME": "/x", "XDG_CONFIG_HOME": "/x", "GITHUB_TOKEN": "x", "CARGO_REGISTRY_TOKEN": "x"}):
@@ -388,7 +392,7 @@ class StopGateRunner(unittest.TestCase):
     def test_given_check_that_leaves_a_helper_when_it_ends_then_the_helper_ends_too(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pid = Path(tmp) / "pid"
-            self.assertIsNone(stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid}"], ROOT))
+            self.assertIsNone(stop_gate.run(["sh", "-c", f"sleep 60 & echo $! > {pid}"], ROOT, timeout=60))
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
     def test_given_gate_that_is_told_to_end_when_running_then_its_children_end_too(self) -> None:
@@ -397,7 +401,7 @@ class StopGateRunner(unittest.TestCase):
             code = (
                 "import signal, sys; from pathlib import Path; import stop_gate\n"
                 "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))\n"
-                f"stop_gate.run(['sh', '-c', 'echo $$ > {pid}.new; mv {pid}.new {pid}; sleep 30; true'], Path('/'))"
+                f"stop_gate.run(['sh', '-c', 'echo $$ > {pid}.new; mv {pid}.new {pid}; sleep 30; true'], Path('/'), 60)"
             )
             env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path[:2])}
             gate = subprocess.Popen([sys.executable, "-B", "-c", code], env=env)
@@ -407,7 +411,7 @@ class StopGateRunner(unittest.TestCase):
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
     def test_given_silent_failure_when_running_then_it_is_not_a_pass(self) -> None:
-        self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT) or "")
+        self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT, timeout=60) or "")
 
     def test_given_two_runs_of_the_same_failing_tests_when_comparing_then_they_are_the_same_problem(self) -> None:
         run = "Nextest run ID {}\n  FAIL [   0.0{}s] (1/2) kw a::{}\n  FAIL [   0.02s] (2/2) kw a::{}\n"
@@ -680,7 +684,7 @@ class ScratchRepo(unittest.TestCase):
         tools = self.base / "tools"
         tools.mkdir()
         cargo = tools / "cargo"
-        cargo.write_text("#!/bin/sh\necho broken; exit 1\n", encoding="utf-8")
+        cargo.write_text("#!/bin/sh\n[ \"$1\" = metadata ] || { echo broken; exit 1; }\n", encoding="utf-8")
         cargo.chmod(0o755)
         self.git("branch", "-f", "develop")
         self.git("checkout", "-q", "-b", "topic")
@@ -700,7 +704,7 @@ class ScratchRepo(unittest.TestCase):
             self.assertIn("broken", self.stop(self.repo, "a")["reason"])
             cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             self.assertEqual(self.stop(self.repo, "a"), {})
-            cargo.write_text("#!/bin/sh\necho again; exit 1\n", encoding="utf-8")
+            cargo.write_text("#!/bin/sh\n[ \"$1\" = metadata ] || { echo again; exit 1; }\n", encoding="utf-8")
             self.assertEqual(self.stop(self.repo, "a"), {}, "unchanged code that passed is not checked again")
             (self.repo / "crates/kw-new/a.rs").write_text("fn a() {}\n", encoding="utf-8")
             self.commit("more" + ack)
@@ -868,6 +872,35 @@ class ScratchRepo(unittest.TestCase):
                 patch.object(sync_agent_assets, "_place", side_effect=OSError(28, "full")), self.assertRaises(OSError):  # fmt: skip
             sync_agent_assets._replace(path, b"new", {})
         self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/*")], ["edited"])
+
+    def test_given_editor_still_writing_when_an_edit_is_put_back_as_a_copy_then_its_text_can_be_found(self) -> None:
+        path = self.base / "a.md"
+        path.write_text("edited", encoding="utf-8")
+        with path.open("a") as editor, patch.object(os, "link", side_effect=OSError(95, "")), patch.object(sync_agent_assets, "_ours", return_value=False):
+            self.assertFalse(sync_agent_assets._replace(path, b"new", {}))
+            editor.write(" late")
+        self.assertEqual(path.read_text(encoding="utf-8"), "edited")
+        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/a.md")], ["edited late"])
+
+    def test_given_dependencies_that_cannot_be_resolved_when_released_then_the_code_is_still_checked_later(self) -> None:
+        (self.repo / "crates/kw-core").mkdir(parents=True, exist_ok=True)
+        (self.repo / "crates/kw-core/Cargo.toml").write_text("", encoding="utf-8")
+        failed: list[str] = []
+        with patch.object(doc_sync, "state_dir", return_value=self.base), patch.object(stop_gate, "resolve", return_value=["offline"]):
+            self.assertEqual(stop_gate.rust_checks(self.repo, ["Cargo.toml"], None, failed), ["offline"])
+        self.assertEqual(failed, [])
+
+    def test_given_time_limits_when_adding_them_up_then_the_gate_ends_before_the_tools_end_it(self) -> None:
+        settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.assertLess(sum(limit + 5 for limit in stop_gate.LIMITS.values()), settings["hooks"]["Stop"][0]["hooks"][0]["timeout"] - 60)
+
+    def test_given_files_with_new_names_each_time_when_comparing_problems_then_they_are_the_same_problem(self) -> None:
+        self.assertEqual(*(stop_gate.identity(f"{stop_gate.CHANGED}left.{name}") for name in ("abc", "xyz")))
+
+    def test_given_link_to_a_file_elsewhere_when_linting_the_language_then_it_is_not_read(self) -> None:
+        (self.base / "note.md").write_text("한글", encoding="utf-8")  # lang-ok
+        (self.repo / "docs/note.md").symlink_to(self.base / "note.md")
+        self.assertNotIn("note.md", "".join(lint_language.check(self.repo)))
 
     def test_given_program_still_writing_to_a_generated_file_when_syncing_then_its_text_can_be_found(self) -> None:
         with (self.repo / ".agents/rules/rust.md").open("a") as editor:

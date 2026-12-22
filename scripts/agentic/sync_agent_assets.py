@@ -131,10 +131,14 @@ def _linked(path: Path) -> bool:
     return any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(ROOT) and p != ROOT)
 
 
-def _place(file: Path, place: Path) -> None:
-    """Puts the file at a place that must be free. Unlike a rename this never replaces what appeared there meanwhile."""
+def _place(file: Path, place: Path) -> bool:
+    """Puts the file at a place that must be free. Unlike a rename this never replaces what appeared there meanwhile.
+
+    False when only a copy is there: a program that has the file open still writes to the original.
+    """
     try:
         os.link(file, place)
+        return True
     except FileExistsError:
         raise
     except OSError:  # no hard links on this file system
@@ -145,17 +149,19 @@ def _place(file: Path, place: Path) -> None:
             except BaseException:  # a part of the file would look like all of it
                 place.unlink()
                 raise
+        return False
 
 
-def _put_back(old: Path, path: Path) -> None:
+def _put_back(old: Path, path: Path) -> bool:
+    """False when only a copy went back."""
     # when an editor saved again in the meantime, every version stays
     beside = (path.with_name(f"{path.name}.edited{number or ''}") for number in itertools.count())
     for place in itertools.chain([path], beside):
         try:
-            _place(old, place)
-            return
+            return _place(old, place)
         except FileExistsError:
             continue
+    return False
 
 
 def _keep(old: Path, path: Path) -> bool:
@@ -206,8 +212,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
                 keep = not _ours(path, old.read_bytes(), recorded)
             finally:
                 if keep:
-                    _put_back(old, path)
-                    disposable = True
+                    disposable = _put_back(old, path)
             if keep:
                 return False
             disposable = _keep(old, path)

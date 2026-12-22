@@ -57,7 +57,7 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 - The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
 - When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` for 30 days, for a program that was still writing to it. When `.git` is on another file system it stays next to the new one in a `.replaced-*` folder.
 - `git checkout <name>` is stopped when a file has that name and no branch does, in the folder that `-C` or `cd` leads to. When only the shell knows the folder (`-C "$x"`), it is stopped unless the name is a branch here. `git switch` is always possible. In a temporary folder (`/var/folders`, or `/tmp/` with `tmp`, `claude`, `codex`, or `killerwhale` in front) a repository that is not this one is taken for scratch, and work in it is not protected.
-- When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state. A program that keeps writing a file that is not ignored does the same; the message names the file. Only code that was really tested can be exempt after repeated failures.
+- When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state. A program that keeps writing a file that is not ignored does the same; the message names the file. A process that a finished test left running is ended with `cargo test`, but not with nextest, which gives every test a group of its own. Only code that was really tested can be exempt after repeated failures.
 
 ## Language
 
