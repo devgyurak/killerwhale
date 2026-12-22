@@ -7,7 +7,7 @@ use std::rc::Rc;
 use kw_app::ports::{TerminalError, TerminalNotice};
 use kw_core::session::GridSize;
 use libghostty_vt::effect::{self, DesktopNotification};
-use libghostty_vt::fmt::Formatter;
+use libghostty_vt::fmt::{Extras, Format, Formatter};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::{Error, Terminal};
 
@@ -153,10 +153,24 @@ impl Screen {
     }
 
     pub(crate) fn text(&self) -> Result<String, TerminalError> {
-        let mut formatter = Formatter::new(&self.terminal).map_err(failed)?;
-        let bytes = formatter.format_alloc(None).map_err(failed)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        text_of(&self.terminal)
     }
+}
+
+/// Screen and scrollback, with wrapped lines joined.
+pub(crate) fn text_of(terminal: &Terminal<'_>) -> Result<String, TerminalError> {
+    let mut formatter = Formatter::new(terminal).map_err(failed)?;
+    formatter.set_unwrap(Some(true)).map_err(failed)?;
+    let bytes = formatter.format_alloc(None).map_err(failed)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Escape sequences that draw a snapshot in another terminal, with its modes and cursor.
+pub fn redraw(snapshot: &[u8]) -> Result<Vec<u8>, Error> {
+    let terminal = decode(snapshot)?;
+    let mut formatter = Formatter::new(&terminal)?;
+    formatter.set_format(Some(Format::Vt))?.set_extras(Some(Extras::ALL))?;
+    Ok(formatter.format_alloc(None)?.to_vec())
 }
 
 /// Rebuilds a terminal from a snapshot. It answers no queries: the daemon's copy already does.

@@ -6,6 +6,7 @@ use std::sync::mpsc::Receiver;
 
 use kw_core::archive::Snapshot;
 use kw_core::git::{ListedWorktree, Status};
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use kw_core::removal::Known;
@@ -53,6 +54,9 @@ pub enum GitError {
     Unavailable(String),
     #[error("{0}")]
     Refused(String),
+    /// The worktree was moved aside for removal and could not be moved back.
+    #[error("{message}; the worktree is now at {}", .path.display())]
+    Stranded { path: PathBuf, message: String },
 }
 
 /// The repository that contains a folder.
@@ -96,13 +100,16 @@ pub trait Git: Send + Sync {
     fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection;
     /// Saves the working tree and index as commits held by `ref_name`. Does not change the working tree.
     fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
-    /// Removes only if nothing changed since the snapshot.
+    /// Removes only if nothing changed since the snapshot. Returns what could not be deleted. After an error other than
+    /// `Stranded` the worktree is in its place and complete.
     fn remove_snapshotted(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
-    ) -> Result<(), GitError>;
+    ) -> Result<Option<PathBuf>, GitError>;
+    /// Does the worktree hold exactly what the snapshot does?
+    fn matches(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<bool, GitError>;
     fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError>;
     /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached.
     fn restore(
@@ -128,7 +135,7 @@ pub trait Files: Send + Sync {
 
 /// Number of terminals and agents running in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &kw_core::id::WorkspaceId) -> Known<u32>;
+    fn count_in(&self, workspace: &WorkspaceId) -> Known<u32>;
 }
 
 /// What to run in a new terminal.
@@ -173,7 +180,11 @@ pub enum TerminalNotice {
         title: String,
         body: String,
     },
-    Exited(Option<i32>),
+    /// The last notice. `screen` is the final state, in the same format as `Attachment::snapshot`.
+    Exited {
+        code: Option<i32>,
+        screen: Option<Vec<u8>>,
+    },
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -195,10 +206,20 @@ pub trait Terminal: Send + Sync {
     /// Screen and scrollback as plain text.
     fn text(&self) -> Result<String, TerminalError>;
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError>;
+    /// Grows with every piece of output. Tells whether a stored screen is out of date.
+    fn output_count(&self) -> u64;
     /// Process group in the foreground, for finding out what runs in the terminal.
     fn foreground(&self) -> Option<u32>;
     /// Hangs up, then kills what is still there after a grace period. Returns at once.
     fn terminate(&self);
+}
+
+/// Screens of terminals, kept so that they survive the daemon.
+pub trait Screens: Send + Sync {
+    fn save(&self, session: &SessionId, screen: &[u8]) -> std::io::Result<()>;
+    /// None when nothing was saved.
+    fn load(&self, session: &SessionId) -> std::io::Result<Option<Vec<u8>>>;
+    fn delete(&self, session: &SessionId) -> std::io::Result<()>;
 }
 
 /// Called from the terminal's own thread. Must not block or call back into the terminal.
@@ -206,4 +227,6 @@ pub type NoticeSink = Box<dyn Fn(TerminalNotice) + Send>;
 
 pub trait Terminals: Send + Sync {
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError>;
+    /// Text of a saved screen.
+    fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError>;
 }

@@ -41,6 +41,10 @@ fn blocked<T: std::fmt::Debug>(result: Result<T, WorkspaceError>) -> Vec<Blocker
     blockers
 }
 
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+}
+
 fn status(dir: &Path) -> String {
     git(dir, &["status", "--porcelain", "-uall"])
 }
@@ -185,7 +189,7 @@ fn given_staged_unstaged_and_untracked_work_when_archiving_then_restore_brings_a
     let before = (status(&path), git(&path, &["rev-parse", "HEAD"]), git(&path, &["ls-files", "-s"]));
 
     // When
-    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().unwrap();
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
     let gone = !path.exists();
     let mut reopened = s.world.service();
     let restored = reopened.restore(&archive).unwrap();
@@ -207,7 +211,7 @@ fn given_branch_moved_after_archiving_when_restoring_then_worktree_is_detached_a
     let (id, path) = s.create("fix");
     write(&path.join("draft.txt"), "draft");
     let head = git(&path, &["rev-parse", "HEAD"]);
-    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().unwrap();
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
     git(&s.repo, &["checkout", "-q", "fix"]);
     git(&s.repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
 
@@ -286,4 +290,76 @@ fn given_unreadable_repository_when_refreshing_then_known_workspaces_are_kept() 
     // Then
     assert!(result.is_err());
     assert_eq!(s.service.all().len(), 2);
+}
+
+#[test]
+fn given_file_in_an_uninitialized_submodule_folder_when_archiving_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let library = s.world.monorepo("library");
+    let source = library.to_str().unwrap();
+    git(&s.repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+    git(&s.repo, &["commit", "-qm", "submodule"]);
+    let (id, path) = s.create("fix");
+    write(&path.join("vendor/library/draft.txt"), "only here");
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Archive, &[]);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::Submodules]);
+    assert_eq!(read(&path.join("vendor/library/draft.txt")), "only here");
+}
+
+#[test]
+fn given_folder_git_cannot_delete_when_archiving_then_archive_is_kept_and_leftover_reported() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("node_modules/locked/file"), "x");
+    set_mode(&path.join("node_modules/locked"), 0o500);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+
+    // Then
+    let leftover = removed.leftover.unwrap();
+    set_mode(&leftover.join("node_modules/locked"), 0o700);
+    assert!(!path.exists());
+    assert!(s.service.restore(&removed.archive.unwrap()).is_ok());
+}
+
+#[test]
+fn given_restore_that_was_not_recorded_when_restoring_again_then_the_workspace_keeps_its_identity() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("draft.txt"), "draft");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let mut other = s.world.service();
+    s.service.restore(&archive).unwrap();
+    git(&s.repo, &["update-ref", &format!("refs/killerwhale/archive/{archive}"), "HEAD"]);
+
+    // When
+    let restored = other.restore(&archive);
+
+    // Then
+    assert_eq!(restored.unwrap(), id);
+    assert_eq!(other.all().iter().filter(|w| w.path.as_path() == path).count(), 1);
+}
+
+#[test]
+fn given_tag_named_main_when_creating_without_base_then_current_branch_is_used() {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["tag", "main"]);
+    git(&s.repo, &["checkout", "-q", "-b", "trunk"]);
+    git(&s.repo, &["branch", "-d", "main"]);
+    git(&s.repo, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+
+    // When
+    let (_, path) = s.create("fix");
+
+    // Then
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "trunk"]));
 }

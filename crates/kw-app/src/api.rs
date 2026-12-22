@@ -1,0 +1,210 @@
+//! What clients can ask the daemon. The `kw` command and the GUI use the same requests.
+
+use std::path::PathBuf;
+
+use kw_core::archive::Archive;
+use kw_core::id::{ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::path::any_path;
+use kw_core::project::{Project, Workspace};
+use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
+use kw_core::session::{GridSize, Session};
+use serde::{Deserialize, Serialize};
+
+/// Raised on every incompatible change of the types below or of the framing.
+pub const PROTOCOL: u32 = 1;
+
+/// Who is asking, from the environment of the client process.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caller {
+    /// Set when the client runs inside one of our terminals.
+    pub session: Option<SessionId>,
+    #[serde(default, with = "any_path::option")]
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewSession {
+    /// Folder to start in. The workspace follows from it.
+    #[serde(default, with = "any_path::option")]
+    pub dir: Option<PathBuf>,
+    /// Starts in this workspace's start folder when `dir` is not given.
+    pub workspace: Option<WorkspaceId>,
+    /// Empty means the login shell.
+    #[serde(default)]
+    pub command: Vec<String>,
+    pub name: Option<String>,
+    pub size: Option<GridSize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Request {
+    Ping,
+    State,
+    /// Which workspace a folder belongs to.
+    Resolve {
+        #[serde(with = "any_path")]
+        dir: PathBuf,
+    },
+    AddProject {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        #[serde(default)]
+        as_folder: bool,
+    },
+    ForgetProject {
+        project: ProjectId,
+    },
+    RefreshProject {
+        project: ProjectId,
+    },
+    CreateWorktree {
+        project: ProjectId,
+        name: String,
+        base: Option<String>,
+        #[serde(default)]
+        exact: bool,
+    },
+    PlanRemoval {
+        workspace: WorkspaceId,
+        mode: RemovalMode,
+    },
+    RemoveWorktree {
+        workspace: WorkspaceId,
+        mode: RemovalMode,
+        #[serde(default)]
+        confirmed: Vec<Blocker>,
+    },
+    RestoreArchive {
+        archive: ArchiveId,
+    },
+    DiscardArchive {
+        archive: ArchiveId,
+    },
+    CreateSession(NewSession),
+    /// Runs an ended session again in its last folder, below its old output.
+    RestartSession {
+        session: SessionId,
+        size: Option<GridSize>,
+    },
+    RenameSession {
+        session: SessionId,
+        name: Option<String>,
+    },
+    WriteSession {
+        session: SessionId,
+        text: String,
+        /// Press Enter afterwards.
+        #[serde(default)]
+        submit: bool,
+    },
+    ReadSession {
+        session: SessionId,
+    },
+    StopSession {
+        session: SessionId,
+    },
+    /// Drops the record and screen of an ended session.
+    ForgetSession {
+        session: SessionId,
+    },
+    ResizeSession {
+        session: SessionId,
+        size: GridSize,
+    },
+    /// Turns this connection into the stream of one terminal.
+    Attach {
+        session: SessionId,
+        size: Option<GridSize>,
+    },
+    /// Turns this connection into a stream of `State` replies, one after every change.
+    Subscribe,
+    /// Ends the daemon. Refused while terminals run, unless forced.
+    Shutdown {
+        #[serde(default)]
+        force: bool,
+    },
+}
+
+/// Everything a client shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub projects: Vec<Project>,
+    pub workspaces: Vec<Workspace>,
+    pub archives: Vec<Archive>,
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", content = "value", rename_all = "snake_case")]
+pub enum Reply {
+    Done,
+    Pong {
+        version: String,
+        pid: u32,
+    },
+    State(Box<State>),
+    /// None when the folder belongs to no registered workspace.
+    Owner(Option<Workspace>),
+    Project(Project),
+    Workspace(Workspace),
+    Session(Session),
+    Plan {
+        facts: Box<RemovalFacts>,
+        blockers: Vec<Blocker>,
+    },
+    /// Set when the workspace was archived.
+    Removed {
+        archive: Option<ArchiveId>,
+        /// What could not be deleted. Everything in it is also in the archive, except ignored files.
+        #[serde(default, with = "any_path::option")]
+        leftover: Option<PathBuf>,
+    },
+    Text(String),
+    /// The snapshot follows as a binary frame, then output.
+    Attached {
+        size: GridSize,
+    },
+}
+
+/// Parts of a terminal stream that are not output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Resized {
+        size: GridSize,
+    },
+    Exited {
+        code: Option<i32>,
+    },
+    /// The client was too slow. Attach again to catch up.
+    Lagged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    Invalid,
+    NotFound,
+    /// Would lose something. `blockers` says what to confirm.
+    Blocked,
+    /// Not possible in the current state.
+    Conflict,
+    /// git, the disk or a program failed.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+    #[serde(default)]
+    pub blockers: Vec<Blocker>,
+}
+
+impl Failure {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into(), blockers: Vec::new() }
+    }
+}

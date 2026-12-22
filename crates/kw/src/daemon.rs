@@ -1,0 +1,150 @@
+//! Puts the daemon together, runs it, and starts it for clients.
+
+use std::error::Error;
+use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use kw_app::api::{Caller, Reply, Request};
+use kw_app::changes::Changes;
+use kw_app::engine::Engine;
+use kw_app::sessions::{SessionPorts, Sessions};
+use kw_app::workspaces::{Ports, Workspaces};
+use kw_core::session::SessionState;
+use kw_git::SystemGit;
+use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles};
+use kw_ipc::{Client, ClientError, Endpoint};
+use kw_store::SqliteStore;
+use kw_term::PtyTerminals;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+/// Longer than the grace period of a terminal, so that killed programs are recorded too.
+const END_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `KILLERWHALE_HOME`, or `~/.killerwhale`.
+pub fn home() -> Result<PathBuf, String> {
+    if let Some(home) = std::env::var_os("KILLERWHALE_HOME").filter(|home| !home.is_empty()) {
+        return std::path::absolute(home).map_err(|e| e.to_string());
+    }
+    std::env::home_dir().map(|home| home.join(".killerwhale")).ok_or_else(|| "cannot find the home folder".into())
+}
+
+fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
+    let home = endpoint.home();
+    let store = Arc::new(SqliteStore::open(&home.join("state.db"))?);
+    let (files, changes) = (Arc::new(SystemFiles), Arc::new(Changes::default()));
+    let env = vec![
+        ("KILLERWHALE_HOME".into(), home.to_string_lossy().into_owned()),
+        // Hooks and agents call this program by path: the shell may not have it on its PATH.
+        ("KILLERWHALE_CLI".into(), std::env::current_exe()?.to_string_lossy().into_owned()),
+    ];
+    let ports = SessionPorts {
+        store: store.clone(),
+        screens: Arc::new(ScreenFiles::new(home.join("screens"))),
+        terminals: Arc::new(PtyTerminals),
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(RandomIds),
+    };
+    let sessions = Arc::new(Sessions::open(ports, changes.clone(), env)?);
+    let ports = Ports {
+        store,
+        git: Arc::new(SystemGit::default()),
+        files: files.clone(),
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(RandomIds),
+        sessions: sessions.clone(),
+    };
+    let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
+    Ok(Arc::new(Engine::new(workspaces, sessions, files, changes, VERSION.into())))
+}
+
+/// Ends every terminal in an orderly way and leaves.
+fn end(engine: &Engine) -> ! {
+    let sessions = engine.sessions();
+    sessions.checkpoint();
+    for session in sessions.all().iter().filter(|session| session.state == SessionState::Running) {
+        let _ = sessions.stop(&session.id);
+    }
+    let until = Instant::now() + END_TIMEOUT;
+    while sessions.running() > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    kw_term::wait_for_terminations(END_TIMEOUT);
+    std::process::exit(0);
+}
+
+pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
+    // Leaves the terminal and session of whoever started us. Fails when we already lead a session, which is as good.
+    let _ = rustix::process::setsid();
+    let endpoint = Endpoint::new(home);
+    let Some(lock) = endpoint.lock()? else { return Err("a daemon is already running for this folder".into()) };
+    let engine = build(&endpoint)?;
+    let listener = endpoint.listen(&lock)?;
+
+    let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
+    let ending = engine.clone();
+    std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            end(&ending);
+        }
+    });
+    let saving = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(CHECKPOINT_INTERVAL);
+            saving.sessions().checkpoint();
+        }
+    });
+    let ending = engine.clone();
+    let shutdown: Arc<dyn Fn() + Send + Sync> = Arc::new(move || end(&ending));
+    kw_ipc::serve(&listener, &engine, VERSION, &shutdown);
+    Ok(())
+}
+
+/// Starts a daemon that outlives this process, and waits until it answers.
+pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Error>> {
+    // Creates the folder with the right permissions. A daemon starting at the same moment is fine: ours then gives way.
+    drop(endpoint.lock()?);
+    let log = endpoint.home().join("daemon.log");
+    let output = File::options().create(true).append(true).mode(0o600).open(&log)?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg0("killerwhale-daemon")
+        .args(["daemon", "run"])
+        .env("KILLERWHALE_HOME", endpoint.home())
+        // Staying in the caller's folder would keep it from being removed.
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(output)
+        .spawn()?;
+    let until = Instant::now() + START_TIMEOUT;
+    loop {
+        match Client::connect(endpoint, caller.clone()) {
+            Err(ClientError::NotRunning) if Instant::now() < until => {}
+            other => {
+                let mut client = other?;
+                // Another client may have been faster. Our daemon then gives way at once; without waiting for that it
+                // could still take over after the other one was stopped.
+                if !matches!(client.request(&Request::Ping)?, Reply::Pong { pid, .. } if pid == child.id()) {
+                    child.wait()?;
+                }
+                return Ok(client);
+            }
+        }
+        if let Some(status) = child.try_wait()?
+            && !status.success()
+            && matches!(Client::connect(endpoint, caller.clone()), Err(ClientError::NotRunning))
+        {
+            return Err(format!("the daemon ended while starting; see {}", log.display()).into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

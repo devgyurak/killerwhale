@@ -59,6 +59,13 @@ pub struct CreateWorktree {
     pub exact: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Removed {
+    pub archive: Option<ArchiveId>,
+    /// Folder that could not be deleted completely.
+    pub leftover: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RemovalPlan {
     pub facts: RemovalFacts,
@@ -330,7 +337,7 @@ impl Workspaces {
         id: &WorkspaceId,
         mode: RemovalMode,
         confirmed: &[Blocker],
-    ) -> Result<Option<ArchiveId>, WorkspaceError> {
+    ) -> Result<Removed, WorkspaceError> {
         let project = self.workspace(id)?.project.clone();
         self.refresh(&project)?;
         let plan = self.plan_removal(id, mode)?;
@@ -340,19 +347,19 @@ impl Workspaces {
         }
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
-        let archived = match mode {
-            RemovalMode::Archive => Some(self.archive(&root, workspace)?),
+        let removed = match mode {
+            RemovalMode::Archive => self.archive(&root, workspace)?,
             RemovalMode::Delete => {
                 self.ports.git.remove(&root, &workspace.path, !plan.blockers.is_empty())?;
-                None
+                Removed::default()
             }
         };
         self.ports.store.commit(&[Change::Delete { kind: WORKSPACE, id: id.to_string() }])?;
         self.workspaces.retain(|w| w.id != *id);
-        Ok(archived)
+        Ok(removed)
     }
 
-    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<ArchiveId, WorkspaceError> {
+    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
         let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
         let ref_name = Archive::ref_name(&id);
         let snapshot = self.ports.git.snapshot(&workspace.path, &ref_name)?;
@@ -360,18 +367,22 @@ impl Workspaces {
             Archive { id: id.clone(), repo: root.clone(), workspace, snapshot, archived_at: self.ports.clock.now() };
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
-        let removed = self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot);
-        if let Err(error) = removed {
-            if self.ports.files.may_exist(archive.workspace.path.as_path()) {
+        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
+            Ok(leftover) => {
+                self.archives.push(archive);
+                Ok(Removed { archive: Some(id), leftover })
+            }
+            // The worktree is not where it belongs, so the copy stays.
+            Err(error @ GitError::Stranded { .. }) => {
+                self.archives.push(archive);
+                Err(error.into())
+            }
+            Err(error) => {
                 self.ports.store.commit(&[Change::Delete { kind: ARCHIVE, id: id.to_string() }])?;
                 self.ports.git.delete_ref(root, &ref_name)?;
-            } else {
-                self.archives.push(archive);
+                Err(error.into())
             }
-            return Err(error.into());
         }
-        self.archives.push(archive);
-        Ok(id)
     }
 
     /// Restores an archived workspace in its original place. The snapshot is dropped only after success.
@@ -383,10 +394,19 @@ impl Workspaces {
         let owner = self.projects.iter().find(|p| p.root == root && p.kind == ProjectKind::Git);
         let owner = owner.ok_or_else(|| WorkspaceError::NotFound(format!("project {root}")))?;
         let old = Workspace { project: owner.id.clone(), ..archive.workspace };
-        self.ports.git.restore(&root, old.path.as_path(), old.branch.as_deref(), &archive.snapshot)?;
+        // An earlier attempt may have restored the files and then failed to record it.
+        let done = self.ports.files.may_exist(old.path.as_path())
+            && self.ports.git.matches(&old.path, &archive.snapshot).unwrap_or(false);
+        if !done {
+            self.ports.git.restore(&root, old.path.as_path(), old.branch.as_deref(), &archive.snapshot)?;
+        }
         let mut changes = vec![Change::Delete { kind: ARCHIVE, id: id.to_string() }];
         changes.push(put(WORKSPACE, old.id.as_str(), &old)?);
+        // A refresh in between has registered the folder under a new id. The old one keeps its history.
+        let duplicates = self.workspaces.iter().filter(|w| w.path == old.path && w.id != old.id);
+        changes.extend(duplicates.map(|w| Change::Delete { kind: WORKSPACE, id: w.id.to_string() }));
         self.ports.store.commit(&changes)?;
+        self.workspaces.retain(|w| w.path != old.path);
         self.archives.remove(at);
         let (project, workspace) = (old.project.clone(), old.id.clone());
         self.workspaces.push(old);

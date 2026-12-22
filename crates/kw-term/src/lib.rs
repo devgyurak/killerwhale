@@ -11,7 +11,7 @@ mod screen;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 use screen::Screen;
-pub use screen::decode;
+pub use screen::{decode, redraw};
 
 const READ_CHUNK: usize = 32 * 1024;
 /// Chunks waiting for the screen. The reader stops here and the kernel then blocks the program.
@@ -37,6 +37,17 @@ const DRAIN: Duration = Duration::from_millis(200);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
+/// Terminations that have not finished.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits until every terminated program is gone. Call it before the process ends, or some may survive it.
+pub fn wait_for_terminations(timeout: Duration) {
+    let until = Instant::now() + timeout;
+    while ENDING.load(Ordering::Acquire) > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 enum Request {
     Output(Vec<u8>),
     Resize(GridSize),
@@ -48,7 +59,8 @@ enum Request {
 }
 
 struct Input {
-    queue: Sender<Vec<u8>>,
+    /// Taken when the terminal ends, which ends the writer.
+    queue: Mutex<Option<Sender<Vec<u8>>>>,
     pending: AtomicUsize,
 }
 
@@ -59,7 +71,8 @@ impl Input {
             self.pending.fetch_sub(size, Ordering::AcqRel);
             return Err(TerminalError::InputFull);
         }
-        self.queue.send(bytes).map_err(|_| TerminalError::Ended)
+        let queue = lock(&self.queue);
+        queue.as_ref().and_then(|queue| queue.send(bytes).ok()).ok_or(TerminalError::Ended)
     }
 }
 
@@ -70,6 +83,7 @@ struct Shared {
     /// Present until the program is reaped. A pid may only be signalled while this is held.
     child: Mutex<Option<Pid>>,
     ended: AtomicBool,
+    output: AtomicU64,
     terminating: AtomicBool,
     /// Closing the other end wakes the reader and writer.
     wake: Mutex<Option<UnixStream>>,
@@ -81,15 +95,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// Signals the program's group and whatever job it put in the foreground.
-    fn signal(&self, signal: Signal) {
+    /// The program's group and the job it put in the foreground. Hangs them up.
+    fn hang_up(&self) -> Vec<Pid> {
         let child = lock(&self.child);
-        let Some(pid) = *child else { return };
+        let Some(pid) = *child else { return Vec::new() };
         let foreground = rustix::termios::tcgetpgrp(&self.master).ok().filter(|group| *group != pid);
-        for group in foreground.into_iter().chain([pid]) {
-            // Fails when the group is already gone, which is what we want.
-            let _ = rustix::process::kill_process_group(group, signal);
+        let groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
+        for group in &groups {
+            let _ = rustix::process::kill_process_group(*group, Signal::HUP);
+            // A stopped job cannot react to the hangup.
+            let _ = rustix::process::kill_process_group(*group, Signal::CONT);
         }
+        groups
     }
 
     fn ask<T>(
@@ -189,6 +206,7 @@ impl ScreenLoop {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
             let _ = self.shared.input.push(replies);
         }
+        self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
         notices.into_iter().for_each(&self.notices);
     }
@@ -235,9 +253,11 @@ impl ScreenLoop {
         }
         let code = exited.and_then(|(code, _)| code);
         self.shared.ended.store(true, Ordering::Release);
+        let screen = self.screen.snapshot().ok();
         self.broadcast(&TerminalEvent::Exited(code));
         lock(&self.shared.wake).take();
-        (self.notices)(TerminalNotice::Exited(code));
+        lock(&self.shared.input.queue).take();
+        (self.notices)(TerminalNotice::Exited { code, screen });
     }
 }
 
@@ -267,6 +287,10 @@ impl Terminal for PtyTerminal {
         self.0.ask(Request::Snapshot)
     }
 
+    fn output_count(&self) -> u64 {
+        self.0.output.load(Ordering::Relaxed)
+    }
+
     fn foreground(&self) -> Option<u32> {
         let group = rustix::termios::tcgetpgrp(&self.0.master).ok()?;
         u32::try_from(group.as_raw_nonzero().get()).ok()
@@ -276,16 +300,23 @@ impl Terminal for PtyTerminal {
         if self.0.terminating.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.0.signal(Signal::HUP);
-        // A stopped job cannot react to the hangup.
-        self.0.signal(Signal::CONT);
-        let shared = self.0.clone();
+        let mut groups = self.0.hang_up();
+        ENDING.fetch_add(1, Ordering::AcqRel);
         std::thread::spawn(move || {
             let until = Instant::now() + KILL_GRACE;
-            while Instant::now() < until && lock(&shared.child).is_some() {
-                std::thread::sleep(Duration::from_millis(50));
+            // The shell often ends before the agent in its foreground, so each group is watched by itself. The kernel
+            // gives no new process the number of a group that still has members.
+            loop {
+                groups.retain(|group| rustix::process::test_kill_process_group(*group).is_ok());
+                if groups.is_empty() || Instant::now() >= until {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            shared.signal(Signal::KILL);
+            for group in groups {
+                let _ = rustix::process::kill_process_group(group, Signal::KILL);
+            }
+            ENDING.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
@@ -304,6 +335,10 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), Termin
 }
 
 impl Terminals for PtyTerminals {
+    fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError> {
+        screen::text_of(&screen::decode(screen).map_err(|e| TerminalError::Failed(e.to_string()))?)
+    }
+
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError> {
         let spec = TerminalSpec { size: spec.size.clamped(), ..spec.clone() };
         let (wake, woken) = UnixStream::pair().map_err(|e| TerminalError::Failed(e.to_string()))?;
@@ -314,9 +349,10 @@ impl Terminals for PtyTerminals {
         let shared = Arc::new(Shared {
             master: pty.master,
             requests,
-            input: Input { queue, pending: AtomicUsize::new(0) },
+            input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
             child: Mutex::new(Some(Pid::from_child(&pty.child))),
             ended: AtomicBool::new(false),
+            output: AtomicU64::new(0),
             terminating: AtomicBool::new(false),
             wake: Mutex::new(Some(wake)),
         });

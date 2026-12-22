@@ -9,12 +9,12 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Feature | Orca location | Status | Crate |
 | --- | --- | --- | --- |
 | Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | in progress | `kw-core`, `kw-app`, `kw-git` |
-| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term` |
+| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term`, `kw-ipc`, `kw` |
 | Agent launch | `src/main/agent-launch` | candidate | |
 | Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
-| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | candidate | |
+| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
-| CLI | `src/cli` | candidate | |
+| CLI | `src/cli` | in progress | `kw` |
 | Ghostty settings import | `src/main/ghostty` | candidate | |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
 
@@ -32,6 +32,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
+| `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition
 
@@ -69,7 +70,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 
 | Feature | Reason | Status |
 | --- | --- | --- |
-| `libghostty` terminal | User decision | planned |
+| `libghostty` terminal | User decision | in progress |
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |

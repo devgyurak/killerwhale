@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{SessionId, WorkspaceId};
+use crate::path::any_path;
 use crate::project::Millis;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +43,10 @@ pub struct Session {
     /// None when the folder belongs to no registered workspace.
     pub workspace: Option<WorkspaceId>,
     /// Where it was started.
+    #[serde(with = "any_path")]
     pub start_dir: PathBuf,
     /// Last known folder of the shell. A restart begins here.
+    #[serde(with = "any_path")]
     pub cwd: PathBuf,
     /// Program and arguments. Empty means the login shell.
     pub command: Vec<String>,
@@ -73,13 +76,15 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
 
     fn session(state: SessionState) -> Session {
         Session {
             id: SessionId::new("ses_1"),
             workspace: None,
-            start_dir: "/w".into(),
+            start_dir: std::ffi::OsString::from_vec(b"/w\xff".to_vec()).into(),
             cwd: "/w/a".into(),
             command: vec![],
             name: None,

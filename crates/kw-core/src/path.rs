@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// An absolute path with symlinks and letter case resolved. Adapters build it from the real file system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "PathBuf", into = "PathBuf")]
+#[serde(try_from = "any_path::Path", into = "any_path::Path")]
 pub struct CanonicalPath(PathBuf);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -36,16 +36,71 @@ impl CanonicalPath {
     }
 }
 
-impl TryFrom<PathBuf> for CanonicalPath {
+impl TryFrom<any_path::Path> for CanonicalPath {
     type Error = NotCanonical;
-    fn try_from(path: PathBuf) -> Result<Self, NotCanonical> {
+    fn try_from(path: any_path::Path) -> Result<Self, NotCanonical> {
         Self::new(path)
     }
 }
 
-impl From<CanonicalPath> for PathBuf {
+impl From<CanonicalPath> for any_path::Path {
     fn from(path: CanonicalPath) -> Self {
-        path.0
+        path.0.into()
+    }
+}
+
+/// Stores paths that are not UTF-8, which Linux allows. Without it one such folder would keep a whole repository from
+/// being saved. For `#[serde(with = "any_path")]`.
+pub mod any_path {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub enum Path {
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+
+    impl From<PathBuf> for Path {
+        fn from(path: PathBuf) -> Self {
+            match path.into_os_string().into_string() {
+                Ok(text) => Self::Text(text),
+                Err(raw) => Self::Bytes(raw.into_vec()),
+            }
+        }
+    }
+
+    impl From<Path> for PathBuf {
+        fn from(path: Path) -> Self {
+            match path {
+                Path::Text(text) => text.into(),
+                Path::Bytes(raw) => OsString::from_vec(raw).into(),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(path: &std::path::Path, serializer: S) -> Result<S::Ok, S::Error> {
+        Path::from(path.to_path_buf()).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Path::deserialize(deserializer).map(PathBuf::from)
+    }
+
+    pub mod option {
+        use super::{Deserialize, Deserializer, Path, PathBuf, Serialize, Serializer};
+
+        pub fn serialize<S: Serializer>(path: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error> {
+            path.clone().map(Path::from).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<PathBuf>, D::Error> {
+            Ok(Option::<Path>::deserialize(deserializer)?.map(PathBuf::from))
+        }
     }
 }
 

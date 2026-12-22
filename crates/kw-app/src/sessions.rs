@@ -1,0 +1,444 @@
+//! Running terminals and the records of ended ones.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::project::Workspace;
+use kw_core::removal::Known;
+use kw_core::session::{GridSize, Session, SessionState};
+
+use crate::api::{Failure, FailureKind};
+use crate::changes::Changes;
+use crate::ports::{
+    Attachment, Change, Clock, Ids, LiveSessions, Screens, Store, StoreError, Terminal, TerminalError, TerminalEvent,
+    TerminalNotice, TerminalSpec, Terminals,
+};
+
+const SESSION: &str = "session";
+
+#[derive(Clone)]
+pub struct SessionPorts {
+    pub store: Arc<dyn Store>,
+    pub screens: Arc<dyn Screens>,
+    pub terminals: Arc<dyn Terminals>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn Ids>,
+}
+
+struct Live {
+    terminal: Arc<dyn Terminal>,
+    /// Output count at the last saved screen.
+    saved_at: u64,
+}
+
+#[derive(Default)]
+struct Table {
+    records: BTreeMap<SessionId, Session>,
+    live: HashMap<SessionId, Live>,
+    /// Terminals being started, by workspace. They count as live already.
+    starting: HashMap<SessionId, Option<WorkspaceId>>,
+    /// Workspaces being removed. No terminal may start there.
+    closing: HashSet<WorkspaceId>,
+}
+
+pub struct Sessions {
+    ports: SessionPorts,
+    changes: Arc<Changes>,
+    /// Added to the environment of every terminal.
+    env: Vec<(String, String)>,
+    table: Mutex<Table>,
+}
+
+/// While held, no terminal starts in the workspace.
+pub struct Closing<'a> {
+    sessions: &'a Sessions,
+    workspace: WorkspaceId,
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.sessions.table().closing.remove(&self.workspace);
+    }
+}
+
+pub struct NewTerminal<'a> {
+    pub workspace: Option<&'a Workspace>,
+    pub dir: PathBuf,
+    pub command: Vec<String>,
+    pub name: Option<String>,
+    pub size: GridSize,
+}
+
+fn stored(e: StoreError) -> Failure {
+    Failure::new(FailureKind::Unavailable, e.to_string())
+}
+
+fn terminal_failure(e: TerminalError) -> Failure {
+    let kind = match e {
+        TerminalError::Ended | TerminalError::InputFull => FailureKind::Conflict,
+        TerminalError::Spawn { .. } | TerminalError::Failed(_) => FailureKind::Unavailable,
+    };
+    Failure::new(kind, e.to_string())
+}
+
+fn not_found(id: &SessionId) -> Failure {
+    Failure::new(FailureKind::NotFound, format!("no such session: {id}"))
+}
+
+fn ended(id: &SessionId) -> Failure {
+    Failure::new(FailureKind::Conflict, format!("session {id} has ended"))
+}
+
+fn record(session: &Session) -> Result<Change, Failure> {
+    let json = serde_json::to_string(session).map_err(|e| Failure::new(FailureKind::Unavailable, e.to_string()))?;
+    Ok(Change::Put { kind: SESSION, id: session.id.to_string(), json })
+}
+
+impl Sessions {
+    /// Records that still say "running" belong to a daemon that is gone.
+    pub fn open(ports: SessionPorts, changes: Arc<Changes>, env: Vec<(String, String)>) -> Result<Self, Failure> {
+        let mut records = BTreeMap::new();
+        let mut updates = Vec::new();
+        for (id, json) in ports.store.load(SESSION).map_err(stored)? {
+            let mut session: Session = serde_json::from_str(&json).map_err(|e| {
+                Failure::new(FailureKind::Unavailable, format!("stored session {id} is unreadable: {e}"))
+            })?;
+            if session.interrupt() {
+                updates.push(record(&session)?);
+            }
+            records.insert(session.id.clone(), session);
+        }
+        ports.store.commit(&updates).map_err(stored)?;
+        Ok(Self { ports, changes, env, table: Mutex::new(Table { records, ..Table::default() }) })
+    }
+
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn all(&self) -> Vec<Session> {
+        let mut all: Vec<_> = self.table().records.values().cloned().collect();
+        all.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        all
+    }
+
+    pub fn get(&self, id: &SessionId) -> Result<Session, Failure> {
+        self.table().records.get(id).cloned().ok_or_else(|| not_found(id))
+    }
+
+    fn live(&self, id: &SessionId) -> Result<Arc<dyn Terminal>, Failure> {
+        let table = self.table();
+        if let Some(live) = table.live.get(id) {
+            return Ok(live.terminal.clone());
+        }
+        Err(if table.records.contains_key(id) { ended(id) } else { not_found(id) })
+    }
+
+    /// Stops new terminals in a workspace until the result is dropped.
+    pub fn close(&self, workspace: &WorkspaceId) -> Result<Closing<'_>, Failure> {
+        if !self.table().closing.insert(workspace.clone()) {
+            return Err(Failure::new(FailureKind::Conflict, "the workspace is already being removed"));
+        }
+        Ok(Closing { sessions: self, workspace: workspace.clone() })
+    }
+
+    pub fn create(self: &Arc<Self>, new: NewTerminal<'_>) -> Result<Session, Failure> {
+        let id = SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()));
+        let session = Session {
+            id,
+            workspace: new.workspace.map(|w| w.id.clone()),
+            start_dir: new.dir.clone(),
+            cwd: new.dir,
+            command: new.command,
+            name: new.name,
+            title: String::new(),
+            size: new.size.clamped(),
+            started_at: self.ports.clock.now(),
+            state: SessionState::Running,
+        };
+        self.start(session, new.workspace, None)
+    }
+
+    /// Runs the command again in `dir`. `workspace` is the owner of `dir` now.
+    pub fn restart(
+        self: &Arc<Self>,
+        id: &SessionId,
+        dir: PathBuf,
+        workspace: Option<&Workspace>,
+        size: Option<GridSize>,
+    ) -> Result<Session, Failure> {
+        let mut session = self.get(id)?;
+        if session.is_running() {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {id} is still running")));
+        }
+        session.workspace = workspace.map(|w| w.id.clone());
+        // The start folder decides the owner, so it has to move along with it.
+        session.start_dir.clone_from(&dir);
+        session.cwd = dir;
+        session.size = size.unwrap_or(session.size).clamped();
+        session.started_at = self.ports.clock.now();
+        session.state = SessionState::Running;
+        // An unreadable screen only costs the old output.
+        let previous = self.ports.screens.load(id).unwrap_or_default();
+        self.start(session, workspace, previous)
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        session: Session,
+        workspace: Option<&Workspace>,
+        previous: Option<Vec<u8>>,
+    ) -> Result<Session, Failure> {
+        let id = session.id.clone();
+        self.reserve(&session)?;
+        let started = self.spawn(&session, workspace, previous);
+        let mut table = self.table();
+        table.starting.remove(&id);
+        let terminal = started?;
+        // It may have ended already. The notice then waits for this lock and finds the record.
+        table.live.insert(id.clone(), Live { terminal, saved_at: 0 });
+        table.records.insert(id, session.clone());
+        drop(table);
+        self.changes.announce();
+        Ok(session)
+    }
+
+    fn reserve(&self, session: &Session) -> Result<(), Failure> {
+        let mut table = self.table();
+        if session.workspace.as_ref().is_some_and(|w| table.closing.contains(w)) {
+            return Err(Failure::new(FailureKind::Conflict, "the workspace is being removed"));
+        }
+        if table.live.contains_key(&session.id) || table.starting.contains_key(&session.id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {} is still running", session.id)));
+        }
+        table.starting.insert(session.id.clone(), session.workspace.clone());
+        Ok(())
+    }
+
+    fn spawn(
+        self: &Arc<Self>,
+        session: &Session,
+        workspace: Option<&Workspace>,
+        previous: Option<Vec<u8>>,
+    ) -> Result<Arc<dyn Terminal>, Failure> {
+        // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
+        self.ports.store.commit(&[record(session)?]).map_err(stored)?;
+        let mut env = self.env.clone();
+        env.push(("KILLERWHALE_SESSION".into(), session.id.to_string()));
+        if let Some(workspace) = workspace {
+            env.push(("KILLERWHALE_WORKSPACE".into(), workspace.id.to_string()));
+            env.push(("KILLERWHALE_WORKSPACE_PATH".into(), workspace.path.as_path().to_string_lossy().into_owned()));
+            if let Some(port) = workspace.port_base {
+                env.push(("KILLERWHALE_PORT".into(), port.to_string()));
+            }
+        }
+        let spec = TerminalSpec {
+            command: session.command.clone(),
+            cwd: session.cwd.clone(),
+            env,
+            size: session.size,
+            previous,
+        };
+        let (weak, id) = (Arc::downgrade(self), session.id.clone());
+        let sink = Box::new(move |notice| {
+            if let Some(sessions) = weak.upgrade() {
+                sessions.notice(&id, notice);
+            }
+        });
+        self.ports.terminals.spawn(&spec, sink).map_err(|e| {
+            let mut failed = session.clone();
+            failed.state = SessionState::Exited { code: None, at: self.ports.clock.now() };
+            // Keeps an earlier record truthful; a new one that never ran is of no use.
+            let undo = if self.table().records.contains_key(&session.id) {
+                record(&failed).ok()
+            } else {
+                Some(Change::Delete { kind: SESSION, id: session.id.to_string() })
+            };
+            let _ = self.ports.store.commit(undo.as_slice());
+            terminal_failure(e)
+        })
+    }
+
+    fn notice(&self, id: &SessionId, notice: TerminalNotice) {
+        let now = self.ports.clock.now();
+        if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
+            // Without it the ended session shows its last checkpoint.
+            let _ = self.ports.screens.save(id, screen);
+        }
+        let mut table = self.table();
+        let Some(session) = table.records.get_mut(id) else { return };
+        let mut keep = false;
+        match notice {
+            // Programs animate the title many times a second, so it is only stored with other changes.
+            TerminalNotice::Title(title) => session.title = title,
+            TerminalNotice::Cwd(dir) => {
+                keep = session.cwd != dir;
+                session.cwd = dir;
+            }
+            TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
+            TerminalNotice::Exited { code, .. } => {
+                session.state = SessionState::Exited { code, at: now };
+                keep = true;
+            }
+        }
+        let session = session.clone();
+        if !session.is_running() {
+            table.live.remove(id);
+        }
+        // Stored under the lock, so an older state cannot be written over a newer one.
+        if keep && let Ok(change) = record(&session) {
+            let _ = self.ports.store.commit(&[change]);
+        }
+        drop(table);
+        self.changes.announce();
+    }
+
+    /// Current screen and what follows. For an ended session, its last screen.
+    pub fn attach(&self, id: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
+        match self.live(id) {
+            Ok(terminal) => {
+                if let Some(size) = size {
+                    self.resize(id, size)?;
+                }
+                match terminal.attach() {
+                    Ok(attachment) => return Ok(attachment),
+                    Err(TerminalError::Ended) => {}
+                    Err(e) => return Err(terminal_failure(e)),
+                }
+            }
+            Err(e) if e.kind == FailureKind::NotFound => return Err(e),
+            Err(_) => {}
+        }
+        let session = self.get(id)?;
+        let snapshot = self.last_screen(id)?;
+        let (sender, events) = std::sync::mpsc::sync_channel(1);
+        let code = if let SessionState::Exited { code, .. } = session.state { code } else { None };
+        let _ = sender.send(TerminalEvent::Exited(code));
+        Ok(Attachment { size: session.size, snapshot, events })
+    }
+
+    pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
+        self.live(id)?.write(bytes).map_err(terminal_failure)
+    }
+
+    pub fn resize(&self, id: &SessionId, size: GridSize) -> Result<(), Failure> {
+        self.live(id)?.resize(size).map_err(terminal_failure)?;
+        if let Some(session) = self.table().records.get_mut(id) {
+            session.size = size.clamped();
+        }
+        Ok(())
+    }
+
+    /// Empty when the session ended before a screen was saved.
+    fn last_screen(&self, id: &SessionId) -> Result<Vec<u8>, Failure> {
+        let screen = self.ports.screens.load(id).map_err(|e| {
+            Failure::new(FailureKind::Unavailable, format!("the screen of session {id} is unreadable: {e}"))
+        })?;
+        Ok(screen.unwrap_or_default())
+    }
+
+    /// Screen and scrollback. For an ended session, as it was at the end.
+    pub fn text(&self, id: &SessionId) -> Result<String, Failure> {
+        match self.live(id).map(|terminal| terminal.text()) {
+            Ok(Err(TerminalError::Ended)) => {}
+            Ok(result) => return result.map_err(terminal_failure),
+            Err(e) if e.kind == FailureKind::NotFound => return Err(e),
+            Err(_) => {}
+        }
+        let screen = self.last_screen(id)?;
+        if screen.is_empty() {
+            Ok(String::new())
+        } else {
+            self.ports.terminals.text_of(&screen).map_err(terminal_failure)
+        }
+    }
+
+    /// Returns once the program was told to end. The record changes when it did.
+    pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
+        self.live(id)?.terminate();
+        Ok(())
+    }
+
+    /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
+    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+        let mut table = self.table();
+        let mut updates = Vec::new();
+        for session in table.records.values_mut() {
+            let Some(workspace) = owner(&session.start_dir) else { continue };
+            if session.workspace != workspace {
+                session.workspace = workspace;
+                updates.extend(record(session).ok());
+            }
+        }
+        // Worked out again on every start, so a failed write only delays it.
+        let _ = self.ports.store.commit(&updates);
+    }
+
+    pub fn rename(&self, id: &SessionId, name: Option<String>) -> Result<Session, Failure> {
+        let mut table = self.table();
+        let session = table.records.get_mut(id).ok_or_else(|| not_found(id))?;
+        let renamed = Session { name: name.filter(|n| !n.trim().is_empty()), ..session.clone() };
+        self.ports.store.commit(&[record(&renamed)?]).map_err(stored)?;
+        *session = renamed.clone();
+        drop(table);
+        self.changes.announce();
+        Ok(renamed)
+    }
+
+    pub fn forget(&self, id: &SessionId) -> Result<(), Failure> {
+        let mut table = self.table();
+        if table.live.contains_key(id) || table.starting.contains_key(id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {id} is still running; stop it first")));
+        }
+        if !table.records.contains_key(id) {
+            return Err(not_found(id));
+        }
+        let gone = Change::Delete { kind: SESSION, id: id.to_string() };
+        self.ports.store.commit(&[gone]).map_err(stored)?;
+        table.records.remove(id);
+        drop(table);
+        // A leftover file is harmless and never shown.
+        let _ = self.ports.screens.delete(id);
+        self.changes.announce();
+        Ok(())
+    }
+
+    pub fn running(&self) -> usize {
+        let table = self.table();
+        table.live.len() + table.starting.len()
+    }
+
+    /// Saves the screens that changed since the last call, for a daemon that dies without warning.
+    pub fn checkpoint(&self) {
+        let due: Vec<_> = {
+            let table = self.table();
+            let changed = table.live.iter().filter(|(_, live)| live.terminal.output_count() != live.saved_at);
+            changed.map(|(id, live)| (id.clone(), live.terminal.clone())).collect()
+        };
+        for (id, terminal) in due {
+            let count = terminal.output_count();
+            let Ok(screen) = terminal.snapshot() else { continue };
+            let mut table = self.table();
+            // The final screen is saved after the record leaves `live`; never replace it with an older one.
+            if let Some(live) = table.live.get_mut(&id)
+                && self.ports.screens.save(&id, &screen).is_ok()
+            {
+                live.saved_at = count;
+            }
+        }
+    }
+}
+
+impl LiveSessions for Sessions {
+    fn count_in(&self, workspace: &WorkspaceId) -> Known<u32> {
+        let table = self.table();
+        let running = table
+            .live
+            .keys()
+            .filter(|id| table.records.get(id).is_some_and(|session| session.workspace.as_ref() == Some(workspace)));
+        let starting = table.starting.values().filter(|w| w.as_ref() == Some(workspace));
+        Known::Yes(u32::try_from(running.count() + starting.count()).unwrap_or(u32::MAX))
+    }
+}

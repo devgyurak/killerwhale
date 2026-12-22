@@ -18,8 +18,20 @@ use rustix::termios::Winsize;
 
 /// Variables of the terminal or tool killerwhale was started from. A child that saw them would report to the
 /// wrong application. `ORCA_` in particular must not leak: Orca's hooks would claim our agents.
-const FOREIGN: &[&str] =
-    &["ORCA_", "GHOSTTY_", "KITTY_", "WEZTERM_", "ITERM_", "TMUX", "ZELLIJ", "VSCODE_", "CLAUDECODE", "CLAUDE_CODE_"];
+/// Our own are dropped too: a daemon started inside a terminal would pass that terminal's identity to all others.
+const FOREIGN: &[&str] = &[
+    "ORCA_",
+    "KILLERWHALE_",
+    "GHOSTTY_",
+    "KITTY_",
+    "WEZTERM_",
+    "ITERM_",
+    "TMUX",
+    "ZELLIJ",
+    "VSCODE_",
+    "CLAUDECODE",
+    "CLAUDE_CODE_",
+];
 const FOREIGN_EXACT: &[&str] = &[
     "TERM_SESSION_ID",
     "TERM_PROGRAM",
@@ -137,6 +149,6 @@ mod tests {
         let kept: Vec<_> = names.into_iter().filter(|name| !foreign(name)).collect();
 
         // Then
-        assert_eq!(kept, ["PATH", "HOME", "TERM", "KILLERWHALE_HOME"]);
+        assert_eq!(kept, ["PATH", "HOME", "TERM"]);
     }
 }

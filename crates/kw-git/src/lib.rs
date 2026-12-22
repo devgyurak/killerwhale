@@ -14,7 +14,8 @@ use kw_core::removal::Known;
 use run::{Invocation, Output};
 
 /// Tried in order when the remote default branch is unknown. Source: Orca src/shared/git/refs/git-default-base-ref.ts
-const BASE_CANDIDATES: &[&str] = &["origin/main", "origin/master", "main", "master", "HEAD"];
+const BASE_CANDIDATES: &[&str] =
+    &["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"];
 const OPERATION_FILES: &[&str] =
     &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
 
@@ -106,6 +107,46 @@ impl SystemGit {
         output.ok().and_then(|o| text(&o).parse().ok()).map_or(Known::Unknown, Known::Yes)
     }
 
+    fn symbolic_ref(&self, dir: &Path, name: &str) -> Result<Option<String>, GitError> {
+        let output = self.call(Invocation::read(dir, &["symbolic-ref", "--quiet", name]))?;
+        Ok(output.success.then(|| text(&output.stdout)))
+    }
+
+    /// Moves the worktree aside, checks it there, and only then deletes it. An editor that saves in the meantime no
+    /// longer finds the folder, so nothing newer than the snapshot can be deleted.
+    fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot) -> Result<Option<PathBuf>, GitError> {
+        let failed = |message: String| GitError::Failed { command: "worktree remove".into(), message };
+        let name = worktree.file_name().ok_or_else(|| failed("not a worktree".into()))?.to_string_lossy();
+        let aside = worktree.with_file_name(format!(".{name}.removing-{}", &snapshot.work[..8]));
+        if aside.symlink_metadata().is_ok() {
+            return Err(GitError::Refused(format!("{} is in the way", aside.display())));
+        }
+        std::fs::rename(worktree, &aside).map_err(|e| failed(format!("cannot move the worktree: {e}")))?;
+        let back = |cause: GitError| match std::fs::rename(&aside, worktree) {
+            Ok(()) => cause,
+            Err(e) => GitError::Stranded { path: aside.clone(), message: format!("{cause}; moving back failed: {e}") },
+        };
+        match self.matches_snapshot(&aside, snapshot) {
+            Ok(true) => {}
+            Ok(false) => {
+                let message = "the working tree changed while it was being archived; nothing was removed";
+                return Err(back(GitError::Refused(message.into())));
+            }
+            Err(e) => return Err(back(e)),
+        }
+        // git now only drops its entry, because the folder is gone. It may have noticed the move and know the new place.
+        let forget = |path: &Path, args: &[&str]| self.ok(Invocation::write(repo, args).arg(path));
+        if let Err(e) = forget(worktree, &["worktree", "remove", "--"])
+            && forget(&aside, &["worktree", "remove", "--force", "--"]).is_err()
+        {
+            return Err(back(e));
+        }
+        match std::fs::remove_dir_all(&aside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Ok(Some(aside)),
+            _ => Ok(None),
+        }
+    }
+
     /// Paths of tracked submodules.
     fn gitlinks(&self, worktree: &Path, index: Option<&Path>) -> Result<Vec<PathBuf>, GitError> {
         let mut call = Invocation::read(worktree, &["ls-files", "--stage", "-z"]);
@@ -118,8 +159,12 @@ impl SystemGit {
     }
 
     fn has_submodules(&self, worktree: &Path) -> Result<bool, GitError> {
-        let initialized = |link: &PathBuf| worktree.join(link).join(".git").symlink_metadata().is_ok();
-        Ok(self.git_dir(worktree)?.join("modules").exists() || self.gitlinks(worktree, None)?.iter().any(initialized))
+        // Files in the folder of an uninitialized submodule appear in no git output. Unreadable counts as filled.
+        let filled = |link: &PathBuf| match std::fs::read_dir(worktree.join(link)) {
+            Ok(mut entries) => entries.next().is_some(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
+        Ok(self.git_dir(worktree)?.join("modules").exists() || self.gitlinks(worktree, None)?.iter().any(filled))
     }
 
     /// Changes `git status` does not mention: assume-unchanged files, and present files hidden by skip-worktree.
@@ -184,7 +229,7 @@ impl Git for SystemGit {
         let output = self.ok(Invocation::read(repo.as_path(), &["worktree", "list", "--porcelain", "-z"]))?;
         let mut list = parse_worktree_list(&output);
         if let (Some(root), Some(first)) = (self.main_toplevel(repo.as_path())?, list.first_mut()) {
-            first.path = root.into();
+            first.path = root.as_path().to_path_buf();
         }
         Ok(list)
     }
@@ -196,15 +241,24 @@ impl Git for SystemGit {
 
     fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError> {
         let dir = repo.as_path();
-        let head =
-            self.call(Invocation::read(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]))?;
-        let remote = head.success.then(|| text(&head.stdout));
-        for name in remote.iter().map(String::as_str).chain(BASE_CANDIDATES.iter().copied()) {
-            if self.commit_of(dir, name)?.is_some() {
-                return Ok(name.to_owned());
+        // Full names: a tag called `main` must not be taken for the branch.
+        let mut candidates = Vec::from_iter(self.symbolic_ref(dir, "refs/remotes/origin/HEAD")?);
+        candidates.extend(BASE_CANDIDATES.iter().map(|name| (*name).to_owned()));
+        if self.ok(Invocation::read(dir, &["remote"]))?.is_empty() {
+            let configured = self.call(Invocation::read(dir, &["config", "--get", "init.defaultBranch"]))?;
+            candidates.extend(configured.success.then(|| format!("refs/heads/{}", text(&configured.stdout))));
+            candidates.extend(self.symbolic_ref(dir, "HEAD")?);
+        }
+        for name in candidates {
+            if self.commit_of(dir, &name)?.is_some() {
+                return Ok(name.trim_start_matches("refs/remotes/").to_owned());
             }
         }
-        Err(GitError::Refused("the repository has no commits yet; create the first commit and try again".into()))
+        Err(GitError::Refused(if self.commit_of(dir, "HEAD")?.is_some() {
+            "cannot tell which branch to start from; name a base".into()
+        } else {
+            "the repository has no commits yet; create the first commit and try again".into()
+        }))
     }
 
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
@@ -266,13 +320,12 @@ impl Git for SystemGit {
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
-    ) -> Result<(), GitError> {
-        if !self.matches_snapshot(worktree.as_path(), snapshot)? {
-            return Err(GitError::Refused(
-                "the working tree changed while it was being archived; nothing was removed".into(),
-            ));
-        }
-        self.remove(repo, worktree, true)
+    ) -> Result<Option<PathBuf>, GitError> {
+        self.retire(repo.as_path(), worktree.as_path(), snapshot)
+    }
+
+    fn matches(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<bool, GitError> {
+        self.matches_snapshot(worktree.as_path(), snapshot)
     }
 
     fn remove(&self, repo: &CanonicalPath, worktree: &CanonicalPath, force: bool) -> Result<(), GitError> {

@@ -1,0 +1,241 @@
+//! Answers client requests. Holds everything the daemon knows.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+
+use kw_core::archive::Archive;
+use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::path::innermost;
+use kw_core::project::{Project, Workspace};
+use kw_core::session::{GridSize, Session};
+
+use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
+use crate::changes::Changes;
+use crate::ports::{Attachment, Files, GitError};
+use crate::sessions::{NewTerminal, Sessions};
+use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
+
+/// Workspaces as of the last change. Reading it never waits for a running git command.
+#[derive(Default)]
+struct View {
+    projects: Vec<Project>,
+    workspaces: Vec<Workspace>,
+    archives: Vec<Archive>,
+}
+
+pub struct Engine {
+    /// Held during git commands, so changes happen one at a time.
+    workspaces: Mutex<Workspaces>,
+    view: RwLock<Arc<View>>,
+    sessions: Arc<Sessions>,
+    files: Arc<dyn Files>,
+    changes: Arc<Changes>,
+    version: String,
+}
+
+impl From<WorkspaceError> for Failure {
+    fn from(e: WorkspaceError) -> Self {
+        let kind = match &e {
+            WorkspaceError::NotFound(_) | WorkspaceError::Path { .. } => FailureKind::NotFound,
+            WorkspaceError::Name(_) | WorkspaceError::NotARepository(_) | WorkspaceError::FolderProject => {
+                FailureKind::Invalid
+            }
+            WorkspaceError::NamesExhausted(_) | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
+            WorkspaceError::Blocked(_) => FailureKind::Blocked,
+            WorkspaceError::Store(_) | WorkspaceError::Git(_) | WorkspaceError::Corrupt(_) => FailureKind::Unavailable,
+        };
+        let message = e.to_string();
+        let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
+        Self { kind, message, blockers }
+    }
+}
+
+impl Engine {
+    pub fn new(
+        workspaces: Workspaces,
+        sessions: Arc<Sessions>,
+        files: Arc<dyn Files>,
+        changes: Arc<Changes>,
+        version: String,
+    ) -> Self {
+        let engine =
+            Self { workspaces: Mutex::new(workspaces), view: RwLock::default(), sessions, files, changes, version };
+        engine.publish(&engine.workspaces());
+        engine
+    }
+
+    fn workspaces(&self) -> MutexGuard<'_, Workspaces> {
+        self.workspaces.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn view(&self) -> Arc<View> {
+        self.view.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn publish(&self, workspaces: &Workspaces) {
+        let view = View {
+            projects: workspaces.projects().to_vec(),
+            workspaces: workspaces.all().to_vec(),
+            archives: workspaces.archives().to_vec(),
+        };
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+        // A terminal may have been started before its project was added, or outlive its workspace.
+        self.sessions.assign(|dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        self.changes.announce();
+    }
+
+    /// Runs a change and publishes the result, also after a failure: part of it may have happened.
+    fn change<T>(&self, run: impl FnOnce(&mut Workspaces) -> Result<T, WorkspaceError>) -> Result<T, Failure> {
+        let mut workspaces = self.workspaces();
+        let result = run(&mut workspaces);
+        self.publish(&workspaces);
+        Ok(result?)
+    }
+
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    pub fn sessions(&self) -> &Arc<Sessions> {
+        &self.sessions
+    }
+
+    pub fn state(&self) -> State {
+        let view = self.view();
+        State {
+            projects: view.projects.clone(),
+            workspaces: view.workspaces.clone(),
+            archives: view.archives.clone(),
+            sessions: self.sessions.all(),
+        }
+    }
+
+    fn owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        let real = self
+            .files
+            .canonicalize_lossy(dir)
+            .map_err(|e| Failure::new(FailureKind::Invalid, format!("cannot check {}: {e}", dir.display())))?;
+        Ok(innermost(&real, self.view().workspaces.iter().map(|w| (&w.path, w))).cloned())
+    }
+
+    fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
+        let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
+        found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
+    }
+
+    /// Folder a terminal starts in when only the workspace is known.
+    fn start_dir(&self, workspace: &Workspace) -> PathBuf {
+        let view = self.view();
+        let project = view.projects.iter().find(|p| p.id == workspace.project);
+        project.map_or_else(
+            || workspace.path.as_path().to_path_buf(),
+            |project| workspace.start_path(project, |dir| self.files.is_dir(dir)),
+        )
+    }
+
+    fn create_session(&self, caller: &Caller, new: NewSession) -> Result<Session, Failure> {
+        let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
+        let dir = match (new.dir, &given) {
+            (Some(dir), _) if dir.is_absolute() => dir,
+            (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
+                Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
+            })?,
+            (None, Some(workspace)) => self.start_dir(workspace),
+            (None, None) => {
+                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))?
+            }
+        };
+        // The folder decides, so a terminal is never listed under a workspace it is not in.
+        let workspace = self.owner_of(&dir)?;
+        self.sessions.create(NewTerminal {
+            workspace: workspace.as_ref(),
+            dir,
+            command: new.command,
+            name: new.name,
+            size: new.size.unwrap_or(GridSize::DEFAULT),
+        })
+    }
+
+    pub fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attachment, Failure> {
+        self.sessions.attach(session, size)
+    }
+
+    pub fn handle(&self, caller: &Caller, request: Request) -> Result<Reply, Failure> {
+        Ok(match request {
+            Request::Ping => Reply::Pong { version: self.version.clone(), pid: std::process::id() },
+            Request::State => Reply::State(Box::new(self.state())),
+            Request::Resolve { dir } => Reply::Owner(self.owner_of(&dir)?),
+            Request::AddProject { path, as_folder } => {
+                Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
+            }
+            Request::ForgetProject { project } => {
+                // Its terminals keep running and are shown as unregistered.
+                self.change(|w| w.forget_project(&project))?;
+                Reply::Done
+            }
+            Request::RefreshProject { project } => {
+                self.change(|w| w.refresh(&project))?;
+                Reply::Done
+            }
+            Request::CreateWorktree { project, name, base, exact } => {
+                let request = CreateWorktree { name, base, exact };
+                let create = |w: &mut Workspaces| {
+                    let id = w.create_worktree(&project, &request)?;
+                    w.workspace(&id).cloned()
+                };
+                Reply::Workspace(self.change(create)?)
+            }
+            Request::PlanRemoval { workspace, mode } => {
+                let plan = self.workspaces().plan_removal(&workspace, mode)?;
+                Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
+            }
+            Request::RemoveWorktree { workspace, mode, confirmed } => {
+                let _closing = self.sessions.close(&workspace)?;
+                let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
+                Reply::Removed { archive: removed.archive, leftover: removed.leftover }
+            }
+            Request::RestoreArchive { archive } => {
+                Reply::Workspace(self.change(|w| w.restore(&archive).and_then(|id| w.workspace(&id).cloned()))?)
+            }
+            Request::DiscardArchive { archive } => {
+                self.change(|w| w.discard_archive(&archive))?;
+                Reply::Done
+            }
+            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new)?),
+            Request::RestartSession { session, size } => {
+                let last = self.sessions.get(&session)?;
+                // Agents delete folders they once worked in.
+                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
+                let workspace = self.owner_of(&dir)?;
+                Reply::Session(self.sessions.restart(&session, dir, workspace.as_ref(), size)?)
+            }
+            Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
+            Request::WriteSession { session, text, submit } => {
+                self.sessions.write(&session, text.as_bytes())?;
+                if submit {
+                    self.sessions.write(&session, b"\r")?;
+                }
+                Reply::Done
+            }
+            Request::ReadSession { session } => Reply::Text(self.sessions.text(&session)?),
+            Request::StopSession { session } => {
+                self.sessions.stop(&session)?;
+                Reply::Done
+            }
+            Request::ForgetSession { session } => {
+                self.sessions.forget(&session)?;
+                Reply::Done
+            }
+            Request::ResizeSession { session, size } => {
+                self.sessions.resize(&session, size)?;
+                Reply::Done
+            }
+            Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
+                return Err(Failure::new(
+                    FailureKind::Invalid,
+                    "this request changes the connection and has no plain reply",
+                ));
+            }
+        })
+    }
+}

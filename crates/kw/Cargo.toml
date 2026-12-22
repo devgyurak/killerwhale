@@ -1,0 +1,29 @@
+[package]
+name = "kw"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[package.metadata.killerwhale]
+layer = "bin"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+kw-app.workspace = true
+kw-core.workspace = true
+kw-git.workspace = true
+kw-host.workspace = true
+kw-ipc.workspace = true
+kw-store.workspace = true
+kw-term.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

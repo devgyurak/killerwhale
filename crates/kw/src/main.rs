@@ -1,0 +1,543 @@
+//! `kw`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
+
+mod attach;
+mod daemon;
+mod select;
+
+use std::error::Error;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use kw_app::api::{Caller, NewSession, Reply, Request, State};
+use kw_core::id::SessionId;
+use kw_core::project::Workspace;
+use kw_core::removal::{Blocker, RemovalMode};
+use kw_core::session::{Session, SessionState};
+use kw_ipc::{Client, ClientError, Endpoint};
+use serde::Serialize;
+
+type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
+
+/// A wait that ran out. Tells scripts that nothing failed and they may wait again.
+const TIMED_OUT: u8 = 75;
+
+#[derive(Parser)]
+#[command(name = "kw", version, about = "Run and organize coding agents in git worktrees")]
+struct Cli {
+    /// Print JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show projects, worktrees and terminals.
+    Status,
+    /// Repositories and folders you work in.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Worktrees of a project.
+    #[command(subcommand)]
+    Worktree(WorktreeCommand),
+    /// Terminals kept by the daemon.
+    #[command(subcommand)]
+    Terminal(TerminalCommand),
+    /// The background process that owns the terminals.
+    #[command(subcommand)]
+    Daemon(DaemonCommand),
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Add the repository that contains a folder.
+    Add {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Add a folder that is not a git repository.
+        #[arg(long)]
+        folder: bool,
+    },
+    List,
+    /// Take a project off the list. Its files stay.
+    Rm {
+        project: String,
+    },
+    /// Read the worktrees from git again.
+    Refresh {
+        project: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Loss {
+    Uncommitted,
+    OrphanCommits,
+    OperationInProgress,
+    Submodules,
+    HiddenChanges,
+    Locked,
+}
+
+impl From<Loss> for Blocker {
+    fn from(loss: Loss) -> Self {
+        match loss {
+            Loss::Uncommitted => Self::Uncommitted,
+            Loss::OrphanCommits => Self::OrphanCommits,
+            Loss::OperationInProgress => Self::OperationInProgress,
+            Loss::Submodules => Self::Submodules,
+            Loss::HiddenChanges => Self::HiddenChanges,
+            Loss::Locked => Self::Locked,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum WorktreeCommand {
+    List,
+    /// The worktree that contains the current folder.
+    Current,
+    Create {
+        name: String,
+        /// Defaults to the project of the current folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// Commit or branch to start from. Defaults to the main branch of the remote.
+        #[arg(long)]
+        base: Option<String>,
+        /// Fail when the name is taken instead of adding a number.
+        #[arg(long)]
+        exact: bool,
+    },
+    /// Remove a worktree. Keeps a copy that `restore` brings back, unless --delete is given.
+    Rm {
+        worktree: String,
+        /// Delete for good.
+        #[arg(long)]
+        delete: bool,
+        /// Accept losing this. Repeat for each.
+        #[arg(long = "lose", value_enum)]
+        lose: Vec<Loss>,
+    },
+    /// List removed worktrees that can come back.
+    Archives,
+    Restore {
+        archive: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TerminalCommand {
+    List,
+    /// Start a terminal in the current folder, or in a worktree.
+    Create {
+        /// Id, branch, folder name or path of a worktree.
+        #[arg(long)]
+        worktree: Option<String>,
+        #[arg(long, conflicts_with = "worktree")]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        /// Program and arguments. Defaults to your shell.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Print the screen and scrollback as text.
+    Read {
+        terminal: String,
+        /// Only the last lines.
+        #[arg(long)]
+        lines: Option<usize>,
+    },
+    /// Type text. Reads standard input when no text is given.
+    Send {
+        terminal: String,
+        text: Option<String>,
+        /// Press Enter afterwards.
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Wait until the program ends. Exits with 75 when the time is up.
+    Wait {
+        terminal: String,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    Attach {
+        terminal: String,
+    },
+    /// End the program.
+    Stop {
+        terminal: String,
+    },
+    /// Run it again in its last folder.
+    Restart {
+        terminal: String,
+    },
+    Rename {
+        terminal: String,
+        name: String,
+    },
+    /// Drop the record of an ended terminal.
+    Forget {
+        terminal: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Run in the foreground.
+    Run,
+    Start,
+    /// End the daemon. Refused while terminals run.
+    Stop {
+        /// End running terminals too.
+        #[arg(long)]
+        force: bool,
+    },
+    Restart {
+        #[arg(long)]
+        force: bool,
+    },
+    Status,
+}
+
+struct App {
+    client: Client,
+    json: bool,
+}
+
+fn caller() -> Caller {
+    let session = std::env::var("KILLERWHALE_SESSION").ok().filter(|id| !id.is_empty()).map(SessionId::new);
+    Caller { session, cwd: std::env::current_dir().ok() }
+}
+
+/// Paths are relative to this process, not to the daemon.
+fn absolute(path: PathBuf) -> Result<PathBuf> {
+    Ok(std::path::absolute(path)?)
+}
+
+/// Writes to a closed pipe end quietly, as with `kw … | head`.
+fn print(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+fn describe(state: &SessionState) -> String {
+    match state {
+        SessionState::Running => "running".into(),
+        SessionState::Exited { code: Some(code), .. } => format!("exited {code}"),
+        SessionState::Exited { code: None, .. } => "killed".into(),
+        SessionState::Interrupted => "interrupted".into(),
+    }
+}
+
+fn session_line(session: &Session) -> String {
+    let program = session.command.first().map_or("shell", String::as_str);
+    let name = session.name.as_deref().unwrap_or(if session.title.is_empty() { program } else { &session.title });
+    format!("{}  {:<11}  {name}  {}", session.id, describe(&session.state), session.cwd.display())
+}
+
+fn workspace_line(workspace: &Workspace) -> String {
+    let branch = workspace.branch.as_deref().unwrap_or("(detached)");
+    let missing = if workspace.present { "" } else { "  (missing)" };
+    format!("{}  {branch}  {}{missing}", workspace.id, workspace.path)
+}
+
+impl App {
+    fn ask(&mut self, request: &Request) -> Result<Reply> {
+        Ok(self.client.request(request)?)
+    }
+
+    fn state(&mut self) -> Result<State> {
+        match self.ask(&Request::State)? {
+            Reply::State(state) => Ok(*state),
+            other => Err(format!("unexpected answer: {other:?}").into()),
+        }
+    }
+
+    fn show<T: Serialize>(&self, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+        if self.json {
+            print(&serde_json::to_string_pretty(value)?);
+        } else {
+            print(&text());
+        }
+        Ok(())
+    }
+
+    /// Sends a request and prints the answer in words.
+    fn perform(&mut self, request: &Request) -> Result<()> {
+        let reply = self.ask(request)?;
+        self.show(&reply, || match &reply {
+            Reply::Project(project) => format!("{}  {}", project.id, project.root),
+            Reply::Workspace(workspace) => workspace_line(workspace),
+            Reply::Session(session) => session_line(session),
+            Reply::Removed { archive: Some(id), leftover } => {
+                let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
+                format!("removed; `kw worktree restore {id}` brings it back{}", rest.unwrap_or_default())
+            }
+            Reply::Text(text) => text.clone(),
+            _ => "done".into(),
+        })
+    }
+
+    /// The workspace a user names, or the one that contains the current folder.
+    fn workspace(&mut self, wanted: Option<&str>) -> Result<Workspace> {
+        let dir = match wanted {
+            Some(name) if !select::is_path(name) => return Ok(select::workspace(&self.state()?, name)?.clone()),
+            Some(path) => absolute(path.into())?,
+            None => std::env::current_dir()?,
+        };
+        match self.ask(&Request::Resolve { dir: dir.clone() })? {
+            Reply::Owner(Some(workspace)) => Ok(workspace),
+            _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
+        }
+    }
+
+    fn session(&mut self, wanted: &str) -> Result<Session> {
+        Ok(select::session(&self.state()?, wanted)?.clone())
+    }
+
+    fn status(&mut self) -> Result<()> {
+        let state = self.state()?;
+        self.show(&state, || {
+            let mut lines = Vec::new();
+            for project in &state.projects {
+                lines.push(format!("{}  {}", project.name, project.root));
+                for workspace in state.workspaces.iter().filter(|w| w.project == project.id) {
+                    lines.push(format!("  {}", workspace_line(workspace)));
+                    let own = state.sessions.iter().filter(|s| s.workspace.as_ref() == Some(&workspace.id));
+                    lines.extend(own.map(|session| format!("    {}", session_line(session))));
+                }
+            }
+            let stray: Vec<_> = state.sessions.iter().filter(|s| s.workspace.is_none()).collect();
+            if !stray.is_empty() {
+                lines.push("unregistered".into());
+                lines.extend(stray.iter().map(|session| format!("    {}", session_line(session))));
+            }
+            if lines.is_empty() { "nothing here yet; start with `kw project add`".into() } else { lines.join("\n") }
+        })
+    }
+
+    fn project(&mut self, command: ProjectCommand) -> Result<()> {
+        match command {
+            ProjectCommand::Add { path, folder } => {
+                self.perform(&Request::AddProject { path: absolute(path)?, as_folder: folder })
+            }
+            ProjectCommand::List => {
+                let projects = self.state()?.projects;
+                let line = |p: &kw_core::project::Project| format!("{}  {}  {}", p.id, p.name, p.root);
+                self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
+            }
+            ProjectCommand::Rm { project } => {
+                let project = select::project(&self.state()?, &project)?.id.clone();
+                self.perform(&Request::ForgetProject { project })
+            }
+            ProjectCommand::Refresh { project } => {
+                let project = select::project(&self.state()?, &project)?.id.clone();
+                self.perform(&Request::RefreshProject { project })
+            }
+        }
+    }
+
+    fn worktree(&mut self, command: WorktreeCommand) -> Result<()> {
+        match command {
+            WorktreeCommand::List => {
+                let all = self.state()?.workspaces;
+                self.show(&all, || all.iter().map(workspace_line).collect::<Vec<_>>().join("\n"))
+            }
+            WorktreeCommand::Current => {
+                let workspace = self.workspace(None)?;
+                self.show(&workspace, || workspace_line(&workspace))
+            }
+            WorktreeCommand::Create { name, project, base, exact } => {
+                let project = match project {
+                    Some(name) => select::project(&self.state()?, &name)?.id.clone(),
+                    None => self.workspace(None)?.project,
+                };
+                self.perform(&Request::CreateWorktree { project, name, base, exact })
+            }
+            WorktreeCommand::Rm { worktree, delete, lose } => {
+                let workspace = self.workspace(Some(&worktree))?.id;
+                let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
+                let confirmed = lose.into_iter().map(Blocker::from).collect();
+                self.perform(&Request::RemoveWorktree { workspace, mode, confirmed })
+            }
+            WorktreeCommand::Archives => {
+                let archives = self.state()?.archives;
+                let line = |a: &kw_core::archive::Archive| format!("{}  {}", a.id, a.workspace.path);
+                self.show(&archives, || archives.iter().map(line).collect::<Vec<_>>().join("\n"))
+            }
+            WorktreeCommand::Restore { archive } => {
+                self.perform(&Request::RestoreArchive { archive: kw_core::id::ArchiveId::new(archive) })
+            }
+        }
+    }
+
+    fn terminal(&mut self, command: TerminalCommand) -> Result<()> {
+        let request = match command {
+            TerminalCommand::List => {
+                let sessions = self.state()?.sessions;
+                return self.show(&sessions, || sessions.iter().map(session_line).collect::<Vec<_>>().join("\n"));
+            }
+            TerminalCommand::Create { worktree, dir, name, command } => {
+                let workspace = worktree.map(|wanted| self.workspace(Some(&wanted)).map(|w| w.id)).transpose()?;
+                let dir = dir.map(absolute).transpose()?;
+                Request::CreateSession(NewSession { dir, workspace, command, name, size: attach::window_size() })
+            }
+            TerminalCommand::Read { terminal, lines } => {
+                let session = self.session(&terminal)?.id;
+                let Reply::Text(text) = self.ask(&Request::ReadSession { session })? else {
+                    return Err("unexpected answer".into());
+                };
+                let skip = lines.map_or(0, |wanted| text.lines().count().saturating_sub(wanted));
+                let text = text.lines().skip(skip).collect::<Vec<_>>().join("\n");
+                return self.show(&text, || text.clone());
+            }
+            TerminalCommand::Send { terminal, text, enter } => {
+                let session = self.session(&terminal)?.id;
+                let text = text.map_or_else(
+                    || {
+                        let mut piped = String::new();
+                        std::io::stdin().read_to_string(&mut piped).map(|_| piped)
+                    },
+                    Ok,
+                )?;
+                Request::WriteSession { session, text, submit: enter }
+            }
+            TerminalCommand::Stop { terminal } => Request::StopSession { session: self.session(&terminal)?.id },
+            TerminalCommand::Restart { terminal } => {
+                Request::RestartSession { session: self.session(&terminal)?.id, size: attach::window_size() }
+            }
+            TerminalCommand::Rename { terminal, name } => {
+                Request::RenameSession { session: self.session(&terminal)?.id, name: Some(name) }
+            }
+            TerminalCommand::Forget { terminal } => Request::ForgetSession { session: self.session(&terminal)?.id },
+            TerminalCommand::Wait { .. } | TerminalCommand::Attach { .. } => return Err("handled elsewhere".into()),
+        };
+        self.perform(&request)
+    }
+
+    fn attach(mut self, terminal: &str) -> Result<()> {
+        let session = self.session(terminal)?.id;
+        attach::run(self.client, session)
+    }
+
+    /// False when the time is up.
+    fn wait(mut self, terminal: &str, timeout: Duration) -> Result<bool> {
+        let id = self.session(terminal)?.id;
+        let (sender, ended) = std::sync::mpsc::channel();
+        let mut states = self.client.subscribe()?;
+        std::thread::spawn(move || {
+            loop {
+                let next = states.recv().map_err(|e| e.to_string());
+                let found = next.map(|state| state.sessions.into_iter().find(|session| session.id == id));
+                let result = match found {
+                    Ok(Some(session)) if session.is_running() => continue,
+                    Ok(Some(session)) => Ok(session),
+                    Ok(None) => Err("the terminal was removed".to_owned()),
+                    Err(e) => Err(e),
+                };
+                // Nobody listens any more once the time is up.
+                let _ = sender.send(result);
+                return;
+            }
+        });
+        let Ok(result) = ended.recv_timeout(timeout) else { return Ok(false) };
+        let session = result?;
+        if self.json {
+            print(&serde_json::to_string_pretty(&session)?);
+        } else {
+            print(&session_line(&session));
+        }
+        Ok(true)
+    }
+}
+
+fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
+    let mut client = match Client::connect(endpoint, caller()) {
+        Err(ClientError::NotRunning) => return Ok(false),
+        other => other?,
+    };
+    client.request(&Request::Shutdown { force })?;
+    // The lock is free once the process is really gone.
+    let until = Instant::now() + Duration::from_secs(15);
+    while endpoint.lock()?.is_none() {
+        if Instant::now() > until {
+            return Err("the daemon did not end in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(true)
+}
+
+fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> Result<()> {
+    match command {
+        DaemonCommand::Run => return daemon::run(endpoint.home()),
+        DaemonCommand::Stop { force } => {
+            print(if stop_daemon(endpoint, *force)? { "stopped" } else { "not running" });
+            return Ok(());
+        }
+        DaemonCommand::Restart { force } => drop(stop_daemon(endpoint, *force)?),
+        DaemonCommand::Start | DaemonCommand::Status => {}
+    }
+    let mut client = match Client::connect(endpoint, caller()) {
+        Err(ClientError::NotRunning) if matches!(command, DaemonCommand::Status) => {
+            print(if json { "null" } else { "not running" });
+            return Ok(());
+        }
+        Err(ClientError::NotRunning) => daemon::start(endpoint, &caller())?,
+        other => other?,
+    };
+    let reply = client.request(&Request::Ping)?;
+    let Reply::Pong { version, pid } = &reply else { return Err("unexpected answer".into()) };
+    print(&if json {
+        serde_json::to_string_pretty(&reply)?
+    } else {
+        format!("running, version {version}, process {pid}")
+    });
+    Ok(())
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let endpoint = Endpoint::new(daemon::home()?);
+    if let Command::Daemon(command) = &cli.command {
+        control_daemon(&endpoint, command, cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let client = match Client::connect(&endpoint, caller()) {
+        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        other => other?,
+    };
+    let mut app = App { client, json: cli.json };
+    match cli.command {
+        Command::Status | Command::Daemon(_) => app.status()?,
+        Command::Project(command) => app.project(command)?,
+        Command::Worktree(command) => app.worktree(command)?,
+        Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
+        Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {
+            if !app.wait(&terminal, Duration::from_secs(timeout))? {
+                eprintln!("still running after {timeout} seconds");
+                return Ok(ExitCode::from(TIMED_OUT));
+            }
+        }
+        Command::Terminal(command) => app.terminal(command)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json = cli.json;
+    run(cli).unwrap_or_else(|error| {
+        if json && let Some(ClientError::Refused(failure)) = error.downcast_ref() {
+            eprintln!("{}", serde_json::to_string(failure).unwrap_or_default());
+        } else {
+            eprintln!("kw: {error}");
+        }
+        ExitCode::FAILURE
+    })
+}

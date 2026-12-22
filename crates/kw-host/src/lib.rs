@@ -1,10 +1,12 @@
-//! File system, clock and randomness.
+//! File system, clock, randomness and stored screens.
 
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Result, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kw_app::ports::{Clock, Files, Ids};
+use kw_app::ports::{Clock, Files, Ids, Screens};
+use kw_core::id::SessionId;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 
@@ -71,5 +73,60 @@ impl Ids for RandomIds {
             bytes.copy_from_slice(&nanos.to_le_bytes()[..8]);
         }
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Screens as files, one per session.
+pub struct ScreenFiles {
+    dir: PathBuf,
+}
+
+impl ScreenFiles {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn path(&self, session: &SessionId) -> Result<PathBuf> {
+        let id = session.as_str();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(Error::new(ErrorKind::InvalidInput, "not a session id"));
+        }
+        Ok(self.dir.join(format!("{id}.screen")))
+    }
+}
+
+/// Writes next to the target and renames, so a crash leaves either the old or the new content. Only the user can read it.
+pub fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    let dir = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "not a file path"))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let temporary = dir.join(format!(".{}.{}", path.file_name().unwrap_or_default().display(), RandomIds.fresh()));
+    let write = || {
+        let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&temporary)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    };
+    write().inspect_err(|_| drop(std::fs::remove_file(&temporary)))
+}
+
+fn found<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl Screens for ScreenFiles {
+    fn save(&self, session: &SessionId, screen: &[u8]) -> Result<()> {
+        write_private(&self.path(session)?, screen)
+    }
+
+    fn load(&self, session: &SessionId) -> Result<Option<Vec<u8>>> {
+        found(std::fs::read(self.path(session)?))
+    }
+
+    fn delete(&self, session: &SessionId) -> Result<()> {
+        found(std::fs::remove_file(self.path(session)?)).map(drop)
     }
 }

@@ -33,7 +33,7 @@ fn exit_code(notices: &Receiver<TerminalNotice>) -> Option<i32> {
     let until = Instant::now() + PATIENCE;
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        if let TerminalNotice::Exited(code) = notices.recv_timeout(left).expect("the program did not end") {
+        if let TerminalNotice::Exited { code, .. } = notices.recv_timeout(left).expect("the program did not end") {
             return code;
         }
     }
@@ -168,6 +168,36 @@ fn given_program_that_ignores_hangup_when_terminating_then_it_is_killed() {
     // Then
     assert_eq!(exit_code(&notices), None);
     assert!(!alive(&pid_file));
+}
+
+#[test]
+fn given_foreground_job_that_outlives_the_shell_when_terminating_then_it_is_killed_too() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let job = format!("trap \"\" HUP; echo \\$\\$ > {}; echo ready; while :; do sleep 1; done", pid_file.display());
+    let (terminal, _notices) = start(&format!("set -m; sh -c \"{}\"", job.replace('"', "'")));
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.terminate();
+    kw_term::wait_for_terminations(PATIENCE);
+
+    // Then
+    eventually("job ends", || !alive(&pid_file));
+}
+
+#[test]
+fn given_many_short_programs_when_they_end_then_no_thread_or_descriptor_is_left() {
+    // Given
+    let open = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let before = open();
+
+    // When
+    (0..20).for_each(|_| assert_eq!(exit_code(&start("true").1), Some(0)));
+
+    // Then
+    eventually("descriptors are closed", || open() <= before + 2);
 }
 
 #[test]

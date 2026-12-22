@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::ListedWorktree;
 use crate::id::{ProjectId, WorkspaceId};
-use crate::path::CanonicalPath;
+use crate::path::{CanonicalPath, any_path};
 
 /// Unix epoch in milliseconds.
 pub type Millis = u64;
@@ -27,6 +27,7 @@ pub struct Project {
     /// For git, the root of the main working tree (the repository when bare).
     pub root: CanonicalPath,
     /// Subfolder picked when adding the project. New terminals and agents start here.
+    #[serde(default, with = "any_path::option")]
     pub start_dir: Option<PathBuf>,
     /// Base for new worktrees. When unset, the remote default branch is looked up.
     pub base_ref: Option<String>,

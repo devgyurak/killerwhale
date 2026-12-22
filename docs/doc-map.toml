@@ -44,6 +44,11 @@ code = ["crates/kw-term/**", ".cargo/config.toml"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
+why = "Daemon, socket, and command line"
+code = ["crates/kw-ipc/**", "crates/kw/**"]
+docs = ["docs/architecture.md"]
+
+[[rule]]
 why = "Pinned porting commit"
 code = ["docs/orca-upstream.toml"]
 docs = ["docs/orca-parity.md"]
