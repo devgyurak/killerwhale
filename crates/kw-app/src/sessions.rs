@@ -427,13 +427,14 @@ impl Sessions {
         &self,
         workspace: &WorkspaceId,
         path: &CanonicalPath,
+        missing: bool,
         timeout: std::time::Duration,
     ) -> Result<(), Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
         let mut told = HashSet::new();
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
-            let inside = self.inside(path).unwrap_or_default();
+            let inside = self.inside(path, missing).unwrap_or_default();
             let left: Vec<_> = {
                 let table = self.table();
                 let ids = table.live.keys().chain(&table.starting);
@@ -458,8 +459,8 @@ impl Sessions {
         }
     }
 
-    /// What runs in a folder. None when the system does not tell.
-    fn inside(&self, path: &CanonicalPath) -> Option<Inside> {
+    /// What runs in a folder. None when the system does not tell. Programs can go on in one that is `missing`.
+    fn inside(&self, path: &CanonicalPath, missing: bool) -> Option<Inside> {
         let leaders = self.table().leaders();
         let processes = &self.ports.processes;
         let running = processes.list().ok()?;
@@ -469,7 +470,10 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
-        let is_inside = |dir: PathBuf| dir.starts_with(path.as_path());
+        let is_inside = |dir: PathBuf| {
+            let is_other_name = || CanonicalPath::new(&dir).is_ok_and(|dir| path.may_have_contained(&dir));
+            dir.starts_with(path.as_path()) || (missing && is_other_name())
+        };
         let mut inside = Inside::default();
         for process in &running {
             let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
@@ -494,8 +498,8 @@ impl Sessions {
     }
 
     /// Programs in a folder that do not run in one of our terminals, so we do not end them.
-    pub fn outsiders(&self, path: &CanonicalPath) -> Vec<u32> {
-        self.inside(path).unwrap_or_default().others
+    pub fn outsiders(&self, path: &CanonicalPath, missing: bool) -> Vec<u32> {
+        self.inside(path, missing).unwrap_or_default().others
     }
 
     /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
@@ -626,8 +630,8 @@ impl TerminalInput {
 impl LiveSessions for Sessions {
     /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
     /// have outlived the terminal it was started in.
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<Working> {
-        let Some(inside) = self.inside(path) else { return Known::Unknown };
+    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath, missing: bool) -> Known<Working> {
+        let Some(inside) = self.inside(path, missing) else { return Known::Unknown };
         let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
         let table = self.table();
         terminals.extend(table.live.keys().chain(&table.starting).filter(|id| table.is_at(id, workspace)).cloned());

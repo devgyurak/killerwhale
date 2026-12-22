@@ -1,12 +1,13 @@
 //! Projects and workspaces.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::git::ListedWorktree;
 use crate::id::{ProjectId, WorkspaceId};
-use crate::path::{CanonicalPath, any_path, innermost};
+use crate::path::{CanonicalPath, any_path, innermost, innermost_by};
 
 /// Unix epoch in milliseconds.
 pub type Millis = u64;
@@ -75,7 +76,7 @@ const LAST_PORT: u16 = 48_990;
 
 /// The lowest free port block. Pass the blocks of archived workspaces in `used` as well.
 pub fn free_port_block(used: impl IntoIterator<Item = u16>) -> Option<u16> {
-    let used: std::collections::HashSet<u16> = used.into_iter().collect();
+    let used: HashSet<u16> = used.into_iter().collect();
     (FIRST_PORT..=LAST_PORT).step_by(PORTS_PER_WORKSPACE.into()).find(|port| !used.contains(port))
 }
 
@@ -90,8 +91,8 @@ pub struct SeenWorktree {
 /// The workspace a folder belongs to. A worktree whose folder was deleted counts only when nothing else is there: the
 /// folder may have been made again as an ordinary part of the worktree around it.
 pub fn owner<'a>(dir: &CanonicalPath, workspaces: &'a [Workspace]) -> Option<&'a Workspace> {
-    let among = |all: &mut dyn Iterator<Item = &'a Workspace>| innermost(dir, all.map(|w| (&w.path, w)));
-    among(&mut workspaces.iter().filter(|w| w.present)).or_else(|| among(&mut workspaces.iter()))
+    let roots = |present| workspaces.iter().filter(move |w| w.present == present).map(|w| (&w.path, w));
+    innermost(dir, roots(true)).or_else(|| innermost_by(roots(false), |root| root.may_have_contained(dir)))
 }
 
 /// Updates stored workspaces to match git's list. User-provided details are kept by path.
@@ -104,10 +105,15 @@ pub fn reconcile(
     mut fresh_id: impl FnMut() -> WorkspaceId,
 ) -> Vec<Workspace> {
     let mut known = known;
+    let paths: HashSet<_> = seen.iter().map(|s| s.path.clone()).collect();
     seen.into_iter()
         .filter(|s| !s.listed.bare)
         .map(|s| {
-            let at = known.iter().position(|w| w.path == s.path);
+            // git and the file system may write the name in different ways, which shows once the folder is gone.
+            let same_name = |w: &Workspace| {
+                (s.listed.prunable || !w.present) && w.path.may_have_been(&s.path) && !paths.contains(&w.path)
+            };
+            let at = known.iter().position(|w| w.path == s.path).or_else(|| known.iter().position(same_name));
             let mut workspace = at.map(|i| known.swap_remove(i)).unwrap_or_else(|| Workspace {
                 id: fresh_id(),
                 project: project.clone(),
@@ -125,6 +131,9 @@ pub fn reconcile(
                 note: String::new(),
                 created_at: now,
             });
+            if !s.listed.prunable {
+                workspace.path = s.path;
+            }
             workspace.branch = s.listed.branch;
             workspace.head = s.listed.head;
             workspace.is_main = s.is_main;

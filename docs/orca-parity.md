@@ -48,7 +48,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
 | Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
-| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same |
+| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
