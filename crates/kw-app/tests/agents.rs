@@ -131,33 +131,27 @@ fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_t
     assert_eq!((before, s.only().workspace), (None, Some(WorkspaceId::new("ws_new"))));
 }
 
-/// The project is added between the look at its folder and the registration of the agent.
+/// Looking up the owner refreshes the workspaces when somebody has added a worktree, which assigns all agents anew.
 #[test]
-fn given_agent_being_registered_when_its_project_is_added_then_it_belongs_to_it() {
+fn given_lookup_that_changes_the_workspaces_when_looking_then_the_agent_belongs_to_the_new_one() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
     let first_look = std::sync::Once::new();
 
     // When
-    std::thread::scope(|threads| {
-        let outdated = |_: &Path| {
-            first_look.call_once(|| {
-                let (sender, added) = std::sync::mpsc::channel();
-                let agents = &s.agents;
-                threads.spawn(move || {
-                    agents.assign(owner);
-                    sender.send(())
-                });
-                let _ = added.recv_timeout(std::time::Duration::from_millis(200));
-            });
-            Some(None)
-        };
-        s.agents.scan(&places, &outdated);
+    s.agents.scan(&places, &|dir| {
+        let is_outdated = !first_look.is_completed();
+        first_look.call_once(|| s.agents.assign(owner));
+        if_else(is_outdated, Some(None), owner(dir))
     });
 
     // Then
     assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_app")));
+}
+
+fn if_else<T>(condition: bool, yes: T, no: T) -> T {
+    if condition { yes } else { no }
 }
 
 #[test]
