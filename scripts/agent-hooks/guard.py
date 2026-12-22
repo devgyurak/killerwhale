@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -41,13 +42,15 @@ _USER_CONFIG = (
     r"(?:~|\$HOME|\$\{HOME\}|/(?:Users|home)/[^/\s]+)/(?:\.claude\b|\.claude\.json|\.codex\b|\.grok\b|\.pi\b|\.orca\b|"
     r"\.config/ghostty\b|\.gitconfig\b|\.ssh\b|Library/Application\\? Support/com\.mitchellh\.ghostty\b)"
 )
-_ARG = r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
+_ARG = r"(?:\"[^\"]*\"|'[^']*'|(?:\\.|[^\s;&|\\])+)"
 # skip global options between git and the subcommand (-C path, -c key=value, --work-tree path, etc.)
 _GIT = rf"\bgit\s+(?:(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|config-env))\s+{_ARG}|-[\w-]+(?:={_ARG})?)\s+)*"
 _SEG = r"[^;&|\n]*"  # options count only within the same command segment
 _LOSES_WORK = "Uncommitted work would be lost — check what would be deleted and ask the user"
 _REAL_SETTINGS = "These are the user's real settings. Develop and test with a temporary HOME"
-_TEMPORARY_REPO_RE = re.compile(rf"\bgit\s+-C\s+[\"']?(?P<dir>(?:/private)?/(?:tmp|var/folders)/[^\s\"';&|]+){_SEG}")
+_TEMPORARY_REPO_RE = re.compile(
+    rf"\bgit\s+-C\s+(?=[\"']?(?:/private)?/(?:tmp|var/folders)/)(?P<dir>\"[^\"]*\"|'[^']*'|(?:\\.|[^\s;&|\\\"'])+)(?=\s){_SEG}"
+)
 _HOME_REPLACED_RE = re.compile(r"(?:^|[;&|\n]\s*|\bexport\s+)HOME=[^\s;&|]+[ \t]*(?:$|[;&\n])")
 _HOME_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/")
 _REVIEW_WRITES_RE = re.compile(rf"\bgit\b{_SEG}\s--out")
@@ -97,7 +100,9 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def _unless_ours(match: re.Match[str]) -> str:
     """A worktree of this repository in a temporary folder still shares its branches and stash."""
-    folder = Path(match["dir"])
+    if "$" in match["dir"] or "`" in match["dir"]:  # cannot tell which folder that is
+        return match.group()
+    folder = Path(shlex.split(match["dir"])[0])
     return match.group() if folder.is_dir() and own_tree(folder) else ""
 
 

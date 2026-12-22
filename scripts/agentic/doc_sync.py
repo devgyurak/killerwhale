@@ -181,8 +181,14 @@ def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
 def incoming_acks(doc_map: DocMap) -> dict[str, str]:
     """Acks of the commits being merged, except for code the merge itself changed again (conflict resolution)."""
     acks = range_acks("HEAD..MERGE_HEAD", doc_map)
-    resolved = set(_git("diff", "--cached", "--name-only", "-z", "--no-renames", "MERGE_HEAD").split("\0"))
-    for path in resolved & set(staged_changes()):
+    # what git would have merged by itself. Exit code 1 means conflicts, whose files then differ from it
+    merged = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", "HEAD", "MERGE_HEAD"], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    if merged.returncode not in (0, 1):
+        raise GitError(f"git merge-tree failed ({merged.returncode}): {merged.stderr.strip()[-500:]}")
+    tree = merged.stdout.partition("\n")[0]
+    for path in _git("diff", "--cached", "--name-only", "-z", "--no-renames", tree).split("\0"):
         for doc in doc_map.docs_for(path):
             acks.pop(doc, None)
     return acks

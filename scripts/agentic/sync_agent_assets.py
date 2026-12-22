@@ -144,9 +144,14 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
             new.write_bytes(content)
             new.chmod(0o644)
         if path.exists():
-            os.rename(path, old)
-            if not _ours(path, old.read_bytes(), recorded):
-                _put_back(old, path)
+            keep = True
+            try:
+                os.rename(path, old)
+                keep = not _ours(path, old.read_bytes(), recorded)
+            finally:  # also when interrupted: the folder and what is in it are about to be deleted
+                if keep and old.exists():
+                    _put_back(old, path)
+            if keep:
                 return False
         if content is None:
             return True

@@ -30,8 +30,12 @@ _HEREDOC_RE = re.compile(
 _MESSAGE_RE = re.compile(r"""(\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
 _WORD_RE = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|<>()"'\\])+|[;&|()\n]|[<>]""", re.DOTALL)
 _PLAIN_QUOTE_RE = re.compile(r"""(?:--\w+=)?(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
-_SEARCHERS = {"grep", "egrep", "rg"}
-_SEARCH_VALUE_RE = re.compile(r"-\w*[ABCEMTdfgjmrt]|--(?:file|glob|type|context|max-count)")
+# options followed by a value of their own
+_GREP_VALUE_RE = re.compile(r"-\w*[ABCDdefm]|--(?:regexp|file|context|after-context|before-context|max-count|include|exclude)")
+_RG_VALUE_RE = re.compile(r"-\w*[ABCEMTdefgjmrt]|--(?:regexp|file|glob|iglob|type|type-not|context|max-count|max-depth|replace|sort)")
+_SEARCHERS = {"grep": _GREP_VALUE_RE, "egrep": _GREP_VALUE_RE, "rg": _RG_VALUE_RE}
+_PATTERN_RE = re.compile(r"-\w*e|--regexp")
+_PATTERN_GIVEN_RE = re.compile(r"-\w*[ef]|--(?:regexp|file)(?:=.*)?", re.DOTALL)
 _GH_TEXT_RE = re.compile(r"-[bnt]|--(?:body|notes|title)")
 _SHELL_RE = re.compile(r"(?<![.\w])(?:ba|z|da|k)?sh\b(?!\.)")
 
@@ -120,8 +124,7 @@ def block_a_few_times(payload: dict[str, Any], failure: str) -> dict[str, Any]:
     name = hashlib.sha256(session.encode()).hexdigest()[:16]
     counter = (dirs[1] if dirs else Path(tempfile.gettempdir())) / "agentic" / f"gate-failures-{name}"
     count = int(text) if counter.is_file() and (text := counter.read_text().strip()).isdigit() else 0
-    if count >= 3:
-        counter.unlink(missing_ok=True)
+    if count >= 3:  # for the rest of the session, or every turn would cost three more attempts
         return {"systemMessage": f"Nothing was checked. {failure}"}
     counter.parent.mkdir(exist_ok=True)
     counter.write_text(str(count + 1))
@@ -190,9 +193,12 @@ def _without_text_arguments(command: str) -> str:
         is_text = False
         if not program:
             program = "" if re.match(r"\w+=", word) else word
-        elif program in _SEARCHERS and not pattern_seen and previous not in "<>":
-            is_value = _SEARCH_VALUE_RE.fullmatch(previous) is not None
-            is_text = pattern_seen = not is_value and (not word.startswith("-") or previous == "-e")
+        elif program in _SEARCHERS and previous not in ("<", ">"):
+            if _PATTERN_RE.fullmatch(previous) or word.startswith("--regexp="):
+                is_text = True
+            elif not word.startswith("-") and word not in "<>" and not _SEARCHERS[program].fullmatch(previous):
+                is_text = not pattern_seen
+            pattern_seen |= is_text or _PATTERN_GIVEN_RE.fullmatch(word) is not None
         elif program == "gh":
             is_text = _GH_TEXT_RE.fullmatch(previous or "-") is not None or _GH_TEXT_RE.match(word) is not None and "=" in word
         if is_text and _PLAIN_QUOTE_RE.fullmatch(word):

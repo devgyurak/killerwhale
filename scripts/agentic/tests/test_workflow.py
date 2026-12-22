@@ -211,6 +211,21 @@ class GuardPaths(unittest.TestCase):
         self.assertEqual(guard_reason("Grep", {"pattern": "KEY", "glob": "*.rs", "path": "crates"}), "")
         self.assertEqual(guard_reason("Read", {"file_path": "crates/app/src/secrets/mod.rs"}), "")
 
+    def test_given_quoted_secret_after_search_options_when_guarding_then_only_the_pattern_is_ignored(self) -> None:
+        for command in (
+            'grep -E "API_KEY|SECRET" ".env"',
+            'grep -rE "token|key" "$HOME/.codex/auth.json"',
+            'grep -f patterns.txt ".env.local"',
+            'grep -e "a" -e "b" ".env"',
+            'grep --regexp="a" ".env"',
+            'rg -t rust "a" ".env"',
+        ):
+            with self.subTest(command):
+                self.assertTrue(guard_reason("Bash", {"command": command}))
+        for command in ('grep -r "git reset --hard" docs', 'rg -g "*.md" -e "git reset --hard" docs', 'grep -E "cat .env" docs'):
+            with self.subTest(command):
+                self.assertEqual(guard_reason("Bash", {"command": command}), "")
+
     def test_given_codex_patch_on_generated_file_when_guarding_then_it_is_denied(self) -> None:
         body = "*** Begin Patch\n*** Update File: .agents/rules/rust.md\n+x\n*** End Patch"
         self.assertTrue(guard_reason("apply_patch", {"command": body}))
@@ -546,9 +561,12 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_worktree_of_ours_in_a_temporary_folder_when_guarding_then_shared_work_is_protected(self) -> None:
         linked, other = self.base / "linked", self.base / "other"
+        spaced = self.base / "my wt"
+        self.git("worktree", "add", "-q", "-b", "spaced", str(spaced))
         self.git("worktree", "add", "-q", str(linked))
         self.git("init", "-q", str(other))
-        for folder, denied in ((linked, True), (other, False)):
+        folders = ((linked, True), (other, False), (f'"{spaced}"', True), (f"'{spaced}'", True), (str(spaced).replace(" ", "\\ "), True))
+        for folder, denied in folders:
             payload = {"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": f"git -C {folder} stash clear"}}
             self.assertEqual("deny" in self.script("scripts/agent-hooks/guard.py", payload=payload).stdout, denied, folder)
 
@@ -556,8 +574,27 @@ class ScratchRepo(unittest.TestCase):
         worktree = self.base / "linked"
         self.git("worktree", "add", "-q", str(worktree))
         (worktree / "scripts/agent-hooks/stop_gate.py").write_text("raise RuntimeError('x')\n", encoding="utf-8")
-        results = [self.stop(worktree, "a").get("decision") for _ in range(4)]
-        self.assertEqual(results, ["block", "block", "block", None])
+        results = [self.stop(worktree, "a").get("decision") for _ in range(5)]
+        self.assertEqual(results, ["block", "block", "block", None, None])
+
+    def test_given_gate_that_handed_over_when_told_to_end_then_the_other_gate_can_clean_up(self) -> None:
+        worktree, started, cleaned = self.base / "linked", self.base / "started", self.base / "cleaned"
+        self.git("worktree", "add", "-q", str(worktree))
+        (worktree / "scripts/agent-hooks/stop_gate.py").write_text(
+            "import signal, sys, time\nfrom pathlib import Path\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(1))\n"
+            f"try:\n    Path({str(started)!r}).touch()\n    time.sleep(30)\nfinally:\n    Path({str(cleaned)!r}).touch()\n",
+            encoding="utf-8",
+        )
+        gate = subprocess.Popen(
+            [sys.executable, str(self.repo / "scripts/agent-hooks/stop_gate.py")], cwd=self.repo, stdin=subprocess.PIPE, text=True
+        )
+        assert gate.stdin
+        gate.stdin.write(json.dumps({"cwd": str(worktree), "session_id": "a"}))
+        gate.stdin.close()
+        wait_until(started.exists)
+        gate.terminate()
+        gate.wait(10)
+        self.assertTrue(cleaned.exists())
 
     def test_given_edit_git_was_told_to_ignore_when_syncing_then_it_is_kept(self) -> None:
         edited = self.repo / ".agents/rules/rust.md"
@@ -672,7 +709,12 @@ class ScratchRepo(unittest.TestCase):
         start = self.git("rev-parse", "HEAD").strip()
         target.write_text(text.replace("\n", "\n# start\n", 1), encoding="utf-8")
         self.commit("main")
-        self.git("merge", "-q", "--no-ff", "topic", "-m", "merge")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "topic")
+        message = self.base / "msg"
+        message.write_text("Merge topic\n", encoding="utf-8")
+        staged = self.script("scripts/agentic/doc_sync.py", "check", "--staged", "--commit-msg", str(message))
+        self.assertEqual(staged.returncode, 0, staged.stdout)
+        self.git("commit", "-q", "-m", "merge")
         for base, expected in (("HEAD^1", 0), (start, 1)):
             out = self.script("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD")
             self.assertEqual(out.returncode, expected, out.stdout)
@@ -703,6 +745,13 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
         self.assertEqual(taken.read_text(encoding="utf-8"), "my prompt\n")
         self.assertIn(".agents/rules/rust.md", out.stdout)
+
+    def test_given_interruption_while_judging_an_edit_when_replacing_then_the_edit_is_back(self) -> None:
+        path = self.base / "a.md"
+        path.write_text("edited", encoding="utf-8")
+        with patch.object(sync_agent_assets, "_ours", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            sync_agent_assets._replace(path, b"new", {})
+        self.assertEqual(path.read_text(encoding="utf-8"), "edited")
 
     def test_given_source_linked_to_a_private_file_when_syncing_then_nothing_is_copied(self) -> None:
         private = self.base / "private.md"
