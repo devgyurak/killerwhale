@@ -79,7 +79,11 @@ impl Client {
         })?;
         output.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut client = Self { input: BufReader::new(output.try_clone()?), output, daemon_version: String::new() };
-        let welcome = frame::parse(frame::read(&mut client.input)?)?;
+        // The socket of a daemon that was killed accepts connections until the system has taken it apart.
+        let welcome = frame::read(&mut client.input).and_then(frame::parse).map_err(|e| match e.kind() {
+            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => ClientError::NotRunning,
+            _ => ClientError::Io(e),
+        })?;
         Ok((client, welcome))
     }
 

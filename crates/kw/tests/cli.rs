@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
-use kw_ipc::{Client, Endpoint, TerminalMessage, TerminalStream};
+use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
 struct World {
     dir: tempfile::TempDir,
@@ -217,6 +217,23 @@ fn given_daemon_killed_without_warning_when_starting_again_then_terminal_is_mark
     assert!(kill.success());
     assert!(listed.contains("interrupted"), "{listed}");
     world.until_shown(&terminal, "started");
+}
+
+#[test]
+fn given_daemon_that_dies_while_a_client_connects_when_greeting_then_it_counts_as_not_running() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    endpoint.prepare().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(endpoint.socket()).unwrap();
+    let dying = std::thread::spawn(move || drop(listener.accept().unwrap()));
+
+    // When
+    let result = Client::connect(&endpoint, Caller { session: None, cwd: None });
+    dying.join().unwrap();
+
+    // Then
+    assert!(matches!(result, Err(ClientError::NotRunning)));
 }
 
 #[test]
