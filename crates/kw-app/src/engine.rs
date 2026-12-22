@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,9 @@ struct View {
     archives: Vec<Archive>,
 }
 
+/// Every how many ticks agents are looked at that nobody follows.
+const RARELY: u32 = 30;
+
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
@@ -41,6 +45,7 @@ pub struct Engine {
     git: Arc<dyn Git>,
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
+    ticks: AtomicU32,
     version: String,
 }
 
@@ -86,6 +91,7 @@ impl Engine {
             git,
             programs,
             changes,
+            ticks: AtomicU32::new(0),
             version,
         };
         engine.publish(&engine.workspaces());
@@ -279,12 +285,15 @@ impl Engine {
 
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
-        self.sessions.agents().scan(&self.sessions.places(), &|dir| self.owner_id(dir));
+        self.sessions.agents().scan(&|| self.sessions.places(), &|dir| self.owner_id(dir));
     }
 
-    /// Called every few seconds. Costs nothing while no terminal runs and nobody watches.
+    /// Called every few seconds. Costs nothing while no terminal runs and nobody watches, except for a look now and then
+    /// whether agents in other terminals have ended. Whoever asks for the agents makes us look anyway.
     pub fn tick(&self) {
-        if self.sessions.running() > 0 || self.sessions.agents().any_alive() || self.changes.is_watched() {
+        let count = self.ticks.fetch_add(1, Ordering::Relaxed);
+        let is_followed = self.sessions.running() > 0 || self.changes.is_watched();
+        if is_followed || (count.is_multiple_of(RARELY) && self.sessions.agents().any_alive()) {
             self.find_agents();
         }
     }
@@ -431,7 +440,7 @@ impl Engine {
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
             Request::ReportEvent { kind, pid, event } => {
-                let places = self.sessions.places();
+                let places = || self.sessions.places();
                 self.sessions.agents().report(kind, pid, &event, &places, &|dir| self.owner_id(dir));
                 Reply::Done
             }

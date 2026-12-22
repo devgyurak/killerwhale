@@ -43,8 +43,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
-| A lost Enter is repeated once, after 1 to 2 seconds without a report; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
-| A prompt to an agent that has not told what it is doing needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
+| A lost Enter is repeated once, after 1 to 2 seconds without a report, but not after a command such as `/model`; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
+| A prompt to an agent that has not told what it is doing, or whose title would not show a question, needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
 | Limits come from the agents only | We never touch their tokens |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{AgentKind, LaunchOptions, recognize};
 pub use hook::{HookReport, read_hook, shorten};
 pub use status::{Activity, Need, Outcome, Signal, Source, Status};
-pub use title::read_title;
+pub use title::{read_title, title_shows_questions};
 
 use crate::id::{AgentId, SessionId, WorkspaceId};
 use crate::path::any_path;

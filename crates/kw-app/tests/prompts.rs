@@ -31,7 +31,7 @@ struct Setup {
 
 fn report(sessions: &Sessions, event: &str) {
     let event = json!({"hook_event_name": event, "session_id": "c1"});
-    sessions.agents().report(AgentKind::Claude, AGENT, &event, &sessions.places(), &|_| Some(None));
+    sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| sessions.places(), &|_| Some(None));
 }
 
 /// An agent in front in a terminal. `event` is what its hook said last.
@@ -61,7 +61,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
     processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
     processes.run(AGENT, LEADER, LEADER, command, "/w/app/packages");
     terminals.front.store(AGENT, Ordering::SeqCst);
-    sessions.agents().scan(&sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_app"))));
+    sessions.agents().scan(&|| sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_app"))));
     event.into_iter().for_each(|event| report(&sessions, event));
     let agent = sessions.agents().all()[0].id.clone();
     Setup { sessions, terminals, processes, clock, agent }
@@ -189,11 +189,44 @@ fn given_question_when_the_user_presses_escape_and_nothing_follows_then_a_prompt
     s.clock.0.store(5_000, Ordering::SeqCst);
 
     // When
-    s.sessions.agents().scan(&s.sessions.places(), &|_| Some(None));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(None));
     let activity = s.sessions.agents().get(&s.agent).unwrap().status.activity;
     let sent = s.send(false);
 
     // Then
     assert!(matches!(activity, Activity::Done(_)), "{activity:?}");
     assert_eq!(sent, Ok(()));
+}
+
+#[rstest]
+#[case::looks_the_same_when_it_asks("claude", "✳ Fix login", true)]
+#[case::looks_the_same_when_it_works("pi", "app", true)]
+#[case::says_when_it_asks("codex", "app", false)]
+fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_question_would_show(
+    #[case] command: &str,
+    #[case] title: &str,
+    #[case] is_refused: bool,
+) {
+    // Given
+    let s = setup(command, None);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
+}
+
+#[test]
+fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated() {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+
+    // When
+    let sent = Prompts::default().send(&s.sessions, &s.agent, "/model", false);
+
+    // Then
+    assert!(sent.is_ok());
+    assert_eq!(s.typed(), "\x1b[200~/model\x1b[201~\r");
 }

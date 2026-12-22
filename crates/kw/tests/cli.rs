@@ -582,6 +582,29 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
 }
 
 #[test]
+fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
+    // Given
+    let world = World::with_agent();
+    let start = || world.id("app/packages/web", &["agent", "start", "claude"]);
+
+    // When
+    let mut terminals: Vec<_> = std::thread::scope(|scope| {
+        let started = [(); 6].map(|()| scope.spawn(start));
+        started.map(|agent| agent.join().unwrap()).into()
+    });
+    world.kw("", &["agent", "list"]);
+
+    // Then
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    // Whoever runs the tests may have agents of their own.
+    let home = world.path("app");
+    let ours = agents.as_array().unwrap().iter().filter(|a| Path::new(a["cwd"].as_str().unwrap()).starts_with(&home));
+    let mut places: Vec<_> = ours.map(|a| a["session"].as_str().unwrap_or("nowhere").to_owned()).collect();
+    (places.sort(), terminals.sort());
+    assert_eq!(places, terminals);
+}
+
+#[test]
 fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
     // Given
     let world = World::with_agent();
@@ -650,7 +673,8 @@ fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
 
     // Then
     assert_eq!(code, Some(0));
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    // One second, and what a busy machine adds.
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]

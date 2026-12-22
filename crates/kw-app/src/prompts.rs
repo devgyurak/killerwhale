@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Agent};
+use kw_core::agent::{Activity, Agent, Source, title_shows_questions};
 use kw_core::id::{AgentId, SessionId};
 use kw_core::session::paste;
 
@@ -37,7 +37,13 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// The agent and its terminal, if a prompt would reach it now. `unsure` accepts one that has not said what it is doing.
+/// Can it be asking something without us knowing?
+fn may_be_asking(agent: &Agent) -> bool {
+    agent.status.activity == Activity::Unknown
+        || (agent.status.source <= Source::Title && !title_shows_questions(agent.kind))
+}
+
+/// The agent and its terminal, if a prompt would reach it now. `unsure` accepts one that may be asking something.
 fn ready(sessions: &Sessions, id: &AgentId, unsure: bool) -> Result<(Agent, SessionId), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
@@ -49,7 +55,7 @@ fn ready(sessions: &Sessions, id: &AgentId, unsure: bool) -> Result<(Agent, Sess
     match agent.status.activity {
         // Enter would answer the question, and may allow something nobody has read.
         Activity::NeedsYou(_) => return Err(conflict("is waiting for an answer in its terminal")),
-        Activity::Unknown if !unsure => {
+        _ if !unsure && may_be_asking(&agent) => {
             return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal"));
         }
         _ => {}
@@ -85,9 +91,9 @@ impl Prompts {
         })?;
         sessions.write(&session, b"\r")?;
         // One that works puts the prompt in its queue and tells nothing about it.
-        let Some(wait) = agent.kind.submits_again_after().filter(|_| agent.status.activity != Activity::Working) else {
-            return Ok(());
-        };
+        // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
+        let may_be_lost = agent.status.activity != Activity::Working && !text.trim_start().starts_with('/');
+        let Some(wait) = agent.kind.submits_again_after().filter(|_| may_be_lost) else { return Ok(()) };
         let is_silent = || sessions.agents().get(id).is_ok_and(|now| now.status == agent.status);
         let until = Instant::now() + wait;
         while is_silent() && Instant::now() < until {
