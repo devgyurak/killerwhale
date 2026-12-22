@@ -307,7 +307,8 @@ impl Workspaces {
             // file that makes it a worktree.
             let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
             let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
-            seen.push(SeenWorktree { path, listed, is_main: index == 0 });
+            let ignores_case = self.ports.files.ignores_case(path.as_path());
+            seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });
         }
         let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
         let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
@@ -437,7 +438,8 @@ impl Workspaces {
         };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
             || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
-        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(id, &workspace.path, missing) {
+        let now = Workspace { present: !missing, ..workspace.clone() };
+        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(&now) {
             Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),
             Known::Unknown => (Known::Unknown, Known::Unknown),
         };
@@ -484,7 +486,22 @@ impl Workspaces {
         mode: RemovalMode,
         confirmed: &[Blocker],
     ) -> Result<Removed, WorkspaceError> {
+        self.remove_with(id, mode, confirmed, u32::MAX)
+    }
+
+    /// Same, but refuses when more than `terminals` run there. The user confirmed the end of those that were there, and
+    /// another one may have come since.
+    pub fn remove_with(
+        &mut self,
+        id: &WorkspaceId,
+        mode: RemovalMode,
+        confirmed: &[Blocker],
+        terminals: u32,
+    ) -> Result<Removed, WorkspaceError> {
         let (mode, plan) = self.check_removal(id, mode, confirmed)?;
+        if matches!(plan.facts.live_sessions, Known::Yes(running) if running > terminals) {
+            return Err(WorkspaceError::Blocked(vec![Blocker::LiveSessions]));
+        }
         let project = self.workspace(id)?.project.clone();
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();

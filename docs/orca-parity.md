@@ -34,6 +34,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Commits of a detached worktree are put on a branch before it is deleted, and nothing is deleted when that fails; Orca does it afterwards and warns | Rule 2 in `AGENTS.md` |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
+| A terminal cannot end itself by removing its own worktree; Orca answers the command first and then ends the terminal | The command would never hear that the removal failed |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
@@ -48,7 +49,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
 | Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
-| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted |
+| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, as far as the volume ignores letter case |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
@@ -62,7 +63,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
-- The function is `kw_core::project::owner`, which picks with `kw_core::path::innermost`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. The row about a running agent that moves is still to be covered with agent detection.
+- The function is `kw_core::project::owner`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. The row about a running agent that moves is still to be covered with agent detection.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).

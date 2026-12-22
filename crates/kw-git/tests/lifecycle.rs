@@ -1340,3 +1340,39 @@ fn given_another_repository_that_takes_the_place_during_the_removal_when_deletin
     assert_eq!(git(&path, &["rev-parse", "--show-toplevel"]), path.to_str().unwrap());
     assert_eq!(git(&path, &["log", "--oneline"]).lines().count(), 1);
 }
+
+/// Setup scripts put an empty one into a folder only to keep it out of backups.
+#[test]
+fn given_target_folder_with_an_empty_cache_tag_when_archiving_then_its_files_are_kept() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "target/\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join("target/CACHEDIR.TAG"), "");
+    write(&path.join("target/results.json"), "mine");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    s.service.restore(&removed.archive.unwrap()).unwrap();
+
+    // Then
+    assert_eq!(removed.dropped, Vec::<PathBuf>::new());
+    assert_eq!(read(&path.join("target/results.json")), "mine");
+}
+
+/// The user confirmed the end of the terminals that were there, and those have ended.
+#[test]
+fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refused() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    s.world.set_sessions(Known::Yes(1));
+
+    // When
+    let result = s.service.remove_with(&id, RemovalMode::Archive, &[Blocker::LiveSessions], 0);
+
+    // Then
+    assert_eq!(blocked(result), [Blocker::LiveSessions]);
+    assert!(path.exists());
+}

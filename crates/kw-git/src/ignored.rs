@@ -1,7 +1,8 @@
 //! Ignored files in an archived worktree. git cannot store them, so those worth keeping stay on disk.
 
 use std::collections::HashSet;
-use std::io::{ErrorKind, Result};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Result};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use crate::converted::is_same_inode;
 const REBUILDABLE: &[(&str, Option<&str>)] = &[
     ("node_modules", None),
     ("bower_components", None),
-    ("target", Some("CACHEDIR.TAG")),
+    ("target", Some(CACHE_TAG)),
     ("venv", Some("pyvenv.cfg")),
     (".venv", Some("pyvenv.cfg")),
     ("Pods", Some("Manifest.lock")),
@@ -50,11 +51,26 @@ impl Ignored {
     }
 }
 
+const CACHE_TAG: &str = "CACHEDIR.TAG";
+/// How the file has to begin that marks a cache. An empty one may only be there to keep the folder out of backups.
+const CACHE_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn has_cache_tag(folder: &Path) -> bool {
+    let tag = folder.join(CACHE_TAG);
+    let mut begin = [0; CACHE_SIGNATURE.len()];
+    let is_file = tag.symlink_metadata().is_ok_and(|found| found.is_file());
+    is_file && File::open(tag).and_then(|mut file| file.read_exact(&mut begin)).is_ok() && begin == CACHE_SIGNATURE
+}
+
 fn is_rebuildable(worktree: &Path, path: &Path) -> bool {
     let folder = path.as_os_str().as_bytes().ends_with(b"/");
     let is_known = |(name, proof): &(&str, Option<&str>)| {
         path.file_name().is_some_and(|own| own == *name)
-            && proof.is_none_or(|proof| worktree.join(path).join(proof).symlink_metadata().is_ok())
+            && match proof {
+                None => true,
+                Some(CACHE_TAG) => has_cache_tag(&worktree.join(path)),
+                Some(proof) => worktree.join(path).join(proof).symlink_metadata().is_ok(),
+            }
     };
     let known = REBUILDABLE.iter().any(is_known);
     let name = path.file_name().map(OsStrExt::as_bytes).unwrap_or_default();

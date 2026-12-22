@@ -3,13 +3,14 @@
 use std::error::Error;
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
+use std::sync::{Arc, OnceLock};
 
 use kw_app::api::StreamEvent;
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_ipc::{Client, Input, TerminalMessage};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
-use signal_hook::consts::SIGWINCH;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
 /// Ctrl-\ twice detaches. One is held back until the next key, because it ends many programs.
@@ -86,10 +87,18 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     out.flush()?;
     let (writer, resizer) = (stream.writer.clone(), stream.writer.clone());
     std::thread::spawn(move || forward_input(&writer));
-    let mut signals = Signals::new([SIGWINCH])?;
+    let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
+    let told_to_end = Arc::new(OnceLock::new());
+    let told = told_to_end.clone();
     std::thread::spawn(move || {
-        for _ in signals.forever() {
-            window_size().map(|size| resizer.resize(size));
+        for signal in signals.forever() {
+            if signal == SIGWINCH {
+                window_size().map(|size| resizer.resize(size));
+            } else {
+                // Only the first one counts. Closing ends the loop below, which puts the terminal back.
+                let _ = told.set(signal);
+                resizer.close();
+            }
         }
     });
     let mut output = kw_term::WithoutQueries::default();
@@ -109,6 +118,10 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     };
     drop(raw);
     eprintln!("[{ended}]");
+    if let Some(signal) = told_to_end.get() {
+        // Whoever sent it sees that it worked.
+        signal_hook::low_level::emulate_default_handler(*signal)?;
+    }
     Ok(())
 }
 

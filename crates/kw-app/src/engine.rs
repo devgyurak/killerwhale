@@ -81,8 +81,23 @@ impl Engine {
             changes,
             version,
         };
+        engine.look_again();
         engine.publish(&engine.workspaces());
         engine
+    }
+
+    /// Worktrees that were deleted while no daemon ran. The terminals of the last run would still count there, even when
+    /// the folder is an ordinary part of the repository around it by now.
+    fn look_again(&self) {
+        let mut workspaces = self.workspaces();
+        let is_lost = |w: &&Workspace| w.present && !self.files.may_exist(&w.path.as_path().join(".git"));
+        let is_git = |id: &ProjectId| workspaces.projects().iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let lost = workspaces.all().iter().filter(is_lost).map(|w| w.project.clone());
+        let outdated: BTreeSet<_> = lost.filter(is_git).collect();
+        for project in &outdated {
+            // Its repository may be on a disk that is not mounted now. Then nothing is known, and nothing changes.
+            let _ = workspaces.refresh(project);
+        }
     }
 
     fn workspaces(&self) -> MutexGuard<'_, Workspaces> {
@@ -187,7 +202,7 @@ impl Engine {
         if !failure.blockers.contains(&Blocker::OutsidePrograms) {
             return failure;
         }
-        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w.path, !w.present)).unwrap_or_default();
+        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w)).unwrap_or_default();
         let message = "programs outside killerwhale run in this worktree, end them first";
         Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
@@ -275,18 +290,25 @@ impl Engine {
             Request::RemoveWorktree { workspace, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
+                // Terminals that may be there and that nobody can end. Any other one came after the last look.
+                let mut unclear = 0;
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
                     checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let Workspace { path, present, .. } = self.workspace(&workspace)?;
-                    self.sessions.end_all_in(&workspace, &path, !present, END_TIMEOUT).map_err(|pids| {
+                    let target = self.workspace(&workspace)?;
+                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                       from outside of the worktree";
+                        return Err(Failure::new(FailureKind::Conflict, message));
+                    }
+                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
                         let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
                                        still run in this worktree";
                         Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                     })?;
                 }
-                let removed = self.change(|w| w.remove(&workspace, mode, &confirmed));
+                let removed = self.change(|w| w.remove_with(&workspace, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
                     archive: removed.archive,

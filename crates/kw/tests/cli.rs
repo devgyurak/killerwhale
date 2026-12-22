@@ -689,3 +689,80 @@ fn given_deleted_worktree_whose_folder_was_made_again_when_starting_there_then_t
     let main = find(&state["workspaces"], |w| w["is_main"] == true);
     assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
 }
+
+#[test]
+fn given_worktree_that_became_a_plain_folder_while_no_daemon_ran_when_one_starts_then_its_terminals_move() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    world.kw("", &["daemon", "stop", "--force"]);
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+
+    // When
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    let main = find(&state["workspaces"], |w| w["is_main"] == true);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+}
+
+#[test]
+fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_ends() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let script = format!("'{}' worktree rm fix --lose running; read x", env!("CARGO_BIN_EXE_kw"));
+
+    // When
+    let terminal = world.id("kw/worktrees/app/fix", &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_shown(&terminal, "nothing was removed");
+
+    // Then
+    assert!(world.path("kw/worktrees/app/fix/packages").exists());
+    assert!(world.kw("", &["terminal", "list"]).contains("running"));
+}
+
+#[test]
+fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x"]);
+    let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
+    rustix::pty::grantpt(&outer).unwrap();
+    rustix::pty::unlockpt(&outer).unwrap();
+    let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();
+    let inner = std::fs::File::options().read(true).write(true).open(Path::new(name.to_str().unwrap())).unwrap();
+    let before = rustix::termios::tcgetattr(&inner).unwrap();
+    let mut command = world.command(&world.path(""), &["terminal", "attach", &id]);
+    command.stdin(inner.try_clone().unwrap()).stdout(inner.try_clone().unwrap());
+    let mut attached = command.stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut output = std::fs::File::from(outer);
+    read_until(&mut output, "ready");
+    let during = rustix::termios::tcgetattr(&inner).unwrap();
+
+    // When
+    let pid = rustix::process::Pid::from_child(&attached);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let status = attached.wait().unwrap();
+
+    // Then
+    let after = rustix::termios::tcgetattr(&inner).unwrap();
+    let modes = [&before, &during, &after].map(|t| t.local_modes);
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(15));
+    assert!(modes[0] == modes[2] && modes[0] != modes[1], "{modes:?}");
+}
+
+fn read_until(from: &mut std::fs::File, wanted: &str) {
+    let (mut seen, mut buffer) = (String::new(), [0; 1024]);
+    while !seen.contains(wanted) {
+        let size = from.read(&mut buffer).unwrap();
+        seen.push_str(&String::from_utf8_lossy(&buffer[..size]));
+    }
+}

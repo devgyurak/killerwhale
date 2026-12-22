@@ -613,7 +613,7 @@ impl Git for SystemGit {
             matches!(worktree.as_path().symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let is_it = |w: &ListedWorktree| w.path == worktree.as_path();
         let may_be_it =
-            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree));
+            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree, false));
         let at = listed.iter().position(is_it).or_else(|| listed.iter().position(may_be_it));
         let listed = at.map(|at| listed.swap_remove(at));
         // Without it nobody can tell which commits would lose their last place.
