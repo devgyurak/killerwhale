@@ -610,7 +610,8 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
     let home = world.path("app");
     let ours = agents.as_array().unwrap().iter().filter(|a| Path::new(a["cwd"].as_str().unwrap()).starts_with(&home));
     let mut places: Vec<_> = ours.map(|a| a["session"].as_str().unwrap_or("nowhere").to_owned()).collect();
-    (places.sort(), terminals.sort());
+    places.sort();
+    terminals.sort();
     assert_eq!(places, terminals);
 }
 
