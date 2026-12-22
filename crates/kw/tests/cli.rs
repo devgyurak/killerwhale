@@ -490,6 +490,30 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
     assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
 }
 
+/// Nothing has told killerwhale about the worktree, so finding the agent also has to find the worktree.
+#[test]
+fn given_worktree_made_with_git_when_an_agent_is_started_in_its_subfolder_from_an_open_terminal_then_it_belongs_there()
+{
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    let added = git.current_dir(world.path("app")).args(["worktree", "add", "-q", "../wt"]).status().unwrap();
+    let start = "cd ../wt/packages/web && exec ../../../tools/claude";
+
+    // When
+    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", start]);
+    world.until_listed("wt/packages/web");
+
+    // Then
+    assert!(added.success());
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let workspace = world.kw("wt", &["worktree", "current"]);
+    let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
+    assert_eq!(agent["workspace"].as_str(), workspace.split_whitespace().next());
+}
+
 #[test]
 fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
     // Given
