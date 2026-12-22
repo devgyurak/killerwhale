@@ -119,6 +119,9 @@ pub struct Worker {
     /// The coordinator knows that it stopped working without a report.
     #[serde(default)]
     pub stalled: bool,
+    /// Counts the workers its task has had.
+    #[serde(default)]
+    pub attempt: u32,
     pub started_at: Millis,
     /// When its terminal was there. Making a worktree for it can take minutes.
     #[serde(default)]

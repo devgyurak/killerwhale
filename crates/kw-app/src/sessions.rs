@@ -430,37 +430,59 @@ impl Sessions {
     }
 
     pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        self.live(id)?.write(bytes).map_err(terminal_failure)?;
-        self.typed(id, bytes);
+        let terminal = self.live(id)?;
+        self.type_in(id, terminal.as_ref(), bytes, None).map_err(terminal_failure)?;
         Ok(())
     }
 
-    fn typed(&self, id: &SessionId, bytes: &[u8]) {
-        if is_interrupt(bytes) {
-            self.agents.interrupted(id);
-        }
+    /// Presses Enter, unless anything but these characters is on the input line. False when it was not pressed.
+    pub(crate) fn submit(&self, id: &SessionId, typed: usize) -> Result<bool, Failure> {
+        let terminal = self.live(id)?;
+        self.type_in(id, terminal.as_ref(), b"\r", Some(typed)).map_err(terminal_failure)
+    }
+
+    /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
+    /// decides on something that is about to change. `only_if` is the length of the draft that is expected.
+    fn type_in(
+        &self,
+        id: &SessionId,
+        terminal: &dyn Terminal,
+        bytes: &[u8],
+        only_if: Option<usize>,
+    ) -> Result<bool, TerminalError> {
         // What answers a question is no draft.
         let is_answer = self.agents.is_asking(id);
         let mut table = self.table();
-        let draft = table.drafts.entry(id.clone()).or_default();
+        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
+        if only_if.is_some_and(|expected| expected != draft.len()) {
+            return Ok(false);
+        }
+        terminal.write(bytes)?;
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
         if was_empty && is_answer {
             draft.forget_text();
         }
-        if *draft == Draft::default() {
+        if draft == Draft::default() {
             table.drafts.remove(id);
+        } else {
+            table.drafts.insert(id.clone(), draft);
         }
+        drop(table);
+        if is_interrupt(bytes) {
+            self.agents.interrupted(id);
+        }
+        Ok(true)
     }
 
     /// Text typed now would be mixed with what somebody is writing.
     pub fn has_draft(&self, id: &SessionId) -> bool {
-        self.draft_length(id) > 0
+        self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
     }
 
-    /// How many characters wait on the input line, as far as we know.
-    pub(crate) fn draft_length(&self, id: &SessionId) -> usize {
-        self.table().drafts.get(id).map_or(0, Draft::len)
+    /// The terminal as it runs now. It stays that one when somebody starts the session again.
+    pub(crate) fn running_terminal(&self, id: &SessionId) -> Option<Arc<dyn Terminal>> {
+        self.live(id).ok()
     }
 
     /// The daemon is ending, and its terminals end because of that.
@@ -692,13 +714,12 @@ impl TerminalInput {
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
-                match self.terminal.write(piece) {
+                match self.sessions.type_in(&self.id, self.terminal.as_ref(), piece, None) {
                     Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
-                    other => break other.map_err(terminal_failure)?,
+                    other => break other.map(drop).map_err(terminal_failure)?,
                 }
             }
         }
-        self.sessions.typed(&self.id, bytes);
         Ok(())
     }
 

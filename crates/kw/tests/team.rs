@@ -410,3 +410,21 @@ fn given_huge_time_when_waiting_for_mail_then_it_waits() {
     // Then
     assert!(mail.contains("no compiler"), "{mail}");
 }
+
+#[test]
+fn given_mail_when_it_cannot_be_printed_then_it_stays_unread() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let task = team.task("give up");
+    team.kw(&["worker", "start", &task, "--agent", "claude"]);
+    team.world.until("the report is there", || team.states().1 == ["failed"]);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    // When
+    let printed = team.command(&["mail", "check"]).stdout(writer).status().unwrap();
+
+    // Then
+    assert!(!printed.success());
+    assert!(team.kw(&["mail", "check"]).contains("no compiler"));
+}

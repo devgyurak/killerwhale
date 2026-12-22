@@ -402,7 +402,9 @@ fn given_resting_agent_when_somebody_types_during_the_delivery_then_their_text_i
     s.write_to_worker();
     let input = s.sessions.input(&s.terminal).unwrap();
     let types = move || input.write_all(keys.as_bytes(), || true).unwrap();
-    *s.terminals.after_typing.lock().unwrap() = Some(Box::new(types));
+    let looking = s.terminals.while_looking.clone();
+    let later = move || *looking.lock().unwrap() = Some(Box::new(types));
+    *s.terminals.after_typing.lock().unwrap() = Some(Box::new(later));
 
     // When
     let prompts = s.prompts();

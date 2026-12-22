@@ -13,7 +13,7 @@ use kw_core::orchestration::{Decision, Mail, MailKind, NewTask, Run, Task, TaskS
 use kw_ipc::Client;
 
 use crate::agents::{Kind, ago, piped};
-use crate::{App, Result, TIMED_OUT, absolute, caller, print, select};
+use crate::{App, Result, TIMED_OUT, absolute, caller, print, select, show_for_sure};
 
 /// What an agent needs to know to work with others.
 const GUIDE: &str = include_str!("guide.md");
@@ -489,7 +489,7 @@ impl App {
                     return Ok(ExitCode::from(TIMED_OUT));
                 }
                 let mail = found.unwrap_or_default();
-                self.show(&mail, || {
+                show_for_sure(self.json, &mail, || {
                     let texts: Vec<_> = mail.iter().map(mail_text).collect();
                     if texts.is_empty() { "no new mail".into() } else { texts.join("\n\n") }
                 })?;
@@ -560,7 +560,7 @@ impl App {
             eprintln!("no answer yet; end your turn, and you are told when it is there");
             return Ok(ExitCode::from(TIMED_OUT));
         };
-        self.show(&answer, || answer.body.clone())?;
+        show_for_sure(self.json, &answer, || answer.body.clone())?;
         self.has_read(&[answer])?;
         Ok(ExitCode::SUCCESS)
     }

@@ -199,13 +199,16 @@ pub struct FakeTerminals {
     pub typed: Arc<Mutex<Vec<u8>>>,
     /// Process group in front of every terminal.
     pub front: Arc<AtomicU32>,
-    /// Runs after something was typed.
+    /// Runs after something was typed, while nobody else can type.
     pub after_typing: Arc<Mutex<Option<Hook>>>,
+    /// Runs the next time somebody asks which program is in front.
+    pub while_looking: Arc<Mutex<Option<Hook>>>,
 }
 
 struct FakeTerminal {
     front: Arc<AtomicU32>,
     after_typing: Arc<Mutex<Option<Hook>>>,
+    while_looking: Arc<Mutex<Option<Hook>>>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
@@ -226,6 +229,7 @@ impl Terminals for FakeTerminals {
             typed: self.typed.clone(),
             front: self.front.clone(),
             after_typing: self.after_typing.clone(),
+            while_looking: self.while_looking.clone(),
         }))
     }
 
@@ -246,9 +250,7 @@ impl Terminal for FakeTerminal {
             return Err(TerminalError::InputFull);
         }
         self.typed.lock().unwrap().extend_from_slice(bytes);
-        // It may type, too, so the lock is not held meanwhile.
-        let hook = self.after_typing.lock().unwrap().take();
-        if let Some(hook) = hook {
+        if let Some(hook) = self.after_typing.lock().unwrap().take() {
             hook();
         }
         Ok(())
@@ -278,6 +280,10 @@ impl Terminal for FakeTerminal {
     }
 
     fn foreground(&self) -> Option<u32> {
+        let hook = self.while_looking.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         Some(self.front.load(Ordering::SeqCst))
     }
 

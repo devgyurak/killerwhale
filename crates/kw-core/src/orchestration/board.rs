@@ -399,6 +399,20 @@ impl Board {
     fn reopen(&mut self, id: &TaskId, now: Millis) {
         let state = self.waiting_state(id);
         self.change_task(id, now, |task| (task.state, task.result) = (state, None));
+        // What comes after it has to wait again, unless somebody works on it already.
+        let next: Vec<_> = self.tasks().filter(|t| t.after.contains(id) && t.state == TaskState::Ready).collect();
+        let next: Vec<_> = next.into_iter().map(|task| task.id.clone()).collect();
+        for next in next {
+            self.change_task(&next, now, |task| task.state = TaskState::Pending);
+        }
+    }
+
+    /// Would a report of a worker that has ended still say how its task went? Not when another one has tried since, or
+    /// somebody has decided about it.
+    fn is_awaited(&self, worker: &Worker, task: &Task) -> bool {
+        let is_last = !self.workers().any(|other| other.task == task.id && other.attempt > worker.attempt);
+        let is_open = matches!(task.state, TaskState::Ready | TaskState::Pending);
+        is_last && (is_open || (task.state == TaskState::Failed && task.losses >= MAX_LOSSES))
     }
 
     fn finish(&mut self, id: &TaskId, state: TaskState, result: Option<String>, now: Millis) {
@@ -432,6 +446,7 @@ impl Board {
         if self.waiting_state(id) == TaskState::Blocked {
             return Err(BoardError::Undecided(id.clone()));
         }
+        self.change_task(id, now, |task| task.losses = 0);
         self.finish(id, if succeeded { TaskState::Completed } else { TaskState::Failed }, result, now);
         Ok(())
     }
@@ -510,7 +525,7 @@ impl Board {
         self.check_free(task)?;
         let found = self.task(task)?.clone();
         let may_start = found.state == TaskState::Ready || (hired.retry && found.state == TaskState::Failed);
-        if !may_start || (hired.retry && self.waiting_state(task) != TaskState::Ready) {
+        if !may_start || self.waiting_state(task) != TaskState::Ready {
             return Err(BoardError::NotReady { task: task.clone(), state: found.state });
         }
         if let Some(other) = self.worker_in(&hired.session) {
@@ -527,7 +542,9 @@ impl Board {
             return Err(BoardError::TooDeep);
         }
         let id = WorkerId::new(now.id(WorkerId::PREFIX));
+        let earlier = self.workers().filter(|worker| worker.task == *task).map(|worker| worker.attempt).max();
         let worker = Worker {
+            attempt: earlier.unwrap_or(0) + 1,
             id: id.clone(),
             run: found.run,
             task: task.clone(),
@@ -651,7 +668,7 @@ impl Board {
             return if is_same { Ok((id, Reported::Again)) } else { Err(BoardError::Reported(id)) };
         }
         let task = self.task(&worker.task)?;
-        if !worker.state.is_active() && (self.worker_on(&task.id).is_some() || task.state == TaskState::Completed) {
+        if !worker.state.is_active() && !self.is_awaited(&worker, task) {
             let body = format!("Worker {id} reported late on task {}, which has moved on:\n{report}", worker.task);
             let (from, to) = (Address::Worker(id.clone()), Address::Run(worker.run.clone()));
             self.send(Letter { from, to, kind: MailKind::Note, body, reply_to: None }, now)?;
@@ -692,14 +709,13 @@ impl Board {
     }
 
     /// The terminal to end for a worker that shall stop. The record changes when the agent is gone.
-    pub fn stop(&mut self, id: &WorkerId) -> Result<SessionId, BoardError> {
-        let worker = self.active(id)?;
+    pub fn stop(&mut self, id: &WorkerId) -> Result<Worker, BoardError> {
+        let worker = self.active(id)?.clone();
         if !worker.own_terminal {
             return Err(BoardError::NotOurs(id.clone()));
         }
-        let session = worker.session.clone();
         self.change_worker(id, |worker| worker.state = WorkerState::Stopping);
-        Ok(session)
+        Ok(worker)
     }
 
     /// Takes the task away without ending the agent.

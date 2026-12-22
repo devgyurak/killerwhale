@@ -485,3 +485,21 @@ fn given_agent_that_starts_one_of_its_own_kind_for_a_task_when_looking_then_that
     assert_eq!(nested.len(), 1);
     assert!(nested[0].starts_with("pid:201@"), "{nested:?}");
 }
+
+#[test]
+fn given_agent_that_starts_another_one_in_a_subfolder_of_another_project_when_looking_then_that_belongs_there() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "codex exec check", "/w/fix/packages/web");
+    s.processes.run(202, 200, LEADER, "codex exec check", "/elsewhere/lib");
+    s.processes.run(203, 200, LEADER, "codex exec check", "");
+
+    // When
+    s.scan();
+
+    // Then
+    let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
+    let owners: Vec<_> = node.children.iter().map(|child| child.workspace.as_ref().map(ToString::to_string)).collect();
+    assert_eq!(owners, [Some("ws_fix".to_owned()), None, Some("ws_app".to_owned())]);
+}

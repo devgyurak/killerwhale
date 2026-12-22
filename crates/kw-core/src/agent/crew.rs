@@ -4,8 +4,12 @@
 //! follows, so the two are matched by the kind of the subagent and their order. Where that fails, the parent is unknown.
 //! Behavior: Orca src/shared/agent-hook-listener/providers/claude/lifecycle/claude-subagent-roster.ts
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
+use crate::id::WorkspaceId;
+use crate::path::any_path;
 use crate::project::Millis;
 
 /// Most subagents remembered for one agent.
@@ -40,6 +44,12 @@ pub struct Subagent {
     pub kind: Option<String>,
     /// What it was asked to do, in a few words.
     pub task: Option<String>,
+    /// Folder of a program, when it is known. All others work where their agent does.
+    #[serde(default, with = "any_path::option")]
+    pub cwd: Option<PathBuf>,
+    /// Owner of that folder.
+    #[serde(default)]
+    pub workspace: Option<WorkspaceId>,
     pub started_at: Millis,
     pub ended_at: Option<Millis>,
 }
@@ -105,6 +115,17 @@ pub struct Program {
     pub kind: &'static str,
 }
 
+impl Program {
+    fn id_of((pid, started): (u32, Option<u64>)) -> String {
+        format!("{PROGRAM}{pid}@{}", started.unwrap_or_default())
+    }
+
+    /// Its id among the subagents.
+    pub fn id(&self) -> String {
+        Self::id_of((self.pid, self.started))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Crew {
@@ -157,7 +178,10 @@ impl Crew {
             let ended = self.members.iter().position(|member| !member.is_alive());
             self.members.remove(ended.unwrap_or(0));
         }
-        self.members.push(Subagent { id: id.to_owned(), parent, kind, task, started_at: now, ended_at: None });
+        let (cwd, workspace) = (None, None);
+        let member =
+            Subagent { id: id.to_owned(), parent, kind, task, cwd, workspace, started_at: now, ended_at: None };
+        self.members.push(member);
         true
     }
 
@@ -274,18 +298,17 @@ impl Crew {
 
     /// Applies which programs run now. True when something changed.
     pub fn programs(&mut self, running: &[Program], now: Millis) -> bool {
-        let id = |pid: u32, started: Option<u64>| format!("{PROGRAM}{pid}@{}", started.unwrap_or_default());
         let mut changed = false;
         for member in self.members.iter_mut().filter(|member| member.is_alive()) {
-            let is_gone = member.id.starts_with(PROGRAM) && !running.iter().any(|p| id(p.pid, p.started) == member.id);
+            let is_gone = member.id.starts_with(PROGRAM) && !running.iter().any(|program| program.id() == member.id);
             if is_gone {
                 member.ended_at = Some(now);
                 changed = true;
             }
         }
         for program in running {
-            let own = id(program.pid, program.started);
-            let parent = program.parent.map_or(Parent::Agent, |(pid, started)| Parent::Subagent(id(pid, started)));
+            let own = program.id();
+            let parent = program.parent.map_or(Parent::Agent, |parent| Parent::Subagent(Program::id_of(parent)));
             changed |= match self.find(&own) {
                 Some(member) if member.is_alive() => false,
                 // It was not seen for a moment.
@@ -294,6 +317,22 @@ impl Crew {
             };
         }
         changed
+    }
+
+    /// Notes in which folder a subagent works, and whose folder that is.
+    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<WorkspaceId>) {
+        if let Some(member) = self.find(id) {
+            (member.cwd, member.workspace) = (Some(cwd), workspace);
+        }
+    }
+
+    /// Applies the current owners of those folders. `owner` returns None when it cannot tell.
+    pub fn assign(&mut self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+        for member in &mut self.members {
+            if let Some(workspace) = member.cwd.as_deref().and_then(&owner) {
+                member.workspace = workspace;
+            }
+        }
     }
 }
 

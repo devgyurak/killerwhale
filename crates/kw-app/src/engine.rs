@@ -646,9 +646,17 @@ impl Engine {
             Request::StartWorker(new) => Reply::Worker(self.start_worker(caller, new)?),
             Request::StopWorker { worker } => {
                 self.check_worker(caller, &worker)?;
-                let session = self.teams.change(|board, _| board.stop(&worker))?;
+                // Taken before, because somebody may start the session again once the worker is gone.
+                let mut terminal = self.sessions.running_terminal(&self.teams.worker(&worker)?.session);
+                let stopped = self.teams.change(|board, _| board.stop(&worker))?;
+                if stopped.opened_at.is_some() {
+                    // It opened just now.
+                    terminal = terminal.or_else(|| self.sessions.running_terminal(&stopped.session));
+                }
                 // Without a terminal it is just starting, and whoever starts it ends it then.
-                let _ = self.sessions.stop(&session);
+                if let Some(terminal) = terminal {
+                    terminal.terminate();
+                }
                 Reply::Worker(self.teams.worker(&worker)?)
             }
             Request::AbandonWorker { worker } => {

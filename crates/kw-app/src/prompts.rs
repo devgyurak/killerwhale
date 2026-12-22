@@ -143,11 +143,14 @@ impl Prompts {
         std::thread::sleep(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
         let (agent, _) = ready(sessions, id, manner).map_err(typed)?;
-        // The line was empty before, so anything more on it is somebody else's.
-        if manner == Manner::Resting && sessions.draft_length(&session) != own.len() {
-            return Err(typed(Failure::new(FailureKind::Conflict, "somebody is typing there, too")));
+        if manner == Manner::Resting {
+            // The line was empty before, so anything more on it is somebody else's.
+            if !sessions.submit(&session, own.len()).map_err(typed)? {
+                return Err(typed(Failure::new(FailureKind::Conflict, "somebody is typing there, too")));
+            }
+        } else {
+            sessions.write(&session, b"\r").map_err(typed)?;
         }
-        sessions.write(&session, b"\r").map_err(typed)?;
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
         let may_be_lost = agent.status.activity != Activity::Working && !text.trim_start().starts_with('/');
@@ -158,8 +161,8 @@ impl Prompts {
             std::thread::sleep(LOOK_AGAIN);
         }
         // On an empty input line another Enter does nothing. What somebody has typed since then is not ours to submit.
-        if is_silent() && !sessions.has_draft(&session) && ready(sessions, id, manner).is_ok() {
-            sessions.write(&session, b"\r").map_err(typed)?;
+        if is_silent() && ready(sessions, id, manner).is_ok() {
+            sessions.submit(&session, 0).map_err(typed)?;
         }
         Ok(())
     }

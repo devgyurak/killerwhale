@@ -88,7 +88,7 @@ fn crew_node(agent: &Agent, member: &Subagent, below: &HashMap<&str, Vec<&Subage
         label: member.kind.clone().unwrap_or_else(|| "subagent".into()),
         task: member.task.clone(),
         state: if member.is_alive() { NodeState::Working } else { NodeState::Done },
-        workspace: agent.workspace.clone(),
+        workspace: if member.cwd.is_some() { &member.workspace } else { &agent.workspace }.clone(),
         session: agent.session.clone(),
         started_at: member.started_at,
         ended_at: member.ended_at,

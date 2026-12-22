@@ -266,7 +266,7 @@ fn given_worker_that_is_being_stopped_when_it_is_gone_then_nobody_is_alarmed() {
     let worker = s.worker(&task, "a");
 
     // When
-    let terminal = s.board.stop(&worker).unwrap();
+    let terminal = s.board.stop(&worker).unwrap().session;
     s.vanish(&worker);
 
     // Then
@@ -599,6 +599,56 @@ fn given_worker_that_is_stopped_before_it_has_a_terminal_when_that_opens_then_no
     // Then
     assert_eq!(wanted, [false, false, true]);
     assert_eq!(s.worker_state(&stopped), WorkerState::Stopped);
+}
+
+/// What happened to the task after its first worker vanished.
+#[rstest]
+#[case::nothing(|_: &mut Setup, _: &TaskId| (), TaskState::Completed)]
+#[case::another_worker_failed(|s: &mut Setup, task: &TaskId| {
+    s.worker(task, "b");
+    s.report("b", false).unwrap();
+}, TaskState::Failed)]
+#[case::the_coordinator_gave_it_up(|s: &mut Setup, task: &TaskId| {
+    s.board.settle_task(task, false, None, 10).unwrap();
+}, TaskState::Failed)]
+#[case::the_user_was_asked(|s: &mut Setup, task: &TaskId| {
+    s.board.ask_user(task, "go on?".into(), Vec::new(), at(10)).unwrap();
+}, TaskState::Blocked)]
+fn given_lost_worker_when_its_report_comes_late_then_it_counts_only_if_nothing_was_decided_since(
+    #[case] meanwhile: fn(&mut Setup, &TaskId),
+    #[case] expected: TaskState,
+) {
+    // Given
+    let mut s = setup();
+    let task = s.task("a", &[]);
+    let lost = s.worker(&task, "a");
+    s.vanish(&lost);
+    meanwhile(&mut s, &task);
+
+    // When
+    let late = s.report("a", true).unwrap();
+
+    // Then
+    assert_eq!((late == Reported::Accepted, s.state(&task)), (expected == TaskState::Completed, expected));
+}
+
+#[test]
+fn given_task_that_became_ready_when_the_one_before_it_is_opened_again_then_it_waits_again() {
+    // Given
+    let mut s = setup();
+    let first = s.task("first", &[]);
+    let next = s.task("next", &[&first]);
+    s.worker(&first, "a");
+    s.report("a", true).unwrap();
+    let ready = s.state(&next);
+
+    // When
+    s.board.reopen_task(&first, 6).unwrap();
+    let hire = s.board.hire(&next, hired("b"), at(7));
+
+    // Then
+    assert_eq!((ready, s.state(&next)), (TaskState::Ready, TaskState::Pending));
+    assert!(matches!(hire, Err(BoardError::NotReady { .. })), "{hire:?}");
 }
 
 #[test]

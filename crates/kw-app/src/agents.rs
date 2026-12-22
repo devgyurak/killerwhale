@@ -500,6 +500,20 @@ impl Agents {
             }
         }
 
+        let known: HashSet<_> = {
+            let table = self.table();
+            table.alive().flat_map(|agent| agent.crew.members()).map(|member| member.id.clone()).collect()
+        };
+        // An agent can start another one in any folder, also in another project.
+        let new = nested.values().flatten().filter(|program| !known.contains(&program.id()));
+        let placed: HashMap<_, _> = new
+            .filter_map(|program| {
+                let cwd = self.ports.processes.cwd(program.pid)?;
+                let workspace = owner(&cwd)?;
+                Some((program.id(), (cwd, workspace)))
+            })
+            .collect();
+
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
@@ -509,6 +523,11 @@ impl Agents {
             settled |= agent.status.settle(now, agent.session.is_some());
             let programs = agent.pid.and_then(|pid| nested.remove(&pid)).unwrap_or_default();
             settled |= agent.crew.programs(&programs, now);
+            for id in programs.iter().map(Program::id) {
+                if let Some((cwd, workspace)) = placed.get(&id) {
+                    agent.crew.place(&id, cwd.clone(), workspace.clone());
+                }
+            }
         }
         drop(table);
         if settled {
@@ -548,6 +567,7 @@ impl Agents {
         let mut table = self.table();
         let mut changes = Vec::new();
         for agent in table.records.values_mut() {
+            agent.crew.assign(&owner);
             let Some(workspace) = owner(&agent.cwd) else { continue };
             if agent.workspace != workspace {
                 agent.workspace = workspace;

@@ -305,14 +305,24 @@ fn workspace_line(workspace: &Workspace) -> String {
     format!("{}  {branch}  {}{missing}", workspace.id, workspace.path)
 }
 
-fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+fn shown<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<String> {
     if json {
-        print(&serde_json::to_string_pretty(value)?);
-    } else {
-        // Folder names and the like come from programs, and could otherwise control this terminal.
-        print(&text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"));
+        return Ok(serde_json::to_string_pretty(value)?);
     }
+    // Folder names and the like come from programs, and could otherwise control this terminal.
+    Ok(text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"))
+}
+
+fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+    print(&shown(json, value, text)?);
     Ok(())
+}
+
+/// Same, but fails when nobody can have read it.
+fn show_for_sure<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+    let mut out = std::io::stdout();
+    writeln!(out, "{}", shown(json, value, text)?)?;
+    Ok(out.flush()?)
 }
 
 impl App {
