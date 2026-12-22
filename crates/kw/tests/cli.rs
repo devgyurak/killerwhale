@@ -611,8 +611,71 @@ fn given_shell_that_moved_into_a_worktree_silently_when_removing_it_then_it_is_r
     assert!(refused.contains("--lose running"), "{refused}");
     assert!(!folder.exists());
     let listed = world.kw("", &["terminal", "list"]);
-    let running: Vec<_> = listed.lines().filter(|line| line.contains("running")).collect();
-    assert!(running.len() == 1 && running[0].contains(&terminal) && !running[0].contains(&inside), "{listed}");
+    assert!(!listed.contains("running") && listed.contains(&terminal) && listed.contains(&inside), "{listed}");
+}
+
+#[test]
+fn given_program_outside_killerwhale_in_a_worktree_when_removing_it_confirmed_then_nothing_is_removed() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let folder = world.path("kw/worktrees/app/fix/packages");
+    let mut program = Command::new("sleep").arg("600").current_dir(&folder).spawn().unwrap();
+
+    // When
+    let refused = world.refusal("", &["worktree", "rm", "fix", "--lose", "running"]);
+    program.kill().unwrap();
+    program.wait().unwrap();
+    world.kw("", &["worktree", "rm", "fix"]);
+
+    // Then
+    assert!(refused.contains(&format!("(pid {})", program.id())), "{refused}");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn given_folder_reached_through_a_link_when_the_link_changes_then_the_terminal_stays_in_its_workspace() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let link = world.path("current");
+    std::os::unix::fs::symlink(world.path("app"), &link).unwrap();
+    let terminal = world.id("current/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(world.path("kw/worktrees/app/fix"), &link).unwrap();
+
+    // When
+    world.kw("app", &["worktree", "create", "other"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let main = find(&state["workspaces"], |w| w["is_main"] == true);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+}
+
+#[test]
+fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_then_that_project_owns_it() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    let around = world.path("app/clone");
+    git.args(["clone", "-q"]).arg(world.path("app")).arg(world.path("library")).status().unwrap();
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("library")).args(["worktree", "add", "-q", "-b", "fix"]).arg(&around).status().unwrap();
+    world.kw("library", &["project", "add"]);
+    std::fs::remove_dir_all(&around).unwrap();
+    std::fs::create_dir_all(around.join("packages/app")).unwrap();
+
+    // When
+    let current = world.kw("app/clone/packages/app", &["worktree", "current"]);
+
+    // Then
+    assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
 }
 
 #[test]

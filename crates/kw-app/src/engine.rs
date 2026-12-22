@@ -1,12 +1,14 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
-use kw_core::id::{AgentId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
+use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session, paste};
@@ -48,7 +50,9 @@ impl From<WorkspaceError> for Failure {
             WorkspaceError::Name(_) | WorkspaceError::NotARepository(_) | WorkspaceError::FolderProject => {
                 FailureKind::Invalid
             }
-            WorkspaceError::NamesExhausted(_) | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
+            WorkspaceError::NamesExhausted(_)
+            | WorkspaceError::Replaced(_)
+            | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
             WorkspaceError::Blocked(_) => FailureKind::Blocked,
             WorkspaceError::Store(_) | WorkspaceError::Git(_) | WorkspaceError::Corrupt(_) => FailureKind::Unavailable,
         };
@@ -144,11 +148,18 @@ impl Engine {
         }
     }
 
+    /// The folder without links. A link on the way may lead somewhere else later, while a program stays where it started.
+    fn real(&self, dir: &Path) -> Result<PathBuf, Failure> {
+        self.canonical(dir).map(|real| real.as_path().to_path_buf())
+    }
+
+    fn canonical(&self, dir: &Path) -> Result<CanonicalPath, Failure> {
+        let failed = |e| Failure::new(FailureKind::Invalid, format!("cannot check {}: {e}", dir.display()));
+        self.files.canonicalize_lossy(dir).map_err(failed)
+    }
+
     fn owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
-        let real = self
-            .files
-            .canonicalize_lossy(dir)
-            .map_err(|e| Failure::new(FailureKind::Invalid, format!("cannot check {}: {e}", dir.display())))?;
+        let real = self.canonical(dir)?;
         Ok(project::owner(&real, &self.view().workspaces).cloned())
     }
 
@@ -160,21 +171,20 @@ impl Engine {
             return Ok(known);
         };
         let view = self.view();
-        let project = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
-        // A worktree that was deleted, and its folder made again as a part of the one around it.
-        let is_stale = |w: &Workspace| w.present && w.path != top && top.contains(&w.path);
-        let is_stale = |id| known.as_ref().is_some_and(|w| w.project == id && is_stale(w));
-        match project {
-            // Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
-            Some(project)
-                if is_stale(project.id.clone())
-                    || !view.workspaces.iter().any(|w| w.path == top && w.project == project.id) =>
-            {
-                self.change(|w| w.refresh(&project.id))?;
-                self.owner_of(dir)
-            }
-            _ => Ok(known),
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        // A worktree that was deleted, and its folder made again as a part of the one around it, maybe of another project.
+        let is_stale = |w: &&Workspace| w.present && w.path != top && top.contains(&w.path) && is_git(&w.project);
+        let stale = known.as_ref().filter(is_stale).map(|w| w.project.clone());
+        // Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
+        let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.path == top && w.project == *id);
+        let found = view.projects.iter().find(|p| p.kind == ProjectKind::Git && p.root == main_root);
+        let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
+        let outdated: BTreeSet<_> = stale.into_iter().chain(unlisted).collect();
+        if outdated.is_empty() {
+            return Ok(known);
         }
+        outdated.iter().try_for_each(|id| self.change(|w| w.refresh(id)).map(drop))?;
+        self.owner_of(dir)
     }
 
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
@@ -204,6 +214,7 @@ impl Engine {
                 caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))?
             }
         };
+        let dir = self.real(&dir)?;
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
         let session = self.sessions.create(NewTerminal {
@@ -337,10 +348,13 @@ impl Engine {
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     self.change(|w| w.check_removal(&workspace, mode, &confirmed))?;
-                    if !self.sessions.end_all_in(&workspace, END_TIMEOUT) {
-                        let message = "a terminal of this worktree does not end; nothing was removed";
-                        return Err(Failure::new(FailureKind::Conflict, message));
-                    }
+                    let path = self.workspace(&workspace)?.path;
+                    self.sessions.end_all_in(&workspace, &path, END_TIMEOUT).map_err(|pids| {
+                        let pids: Vec<_> = pids.iter().map(ToString::to_string).collect();
+                        let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                                       still run in this worktree";
+                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", pids.join(", ")))
+                    })?;
                 }
                 let removed = self.change(|w| w.remove(&workspace, mode, &confirmed))?;
                 Reply::Removed {
@@ -365,6 +379,7 @@ impl Engine {
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
                 let (dir, first) = resume.map_or((dir, None), |(agent, command)| (agent.cwd.clone(), Some(command)));
+                let dir = self.real(&dir)?;
                 let workspace = self.current_owner_of(&dir)?;
                 self.sessions.restart(&session, dir, workspace.as_ref(), size, first)?;
                 self.assign();

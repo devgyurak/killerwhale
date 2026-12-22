@@ -40,6 +40,8 @@ pub enum WorkspaceError {
     FolderProject,
     #[error("no free name found for {0}")]
     NamesExhausted(String),
+    #[error("{} is no longer the worktree it was; move it away, or take it off the list with `git worktree prune`", .0.display())]
+    Replaced(PathBuf),
     #[error("needs confirmation before removal: {0:?}")]
     Blocked(Vec<Blocker>),
     #[error("stored data is unreadable: {0}")]
@@ -382,6 +384,16 @@ impl Workspaces {
                 digest: None,
             }
         } else {
+            if project.kind == ProjectKind::Git {
+                let is_ours = match self.ports.git.locate(&workspace.path) {
+                    Ok(place) => place.toplevel.as_ref() == Some(&workspace.path) && place.main_root == project.root,
+                    Err(GitError::NotARepository(_)) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                if !is_ours {
+                    return Err(WorkspaceError::Replaced(workspace.path.as_path().to_path_buf()));
+                }
+            }
             self.ports.git.inspect(&workspace.path)
         };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))

@@ -10,6 +10,7 @@ mod pty;
 mod queries;
 mod screen;
 
+use std::collections::HashSet;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
@@ -97,6 +98,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Groups of programs in a terminal session.
+fn groups_in(session: Pid) -> Vec<Pid> {
+    let is_member = |pid: &Pid| rustix::process::getsid(Some(*pid)).is_ok_and(|own| own == session);
+    let members = processes::all().into_iter().filter(is_member);
+    let groups: HashSet<_> = members.filter_map(|pid| rustix::process::getpgid(Some(pid)).ok()).collect();
+    groups.into_iter().collect()
+}
+
+fn send_hangup(group: Pid) {
+    let _ = rustix::process::kill_process_group(group, Signal::HUP);
+    // A stopped job cannot react to the hangup.
+    let _ = rustix::process::kill_process_group(group, Signal::CONT);
+}
+
 impl Shared {
     /// Every group of programs in the terminal session: the program, its foreground job, and jobs in the background, such
     /// as a server an agent started. Hangs them up.
@@ -106,20 +121,17 @@ impl Shared {
         let foreground = rustix::termios::tcgetpgrp(&self.master).ok().filter(|group| *group != pid);
         let mut groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
         // While the program is not reaped, its number cannot belong to another session.
-        for member in processes::all() {
-            if rustix::process::getsid(Some(member)).is_ok_and(|session| session == pid)
-                && let Ok(group) = rustix::process::getpgid(Some(member))
-                && !groups.contains(&group)
-            {
-                groups.push(group);
-            }
-        }
-        for group in &groups {
-            let _ = rustix::process::kill_process_group(*group, Signal::HUP);
-            // A stopped job cannot react to the hangup.
-            let _ = rustix::process::kill_process_group(*group, Signal::CONT);
-        }
+        let others = groups_in(pid);
+        groups.extend(others.into_iter().filter(|group| Some(*group) != foreground && *group != pid));
+        groups.iter().for_each(|group| send_hangup(*group));
         Some((pid, groups))
+    }
+
+    /// Groups that are left in the session, also those that were started while it was ending.
+    fn left_in(&self, session: Pid) -> Vec<Pid> {
+        // Once ours is reaped, a program with that number belongs to somebody else, and so does its session.
+        let is_reaped = lock(&self.child).is_none();
+        if is_reaped && rustix::process::getsid(Some(session)).is_ok() { Vec::new() } else { groups_in(session) }
     }
 
     fn ask<T>(
@@ -320,23 +332,28 @@ impl Terminal for PtyTerminal {
         }
         let Some((session, mut groups)) = self.0.hang_up() else { return };
         ENDING.fetch_add(1, Ordering::AcqRel);
+        let shared = self.0.clone();
         std::thread::spawn(move || {
             let until = Instant::now() + KILL_GRACE;
             // The shell often ends before the agent in its foreground, so each group is watched by itself. The kernel
             // gives no new process the number of a group that still has members.
             loop {
                 groups.retain(|group| rustix::process::test_kill_process_group(*group).is_ok());
-                if groups.is_empty() || Instant::now() >= until {
+                if groups.is_empty() {
+                    // A shell may have started something while it was ending.
+                    groups = shared.left_in(session);
+                    groups.iter().for_each(|group| send_hangup(*group));
+                }
+                if groups.is_empty() {
+                    break;
+                }
+                if Instant::now() >= until {
+                    for group in shared.left_in(session) {
+                        let _ = rustix::process::kill_process_group(group, Signal::KILL);
+                    }
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
-            }
-            // A group may have ended just now and its number gone to somebody else, but then not in this session.
-            let ours = |member: &Pid| rustix::process::getsid(Some(*member)).is_ok_and(|own| own == session);
-            let left: Vec<_> = if groups.is_empty() { Vec::new() } else { processes::all() };
-            let left = left.into_iter().filter(ours).filter_map(|pid| rustix::process::getpgid(Some(pid)).ok());
-            for group in left.collect::<std::collections::HashSet<_>>().into_iter().filter(|g| groups.contains(g)) {
-                let _ = rustix::process::kill_process_group(group, Signal::KILL);
             }
             ENDING.fetch_sub(1, Ordering::AcqRel);
         });

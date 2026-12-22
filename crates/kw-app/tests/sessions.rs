@@ -238,15 +238,34 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     let (sender, all_gone) = std::sync::mpsc::channel();
     let end_all = move || {
         sessions.assign(|_| Some(Some(owner.clone())));
-        sender.send(sessions.end_all_in(&owner, std::time::Duration::ZERO)).unwrap();
+        sender.send(sessions.end_all_in(&owner, &root("/w/app"), std::time::Duration::ZERO).is_ok()).unwrap();
     };
     *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| end_all()));
 
     // When
     s.sessions.create(terminal()).unwrap();
-    let still_running = s.sessions.end_all_in(&id, std::time::Duration::ZERO);
+    let now_gone = s.sessions.end_all_in(&id, &root("/w/app"), std::time::Duration::ZERO).is_ok();
 
     // Then
-    assert_eq!((all_gone.recv().unwrap(), still_running), (false, false));
+    assert_eq!((all_gone.recv().unwrap(), now_gone), (false, false));
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_end_and_the_rest_is_named() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_other"))));
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(101, LEADER, LEADER, "sh build.sh", "/w/fix/packages");
+    s.processes.run(300, 1, 300, "claude", "/w/fix/packages/web");
+    s.processes.run(301, 1, 301, "-zsh", "/w/fix");
+
+    // When
+    let left = s.sessions.end_all_in(&WorkspaceId::new("ws_fix"), &root("/w/fix"), std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!(left, Err(vec![300, LEADER]));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }

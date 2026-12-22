@@ -160,6 +160,10 @@ fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_
     assert!(terminal.text().unwrap().contains("ready"));
 }
 
+fn quoted(script: &str) -> String {
+    format!("'{}'", script.replace('\'', r"'\''"))
+}
+
 #[test]
 fn given_program_that_ignores_hangup_when_terminating_then_it_is_killed() {
     // Given
@@ -208,6 +212,25 @@ fn given_background_job_in_its_own_group_when_terminating_then_it_ends_too() {
     kw_term::wait_for_terminations(PATIENCE);
 
     // Then
+    eventually("job ends", || !alive(&pid_file));
+}
+
+#[test]
+fn given_job_started_during_the_hangup_when_terminating_then_it_ends_too() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let late =
+        format!("set -m; sh -c 'trap \"\" HUP; while :; do sleep 1; done' & echo $! > {}; exit", pid_file.display());
+    let (terminal, _notices) = start(&format!("trap {} HUP; echo ready; while :; do sleep 0.1; done", quoted(&late)));
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.terminate();
+    kw_term::wait_for_terminations(PATIENCE);
+
+    // Then
+    assert!(pid_file.exists());
     eventually("job ends", || !alive(&pid_file));
 }
 

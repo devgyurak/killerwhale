@@ -50,6 +50,28 @@ struct Table {
     shut: bool,
 }
 
+impl Table {
+    /// Does the terminal belong to the workspace, or has it moved there?
+    fn is_at(&self, id: &SessionId, workspace: &WorkspaceId) -> bool {
+        let own = self.records.get(id).and_then(|session| session.workspace.as_ref());
+        own == Some(workspace) || self.standing.get(id) == Some(workspace)
+    }
+
+    /// First processes of the terminals.
+    fn leaders(&self) -> HashMap<u32, SessionId> {
+        self.live.iter().filter_map(|(id, live)| Some((live.terminal.leader()?, id.clone()))).collect()
+    }
+}
+
+/// Programs in a folder: terminals of ours, and processes elsewhere.
+#[derive(Default)]
+struct Inside {
+    terminals: HashSet<SessionId>,
+    /// Terminals with a program that hides its folder. They count, but are not ended for a folder they may not be in.
+    unclear: HashSet<SessionId>,
+    others: Vec<u32>,
+}
+
 pub struct Sessions {
     ports: SessionPorts,
     changes: Arc<Changes>,
@@ -439,32 +461,76 @@ impl Sessions {
         Ok(())
     }
 
-    /// Ends the terminals of a workspace, also those that are just starting, and waits until they are gone, but not
-    /// forever. False when one is left.
-    pub fn end_all_in(&self, workspace: &WorkspaceId, timeout: std::time::Duration) -> bool {
+    /// Ends the terminals of a workspace, those with a program in its folder, and those that are just starting, and waits
+    /// until nothing runs there. Programs outside our terminals are not ended. The error names what is left.
+    pub fn end_all_in(
+        &self,
+        workspace: &WorkspaceId,
+        path: &CanonicalPath,
+        timeout: std::time::Duration,
+    ) -> Result<(), Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
         let mut told = HashSet::new();
         loop {
-            let (left, new) = {
+            // When the system does not tell, the user has confirmed that, and our own terminals still count.
+            let inside = self.inside(path).unwrap_or_default();
+            let left: Vec<_> = {
                 let table = self.table();
-                let is_here = |id: &&SessionId| {
-                    let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
-                    own == Some(workspace) || table.standing.get(*id) == Some(workspace)
-                };
-                let left: Vec<_> = table.live.keys().chain(&table.starting).filter(is_here).cloned().collect();
-                let new = left.iter().filter(|id| !told.contains(*id));
-                let new = new.filter_map(|id| Some((id.clone(), table.live.get(id)?.terminal.clone())));
-                (left.len(), new.collect::<Vec<_>>())
+                let ids = table.live.keys().chain(&table.starting);
+                let ours = ids.filter(|id| table.is_at(id, workspace) || inside.terminals.contains(*id));
+                ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
-            for (id, terminal) in new {
-                terminal.terminate();
-                told.insert(id);
+            let mut pids = inside.others;
+            for (id, terminal) in &left {
+                let Some(terminal) = terminal else { continue };
+                pids.extend(terminal.leader());
+                if told.insert(id.clone()) {
+                    terminal.terminate();
+                }
             }
-            if left == 0 || std::time::Instant::now() >= until {
-                return left == 0;
+            if left.is_empty() && pids.is_empty() {
+                return Ok(());
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty()) {
+                return Err(pids);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// What runs in a folder. None when the system does not tell.
+    fn inside(&self, path: &CanonicalPath) -> Option<Inside> {
+        let leaders = self.table().leaders();
+        let processes = &self.ports.processes;
+        let running = processes.list().ok()?;
+        let parents: HashMap<_, _> = running.iter().map(|process| (process.pid, process)).collect();
+        // The folder of another user's program is secret, as after `sudo`. It was started from the folder of a parent.
+        let started_in = |pid: u32| {
+            let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
+            line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
+        };
+        let is_inside = |dir: PathBuf| dir.starts_with(path.as_path());
+        let mut inside = Inside::default();
+        for process in &running {
+            let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
+            let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
+            let here = processes.cwd(process.pid).map(is_inside);
+            match (terminal, here) {
+                (Some(terminal), Some(true)) => drop(inside.terminals.insert(terminal.clone())),
+                // Of another user. It may be anywhere, unless it is gone already.
+                (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
+                    inside.unclear.insert(terminal.clone());
+                }
+                (None, here)
+                    if !is_bystander(&process.command, process.interactive, parent)
+                        && here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true) =>
+                {
+                    inside.others.push(process.pid);
+                }
+                _ => {}
+            }
+        }
+        Some(inside)
     }
 
     /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
@@ -564,45 +630,15 @@ impl LiveSessions for Sessions {
     /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
     /// have outlived the terminal it was started in.
     fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath) -> Known<u32> {
-        let (mut terminals, leaders) = {
+        let Some(inside) = self.inside(path) else { return Known::Unknown };
+        let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
+        {
             let table = self.table();
-            let here = |id: &&SessionId| {
-                let own = table.records.get(*id).and_then(|session| session.workspace.as_ref());
-                own == Some(workspace) || table.standing.get(*id) == Some(workspace)
-            };
-            let terminals: HashSet<_> = table.live.keys().chain(&table.starting).filter(here).cloned().collect();
-            let leaders = table.live.iter().filter_map(|(id, live)| Some((live.terminal.leader()?, id.clone())));
-            (terminals, leaders.collect::<HashMap<_, _>>())
-        };
-        let processes = &self.ports.processes;
-        let Ok(running) = processes.list() else { return Known::Unknown };
-        let parents: HashMap<_, _> = running.iter().map(|process| (process.pid, process)).collect();
-        // The folder of another user's program is secret, as after `sudo`. It was started from the folder of a parent.
-        let started_in = |pid: u32| {
-            let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
-            line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
-        };
-        let is_inside = |dir: PathBuf| dir.starts_with(path.as_path());
-        let mut others = 0;
-        for process in &running {
-            let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
-            let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
-            let inside = processes.cwd(process.pid).map(is_inside);
-            match (terminal, inside) {
-                (Some(terminal), Some(true)) => drop(terminals.insert(terminal.clone())),
-                // Of another user, as after `sudo`. It may be anywhere, unless it is gone already.
-                (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
-                    terminals.insert(terminal.clone());
-                }
-                (None, inside) if !is_bystander(&process.command, process.interactive, parent) => {
-                    others += usize::from(inside.or_else(|| started_in(process.pid).map(is_inside)) == Some(true));
-                }
-                _ => {}
-            }
+            terminals.extend(table.live.keys().chain(&table.starting).filter(|id| table.is_at(id, workspace)).cloned());
         }
         // Agents that report from here although their process was not found in the folder.
         let Known::Yes(agents) = self.agents.count_in(workspace, &terminals) else { return Known::Unknown };
-        let others = others.max(usize::try_from(agents).unwrap_or(usize::MAX));
+        let others = inside.others.len().max(usize::try_from(agents).unwrap_or(usize::MAX));
         Known::Yes(u32::try_from(terminals.len().saturating_add(others)).unwrap_or(u32::MAX))
     }
 }
