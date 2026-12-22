@@ -646,6 +646,33 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
 }
 
+/// git never looks for the folder of a locked worktree, so it goes on listing it.
+#[test]
+fn given_locked_worktree_replaced_by_one_of_another_project_when_starting_below_it_then_the_new_one_owns_it() {
+    // Given
+    let world = World::new();
+    let git = |dir: &str| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path(dir));
+        git
+    };
+    git("").args(["clone", "-q", "app", "library"]).status().unwrap();
+    git("app").args(["worktree", "add", "-q", "--lock", "-b", "old", "../place"]).status().unwrap();
+    let first = world.id("app", &["project", "add", "."]);
+    std::fs::remove_dir_all(world.path("place")).unwrap();
+    git("library").args(["worktree", "add", "-q", "-b", "new", "../place"]).status().unwrap();
+    world.kw("library", &["project", "add"]);
+    world.kw("", &["project", "refresh", &first]);
+
+    // When
+    let current: serde_json::Value =
+        serde_json::from_str(&world.kw("place/packages/web", &["--json", "worktree", "current"])).unwrap();
+
+    // Then
+    assert_eq!(current["branch"], "new", "{current}");
+}
+
 /// The disk with the repository of the deleted worktree may be gone, too.
 #[test]
 fn given_former_worktree_of_a_repository_that_is_gone_when_starting_in_its_folder_then_the_one_around_it_owns_it() {

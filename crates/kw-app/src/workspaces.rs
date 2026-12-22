@@ -77,7 +77,7 @@ pub struct Removed {
     pub archive: Option<ArchiveId>,
     /// Folder that could not be deleted completely.
     pub leftover: Option<PathBuf>,
-    /// Ignored folders the archive does not have, such as `node_modules`.
+    /// Caches the archive does not have.
     pub dropped: Vec<PathBuf>,
     /// Merged branch that was deleted with the worktree.
     pub branch: Option<String>,
@@ -287,6 +287,14 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Is this worktree still there? False when its folder is an ordinary one now, or a worktree of another repository.
+    fn is_worktree_of(&self, project: &Project, listed: &Path, path: &CanonicalPath) -> bool {
+        let home = |dir| self.ports.git.locate(dir).ok().map(|place| place.common_dir);
+        // What cannot be told counts as there.
+        self.ports.files.may_exist(&listed.join(".git"))
+            && home(path).zip(home(&project.root)).is_none_or(|(there, own)| there == own)
+    }
+
     /// Git has said that something else is in the folders of these worktrees, while their own repository does not answer.
     pub fn mark_missing(&mut self, ids: &[WorkspaceId]) -> Result<(), WorkspaceError> {
         let mut gone: Vec<_> = self.workspaces.iter().filter(|w| ids.contains(&w.id)).cloned().collect();
@@ -315,7 +323,7 @@ impl Workspaces {
             let path = path.map_err(|source| WorkspaceError::Path { path: item.path.clone(), source })?;
             // git does not look for the folder of a locked worktree. The folder may have been made again without the
             // file that makes it a worktree.
-            let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
+            let is_gone = item.locked && !self.is_worktree_of(project, &item.path, &path);
             let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
             let ignores_case = self.ports.files.ignores_case(path.as_path());
             seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });
@@ -516,7 +524,7 @@ impl Workspaces {
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
         let removed = match mode {
-            RemovalMode::Archive => self.archive(&root, workspace)?,
+            RemovalMode::Archive => self.archive(&root, workspace, plan.seen.hidden_changes == Known::Yes(true))?,
             RemovalMode::Delete => {
                 let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
                 let Retired { leftover, branch, preserved, .. } = retired;
@@ -528,7 +536,13 @@ impl Workspaces {
         Ok(removed)
     }
 
-    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
+    /// `may_hide`: the user has confirmed that git does not see every change.
+    fn archive(
+        &mut self,
+        root: &CanonicalPath,
+        workspace: Workspace,
+        may_hide: bool,
+    ) -> Result<Removed, WorkspaceError> {
         let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
         let ref_name = Archive::ref_name(&id);
         let snapshot = self.ports.git.snapshot(&workspace.path, &ref_name)?;
@@ -542,7 +556,7 @@ impl Workspaces {
         };
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
-        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
+        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot, may_hide) {
             Ok(Retired { leftover, kept, dropped, .. }) => {
                 archive.kept = kept;
                 self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;

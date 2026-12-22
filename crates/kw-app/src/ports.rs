@@ -122,12 +122,14 @@ pub trait Git: Send + Sync {
     /// Saves the working tree and index as commits held by `ref_name`. Does not change the working tree.
     fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
     /// Removes only if nothing changed since the snapshot. Ignored files that cannot be rebuilt are kept in
-    /// `Archive::aside`. After an error other than `Stranded` the worktree is in its place and complete.
+    /// `Archive::aside`. `may_hide`: also when git was told not to look at some files, whose changes are lost then. After an
+    /// error other than `Stranded` the worktree is in its place and complete.
     fn remove_snapshotted(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
+        may_hide: bool,
     ) -> Result<Retired, GitError>;
     /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
     fn remove(

@@ -212,10 +212,11 @@ impl SystemGit {
         Ok(own.unwrap_or_else(|| worktree.to_path_buf()))
     }
 
-    fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot) -> Result<Retired, GitError> {
+    fn retire(&self, repo: &Path, worktree: &Path, snapshot: &Snapshot, may_hide: bool) -> Result<Retired, GitError> {
         let aside = Archive::aside(worktree, snapshot).ok_or_else(|| GitError::Refused("not a worktree".into()))?;
         let (ignored, kept) = self.set_aside(repo, worktree, &aside, || {
-            if !self.matches_snapshot(&aside, snapshot)? {
+            // The snapshot cannot differ in files that git was told not to look at since the first check.
+            if !self.matches_snapshot(&aside, snapshot)? || (!may_hide && self.has_masked_files(&aside)?) {
                 let message = "the working tree changed while it was being archived; nothing was removed";
                 return Err(GitError::Refused(message.into()));
             }
@@ -603,8 +604,9 @@ impl Git for SystemGit {
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
+        may_hide: bool,
     ) -> Result<Retired, GitError> {
-        self.retire(repo.as_path(), worktree.as_path(), snapshot)
+        self.retire(repo.as_path(), worktree.as_path(), snapshot, may_hide)
     }
 
     fn remove(

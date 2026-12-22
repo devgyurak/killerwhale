@@ -349,9 +349,11 @@ impl Engine {
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
             Request::WriteSession { session, text, submit } => {
-                self.sessions.write(&session, text.as_bytes())?;
+                // Both go to the same run of the terminal, also when somebody restarts it in between.
+                let input = self.sessions.input(&session)?;
+                input.write_all(text.as_bytes(), || false)?;
                 if submit {
-                    self.sessions.write(&session, b"\r")?;
+                    input.write_all(b"\r", || false)?;
                 }
                 Reply::Done
             }
