@@ -122,8 +122,15 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     process = subprocess.Popen(
         [sys.executable, str(twin)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
+    agent = os.getppid()
     try:
-        stdout, stderr = process.communicate(json.dumps(payload))
+        while True:
+            try:
+                stdout, stderr = process.communicate(json.dumps(payload), timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                if os.getppid() != agent:
+                    sys.exit("the agent is gone")
     except BaseException:  # this hook was told to end. The other one has to end what it started before it is gone
         process.terminate()
         process.wait(5)

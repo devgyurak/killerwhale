@@ -98,6 +98,17 @@ def end_group(process: subprocess.Popen[bytes]) -> None:
     end_rest(process)
 
 
+def ends_in_time(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Also ends this hook when the agent that waits for it is gone, however that happened."""
+    until, agent = time.monotonic() + timeout, os.getppid()
+    while not has_exited(process, max(0.0, min(2.0, until - time.monotonic()))):
+        if os.getppid() != agent:
+            sys.exit("the agent is gone")
+        if time.monotonic() >= until:
+            return False
+    return True
+
+
 def run(cmd: list[str], root: Path, timeout: int) -> str | None:
     """None on success, the tail of the output on failure."""
     with tempfile.TemporaryDirectory(prefix="killerwhale-gate-", ignore_cleanup_errors=True) as home, tempfile.TemporaryFile() as log:
@@ -107,7 +118,7 @@ def run(cmd: list[str], root: Path, timeout: int) -> str | None:
         except FileNotFoundError:
             return f"Executable not found: {cmd[0]}"
         try:
-            in_time = has_exited(process, timeout)
+            in_time = ends_in_time(process, timeout)
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
             end_group(process)
             raise

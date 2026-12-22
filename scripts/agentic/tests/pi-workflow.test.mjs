@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import workflow, { runHook, toolPath } from "../pi-workflow.ts";
 
 function setup(hook) {
@@ -150,4 +152,19 @@ test("Given a session in another worktree When Pi calls every hook Then each is 
   await handlers.get("agent_end")({ messages: [] }, elsewhere);
   // Then
   assert.deepEqual(folders, Array(4).fill("/tmp/linked/packages/app"));
+});
+
+test("Given a running hook When the session shuts down Then the hook is ended", async () => {
+  // Given
+  const folder = mkdtempSync(join(tmpdir(), "killerwhale-pi-"));
+  const script = join(folder, "hangs.py");
+  writeFileSync(script, "import time\ntime.sleep(60)\n");
+  const { handlers } = setup(runHook);
+  const running = runHook(script, {}).catch((error) => String(error));
+  // When
+  await handlers.get("session_shutdown")({}, ctx());
+  const ended = await running;
+  // Then
+  assert.match(ended, /exit null/);
+  rmSync(folder, { recursive: true });
 });

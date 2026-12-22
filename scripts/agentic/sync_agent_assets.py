@@ -26,7 +26,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,6 +77,7 @@ def _source(path: Path) -> Path:
 
 KEPT_BESIDE = ".replaced-"
 UNJUDGED = ".replacing-"  # what is in it may be the only copy of an edit, so age never deletes it
+MARK = ".by-sync-agent-assets"  # in every folder we make. Others may have folders of the same name
 
 
 def expected_files() -> dict[Path, bytes]:
@@ -203,6 +204,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=UNJUDGED))
+    (folder / MARK).touch()
     old, new = folder / path.name, folder / f"{path.name}.new"
     disposable = True  # the folder, once nothing in it is the only copy
     try:
@@ -242,13 +244,21 @@ def _let_age(folder: Path) -> Path:
     return folder.rename(folder.with_name(folder.name.replace(UNJUDGED, KEPT_BESIDE, 1)))
 
 
+def _drop(folder: Path, *files: Path) -> None:
+    """Deletes these files and the folder, unless somebody has put something else into it."""
+    for file in (*files, folder / MARK):
+        file.unlink(missing_ok=True)
+    with suppress(OSError):
+        folder.rmdir()
+
+
 def _recover(recorded: dict[str, str], expected: set[str]) -> None:
     """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
     for top in (".agents", ".codex", ".pi"):
         for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
-            if _linked(folder) or not folder.is_dir():
+            if _linked(folder) or not (folder / MARK).is_file():
                 continue
-            files = sorted(folder.iterdir())
+            files = sorted(f for f in folder.iterdir() if f.name != MARK)
             names = {f.name for f in files}
             for new in [f for f in files if f.name.endswith(".new")]:  # staged, and maybe only half of it
                 own, staged = (_rel(folder.parent / name) for name in (new.name, new.name.removesuffix(".new")))
@@ -257,15 +267,15 @@ def _recover(recorded: dict[str, str], expected: set[str]) -> None:
                     new.unlink()
                     files.remove(new)
             if not files:
-                folder.rmdir()
+                _drop(folder)
                 continue
             old, path = files[0], folder.parent / files[0].name
             if path.exists() and path.samefile(old):  # it was back already
-                shutil.rmtree(folder)
+                _drop(folder, old)
             elif (path.exists() and _ours(path, old.read_bytes(), recorded)) or not _put_back(old, path):
                 _let_age(folder)
             else:
-                shutil.rmtree(folder)
+                _drop(folder, old)
 
 
 @contextmanager
@@ -337,7 +347,9 @@ def _sync(is_alone: bool) -> SyncResult:
     for path in _stale_marked(expected):
         done = not _linked(path) and _replace(path, None, recorded)
         (result.written if done else result.conflicts).append(_rel(path))
-    if record_file:
+    if record_file and not is_alone:
+        print(f"{record_file.parent} cannot be written, so the next run takes what is generated now for edits, unless it is committed", file=sys.stderr)
+    elif record_file:
         kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
         record_file.parent.mkdir(parents=True, exist_ok=True)
         half = record_file.with_name(f"{record_file.name}.half")

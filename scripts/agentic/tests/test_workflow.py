@@ -607,6 +607,18 @@ class StopGateRunner(unittest.TestCase):
             gate.wait(10)
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
+    def test_given_agent_that_is_gone_when_its_gate_still_runs_then_the_checks_end(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            pid = Path(folder) / "pid"
+            code = f"import stop_gate; from pathlib import Path\nstop_gate.run(['sh', '-c', 'echo $$ > {pid}.new; mv {pid}.new {pid}; sleep 60; true'], Path('/'), 60)"
+            start = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-B', '-c', {code!r}])\ntime.sleep(60)"
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path[:2])}
+            agent = subprocess.Popen([sys.executable, "-B", "-c", start], env=env)
+            wait_until(pid.exists)
+            agent.kill()
+            agent.wait(10)
+            wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
+
     def test_given_silent_failure_when_running_then_it_is_not_a_pass(self) -> None:
         self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT, timeout=60) or "")
 
@@ -1096,6 +1108,7 @@ class ScratchRepo(unittest.TestCase):
         for path in (edited, untouched):
             aside = path.with_name(f".replacing-{path.stem}")
             aside.mkdir()
+            (aside / sync_agent_assets.MARK).touch()
             path.rename(aside / path.name)
             (aside / f"{path.name}.new").write_text("half", encoding="utf-8")
             os.utime(aside / path.name, (0, 0))
@@ -1115,6 +1128,7 @@ class ScratchRepo(unittest.TestCase):
             with self.subTest(staged):
                 path.write_text("edited by hand\n", encoding="utf-8")
                 aside.mkdir()
+                (aside / sync_agent_assets.MARK).touch()
                 path.rename(aside / path.name)
                 for name in staged:
                     (aside / name).write_text("half", encoding="utf-8")
@@ -1130,6 +1144,7 @@ class ScratchRepo(unittest.TestCase):
         for file in (path, stranger):
             aside = file.with_name(f".replacing-{file.stem}")
             aside.mkdir()
+            (aside / sync_agent_assets.MARK).touch()
             (aside / file.name).write_text("edited by hand\n", encoding="utf-8")
             file.unlink(missing_ok=True)
         self.script("scripts/agentic/sync_agent_assets.py")
@@ -1139,6 +1154,7 @@ class ScratchRepo(unittest.TestCase):
         path, other = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/docs.md"
         for name in ("x", "y"):
             (path.parent / f".replacing-{name}").mkdir()
+            (path.parent / f".replacing-{name}" / sync_agent_assets.MARK).touch()
         path.write_text("edited by hand\n", encoding="utf-8")
         os.link(path, path.parent / ".replacing-x/rust.md")
         (path.parent / f".replacing-y/{other.name}.new").write_text("half", encoding="utf-8")
@@ -1153,12 +1169,22 @@ class ScratchRepo(unittest.TestCase):
         state.mkdir(exist_ok=True)
         state.chmod(0o500)
         self.addCleanup(state.chmod, 0o700)
-        self.script("scripts/agentic/sync_agent_assets.py")
+        out = self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual((self.repo / ".agents/rules/rust.md").read_text(encoding="utf-8"), "# changed\n")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_given_folder_of_somebody_else_called_like_one_of_a_killed_run_when_generating_then_it_stays(self) -> None:
+        drafts = self.repo / ".agents/skills/.replacing-local"
+        drafts.mkdir()
+        for name in ("notes.md", "notes.md.new"):
+            (drafts / name).write_text(name, encoding="utf-8")
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(sorted(file.name for file in drafts.iterdir()), ["notes.md", "notes.md.new"])
 
     def test_given_generator_killed_and_a_new_file_there_when_it_runs_again_then_both_versions_stay(self) -> None:
         path = self.repo / ".agents/rules/rust.md"
         (path.parent / ".replacing-x").mkdir()
+        (path.parent / ".replacing-x" / sync_agent_assets.MARK).touch()
         (path.parent / ".replacing-x/rust.md").write_text("edited by hand\n", encoding="utf-8")
         self.script("scripts/agentic/sync_agent_assets.py")
         self.assertEqual(path.with_name("rust.md.edited").read_text(encoding="utf-8"), "edited by hand\n")
@@ -1186,7 +1212,7 @@ class ScratchRepo(unittest.TestCase):
         with patch.object(os, "link", side_effect=OSError(95, "")), patch.object(sync_agent_assets, "_ours", return_value=False), \
                 patch.object(sync_agent_assets, "_place", side_effect=OSError(28, "full")), self.assertRaises(OSError):  # fmt: skip
             sync_agent_assets._replace(path, b"new", {})
-        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replacing-*/*")], ["edited"])
+        self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replacing-*/a.md")], ["edited"])
 
     def test_given_editor_still_writing_when_an_edit_is_put_back_as_a_copy_then_its_text_can_be_found(self) -> None:
         path = self.base / "a.md"

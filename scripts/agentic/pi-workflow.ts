@@ -19,6 +19,13 @@ type HookOutput = {
   };
 };
 
+// Hooks that are running. They are in groups of their own, so they would outlive Pi.
+const active = new Set<() => void>();
+
+export function endHooks(): void {
+  for (const end of active) end();
+}
+
 export function runHook(script: string, payload: object): Promise<HookOutput> {
   const path = resolve(root, "scripts/agent-hooks", script);
   // A commit from before the hooks is checked out. Failing here would even block the command that switches back.
@@ -32,11 +39,13 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
     });
     let stdout = "";
     let stderr = "";
+    const end = (signal: NodeJS.Signals) => {
+      try { if (child.pid) process.kill(-child.pid, signal); } catch { /* already exited */ }
+    };
+    const ask = () => end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
+    active.add(ask);
     let timer = setTimeout(() => {
-      const end = (signal: NodeJS.Signals) => {
-        try { if (child.pid) process.kill(-child.pid, signal); } catch { /* already exited */ }
-      };
-      end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
+      ask();
       timer = setTimeout(() => end("SIGKILL"), 5_000);
     }, 900_000); // same as Stop in .claude/settings.json
     child.stdout.setEncoding("utf8"); // a chunk may end inside a character
@@ -44,9 +53,10 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.stdin.on("error", () => {}); // spawn/close reports startup failures, including EPIPE.
-    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("error", (error) => { clearTimeout(timer); active.delete(ask); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);
+      active.delete(ask);
       if (code !== 0) return reject(new Error(`${script}: exit ${code}: ${stderr.slice(-2000)}`));
       try { accept(stdout.trim() ? JSON.parse(stdout) : {}); }
       catch { reject(new Error(`${script}: invalid hook JSON`)); }
@@ -78,6 +88,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     try { startContext = message(await hook("session_start.py", { cwd: ctx.cwd })); }
     catch (error) { startContext = `Workflow start hook failed: ${String(error)}`; }
   });
+  pi.on("session_shutdown", async () => endHooks());
   pi.on("before_agent_start", async () => ({
     message: {
       customType: "killerwhale-workflow",
