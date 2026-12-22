@@ -277,6 +277,25 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
+/// It may be anywhere, so the user has to confirm. It probably does something else, so it goes on.
+#[test]
+fn given_terminal_with_a_program_of_another_user_when_removing_an_unrelated_workspace_then_it_counts_and_goes_on() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run_unreadable(401, LEADER, LEADER, "sudo sleep 600");
+    let other = place(&WorkspaceId::new("ws_other"), "/w/other");
+
+    // When
+    let counted = s.sessions.count_in(&other);
+    let ended = s.sessions.end_all_in(&other, std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!((counted, ended), (working(1, 0), Ok(1)));
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn given_full_input_queue_when_pasting_then_it_waits_until_there_is_room_and_nothing_is_missing() {
     // Given
