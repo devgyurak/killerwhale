@@ -26,13 +26,17 @@ export function runHook(script: string, payload: object): Promise<HookOutput> {
     const child = spawn("python3", [path], {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true, // on timeout, kill the whole group, including cargo started by the hook
+      detached: true,
       env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => {
-      try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
+    let timer = setTimeout(() => {
+      const end = (signal: NodeJS.Signals) => {
+        try { if (child.pid) process.kill(-child.pid, signal); } catch { /* already exited */ }
+      };
+      end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
+      timer = setTimeout(() => end("SIGKILL"), 5_000);
     }, 900_000); // same as Stop in .claude/settings.json
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });

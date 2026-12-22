@@ -118,26 +118,37 @@ def _linked(path: Path) -> bool:
     return any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(ROOT) and p != ROOT)
 
 
-def _write(path: Path, content: bytes) -> None:
-    """Replaces the file in one step, so a reader never sees half of it and a link put there meanwhile is not followed."""
+def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:
+    """Writes the file, or deletes it for None. False, with the file as it was, if somebody else's work would be lost.
+
+    The old file is moved aside before it is judged, so an edit saved in between is judged too and not overwritten.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(handle, "wb") as f:
-            f.write(content)
-        os.chmod(name, 0o644)
-        os.replace(name, path)
-    except OSError:
-        os.unlink(name)
-        raise
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}.") as folder:
+        old, new = Path(folder) / "old", Path(folder) / "new"
+        if content is not None:
+            new.write_bytes(content)
+            new.chmod(0o644)
+        if path.exists():
+            os.rename(path, old)
+            if not _ours(path, old.read_bytes(), recorded):
+                os.rename(old, path)
+                return False
+        if content is None:
+            return True
+        try:
+            os.link(new, path)  # unlike a rename this fails if a new file appeared
+        except FileExistsError:
+            return False
+    return True
 
 
-def _ours(path: Path, recorded: dict[str, str]) -> bool:
-    """Is nothing lost by overwriting or deleting? The content is what we last wrote, or what was committed."""
-    if recorded.get(_rel(path)) == _digest(path.read_bytes()):
+def _ours(path: Path, content: bytes, recorded: dict[str, str]) -> bool:
+    """Is nothing lost without this content? It is what we last wrote, or what was committed."""
+    if recorded.get(_rel(path)) == _digest(content):
         return True
-    tracked = _git("ls-files", "--error-unmatch", "--", _rel(path)) is not None
-    return tracked and _git("status", "--porcelain", "--", _rel(path)) == ""
+    out = subprocess.run(["git", "cat-file", "blob", f"HEAD:{_rel(path)}"], cwd=ROOT, capture_output=True, check=False)
+    return out.returncode == 0 and out.stdout == content
 
 
 @dataclass
@@ -170,17 +181,11 @@ def sync() -> SyncResult:
             continue
         if path.is_file() and path.read_bytes() == content:
             continue
-        if path.exists() and not (path.is_file() and _ours(path, recorded)):
-            result.conflicts.append(_rel(path))
-            continue
-        _write(path, content)
-        result.written.append(_rel(path))
+        done = (path.is_file() or not path.exists()) and _replace(path, content, recorded)
+        (result.written if done else result.conflicts).append(_rel(path))
     for path in _stale_marked(expected):
-        if not _linked(path) and _ours(path, recorded):
-            path.unlink()
-            result.written.append(_rel(path))
-        else:
-            result.conflicts.append(_rel(path))
+        done = not _linked(path) and _replace(path, None, recorded)
+        (result.written if done else result.conflicts).append(_rel(path))
     if record_file:
         kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
         record_file.parent.mkdir(parents=True, exist_ok=True)

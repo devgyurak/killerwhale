@@ -6,11 +6,13 @@ Grok's camelCase) are absorbed here so there is only one set of hook scripts. St
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -26,10 +28,12 @@ _HEREDOC_RE = re.compile(
 )
 # text of a commit message, unless it runs a command of its own
 _MESSAGE_RE = re.compile(r"""(\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
-# a quoted text with spaces after these is something to look for or to post, not a command
-_TEXT_ARGUMENT_RE = re.compile(r"""\b(?:grep|rg|gh)\b(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*'|[^;&|\n"'])*""")
-_QUOTED_TEXT_RE = re.compile(r""""(?:[^"\\`$]|\\.|\$(?!\())*\s(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*\s[^']*'""")
-_SHELL_RE = re.compile(r"\b(?:ba|z|da|k)?sh\b(?!\.)")
+_WORD_RE = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|<>()"'\\])+|[;&|()\n]|[<>]""", re.DOTALL)
+_PLAIN_QUOTE_RE = re.compile(r"""(?:--\w+=)?(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*')""")
+_SEARCHERS = {"grep", "egrep", "rg"}
+_SEARCH_VALUE_RE = re.compile(r"-\w*[ABCEMTdfgjmrt]|--(?:file|glob|type|context|max-count)")
+_GH_TEXT_RE = re.compile(r"-[bnt]|--(?:body|notes|title)")
+_SHELL_RE = re.compile(r"(?<![.\w])(?:ba|z|da|k)?sh\b(?!\.)")
 
 
 def read_payload() -> dict[str, Any]:
@@ -52,7 +56,7 @@ def _git_dirs(cwd: Path) -> list[Path]:
     return [Path(line).resolve() for line in out.stdout.splitlines()] if out.returncode == 0 else []
 
 
-def _own_tree(folder: Path) -> Path | None:
+def own_tree(folder: Path) -> Path | None:
     """Root of the work tree of this repository that contains the folder. None for other repositories and no repository."""
     here, own = _git_dirs(folder), _git_dirs(OWN_ROOT)
     return here[0] if here and own and here[1] == own[1] else None
@@ -61,7 +65,7 @@ def _own_tree(folder: Path) -> Path | None:
 def _tree_of(path: Path) -> Path | None:
     """Same for a file that may not exist yet."""
     folder = next((p for p in path.parents if p.is_dir()), None)
-    return _own_tree(folder) if folder else None
+    return own_tree(folder) if folder else None
 
 
 def repo_root(payload: dict[str, Any]) -> Path:
@@ -71,7 +75,7 @@ def repo_root(payload: dict[str, Any]) -> Path:
     repository (.upstream/orca, a temporary repository), the repository containing this script is used.
     """
     cwd = payload.get("cwd")
-    return (_own_tree(Path(cwd)) if isinstance(cwd, str) and Path(cwd).is_dir() else None) or OWN_ROOT
+    return (own_tree(Path(cwd)) if isinstance(cwd, str) and Path(cwd).is_dir() else None) or OWN_ROOT
 
 
 def handed_over() -> bool:
@@ -96,8 +100,24 @@ def run_twin(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     except json.JSONDecodeError:
         result = None
     if out.returncode or not isinstance(result, dict):
-        return {"decision": "block", "reason": f"{twin} failed (exit {out.returncode}): {out.stderr[-1000:]}"}
+        failure = f"{twin} failed (exit {out.returncode}): {out.stderr[-1000:]}"
+        return block_a_few_times(payload, failure) if twin.name == "stop_gate.py" else {"decision": "block", "reason": failure}
     return result
+
+
+def block_a_few_times(payload: dict[str, Any], failure: str) -> dict[str, Any]:
+    """For a stop gate that cannot do its own counting. The agent may be able to repair it, but must not try forever."""
+    session = str(payload.get("session_id") or payload.get("sessionId") or "unknown")
+    dirs = _git_dirs(OWN_ROOT)
+    name = hashlib.sha256(session.encode()).hexdigest()[:16]
+    counter = (dirs[1] if dirs else Path(tempfile.gettempdir())) / "agentic" / f"gate-failures-{name}"
+    count = int(text) if counter.is_file() and (text := counter.read_text().strip()).isdigit() else 0
+    if count >= 3:
+        counter.unlink(missing_ok=True)
+        return {"systemMessage": f"Nothing was checked. {failure}"}
+    counter.parent.mkdir(exist_ok=True)
+    counter.write_text(str(count + 1))
+    return {"decision": "block", "reason": failure}
 
 
 def tool_name(payload: dict[str, Any]) -> str:
@@ -132,7 +152,10 @@ def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
     base = Path(cwd) if isinstance(cwd, str) and cwd else OWN_ROOT
     result: list[tuple[Path | None, Path]] = []
     for raw in found:
-        path = (base / Path(raw).expanduser()).resolve()
+        try:
+            path = (base / Path(raw).expanduser()).resolve()
+        except (RuntimeError, ValueError):  # an unknown user or a NUL: no tool can open that either
+            continue
         # a repository nested in ours (.upstream/orca) is still ours to protect
         root = _tree_of(path) or (OWN_ROOT if path.is_relative_to(OWN_ROOT) else None)
         target = (root, _inside(path, root)) if root else (None, path)
@@ -146,6 +169,31 @@ def _without_heredoc_text(command: str) -> str:
     return _HEREDOC_RE.sub(lambda m: m.group() if _SHELL_RE.search(m.group("head")) else m.group("head"), command)
 
 
+def _without_text_arguments(command: str) -> str:
+    """Drop what grep looks for and what gh posts; it is text, not a command. File names and redirects stay."""
+    out, end = [], 0
+    program = previous = ""
+    pattern_seen = False
+    for match in _WORD_RE.finditer(command):
+        word = match.group()
+        if word in ";&|()\n":
+            program, previous, pattern_seen = "", "", False
+            continue
+        is_text = False
+        if not program:
+            program = "" if re.match(r"\w+=", word) else word
+        elif program in _SEARCHERS and not pattern_seen and previous not in "<>":
+            is_value = _SEARCH_VALUE_RE.fullmatch(previous) is not None
+            is_text = pattern_seen = not is_value and (not word.startswith("-") or previous == "-e")
+        elif program == "gh":
+            is_text = _GH_TEXT_RE.fullmatch(previous or "-") is not None or _GH_TEXT_RE.match(word) is not None and "=" in word
+        if is_text and _PLAIN_QUOTE_RE.fullmatch(word):
+            out += [command[end : match.start()], "TEXT"]
+            end = match.end()
+        previous = word
+    return "".join(out) + command[end:]
+
+
 def extract_command(payload: dict[str, Any]) -> str:
     """Commands of shell tools only. Edit tool bodies are not commands (so forbidden-command examples in docs pass)."""
     if tool_name(payload).lower() not in SHELL_TOOLS:
@@ -154,7 +202,7 @@ def extract_command(payload: dict[str, Any]) -> str:
     value = data.get("command") or data.get("cmd") or ""
     text = _without_heredoc_text(" ".join(map(str, value)) if isinstance(value, list) else str(value))
     text = _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
-    return _TEXT_ARGUMENT_RE.sub(lambda m: _QUOTED_TEXT_RE.sub("TEXT", m.group()), text)
+    return _without_text_arguments(text)
 
 
 def emit(obj: dict[str, Any]) -> NoReturn:

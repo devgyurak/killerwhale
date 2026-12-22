@@ -150,19 +150,32 @@ def range_changes(rev_range: str) -> list[str]:
 
 
 def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
-    """Accept only acks in the commit that last changed the mapped code or in later commits."""
+    """Acks that cover every commit in the range that changed the mapped code: made in that commit or in a later one.
+
+    A merge counts as a change only for what was edited while merging (remerge).
+    """
     log = _git(
-        "log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=combined",
-        "--format=%x01%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
+        "log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
+        "--format=%x01%H %P%n%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
-    acks: dict[str, str] = {}
+    earlier: dict[str, set[str]] = {}  # each commit with the ones before it
+    changes: dict[str, set[str]] = {}
+    acks: dict[str, list[tuple[str, str]]] = {}
     for entry in log.split("\x01")[1:]:
-        trailers, _, files = entry.partition("\x02")
+        head, _, files = entry.partition("\x02")
+        ids, _, trailers = head.partition("\n")
+        commit, *parents = ids.split()
+        earlier[commit] = {commit}.union(*(earlier.get(p, set()) for p in parents))
         for path in files.splitlines():
             for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
-                acks.pop(doc, None)
-        acks |= trailer_acks(trailers)
-    return acks
+                changes.setdefault(doc, set()).add(commit)
+        for doc, reason in trailer_acks(trailers).items():
+            acks.setdefault(doc, []).append((commit, reason))
+    return {
+        doc: given[-1][1]
+        for doc, given in acks.items()
+        if changes.get(doc, set()) <= set().union(*(earlier[commit] for commit, _ in given))
+    }
 
 
 def incoming_acks(doc_map: DocMap) -> dict[str, str]:
@@ -261,10 +274,11 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
                 if m.group("value") is None:
                     continue
                 code_value = literal_text(symbols[symbol] or "")
+                is_text = (symbols[symbol] or "").startswith('"')
                 shown = m.group("value").strip().strip("`").strip()
                 if code_value is None:
                     problems.append(f"{where}: `{symbol}` is not a literal constant, so its value cannot be compared")
-                elif code_value != shown and code_value != shown.replace(",", "").replace("_", ""):
+                elif shown != code_value and (is_text or shown.replace(",", "").replace("_", "") != code_value):
                     problems.append(f"{where}: value mismatch — doc `{shown}` ≠ code `{symbol} = {code_value}`")
     return problems
 

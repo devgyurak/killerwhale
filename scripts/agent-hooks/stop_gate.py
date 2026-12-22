@@ -25,6 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
+from _hookio import OWN_ROOT, allow, block, block_a_few_times, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
+
 try:
     import doc_sync
     import lint_crates
@@ -33,11 +35,7 @@ try:
     import sync_agent_assets
 except Exception as exc:  # the agent may have broken one of them. Exiting with an error would let it stop
     failure = f"The stop gate cannot start, so nothing was checked: {type(exc).__name__}: {exc}"
-    # there is no counter without these modules, so block once per turn
-    again = '"stop_hook_active": true' in json.dumps(json.loads(sys.stdin.read() or "{}"))
-    print(json.dumps({"systemMessage": failure} if again else {"decision": "block", "reason": failure}))
-    sys.exit(0)
-from _hookio import OWN_ROOT, allow, block, emit, notice, read_payload, repo_root, run_twin  # noqa: E402
+    emit(block_a_few_times(read_payload(), failure))
 
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
@@ -46,6 +44,7 @@ INHERITED = re.compile(
     r"PATH|TMPDIR|TERM|LANG|LC_\w+|USER|LOGNAME|SHELL|DEVELOPER_DIR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CXX|LIBRARY_PATH|"
     r"PKG_CONFIG_PATH|(?i:https?_proxy|all_proxy|no_proxy)|SSL_CERT_\w+|CARGO_(?:HOME|TARGET_DIR|BUILD_\w+|NET_\w+)|RUST\w*|ZIG|LIBGHOSTTY\w*"
 )
+STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
 RUST_PATHS = ("crates/", ".cargo/", ".config/", "Cargo.", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml")
 
 
@@ -72,6 +71,9 @@ def run(cmd: list[str], root: Path, timeout: int = 280) -> str | None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             return f"Timed out ({timeout}s): {' '.join(cmd)}"
+        except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
         log.seek(0)
         return (log.read().decode(errors="replace").strip()[-3000:] or f"Exit code {code} without output") if code else None
 
@@ -106,7 +108,7 @@ def is_merged(root: Path) -> bool:
     return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
 
 
-def rust_checks(root: Path, changed: list[str]) -> list[str]:
+def rust_checks(root: Path, changed: list[str], released: str | None = None) -> list[str]:
     """Looks at the code and not only at uncommitted changes, or committing first would skip the tests."""
     if not any(root.glob("crates/*/Cargo.toml")):
         return []
@@ -116,6 +118,8 @@ def rust_checks(root: Path, changed: list[str]) -> list[str]:
     current = rust_fingerprint(root)
     if passed.is_file() and passed.read_text(encoding="utf-8") == current:
         return []
+    if current == released:
+        return [STILL_FAILING]
     problems = rust_problems(root)
     if not problems:
         passed.parent.mkdir(exist_ok=True)
@@ -148,7 +152,7 @@ def attempt(check: Callable[[], list[str]]) -> list[str]:
         return [f"The check itself failed, so this was not checked: {type(exc).__name__}: {exc}"]
 
 
-def collect_problems(root: Path, changed: list[str]) -> list[str]:
+def collect_problems(root: Path, changed: list[str], released: str | None = None) -> list[str]:
     checks: tuple[tuple[str, Callable[[], list[str]]], ...] = (
         ("Doc sync", doc_problems),
         ("Test rules · .claude/rules/testing.md", lambda: [v for f in lint_tests.collect() for v in lint_tests.lint_file(f)]),
@@ -157,7 +161,7 @@ def collect_problems(root: Path, changed: list[str]) -> list[str]:
         ("Generated-file drift · run scripts/agentic/sync_agent_assets.py", sync_agent_assets.drift),
     )
     problems = [f"[{name}]\n" + "\n".join(found) for name, check in checks if (found := attempt(check))] if changed else []
-    return problems + attempt(lambda: rust_checks(root, changed))
+    return problems + attempt(lambda: rust_checks(root, changed, released))
 
 
 def main() -> None:
@@ -171,28 +175,36 @@ def main() -> None:
     session = str(payload.get("session_id") or payload.get("sessionId") or "unknown")
     state_file = doc_sync.state_dir() / "stop-gate" / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
     try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    try:
         changed = doc_sync.working_changes()
-        problems = collect_problems(root, changed)
+        problems = collect_problems(root, changed, state.get("released"))
     except doc_sync.GitError as exc:
         problems = [f"[git] Could not determine the changes, so nothing was checked\n{exc}"]
     if not problems:
         state_file.unlink(missing_ok=True)
         allow()
+    if problems == [STILL_FAILING]:
+        notice(STILL_FAILING)
 
     digest = hashlib.sha256("\n".join(map(identity, problems)).encode()).hexdigest()
-    try:
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        state = {}
     count = state.get("count", 0) + 1 if state.get("digest") == digest else 1
     total = state.get("total", 0) + 1
     state_file.parent.mkdir(exist_ok=True)
-    state_file.write_text(json.dumps({"digest": digest, "count": count, "total": total}), encoding="utf-8")
+    release = count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS
+    rust_failed = any(p.startswith(("[cargo fmt]", "[clippy]", "[tests]")) for p in problems)
+    released = rust_fingerprint(root) if release and rust_failed else state.get("released")
+    record = {"digest": digest, "count": count, "total": total, "released": released}
+    state_file.write_text(json.dumps(record), encoding="utf-8")
     body = "\n\n".join(problems)[:8000]
-    if count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS:
+    if release:
         notice("The stop gate failed repeatedly on the same problem and allowed stopping. Commit hooks and CI will block it again.\n" + body)
     block("Resolve the following before finishing (docs/agentic-workflow.md#hooks):\n\n" + body)
 
 
 if __name__ == "__main__":
+    for ending in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(ending, lambda number, _: sys.exit(128 + number))  # an exception, so that `run` ends cargo first
     main()

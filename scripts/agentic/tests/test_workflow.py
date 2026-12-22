@@ -10,8 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -41,6 +43,14 @@ def guard_reason(tool: str, tool_input: dict[str, str], cwd: Path = ROOT) -> str
     with patch("sys.stdin", io.StringIO(payload)), redirect_stdout(out), unittest.TestCase().assertRaises(SystemExit):
         guard.main()
     return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"] if out.getvalue() else ""
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError("timed out")
+        time.sleep(0.02)
 
 
 class GuardCommands(unittest.TestCase):
@@ -101,6 +111,12 @@ class GuardCommands(unittest.TestCase):
             "cat secrets/prod.json",
             "grep KEY .env",
             'git commit -m "$(git push --force)"',
+            'grep -v "hook" "$HOME/.claude/settings.json" > "$HOME/.claude/settings.json"',
+            'gh api "repos/o/r" > "$HOME/.claude.json"',
+            "grep -v 'a b' x > '/Users/someone/.config/ghostty/config'",
+            'grep -n "pass word" ".env"',
+            'grep -c "x" "a b" ".env.local"',
+            'rg -n "auth token" "$HOME/my dir/.codex/auth.json"',
         ):
             with self.subTest(command):
                 self.assertTrue(guard_reason("Bash", {"command": command}))
@@ -140,6 +156,9 @@ class GuardCommands(unittest.TestCase):
             "git config --global --get user.name",
             "git config core.hooksPath",
             "git clean -nfd",
+            'grep -rne "git push --force" scripts',
+            'gh pr edit 3 --body="run git push --force"',
+            "cat > run.sh <<'EOF'\ngit push --force\nEOF",
             "export HOME=/tmp/h; echo x > $HOME/.claude/settings.json",
         ):
             with self.subTest(command):
@@ -292,6 +311,21 @@ class StopGateRunner(unittest.TestCase):
             self.assertIn(state.stdout.strip()[:1], {"", "Z"})
 
 
+    def test_given_gate_that_is_told_to_end_when_running_then_its_children_end_too(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            pid = Path(folder) / "pid"
+            code = (
+                "import signal, sys; from pathlib import Path; import stop_gate\n"
+                "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))\n"
+                f"stop_gate.run(['sh', '-c', 'echo $$ > {pid}.new; mv {pid}.new {pid}; sleep 30; true'], Path('/'))"
+            )
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path[:2])}
+            gate = subprocess.Popen([sys.executable, "-B", "-c", code], env=env)
+            wait_until(pid.exists)
+            gate.terminate()
+            gate.wait(10)
+            wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
+
     def test_given_silent_failure_when_running_then_it_is_not_a_pass(self) -> None:
         self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT) or "")
 
@@ -393,6 +427,15 @@ class DocMarkers(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("99", problems[0])
 
+    def test_given_text_and_number_constants_when_verifying_then_only_numbers_may_have_separators(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
+            (Path(tmp) / "a.rs").write_text('const N: usize = 1024;\nconst S: &str = "oldname";\n', encoding="utf-8")
+            doc = Path(tmp) / "a.md"
+            doc.write_text("<!-- sync: a.rs::N -->1,024<!-- /sync --> <!-- sync: a.rs::S -->old_name<!-- /sync -->\n", encoding="utf-8")
+            problems = doc_sync.verify_markers([doc])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("old_name", problems[0])
+
 
 class CrateLayers(unittest.TestCase):
     def check(self, core_deps: str, root_lints: bool = True) -> list[str]:
@@ -487,9 +530,40 @@ class ScratchRepo(unittest.TestCase):
         payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(worktree / "docs/architecture.md")}}
         self.assertEqual(self.script("scripts/agent-hooks/post_edit.py", payload=payload).returncode, 0)
 
+    def test_given_every_hook_when_run_as_a_process_then_it_ends_well(self) -> None:
+        for path in sorted((self.repo / "scripts/agent-hooks").glob("[a-z]*.py")):
+            with self.subTest(path.name):
+                out = self.script(f"scripts/agent-hooks/{path.name}", payload={"cwd": str(self.repo / "docs")})
+                self.assertEqual((out.returncode, out.stderr), (0, ""))
+        self.assertIn("conventions", self.script("scripts/agent-hooks/session_start.py").stdout)
+
+    def test_given_worktree_of_ours_in_a_temporary_folder_when_guarding_then_shared_work_is_protected(self) -> None:
+        linked, other = self.base / "linked", self.base / "other"
+        self.git("worktree", "add", "-q", str(linked))
+        self.git("init", "-q", str(other))
+        for folder, denied in ((linked, True), (other, False)):
+            payload = {"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": f"git -C {folder} stash clear"}}
+            self.assertEqual("deny" in self.script("scripts/agent-hooks/guard.py", payload=payload).stdout, denied, folder)
+
+    def test_given_gate_of_another_worktree_that_crashes_when_stopping_then_it_lets_go_in_the_end(self) -> None:
+        worktree = self.base / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        (worktree / "scripts/agent-hooks/stop_gate.py").write_text("raise RuntimeError('x')\n", encoding="utf-8")
+        results = [self.stop(worktree, "a").get("decision") for _ in range(4)]
+        self.assertEqual(results, ["block", "block", "block", None])
+
+    def test_given_edit_git_was_told_to_ignore_when_syncing_then_it_is_kept(self) -> None:
+        edited = self.repo / ".agents/rules/rust.md"
+        self.git("update-index", "--assume-unchanged", str(edited))
+        edited.write_text("edited by hand\n", encoding="utf-8")
+        self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual(edited.read_text(encoding="utf-8"), "edited by hand\n")
+
     def test_given_broken_checker_when_hooks_run_then_they_block(self) -> None:
         (self.repo / "scripts/agentic/lint_crates.py").write_text("def broken(:\n", encoding="utf-8")
-        self.assertIn("SyntaxError", self.stop(self.repo, "a")["reason"])
+        results = [self.stop(self.repo, "a") for _ in range(4)]
+        self.assertIn("SyntaxError", results[0]["reason"])
+        self.assertIn("SyntaxError", results[3]["systemMessage"])
         payload = {"cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "docs/architecture.md")}}
         self.assertIn("SyntaxError", self.script("scripts/agent-hooks/post_edit.py", payload=payload).stdout)
 
@@ -511,6 +585,12 @@ class ScratchRepo(unittest.TestCase):
             self.assertEqual(self.stop(self.repo, "a"), {})
             cargo.write_text("#!/bin/sh\necho again; exit 1\n", encoding="utf-8")
             self.assertEqual(self.stop(self.repo, "a"), {}, "unchanged code that passed is not checked again")
+            (self.repo / "crates/kw-new/a.rs").write_text("fn a() {}\n", encoding="utf-8")
+            self.commit("more")
+            results = [self.stop(self.repo, "a").get("decision") for _ in range(4)]
+            self.assertEqual(results, ["block", "block", "block", None])
+            cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            self.assertIn("did not run again", self.stop(self.repo, "a")["systemMessage"])
 
     def test_given_patch_across_two_worktrees_when_editing_then_both_are_checked(self) -> None:
         worktree = self.base / "linked"
@@ -573,6 +653,22 @@ class ScratchRepo(unittest.TestCase):
         message.write_text("Merge topic\n", encoding="utf-8")
         check = ("scripts/agentic/doc_sync.py", "check", "--staged", "--commit-msg", str(message))
         self.assertEqual(self.script(*check).returncode, 0)
+
+    def test_given_both_sides_changed_a_file_when_checking_the_merge_then_each_needs_its_own_ack(self) -> None:
+        target = self.repo / "scripts/agentic/orca_ref.sh"
+        text = target.read_text(encoding="utf-8")
+        ack = "\n\nDocs-Ack: docs/agentic-workflow.md: comment only"
+        self.git("checkout", "-q", "-b", "topic")
+        target.write_text(text + "# end\n", encoding="utf-8")
+        self.commit("topic" + ack)
+        self.git("checkout", "-q", "main")
+        start = self.git("rev-parse", "HEAD").strip()
+        target.write_text(text.replace("\n", "\n# start\n", 1), encoding="utf-8")
+        self.commit("main")
+        self.git("merge", "-q", "--no-ff", "topic", "-m", "merge")
+        for base, expected in (("HEAD^1", 0), (start, 1)):
+            out = self.script("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD")
+            self.assertEqual(out.returncode, expected, out.stdout)
 
     def test_given_commit_without_hooks_when_the_configured_command_runs_then_nothing_is_blocked(self) -> None:
         shutil.rmtree(self.repo / "scripts")

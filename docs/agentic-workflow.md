@@ -37,11 +37,11 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 | Before stopping | `stop_gate.py` | If there are changes, checks docs, test rules, layers, language, and generated files. If the Rust code is not what last passed in this worktree, committed or not, also runs fmt, clippy, and tests |
 
 - The guard prevents mistakes; it is not a security boundary. A shell can get around it. A heredoc body written to a file is not treated as a command. Folder-wide searches are not blocked and rely on `.gitignore` filtering out `.env`.
-- The stop gate warns and lets go after blocking 3 times in a row for the same problem, or 12 times in a row for any. Failing tests are compared by name. The same problem is caught again by pre-commit and CI. clippy and tests are not in pre-commit.
+- The stop gate warns and lets go after blocking 3 times in a row for the same problem, or 12 times in a row for any. Failing tests are compared by name. Once it let go over Rust checks, it does not run them again in that session until the code changes. The same problem is caught again by pre-commit and CI. clippy and tests are not in pre-commit.
 - For a file in another worktree of this repository, the edit hook hands the check to that worktree's scripts. The stop gate does the same for the worktree of the current folder. A worktree that was only edited through absolute paths is checked when its changes are committed. If that branch has no hooks, they report that the check was not done. Consecutive block counts are kept per session.
 - A hook started by the hook of another worktree hands nothing on, so branches with different hooks cannot call each other forever.
-- A checker that crashes or cannot be loaded counts as a failure. When a commit without the hook scripts is checked out, the hooks do nothing.
-- The stop gate runs cargo with a temporary `HOME` and without the user's git config, and ends the whole process group on a timeout.
+- A checker that crashes or cannot be loaded counts as a failure; the stop gate lets go after 3 of those as well. When a commit without the hook scripts is checked out, the hooks do nothing.
+- The stop gate runs cargo with a temporary `HOME` and without the user's git config, and ends the whole process group on a timeout or when the hook itself is told to end.
 - If a hook script exits abnormally, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it.
 - Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error.
 - After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
@@ -79,7 +79,7 @@ Output without a `### Verdict:` line is treated as a failure. Results are kept i
 ## Doc sync
 
 - **Mapping**: `docs/doc-map.toml` links code to docs. It is a violation if only mapped code changes and the doc stays the same. A watched file with no mapping is also a violation.
-- **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts only trailers in the commit that last changed the mapped code or in later commits. With a squash merge, keep the trailer in the last paragraph.
+- **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts a trailer for the code changes in its own commit and in the commits before it, not for those on a parallel branch or in later commits. With a squash merge, keep the trailer in the last paragraph.
 - **sync markers**: compare values and names in docs with the Rust source.
 
 ```markdown

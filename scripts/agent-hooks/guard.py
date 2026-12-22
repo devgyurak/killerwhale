@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import allow, deny, extract_command, is_read, read_payload, targets, tool_input
+from _hookio import allow, deny, extract_command, is_read, own_tree, read_payload, targets, tool_input
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
 _ENV = r"\.env(?:\.(?!example\b)[\w.-]+)?"
@@ -47,7 +47,7 @@ _GIT = rf"\bgit\s+(?:(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path|conf
 _SEG = r"[^;&|\n]*"  # options count only within the same command segment
 _LOSES_WORK = "Uncommitted work would be lost — check what would be deleted and ask the user"
 _REAL_SETTINGS = "These are the user's real settings. Develop and test with a temporary HOME"
-_TEMPORARY_REPO_RE = re.compile(rf"\bgit\s+-C\s+[\"']?(?:/private)?/(?:tmp|var/folders)/{_SEG}")
+_TEMPORARY_REPO_RE = re.compile(rf"\bgit\s+-C\s+[\"']?(?P<dir>(?:/private)?/(?:tmp|var/folders)/[^\s\"';&|]+){_SEG}")
 _HOME_REPLACED_RE = re.compile(r"(?:^|[;&|\n]\s*|\bexport\s+)HOME=[^\s;&|]+[ \t]*(?:$|[;&\n])")
 _HOME_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/")
 _REVIEW_WRITES_RE = re.compile(rf"\bgit\b{_SEG}\s--out")
@@ -93,6 +93,12 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def _unless_ours(match: re.Match[str]) -> str:
+    """A worktree of this repository in a temporary folder still shares its branches and stash."""
+    folder = Path(match["dir"])
+    return match.group() if folder.is_dir() and own_tree(folder) else ""
+
+
 def main() -> None:
     payload = read_payload()
     write = not is_read(payload)
@@ -118,7 +124,7 @@ def main() -> None:
     for pattern, reason in COMMANDS:
         text = command
         if reason == _LOSES_WORK:
-            text = _TEMPORARY_REPO_RE.sub("", text)
+            text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         elif reason == _REAL_SETTINGS and _HOME_REPLACED_RE.search(text):
             text = _HOME_RE.sub("/temporary/", text)
         if pattern.search(text):
