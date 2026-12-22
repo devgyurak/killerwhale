@@ -36,6 +36,9 @@ pub struct Archive {
     pub workspace: Workspace,
     pub snapshot: Snapshot,
     pub archived_at: Millis,
+    /// Files git cannot store are in the folder next to the original place.
+    #[serde(default)]
+    pub kept: bool,
 }
 
 impl Archive {
