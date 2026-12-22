@@ -17,8 +17,8 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, and what is known about agents: their command lines, events, titles, and limits |
-| `kw-app` | app | `Workspaces`, `Sessions` and `Agents` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
+| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, what is known about agents (command lines, events, titles, limits, subagents), and the board of agents that work together |
+| `kw-app` | app | `Workspaces`, `Sessions`, `Agents` and `Teams` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
 | `kw-host` | adapter | File system, running processes, saved screens, clock, random ids |
@@ -74,6 +74,26 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 - **Resuming.** The daemon stores the conversation id. A terminal that was cut off with the daemon continues its agent's conversation when it is restarted. `kw agent resume` does the same in a new terminal.
 - **Prompts.** The first line of the latest prompt is kept in memory only. What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it. Both are checked again between the paste and Enter. An agent that has not told what it is doing may be asking something, so that needs `--unsure`. So does one known only by a title that looks the same while it asks, as those of Claude Code and Pi do, unless its hooks have reported before, its title shows work, and that title would also show rest, and one known only by OSC 7501, which any output can contain. Codex, OpenCode, and Pi can lose an Enter. They get a second one if nothing happens, except after a command such as `/model`, which may have opened a list. An editor the agent itself has opened cannot be told from the agent. <!-- sync: crates/kw-app/src/prompts.rs::Prompts -->
 - **Limits.** Claude Code tells its limits through the status line, which then shows the user's own status line. Codex is asked through `codex app-server` every five minutes while it runs. We never read or send tokens, so limits of the other agents are not known.
+
+## Orchestration
+
+A coordinator splits an objective into tasks, and workers do them and report. Both are ordinary agents in terminals. `kw guide` prints what they need to know, and nothing schedules by itself: the coordinator starts every worker.
+
+- **The board** holds runs, tasks, workers, mail, and decisions. <!-- sync: crates/kw-core/src/orchestration/board.rs::Board --> All rules are in `kw-core`, and `Teams` stores a change before anybody sees it. A change happens completely or not at all.
+- **Tasks** wait until the tasks they come after are completed. <!-- sync: crates/kw-core/src/orchestration.rs::TaskState --> One task has one worker, and one terminal one task, also when two ask at the same moment.
+- **Workers** get their task as their first prompt. <!-- sync: crates/kw-core/src/orchestration.rs::WorkerState --> Each works in a new worktree, a given one, or the folder of the caller, or it is an agent that ran already. Workers can start workers, four levels deep. <!-- sync: crates/kw-core/src/orchestration/board.rs::MAX_DEPTH=4 -->
+- **Reports** count only from the terminal of the worker. The first one stays. A worker that seemed to be gone can still report as long as nobody else has the task.
+- **Silence proves nothing.** A worker that shows no sign for a minute becomes unconfirmed, and one that rests for 15 seconds without a report or a question is reported as stalled. Both keep their task. Only an agent that is really gone frees it. After three workers in a row vanished the task has failed. <!-- sync: crates/kw-core/src/orchestration/board.rs::MAX_LOSSES=3 -->
+- **After a crash** workers are cut off and keep their task. Restarting their terminal continues the conversation.
+- **Mail** stays in the mailbox until the agent fetches it. An agent that rests is told that it has mail, by a prompt of one line, never while it works, asks the user something, or somebody is typing in its terminal. It is told again after ten minutes, or when more arrives. Bodies are not typed, so mail cannot be cut in half or look like the words of the user.
+- **Decisions** are questions only the user can answer. Their task waits, and the first answer stays.
+- **Ending.** `kw worker stop` ends only terminals that were started for the task. Worktrees and branches of workers stay.
+
+### Who works for whom
+
+`kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the GUI will draw it (planned).
+
+Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> No event names the parent of a subagent, so it is matched with the tool call of the same kind that came before it. When more than one of them could have made that call, the parent is shown as unknown instead of guessed. A subagent that was stopped is known only when the next list of its main agent no longer has it.
 
 ## Workspace settings
 
@@ -153,4 +173,9 @@ Agents implement the recommended option first and record it here. Report them to
 | Agents in other terminals | All that have a terminal are shown, those outside every workspace as unregistered. Removing a workspace cannot pull the folder away from them |
 | Prompts to silent agents | Refused unless `--unsure` is given. Without hooks nobody can say whether Enter would allow something |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
+| Coordinators | A terminal coordinates one open run at a time, and coordinating another releases the first. Mail then always has one reader |
+| A worker that cannot start | Its task has failed and is tried again only with `--retry`, as in Orca, because the reason rarely goes away by itself |
+| Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |
+| Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
+| Clipboard | A program in an attached terminal may write the clipboard (OSC 52), as in Ghostty, but not read it |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |

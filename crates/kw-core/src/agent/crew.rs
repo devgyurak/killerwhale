@@ -88,7 +88,8 @@ pub enum CrewEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Call {
-    by: Option<String>,
+    /// Unknown when it could as well be the call of somebody else.
+    by: Parent,
     kind: Option<String>,
     task: Option<String>,
 }
@@ -133,6 +134,14 @@ impl Crew {
     /// The call that led to a start.
     fn take_call(&mut self, kind: Option<&str>) -> Option<Call> {
         let is_same = |call: &Call| Some(call.kind.as_deref().unwrap_or(DEFAULT_KIND)) == kind;
+        let mut callers = self.calls.iter().filter(|call| is_same(call)).map(|call| &call.by);
+        let first = callers.next();
+        if callers.any(|by| Some(by) != first) {
+            // Whichever starts now, nobody can say who called it, nor who called the ones that follow.
+            for call in self.calls.iter_mut().filter(|call| is_same(call)) {
+                (call.by, call.task) = (Parent::Unknown, None);
+            }
+        }
         // Names can differ, as with subagents of plugins. A single call leaves no doubt.
         let at = self.calls.iter().position(is_same).or((self.calls.len() == 1).then_some(0))?;
         Some(self.calls.remove(at))
@@ -156,12 +165,8 @@ impl Crew {
             return was_over;
         }
         let call = self.take_call(kind.as_deref());
-        let parent = match &call {
-            Some(Call { by: Some(by), .. }) => Parent::Subagent(by.clone()),
-            Some(_) => Parent::Agent,
-            None => Parent::Unknown,
-        };
-        self.add(id, parent, kind, call.and_then(|call| call.task), now)
+        let (parent, task) = call.map_or((Parent::Unknown, None), |call| (call.by, call.task));
+        self.add(id, parent, kind, task, now)
     }
 
     /// Is it, or somebody it works for, among these?
@@ -196,7 +201,14 @@ impl Crew {
         }
         for listed in running {
             changed |= match self.find(&listed.id) {
-                Some(member) => member.ended_at.take().is_some(),
+                Some(member) => {
+                    // Several calls of one agent are matched by their order. The list knows better.
+                    let is_other = listed.task.is_some() && listed.task != member.task;
+                    if is_other {
+                        member.task.clone_from(&listed.task);
+                    }
+                    member.ended_at.take().is_some() || is_other
+                }
                 None => self.add(&listed.id, Parent::Unknown, listed.kind.clone(), listed.task.clone(), now),
             };
         }
@@ -210,6 +222,7 @@ impl Crew {
                 if self.calls.len() >= MOST_AWAITED {
                     self.calls.remove(0);
                 }
+                let by = by.map_or(Parent::Agent, Parent::Subagent);
                 self.calls.push(Call { by, kind, task });
                 false
             }
@@ -352,6 +365,37 @@ mod tests {
 
         // Then
         assert_eq!(parents(&crew), [("a1", Parent::Unknown, None)]);
+    }
+
+    #[test]
+    fn given_two_agents_that_call_the_same_kind_when_both_start_then_no_parent_is_guessed() {
+        // Given
+        let first = [called(None, "Plan", "think"), started("a1", "Plan")];
+        let both = [called(None, "Explore", "look"), called(Some("a1"), "Explore", "look deeper")];
+
+        // When
+        let starts = [started("a2", "Explore"), started("a3", "Explore")];
+        let crew = after(first.into_iter().chain(both).chain(starts));
+
+        // Then
+        assert_eq!(
+            parents(&crew),
+            [("a1", Parent::Agent, Some("think")), ("a2", Parent::Unknown, None), ("a3", Parent::Unknown, None)]
+        );
+    }
+
+    #[test]
+    fn given_calls_that_started_in_another_order_when_the_turn_ends_then_the_list_corrects_their_tasks() {
+        // Given
+        let calls = [called(None, "x", "first"), called(None, "x", "second"), started("a2", "x"), started("a1", "x")];
+        let listed = |id: &str, task: &str| Listed { id: id.into(), kind: None, task: text(task) };
+        let running = Some(vec![listed("a1", "first"), listed("a2", "second")]);
+
+        // When
+        let crew = after(calls.into_iter().chain([CrewEvent::TurnEnded { running, teammates: false }]));
+
+        // Then
+        assert_eq!(parents(&crew), [("a2", Parent::Agent, Some("second")), ("a1", Parent::Agent, Some("first"))]);
     }
 
     #[test]

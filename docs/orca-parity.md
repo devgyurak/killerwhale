@@ -14,7 +14,9 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | in progress | `kw-core`, `kw-app`, `kw-agents` |
 | Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
-| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
+| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
+| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | planned | |
+| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
 | Ghostty settings import | `src/main/ghostty` | candidate | |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
@@ -47,6 +49,12 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A prompt to an agent that has not told what it is doing, or whose title would not show a question, needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
 | While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins | A prompt typed too early would answer it |
 | Limits come from the agents only | We never touch their tokens |
+| Workers are named by their terminal, so a report needs no ids; Orca asks for task, dispatch, and outcome | An agent cannot mix up what it does not have to repeat |
+| A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
+| Workers cut off by a restart keep their task until somebody restarts or abandons them; Orca frees the task when the terminal is gone | The conversation can go on, and two agents would do the same work |
+| The answer to a decision is sent to the coordinator as mail; in Orca nobody is told | The coordinator would have to keep asking |
+| Mail is handed out once and then counts as read, without a separate confirmation. `kw mail list` shows all of it again | Less for agents to get wrong |
+| No groups by kind of agent or worktree, message types, priorities, or receipts of repeated requests | Not needed by a coordinator so far; `all` reaches every worker of the run |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition
@@ -92,6 +100,8 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |
+| Tree of agents, workers, and their subagents per project | User decision. The data and `kw agent tree` exist, the diagram is planned | in progress |
+| Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman` | planned |
 
 ## Moving the pinned commit
 
