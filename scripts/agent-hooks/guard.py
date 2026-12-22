@@ -74,6 +74,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
+            rf"{_GIT}update-ref(?:\s+-m\s*(?:\"[^\"]*\"|'[^']*'|\S+)|\s+--?[a-z-]+)*\s+[\"']?HEAD\b|"  # moves the branch, too
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
             rf"{_GIT}read-tree\b(?={_SEG}\s--reset\b){_SEG}\s-[a-z]*u|{_GIT}checkout-index\b{_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}branch\b{_SEG}\s(?:-[a-zA-Z]*[DMCf]|--force\b)|"
@@ -86,6 +87,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"\b(?:pkill|killall)\b{_SEG}\b(?:ghostty|orca|orcad|claude|codex|grok|pi|tmux|zsh)\b", re.IGNORECASE),
         "Killing processes by name also kills the user's terminals and agents — terminate only PIDs you started",
     ),
+    (re.compile(rf"\bgit\b{_SEG}\s-c\s*[\"']?alias\.", re.IGNORECASE), "An alias hides which git command runs — write the command itself"),
     (re.compile(r"\btmux\s+kill-server\b"), "All of the user's tmux sessions would be lost"),
     (re.compile(r"\bcargo\s+publish\b(?![^;&|\n]*--dry-run)"), "Publishing to crates.io cannot be undone — a person does it"),
     (

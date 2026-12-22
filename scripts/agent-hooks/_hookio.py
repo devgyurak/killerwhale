@@ -53,7 +53,7 @@ _SEARCHERS = {"grep": _GREP_VALUE_RE, "egrep": _GREP_VALUE_RE, "rg": _RG_VALUE_R
 _PATTERN_RE = re.compile(r"-\w*e|--regexp")
 _PATTERN_GIVEN_RE = re.compile(r"-\w*[ef]|--(?:regexp|file)(?:=.*)?", re.DOTALL)
 _GH_TEXT_RE = re.compile(r"-[bnt]|--(?:body|notes|title)")
-_SHELL_RE = re.compile(r"(?<![.\w])(?:ba|z|da|k)?sh\b(?!\.)")
+_SHELL_RE = re.compile(r"(?<![.\w])(?:ba|z|da|k|fi|c|tc)?sh\b(?!\.)")
 
 
 def read_payload() -> dict[str, Any]:
