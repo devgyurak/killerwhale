@@ -16,6 +16,7 @@ use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
+use kw_app::ui::Window;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
@@ -76,6 +77,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
+    let window = Window::open(store.clone());
     let git = Arc::new(SystemGit::default());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -89,7 +91,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
     let version = VERSION.into();
-    Ok(Arc::new(Engine::new(Parts { workspaces, sessions, teams, files, git, programs, changes, version })))
+    Ok(Arc::new(Engine::new(Parts { workspaces, sessions, teams, window, files, git, programs, changes, version })))
 }
 
 /// Ends every terminal in an orderly way and leaves.

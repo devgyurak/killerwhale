@@ -17,7 +17,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, what is known about agents (command lines, events, titles, limits, subagents), and the board of agents that work together |
+| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, what is known about agents (command lines, events, titles, limits, subagents), the board of agents that work together, and what the window looks like |
 | `kw-app` | app | `Workspaces`, `Sessions`, `Agents` and `Teams` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
@@ -95,6 +95,11 @@ A coordinator splits an objective into tasks, and workers do them and report. Bo
 `kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the GUI will draw it (planned).
 
 Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> No event names the parent of a subagent, so it is matched with the tool call of the same kind that came before it. When more than one of them could have made that call, the parent is shown as unknown instead of guessed. A subagent that was stopped is known only when the next list of its main agent no longer has it. Agents that an agent starts as programs are found by their processes; one of the same kind counts as a program of its own when it leads another process group. Such a program belongs to the workspace of its own folder, which can be another project. The subagents are kept in memory only: they end with the daemon.
+
+## Window
+
+- **Layout.** Each workspace has its own tabs, in groups that share the window as splits within splits. <!-- sync: crates/kw-core/src/layout.rs::Node --> A tab is shown once. Every terminal of the workspace has a tab, also one an agent or `kw` has started, which does not come to the front by itself.
+- **Kept by the daemon.** How the window looked is one document. <!-- sync: crates/kw-core/src/ui.rs::Ui --> The layout of an archived workspace stays until the archive is discarded. A document nobody can read any more is replaced by an empty one, because the window has to open. A damaged layout is repaired.
 
 ## Workspace settings
 
@@ -175,6 +180,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Prompts to silent agents | Refused unless `--unsure` is given. Without hooks nobody can say whether Enter would allow something |
 | Titles that end a question | A title that rested and shows work again counts as an answer, because hooks tell about it only after the work. A program that prints two such titles while a question is open could fake that |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
+| One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
 | Coordinators | A terminal coordinates one open run at a time, and coordinating another releases the first. Mail then always has one reader |
 | A worker that cannot start | Its task has failed and is tried again only with `--retry`, as in Orca, because the reason rarely goes away by itself |
 | Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |

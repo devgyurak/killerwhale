@@ -11,6 +11,7 @@ use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
+use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -306,6 +307,11 @@ pub enum Request {
         decision: DecisionId,
         answer: String,
     },
+    /// How the window looked the last time.
+    Ui,
+    SaveUi {
+        ui: Box<Ui>,
+    },
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -389,6 +395,7 @@ pub enum Reply {
         late: bool,
     },
     Decision(Decision),
+    Ui(Box<Ui>),
     /// The snapshot follows as a binary frame, then output.
     Attached {
         size: GridSize,

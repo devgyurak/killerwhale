@@ -8,4 +8,5 @@ pub mod ports;
 pub mod prompts;
 pub mod sessions;
 pub mod teams;
+pub mod ui;
 pub mod workspaces;

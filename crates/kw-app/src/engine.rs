@@ -24,6 +24,7 @@ use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
+use crate::ui::Window;
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -45,6 +46,7 @@ pub struct Parts {
     pub workspaces: Workspaces,
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
+    pub window: Window,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
     pub programs: Arc<dyn AgentPrograms>,
@@ -59,6 +61,7 @@ pub struct Engine {
     sessions: Arc<Sessions>,
     prompts: Prompts,
     teams: Teams,
+    window: Window,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     programs: Arc<dyn AgentPrograms>,
@@ -96,13 +99,14 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, files, git, programs, changes, version } = parts;
+        let Parts { workspaces, sessions, teams, window, files, git, programs, changes, version } = parts;
         let engine = Self {
             workspaces: Mutex::new(workspaces),
             view: RwLock::default(),
             sessions,
             prompts: Prompts::default(),
             teams,
+            window,
             files,
             git,
             programs,
@@ -619,6 +623,14 @@ impl Engine {
             Request::ForgetRun { run } => {
                 self.teams.check_in_charge(caller.session.as_ref(), &run, Charge::Run)?;
                 self.teams.change(|board, _| board.forget_run(&run))?;
+                Reply::Done
+            }
+            Request::Ui => Reply::Ui(Box::new(self.window.ui())),
+            Request::SaveUi { ui } => {
+                let view = self.view();
+                let archived = view.archives.iter().map(|archive| archive.workspace.id.clone());
+                let known = view.workspaces.iter().map(|workspace| workspace.id.clone()).chain(archived).collect();
+                self.window.save(*ui, &known)?;
                 Reply::Done
             }
             Request::ListRuns => Reply::Runs(self.teams.runs()),

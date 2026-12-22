@@ -1,0 +1,639 @@
+//! Tabs of a workspace, and how they share the window.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::SessionId;
+
+/// Shares of a split add up to roughly this. Integers, so that a layout is the same after it was stored.
+const WHOLE: u32 = 1000;
+/// Smallest share a part keeps while its border is dragged.
+const LEAST: u32 = 80;
+/// More than that in a stored layout is a mistake.
+const MOST_TABS: usize = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Content {
+    Terminal(SessionId),
+    /// Who works for whom in this project.
+    Agents,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TabId(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupId(u32);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub content: Content,
+}
+
+/// Tabs of which one is visible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub tabs: Vec<Tab>,
+    /// Position of the visible tab.
+    pub active: usize,
+}
+
+impl Group {
+    pub fn visible(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    /// Parts are next to each other.
+    Row,
+    /// Parts are above each other.
+    Column,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub share: u32,
+    pub node: Node,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Node {
+    Group(Group),
+    Split { axis: Axis, parts: Vec<Part> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Edge {
+    fn axis(self) -> Axis {
+        if matches!(self, Self::Left | Self::Right) { Axis::Row } else { Axis::Column }
+    }
+
+    fn is_before(self) -> bool {
+        matches!(self, Self::Left | Self::Up)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Previous,
+}
+
+impl Step {
+    fn from(self, at: usize, count: usize) -> usize {
+        match self {
+            Self::Next => (at + 1) % count,
+            Self::Previous => (at + count - 1) % count,
+        }
+    }
+}
+
+/// There is always at least one group, and only the last one may be empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    pub root: Node,
+    pub focus: GroupId,
+    next: u32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        let id = GroupId(0);
+        Self { root: Node::Group(Group { id, tabs: Vec::new(), active: 0 }), focus: id, next: 1 }
+    }
+}
+
+impl Node {
+    fn groups<'a>(&'a self, into: &mut Vec<&'a Group>) {
+        match self {
+            Self::Group(group) => into.push(group),
+            Self::Split { parts, .. } => parts.iter().for_each(|part| part.node.groups(into)),
+        }
+    }
+
+    fn find(&mut self, wanted: &dyn Fn(&Group) -> bool) -> Option<&mut Group> {
+        match self {
+            Self::Group(group) => wanted(group).then_some(group),
+            Self::Split { parts, .. } => parts.iter_mut().find_map(|part| part.node.find(wanted)),
+        }
+    }
+
+    /// Puts `new` next to the group with this id.
+    fn insert_beside(&mut self, beside: GroupId, edge: Edge, new: &mut Option<Group>) {
+        match self {
+            Self::Group(group) if group.id == beside => {
+                let Some(new) = new.take() else { return };
+                let old = Self::Group(group.clone());
+                let half = |node| Part { share: WHOLE / 2, node };
+                let mut parts = vec![half(old), half(Self::Group(new))];
+                if edge.is_before() {
+                    parts.reverse();
+                }
+                *self = Self::Split { axis: edge.axis(), parts };
+            }
+            Self::Group(_) => {}
+            Self::Split { axis, parts } => {
+                let is_it = |part: &Part| matches!(&part.node, Self::Group(group) if group.id == beside);
+                // Another part of the same row instead of a row within the row, so all of them can be made equal.
+                if let Some(at) = parts.iter().position(is_it).filter(|_| *axis == edge.axis())
+                    && let Some(new) = new.take()
+                {
+                    let half = (parts[at].share / 2).max(1);
+                    parts[at].share = half;
+                    let place = if edge.is_before() { at } else { at + 1 };
+                    parts.insert(place, Part { share: half, node: Self::Group(new) });
+                    return;
+                }
+                parts.iter_mut().for_each(|part| part.node.insert_beside(beside, edge, new));
+            }
+        }
+    }
+
+    fn each_group(&mut self, change: &mut dyn FnMut(&mut Group)) {
+        match self {
+            Self::Group(group) => change(group),
+            Self::Split { parts, .. } => parts.iter_mut().for_each(|part| part.node.each_group(change)),
+        }
+    }
+
+    fn each_part(&mut self, change: &mut dyn FnMut(&mut Part)) {
+        if let Self::Split { parts, .. } = self {
+            for part in parts {
+                change(part);
+                part.node.each_part(change);
+            }
+        }
+    }
+
+    /// Drops empty groups, and splits with one part.
+    fn tidy(self) -> Option<Self> {
+        let Self::Split { axis, parts } = self else {
+            return Some(self).filter(|node| !matches!(node, Self::Group(group) if group.tabs.is_empty()));
+        };
+        let mut left = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part.node.tidy() {
+                Some(Self::Split { axis: inner, parts }) if inner == axis => {
+                    let whole = parts.iter().map(|part| part.share).sum::<u32>().max(1);
+                    left.extend(parts.into_iter().map(|p| Part { share: (p.share * part.share / whole).max(1), ..p }));
+                }
+                Some(node) => left.push(Part { share: part.share, node }),
+                None => {}
+            }
+        }
+        match left.len() {
+            0 | 1 => left.pop().map(|part| part.node),
+            _ => Some(Self::Split { axis, parts: left }),
+        }
+    }
+}
+
+impl Layout {
+    pub fn groups(&self) -> Vec<&Group> {
+        let mut groups = Vec::new();
+        self.root.groups(&mut groups);
+        groups
+    }
+
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.groups().into_iter().flat_map(|group| &group.tabs)
+    }
+
+    pub fn focused(&self) -> Option<&Group> {
+        self.groups().into_iter().find(|group| group.id == self.focus)
+    }
+
+    /// The tab that gets what the user types.
+    pub fn current(&self) -> Option<&Tab> {
+        self.focused().and_then(Group::visible)
+    }
+
+    pub fn find(&self, content: &Content) -> Option<TabId> {
+        self.tabs().find(|tab| tab.content == *content).map(|tab| tab.id)
+    }
+
+    fn id(&mut self) -> u32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn group(&mut self, id: GroupId) -> Option<&mut Group> {
+        self.root.find(&|group| group.id == id)
+    }
+
+    fn group_of(&mut self, tab: TabId) -> Option<&mut Group> {
+        self.root.find(&|group| group.tabs.iter().any(|own| own.id == tab))
+    }
+
+    fn add(&mut self, content: Content, shown: bool) -> TabId {
+        let id = TabId(self.id());
+        let focus = self.focus;
+        if let Some(group) = self.group(focus) {
+            let place = if shown { group.active + 1 } else { group.tabs.len() }.min(group.tabs.len());
+            group.tabs.insert(place, Tab { id, content });
+            if shown {
+                group.active = place;
+            }
+        }
+        id
+    }
+
+    /// Shows this in the tab that has it already, or in a new one.
+    pub fn open(&mut self, content: Content) -> TabId {
+        match self.find(&content) {
+            Some(tab) => {
+                self.show(tab);
+                tab
+            }
+            None => self.add(content, true),
+        }
+    }
+
+    pub fn show(&mut self, tab: TabId) {
+        let Some(group) = self.group_of(tab) else { return };
+        group.active = group.tabs.iter().position(|own| own.id == tab).unwrap_or_default();
+        self.focus = group.id;
+    }
+
+    pub fn focus(&mut self, group: GroupId) {
+        if self.group(group).is_some() {
+            self.focus = group;
+        }
+    }
+
+    /// Opens this beside the focused group.
+    pub fn split(&mut self, edge: Edge, content: Content) -> TabId {
+        let tab = Tab { id: TabId(self.id()), content };
+        let id = tab.id;
+        self.place(tab, self.focus, edge);
+        id
+    }
+
+    fn place(&mut self, tab: Tab, beside: GroupId, edge: Edge) {
+        let group = Group { id: GroupId(self.id()), tabs: vec![tab], active: 0 };
+        self.focus = group.id;
+        self.root.insert_beside(beside, edge, &mut Some(group));
+        self.tidy();
+    }
+
+    fn take(&mut self, tab: TabId) -> Option<Tab> {
+        let group = self.group_of(tab)?;
+        let at = group.tabs.iter().position(|own| own.id == tab)?;
+        let taken = group.tabs.remove(at);
+        // The next one takes its place; the last one gives way to the one before it.
+        if at < group.active || group.active == group.tabs.len() {
+            group.active = group.active.saturating_sub(1);
+        }
+        Some(taken)
+    }
+
+    pub fn close(&mut self, tab: TabId) {
+        self.take(tab);
+        self.tidy();
+    }
+
+    /// Moves a tab to a place in a group, which can be its own.
+    pub fn move_to(&mut self, tab: TabId, group: GroupId, place: usize) {
+        if self.group(group).is_none() {
+            return;
+        }
+        let Some(tab) = self.take(tab) else { return };
+        if let Some(group) = self.group(group) {
+            group.active = place.min(group.tabs.len());
+            group.tabs.insert(group.active, tab);
+        }
+        self.focus = group;
+        self.tidy();
+    }
+
+    /// Moves a tab into a new group beside another one.
+    pub fn move_beside(&mut self, tab: TabId, group: GroupId, edge: Edge) {
+        let is_alone = self.group(group).is_none_or(|own| own.tabs.len() == 1 && own.tabs[0].id == tab);
+        if is_alone {
+            return;
+        }
+        if let Some(tab) = self.take(tab) {
+            self.place(tab, group, edge);
+        }
+    }
+
+    pub fn step_tab(&mut self, step: Step) {
+        let focus = self.focus;
+        if let Some(group) = self.group(focus).filter(|group| !group.tabs.is_empty()) {
+            group.active = step.from(group.active, group.tabs.len());
+        }
+    }
+
+    /// The tab with this number, from 0. The last one when there are fewer, as in browsers with 9.
+    pub fn show_nth(&mut self, nth: usize) {
+        let focus = self.focus;
+        if let Some(group) = self.group(focus) {
+            group.active = nth.min(group.tabs.len().saturating_sub(1));
+        }
+    }
+
+    pub fn step_group(&mut self, step: Step) {
+        let groups: Vec<_> = self.groups().into_iter().map(|group| group.id).collect();
+        let at = groups.iter().position(|id| *id == self.focus).unwrap_or_default();
+        self.focus = groups[step.from(at, groups.len())];
+    }
+
+    /// Moves the border after part `at` of the split that `path` leads to, by this part of the size of the split.
+    pub fn drag(&mut self, path: &[usize], at: usize, by_mille: i32) {
+        let mut node = &mut self.root;
+        for step in path {
+            let Node::Split { parts, .. } = node else { return };
+            let Some(part) = parts.get_mut(*step) else { return };
+            node = &mut part.node;
+        }
+        let Node::Split { parts, .. } = node else { return };
+        let whole = parts.iter().map(|part| part.share).sum::<u32>();
+        let Some([before, after]) = parts.get_mut(at..at + 2) else { return };
+        let both = before.share + after.share;
+        let least = (LEAST * whole / WHOLE).min(both / 2);
+        let wanted = i64::from(before.share) + i64::from(by_mille) * i64::from(whole) / i64::from(WHOLE);
+        let wanted = u32::try_from(wanted.max(0)).unwrap_or(u32::MAX);
+        before.share = wanted.clamp(least, both - least);
+        after.share = both - before.share;
+    }
+
+    /// Drops the tabs of terminals that are gone, and adds one for each that has none, without showing it: agents and the
+    /// `kw` command start terminals too. True when something changed.
+    pub fn follow(&mut self, terminals: &[SessionId]) -> bool {
+        let known: HashSet<_> = terminals.iter().collect();
+        let is_gone = |tab: &&Tab| matches!(&tab.content, Content::Terminal(id) if !known.contains(id));
+        let gone: Vec<_> = self.tabs().filter(is_gone).map(|tab| tab.id).collect();
+        let shown: HashSet<_> = self.tabs().map(|tab| tab.content.clone()).collect();
+        let new = terminals.iter().map(|id| Content::Terminal(id.clone())).filter(|content| !shown.contains(content));
+        let new: Vec<_> = new.collect();
+        let changed = !gone.is_empty() || !new.is_empty();
+        gone.into_iter().for_each(|tab| self.close(tab));
+        for content in new {
+            self.add(content, false);
+        }
+        changed
+    }
+
+    /// Makes one that was read from somewhere usable, whatever is in it.
+    pub fn repair(&mut self) {
+        let (mut groups, mut tabs) = (HashSet::new(), HashSet::new());
+        let mut next = self.next;
+        self.root.each_group(&mut |group| {
+            group.tabs.retain(|tab| tabs.insert(tab.id) && tabs.len() < MOST_TABS);
+            if !groups.insert(group.id) {
+                group.tabs.clear();
+            }
+            group.active = group.active.min(group.tabs.len().saturating_sub(1));
+            let ids = group.tabs.iter().map(|tab| tab.id.0).chain([group.id.0]);
+            next = next.max(ids.max().unwrap_or_default().saturating_add(1));
+        });
+        self.root.each_part(&mut |part| part.share = part.share.clamp(1, WHOLE));
+        self.next = next;
+        self.tidy();
+    }
+
+    fn tidy(&mut self) {
+        let groups: Vec<_> = self.groups().into_iter().map(|group| (group.id, group.tabs.is_empty())).collect();
+        let root = std::mem::replace(&mut self.root, Node::Split { axis: Axis::Row, parts: Vec::new() });
+        self.root = root.tidy().unwrap_or(Node::Group(Group { id: self.focus, tabs: Vec::new(), active: 0 }));
+        if self.focused().is_none() {
+            // The one before it moves into its place.
+            let at = groups.iter().position(|(id, _)| *id == self.focus).unwrap_or_default();
+            let left = |(id, is_empty): &(GroupId, bool)| (!is_empty).then_some(*id);
+            let before = groups[..at].iter().rev().find_map(left);
+            let next = before.or_else(|| groups[at..].iter().find_map(left));
+            self.focus = next.unwrap_or_else(|| self.groups()[0].id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn terminal(name: &str) -> Content {
+        Content::Terminal(SessionId::new(name))
+    }
+
+    /// Row as `a b`, column as `a / b`, the visible tab as `[a]`, and the focused group with a star.
+    fn drawn(layout: &Layout) -> String {
+        fn draw(node: &Node, focus: GroupId) -> String {
+            match node {
+                Node::Group(group) => {
+                    let name = |(at, tab): (usize, &Tab)| {
+                        let name = match &tab.content {
+                            Content::Terminal(id) => id.to_string(),
+                            other => format!("{other:?}"),
+                        };
+                        if at == group.active { format!("[{name}]") } else { name }
+                    };
+                    let tabs: Vec<_> = group.tabs.iter().enumerate().map(name).collect();
+                    format!("{}{}", tabs.join(","), if group.id == focus { "*" } else { "" })
+                }
+                Node::Split { axis, parts } => {
+                    let parts: Vec<_> = parts.iter().map(|part| draw(&part.node, focus)).collect();
+                    format!("({})", parts.join(if *axis == Axis::Row { " " } else { " / " }))
+                }
+            }
+        }
+        draw(&layout.root, layout.focus)
+    }
+
+    fn layout(tabs: &[&str]) -> Layout {
+        let mut layout = Layout::default();
+        for name in tabs {
+            layout.open(terminal(name));
+        }
+        layout
+    }
+
+    fn tab(layout: &Layout, name: &str) -> TabId {
+        layout.find(&terminal(name)).unwrap()
+    }
+
+    fn shares(layout: &Layout) -> Vec<u32> {
+        let Node::Split { parts, .. } = &layout.root else { return Vec::new() };
+        parts.iter().map(|part| part.share).collect()
+    }
+
+    #[test]
+    fn given_open_tab_when_opening_the_same_again_then_it_is_shown_instead_of_doubled() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.split(Edge::Right, terminal("c"));
+
+        // When
+        layout.open(terminal("a"));
+
+        // Then
+        assert_eq!(drawn(&layout), "([a],b* [c])");
+    }
+
+    #[rstest]
+    #[case::right(Edge::Right, "([a] [b] [n]*)")]
+    #[case::left(Edge::Left, "([a] [n]* [b])")]
+    #[case::down(Edge::Down, "([a] ([b] / [n]*))")]
+    #[case::up(Edge::Up, "([a] ([n]* / [b]))")]
+    fn given_two_groups_side_by_side_when_splitting_then_a_row_grows_and_a_column_nests(
+        #[case] edge: Edge,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+
+        // When
+        layout.split(edge, terminal("n"));
+
+        // Then
+        assert_eq!(drawn(&layout), expected);
+    }
+
+    #[rstest]
+    #[case::next_takes_its_place("b", "a,[c]*")]
+    #[case::before_the_visible_one("a", "[b],c*")]
+    #[case::after_the_visible_one("c", "a,[b]*")]
+    fn given_three_tabs_when_closing_one_then_a_neighbor_or_the_same_one_is_visible(
+        #[case] closed: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let mut layout = layout(&["a", "b", "c"]);
+        layout.show(tab(&layout, "b"));
+
+        // When
+        layout.close(tab(&layout, closed));
+
+        // Then
+        assert_eq!(drawn(&layout), expected);
+    }
+
+    #[test]
+    fn given_nested_split_when_its_last_tab_closes_then_the_rest_moves_up_and_is_focused() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        layout.split(Edge::Down, terminal("c"));
+
+        // When
+        layout.close(tab(&layout, "c"));
+        let after_first = drawn(&layout);
+        layout.close(tab(&layout, "b"));
+        let after_second = drawn(&layout);
+        layout.close(tab(&layout, "a"));
+
+        // Then
+        assert_eq!([after_first.as_str(), &after_second, &drawn(&layout)], ["([a] [b]*)", "[a]*", "*"]);
+        assert_eq!(layout.groups().len(), 1);
+    }
+
+    #[test]
+    fn given_tab_of_another_group_when_moving_it_then_its_empty_group_goes() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.split(Edge::Right, terminal("c"));
+        let first = layout.groups()[0].id;
+
+        // When
+        layout.move_to(tab(&layout, "c"), first, 0);
+
+        // Then
+        assert_eq!(drawn(&layout), "[c],a,b*");
+    }
+
+    #[test]
+    fn given_tab_when_moving_it_beside_a_group_then_only_a_group_with_others_can_give_it() {
+        // Given
+        let mut several = layout(&["a", "b"]);
+        let mut alone = layout(&["a"]);
+
+        // When
+        several.move_beside(tab(&several, "a"), several.focus, Edge::Down);
+        alone.move_beside(tab(&alone, "a"), alone.focus, Edge::Down);
+
+        // Then
+        assert_eq!((drawn(&several).as_str(), drawn(&alone).as_str()), ("([b] / [a]*)", "[a]*"));
+    }
+
+    #[rstest]
+    #[case::a_little(100, [600, 400])]
+    #[case::too_far(900, [920, 80])]
+    #[case::back(-2000, [80, 920])]
+    fn given_two_parts_when_dragging_their_border_then_neither_disappears(#[case] by: i32, #[case] expected: [u32; 2]) {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+
+        // When
+        layout.drag(&[], 0, by);
+
+        // Then
+        assert_eq!(shares(&layout), expected);
+    }
+
+    #[test]
+    fn given_terminals_of_others_when_following_then_they_get_tabs_without_being_shown() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.open(Content::Agents);
+
+        // When
+        let changed = layout.follow(&[SessionId::new("b"), SessionId::new("new")]);
+        let again = layout.follow(&[SessionId::new("b"), SessionId::new("new")]);
+
+        // Then
+        assert_eq!(drawn(&layout), "b,[Agents],new*");
+        assert_eq!((changed, again), (true, false));
+    }
+
+    #[test]
+    fn given_tabs_and_groups_when_stepping_past_the_end_then_it_starts_over() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.split(Edge::Right, terminal("c"));
+
+        // When
+        layout.step_group(Step::Next);
+        layout.step_tab(Step::Next);
+        let shown = drawn(&layout);
+        layout.show_nth(8);
+
+        // Then
+        assert_eq!((shown.as_str(), drawn(&layout).as_str()), ("([a],b* [c])", "(a,[b]* [c])"));
+    }
+
+    #[test]
+    fn given_layout_when_it_was_stored_then_it_is_the_same_and_new_tabs_get_new_ids() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.split(Edge::Down, terminal("c"));
+
+        // When
+        let mut stored: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        let same = stored == layout;
+        let new = stored.open(terminal("d"));
+
+        // Then
+        assert!(same);
+        assert!(!layout.tabs().any(|tab| tab.id == new));
+    }
+}
