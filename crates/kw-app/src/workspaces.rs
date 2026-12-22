@@ -287,14 +287,6 @@ impl Workspaces {
         Ok(())
     }
 
-    /// Is this worktree still there? False when its folder is an ordinary one now, or a worktree of another repository.
-    fn is_worktree_of(&self, project: &Project, listed: &Path, path: &CanonicalPath) -> bool {
-        let home = |dir| self.ports.git.locate(dir).ok().map(|place| place.common_dir);
-        // What cannot be told counts as there.
-        self.ports.files.may_exist(&listed.join(".git"))
-            && home(path).zip(home(&project.root)).is_none_or(|(there, own)| there == own)
-    }
-
     /// Git has said that something else is in the folders of these worktrees, while their own repository does not answer.
     pub fn mark_missing(&mut self, ids: &[WorkspaceId]) -> Result<(), WorkspaceError> {
         let mut gone: Vec<_> = self.workspaces.iter().filter(|w| ids.contains(&w.id)).cloned().collect();
@@ -323,7 +315,7 @@ impl Workspaces {
             let path = path.map_err(|source| WorkspaceError::Path { path: item.path.clone(), source })?;
             // git does not look for the folder of a locked worktree. The folder may have been made again without the
             // file that makes it a worktree.
-            let is_gone = item.locked && !self.is_worktree_of(project, &item.path, &path);
+            let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
             let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
             let ignores_case = self.ports.files.ignores_case(path.as_path());
             seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });

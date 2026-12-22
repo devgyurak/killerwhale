@@ -6,8 +6,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
+use kw_app::ports::{Git, NewWorktree};
 use kw_app::workspaces::{CreateWorktree, WorkspaceError, Workspaces};
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::path::CanonicalPath;
 use kw_core::removal::{Blocker, Known, RemovalMode};
 use rstest::rstest;
 use support::{World, git, read, write};
@@ -813,6 +815,60 @@ fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
     assert_eq!(removed.archive, None);
     assert_eq!(s.service.all().len(), 1);
     assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
+}
+
+/// Its disk was not mounted when the user confirmed that it is gone.
+#[test]
+fn given_missing_folder_that_is_back_when_removing_then_it_is_left_alone() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let away = s.world.path("away");
+    std::fs::rename(&path, &away).unwrap();
+    let back = path.clone();
+    s.world.after_inspection(move || std::fs::rename(away, back).unwrap());
+
+    // When
+    let result = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]);
+
+    // Then
+    assert!(matches!(result, Err(WorkspaceError::Git(_))), "{result:?}");
+    assert_eq!(read(&path.join("packages/web/src/main.ts")), "one\n");
+    assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 2);
+}
+
+#[test]
+fn given_two_folders_deleted_by_hand_when_removing_one_then_the_other_stays_on_the_list() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let (_, other) = s.create("other");
+    [&path, &other].into_iter().for_each(|path| std::fs::remove_dir_all(path).unwrap());
+
+    // When
+    s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]).unwrap();
+
+    // Then
+    let list = git(&s.repo, &["worktree", "list"]);
+    assert!(list.contains("other") && !list.contains("fix"), "{list}");
+}
+
+/// Another program has made one there after we looked whether the place is free.
+#[test]
+fn given_worktree_of_somebody_else_at_the_place_when_creating_then_it_fails_and_theirs_stays() {
+    // Given
+    let s = setup();
+    let place = s.world.path("place");
+    git(&s.repo, &["worktree", "add", "-q", "-b", "theirs", place.to_str().unwrap()]);
+    let repo = CanonicalPath::new(&s.repo).unwrap();
+
+    // When
+    let new = NewWorktree { repo: &repo, path: &place, branch: "ours", base: "main" };
+    let result = support::git_adapter().add_worktree(&new);
+
+    // Then
+    assert!(result.is_err());
+    assert_eq!(git(&place, &["branch", "--show-current"]), "theirs");
 }
 
 #[test]

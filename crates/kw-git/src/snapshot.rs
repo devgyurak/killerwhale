@@ -240,11 +240,12 @@ impl SystemGit {
         // No checkout means no hook, too. One could write over what the archive brings back, and it ran when the worktree
         // was created.
         let add = Invocation::write(repo.as_path(), &["worktree", "add", "--no-checkout"]);
-        let add = match branch.filter(unchanged) {
+        let branch = branch.filter(unchanged);
+        let add = match branch {
             Some(name) => add.arg("--").arg(path).arg(name),
             None => add.arg("--detach").arg("--").arg(path).arg(&snapshot.head),
         };
-        self.ok(add).map(drop).inspect_err(|_| self.roll_back(repo, path))
+        self.ok(add).map(drop).inspect_err(|_| self.roll_back(repo, path, branch, &snapshot.head))
     }
 
     /// Can be repeated when it fails.

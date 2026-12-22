@@ -62,9 +62,14 @@ fn list() -> Result<Vec<Process>> {
 
 #[cfg(target_os = "linux")]
 fn cwd(pid: u32) -> Option<PathBuf> {
-    let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-    // Linux adds this to the name of a deleted folder.
-    (!folder.to_string_lossy().ends_with(" (deleted)")).then_some(folder)
+    use std::os::unix::fs::MetadataExt;
+
+    let link = PathBuf::from(format!("/proc/{pid}/cwd"));
+    let folder = std::fs::read_link(&link).ok()?;
+    // Linux adds this to the name of a deleted folder. One that is there may have such a name, too.
+    let identity = |path: &std::path::Path| std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+    let is_there = || identity(&link).is_some_and(|own| identity(&folder) == Some(own));
+    (!folder.to_string_lossy().ends_with(" (deleted)") || is_there()).then_some(folder)
 }
 
 #[cfg(target_os = "macos")]

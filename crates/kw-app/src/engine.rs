@@ -83,6 +83,12 @@ impl Engine {
         };
         engine.look_again();
         engine.publish(&engine.workspaces());
+        // Worktrees that were created meanwhile around the folder of an old terminal.
+        let folders: BTreeSet<_> = engine.sessions.all().into_iter().map(|session| session.start_dir).collect();
+        for folder in &folders {
+            // One that cannot be told keeps the owner it had.
+            let _ = engine.current_owner_of(folder);
+        }
         engine
     }
 
@@ -182,13 +188,16 @@ impl Engine {
         };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
-        // A worktree that was deleted, and its folder made again as a part of the one around it, maybe of another project.
-        let is_stale = |w: &&Workspace| w.present && w.path != top && top.contains(&w.path) && is_git(&w.project);
+        let found = project_of(&*self.git, &view.projects, &place);
+        // A worktree that was deleted, and its folder made again as a part of the one around it, or as a worktree of
+        // another project.
+        let is_replaced = |w: &Workspace| w.path == top && found.is_some_and(|project| project.id != w.project);
+        let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
+        let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;
         let stale: Vec<_> = view.workspaces.iter().filter(|w| w.path.contains(&real)).filter(is_stale).collect();
         // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
-        let found = project_of(&*self.git, &view.projects, &place);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
         if stale.is_empty() && unlisted.is_none() {
             return Ok(known);

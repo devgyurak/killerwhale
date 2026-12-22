@@ -646,24 +646,27 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
 }
 
-/// git never looks for the folder of a locked worktree, so it goes on listing it.
-#[test]
-fn given_locked_worktree_replaced_by_one_of_another_project_when_starting_below_it_then_the_new_one_owns_it() {
+/// git goes on listing the old one: it only looks whether there is a `.git`, and for a locked one not even that.
+#[rstest]
+#[case::locked(&["--lock"], &["library", "app"])]
+#[case::found_last(&[], &["library", "app"])]
+#[case::found_first(&[], &["app", "library"])]
+fn given_worktree_replaced_by_one_of_another_project_when_starting_below_it_then_the_new_one_owns_it(
+    #[case] options: &[&str],
+    #[case] order: &[&str],
+) {
     // Given
     let world = World::new();
-    let git = |dir: &str| {
+    let git = |dir: &str, args: &[&str]| {
         let mut git = Command::new("git");
         isolated(&mut git, &world.path(""));
-        git.current_dir(world.path(dir));
-        git
+        assert!(git.current_dir(world.path(dir)).args(args).status().unwrap().success());
     };
-    git("").args(["clone", "-q", "app", "library"]).status().unwrap();
-    git("app").args(["worktree", "add", "-q", "--lock", "-b", "old", "../place"]).status().unwrap();
-    let first = world.id("app", &["project", "add", "."]);
+    git("", &["clone", "-q", "app", "library"]);
+    git("app", &[&["worktree", "add", "-q", "-b", "old"], options, &["../place"]].concat());
+    order.iter().for_each(|project| drop(world.kw(project, &["project", "add"])));
     std::fs::remove_dir_all(world.path("place")).unwrap();
-    git("library").args(["worktree", "add", "-q", "-b", "new", "../place"]).status().unwrap();
-    world.kw("library", &["project", "add"]);
-    world.kw("", &["project", "refresh", &first]);
+    git("library", &["worktree", "add", "-q", "-b", "new", "../place"]);
 
     // When
     let current: serde_json::Value =
@@ -773,6 +776,27 @@ fn given_worktree_that_became_a_plain_folder_while_no_daemon_ran_when_one_starts
 }
 
 #[test]
+fn given_folder_that_became_a_worktree_while_no_daemon_ran_when_one_starts_then_its_terminals_move() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    world.kw("", &["daemon", "stop", "--force"]);
+    std::fs::remove_dir_all(world.path("app/trees")).unwrap();
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+
+    // When
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    let fix = find(&state["workspaces"], |w| w["is_main"] == false);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], fix["id"]);
+}
+
+#[test]
 fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_ends() {
     // Given
     let world = World::new();
@@ -787,6 +811,11 @@ fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_end
     // Then
     assert!(world.path("kw/worktrees/app/fix/packages").exists());
     assert!(world.kw("", &["terminal", "list"]).contains("running"));
+}
+
+/// The kernel of macOS sets this one itself when a terminal reads lines again.
+fn chosen_modes(modes: &rustix::termios::Termios) -> rustix::termios::LocalModes {
+    modes.local_modes - rustix::termios::LocalModes::PENDIN
 }
 
 #[test]
@@ -814,7 +843,7 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
 
     // Then
     let after = rustix::termios::tcgetattr(&inner).unwrap();
-    let modes = [&before, &during, &after].map(|t| t.local_modes);
+    let modes = [&before, &during, &after].map(chosen_modes);
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(15));
     assert!(modes[0] == modes[2] && modes[0] != modes[1], "{modes:?}");
 }

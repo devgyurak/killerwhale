@@ -1,7 +1,7 @@
 //! Ignored files in an archived worktree. git cannot store them, so those worth keeping stay on disk.
 
-use std::collections::HashSet;
-use std::fs::File;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read, Result};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -72,8 +72,8 @@ fn may_hold_repository(folder: &Path) -> Result<bool> {
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     files: HashSet<(u64, u64)>,
-    /// Folders that contain them.
-    above: HashSet<(u64, u64)>,
+    /// Folders that may go whatever happens in them.
+    dropped: HashSet<(u64, u64)>,
 }
 
 fn identity(path: &Path) -> Result<(u64, u64)> {
@@ -82,44 +82,62 @@ fn identity(path: &Path) -> Result<(u64, u64)> {
 }
 
 impl Kept {
-    /// Fails when one of them cannot be found.
-    pub(crate) fn find(folder: &Path, paths: &[PathBuf]) -> Result<Self> {
-        let mut kept = Self::default();
-        for path in paths {
-            kept.files.insert(identity(&folder.join(path))?);
-            for parent in path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()) {
-                kept.above.insert(identity(&folder.join(parent))?);
-            }
-        }
-        Ok(kept)
+    /// Fails when one of `paths` cannot be found.
+    pub(crate) fn find(folder: &Path, paths: &[PathBuf], dropped: &[PathBuf]) -> Result<Self> {
+        let files = paths.iter().map(|path| identity(&folder.join(path))).collect::<Result<_>>()?;
+        let dropped = dropped.iter().filter_map(|path| identity(&folder.join(path)).ok()).collect();
+        Ok(Self { files, dropped })
     }
 }
 
-/// Deletes a folder except what is kept. False when something could not be deleted.
-pub(crate) fn delete_except(folder: &Path, kept: &Kept) -> bool {
-    if kept.files.is_empty() {
-        return !matches!(std::fs::remove_dir_all(folder), Err(e) if e.kind() != ErrorKind::NotFound);
+/// How every file was when the last look at a folder began. A program that has a file open can still save into it after
+/// the folder was moved, and nobody else has that version.
+pub(crate) struct Seen(HashMap<(u64, u64), (i64, i64, u64)>);
+
+impl Seen {
+    pub(crate) fn of(folder: &Path) -> Self {
+        let (mut seen, mut open) = (HashMap::new(), vec![folder.to_path_buf()]);
+        while let Some(next) = open.pop() {
+            // What cannot be read cannot be deleted either.
+            for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => open.push(entry.path()),
+                    Ok(meta) => drop(seen.insert((meta.dev(), meta.ino()), version(&meta))),
+                    Err(_) => {}
+                }
+            }
+        }
+        Self(seen)
     }
+}
+
+fn version(meta: &Metadata) -> (i64, i64, u64) {
+    (meta.mtime(), meta.mtime_nsec(), meta.len())
+}
+
+/// Deletes a folder except what is kept, and what has changed since `seen`. False when something could not be deleted.
+pub(crate) fn delete_except(folder: &Path, kept: &Kept, seen: &Seen) -> bool {
+    let is_done = |result: Result<()>| !matches!(result, Err(e) if e.kind() != ErrorKind::NotFound);
     let Ok(entries) = std::fs::read_dir(folder) else { return false };
     let mut clean = true;
     for entry in entries {
         let Ok(path) = entry.map(|entry| entry.path()) else { return false };
-        let Ok(own) = identity(&path) else {
-            clean = false;
-            continue;
-        };
+        // Not through a link: that is a file here.
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        let own = (meta.dev(), meta.ino());
         if kept.files.contains(&own) {
             continue;
         }
-        // Not through a link: that is a file here.
-        let is_dir = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        clean &= match (is_dir, kept.above.contains(&own)) {
-            (true, true) => delete_except(&path, kept),
-            (true, false) => std::fs::remove_dir_all(&path).is_ok(),
-            (false, _) => std::fs::remove_file(&path).is_ok(),
+        clean &= match meta.is_dir() {
+            true if kept.dropped.contains(&own) => is_done(std::fs::remove_dir_all(&path)),
+            true => delete_except(&path, kept, seen),
+            false if seen.0.get(&own) != Some(&version(&meta)) => true,
+            false => is_done(std::fs::remove_file(&path)),
         };
     }
+    // It is not empty when something in it stays.
     clean
+        && !matches!(std::fs::remove_dir(folder), Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty))
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -154,4 +172,39 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
         }
     }
     std::fs::remove_dir(from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that has a file open saves into it also after the folder was moved.
+    #[test]
+    fn given_files_saved_after_the_last_look_when_deleting_then_only_they_stay() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("fix");
+        std::fs::create_dir_all(folder.join("packages/web")).unwrap();
+        std::fs::create_dir_all(folder.join("target")).unwrap();
+        let names = ["packages/web/saved.ts", "packages/web/same.ts", "target/cache", "README.md"];
+        names.iter().for_each(|name| std::fs::write(folder.join(name), "before").unwrap());
+        let seen = Seen::of(&folder);
+        let kept = Kept::find(&folder, &[], &[PathBuf::from("target/")]).unwrap();
+        std::fs::write(folder.join("packages/web/saved.ts"), "after!").unwrap();
+        std::fs::write(folder.join("packages/web/new.ts"), "new").unwrap();
+        std::fs::write(folder.join("target/cache"), "after!").unwrap();
+
+        // When
+        let clean = delete_except(&folder, &kept, &seen);
+
+        // Then
+        let left = |folder: &Path| {
+            let mut names: Vec<_> = folder.read_dir().unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        assert!(clean);
+        assert_eq!(left(&folder), ["packages"]);
+        assert_eq!(left(&folder.join("packages/web")), ["new.ts", "saved.ts"]);
+    }
 }
