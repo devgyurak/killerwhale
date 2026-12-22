@@ -54,6 +54,7 @@ CHANGED = "[Rust] The code was changed while it was being checked, so the result
 STILL_FAILING = "[Rust] The checks still fail on the same code this session was allowed to stop with, so they did not run again"
 # Everything else may be read by a build script or a test
 NOT_RUST = ("docs/", "scripts/agentic/", "scripts/agent-hooks/", ".claude/", ".agents/", ".codex/", ".grok/", ".pi/", ".github/")
+_NAMED_RE = re.compile(r'"(?:[^"\n]*?/)?((?:' + "|".join(map(re.escape, NOT_RUST)) + r')[^"\n]*|[^"\n/]+\.md)"')
 
 
 def isolated_env(home: str) -> dict[str, str]:
@@ -140,15 +141,25 @@ def resolve(root: Path) -> list[str]:
     return [f"[cargo metadata] {' '.join(cmd)}\n{failure}"] if failure else []
 
 
-def is_build_input(path: str) -> bool:
-    return bool(path) and not path.startswith(NOT_RUST) and not (path.endswith(".md") and "/" not in path)
+def build_inputs(root: Path) -> Callable[[str], bool]:
+    """Tells which files can change the result of the Rust checks. Code may also name one that usually cannot, as
+    `include_str!("../../docs/a.md")` does."""
+    sources = [*root.glob("*.rs"), *root.glob("Cargo.toml"), *root.glob("crates/*/Cargo.toml"), *root.glob("crates/**/*.rs")]
+    texts = (file.read_text(encoding="utf-8", errors="replace") for file in sources if file.is_file())
+    named = tuple({name for text in texts for name in _NAMED_RE.findall(text)})
+
+    def is_input(path: str) -> bool:
+        is_other = path.startswith(NOT_RUST) or (path.endswith(".md") and "/" not in path)
+        return bool(path) and (not is_other or path.startswith(named))
+
+    return is_input
 
 
 def rust_fingerprint(root: Path) -> str:
     """Identifies the Rust code as it is on disk."""
     listed = subprocess.run(["git", "ls-files", "-coz", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
-    digest = hashlib.sha256()
-    for name in sorted({n for n in listed.split(b"\0") if is_build_input(os.fsdecode(n))}):
+    digest, is_input = hashlib.sha256(), build_inputs(root)
+    for name in sorted({n for n in listed.split(b"\0") if is_input(os.fsdecode(n))}):
         file = root / os.fsdecode(name)
         # a test may run a script, which works only when it may be executed
         content = hashlib.sha256(file.read_bytes()).digest() + bytes([bool(file.stat().st_mode & 0o100)]) if file.is_file() else b"-"
@@ -159,7 +170,8 @@ def rust_fingerprint(root: Path) -> str:
 def last_change(root: Path) -> list[tuple[str, int]]:
     """Differs after any write, also one that was undone."""
     listed = subprocess.run(["git", "ls-files", "-coz", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
-    files = {n for n in map(os.fsdecode, listed.split(b"\0")) if is_build_input(n) and (root / n).is_file()}
+    is_input = build_inputs(root)
+    files = {n for n in map(os.fsdecode, listed.split(b"\0")) if is_input(n) and (root / n).is_file()}
     return sorted((name, (root / name).stat().st_ctime_ns) for name in files)
 
 
@@ -176,7 +188,7 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None, fai
     """
     if not any(root.glob("crates/*/Cargo.toml")):
         return []
-    if not any(map(is_build_input, changed)) and is_merged(root):
+    if not any(map(build_inputs(root), changed)) and is_merged(root):
         return []
     passed = doc_sync.state_dir() / "stop-gate" / "rust-passed"
     current = rust_fingerprint(root)
@@ -195,8 +207,9 @@ def rust_checks(root: Path, changed: list[str], released: str | None = None, fai
         if failed is not None:
             failed.append(current)
         return problems
-    passed.parent.mkdir(exist_ok=True)
-    passed.write_text(current, encoding="utf-8")
+    with contextlib.suppress(OSError):  # the same checks then run again the next time
+        passed.parent.mkdir(exist_ok=True)
+        passed.write_text(current, encoding="utf-8")
     return []
 
 
@@ -268,7 +281,10 @@ def main() -> None:
     except doc_sync.GitError as exc:
         problems = [f"[git] Could not determine the changes, so nothing was checked\n{exc}"]
     if not problems:
-        state_file.unlink(missing_ok=True)
+        try:
+            state_file.unlink(missing_ok=True)
+        except OSError as exc:
+            notice(f"All checks passed. The count of earlier failures could not be removed: {exc}")
         allow()
     if problems == [STILL_FAILING]:
         notice(STILL_FAILING)

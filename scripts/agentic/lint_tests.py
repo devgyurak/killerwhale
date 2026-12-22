@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_text import comments, line_of, mask, matching_brace
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_ATTR_RE = re.compile(r"#\[\s*(?:cfg_attr\([^\]]*,\s*)?(?:\w+::)*(?:test|rstest|test_case)\b")
+TEST_ATTR_RE = re.compile(r"#\[\s*(?:cfg_attr\((?:[^()\]]|\((?:[^()]|\([^()]*\))*\))*,\s*)?(?:\w+::)*(?:test|rstest|test_case)\b")
 FN_RE = re.compile(r"\bfn\s+(\w+)")
 NAME_RE = re.compile(r"^(?:test_)?given_\w+_when_\w+_then_\w+$")
 STEP_RE = re.compile(r"^\s*//\s*(Given|When / Then|When|Then)\b", re.MULTILINE)

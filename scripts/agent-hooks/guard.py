@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_read, is_separate, read_payload, targets, tool_input, tool_name
+from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_dir, is_read, is_separate, read_payload, targets, tool_input, tool_name
 from _shell import deletions
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
@@ -137,7 +137,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
             return True
         places = [cwd]  # a `cd` may have failed or ended with its subshell, so every folder counts
         for moved in _CD_RE.finditer(command, 0, match.start()):
-            if (words := _words(moved["dir"])) and (places[-1] / words[0]).is_dir():
+            if (words := _words(moved["dir"])) and is_dir(places[-1] / words[0]):
                 places.append(places[-1] / words[0])
         words = _words(match["options"])
         if words is None:  # some other folder. All worktrees share their branches
@@ -207,7 +207,7 @@ def _unless_ours(match: re.Match[str]) -> str:
     if re.search(r"[$`]|\\[\"']$", match["dir"]):  # cannot tell which folder that is
         return match.group()
     folder = Path(shlex.split(match["dir"])[0])
-    return "" if not folder.is_dir() or is_separate(folder) else match.group()
+    return "" if not is_dir(folder) or is_separate(folder) else match.group()
 
 
 def main() -> None:
@@ -237,7 +237,7 @@ def main() -> None:
     # quotes around a plain word change nothing
     command = re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
     cwd = Path(str(payload.get("cwd") or "."))
-    cwd = cwd if cwd.is_dir() else Path(".")
+    cwd = cwd if is_dir(cwd) else Path(".")
     if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):
         deny("Reviewers do not write files")
     for pattern, reason in COMMANDS:

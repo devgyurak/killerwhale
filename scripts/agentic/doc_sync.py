@@ -160,6 +160,7 @@ def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> 
         "log", "-z", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
         "--format=%x01%H %P%n%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
+    remaining = set(range_changes(rev_range))  # what was undone again needs no doc
     earlier: dict[str, set[str]] = {}  # each commit with the ones before it
     changes: dict[str, set[str]] = {}
     acks: dict[str, list[tuple[str, str]]] = {}
@@ -171,7 +172,7 @@ def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> 
         for path in (name.lstrip("\n") for name in files.split("\0")):
             if path in updated:
                 acks.setdefault(path, []).append((commit, "updated"))
-            for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
+            for doc in doc_map.docs_for(path) if path in remaining and doc_map.is_watched(path) else ():
                 changes.setdefault(doc, set()).add(commit)
         for doc, reason in trailer_acks(trailers).items():
             acks.setdefault(doc, []).append((commit, reason))

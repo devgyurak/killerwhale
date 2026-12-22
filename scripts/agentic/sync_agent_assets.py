@@ -202,7 +202,6 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     The old file is moved aside before it is judged, so an edit saved in between is judged too and not overwritten.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    _forget_old(path.parent.glob(f"{KEPT_BESIDE}*"))
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=UNJUDGED))
     old, new = folder / path.name, folder / f"{path.name}.new"
     disposable = True  # the folder, once nothing in it is the only copy

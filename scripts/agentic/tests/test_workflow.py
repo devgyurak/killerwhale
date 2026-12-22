@@ -137,6 +137,7 @@ class GuardCommands(unittest.TestCase):
             "cd docs; cd -; rm -rf .git",
             "true && cd docs; rm -rf .git",
             "mkdir no/such/folder; cd no/such/folder; rm -rf *",
+            f"mkdir {'x' * 300}/y; rm -rf .git",
             "cd nowhere-at-all && ls; rm -rf .git",
             "cd nowhere-at-all; rm -rf *",
             'cd "$x" && rm -rf *',
@@ -402,6 +403,7 @@ class GuardCommands(unittest.TestCase):
             with self.subTest(given):
                 self.assertTrue(guard_reason(tool, given, cwd))
         self.assertEqual(guard_reason("Bash", {"command": "rm -rf generated/*"}, docs), "")
+        self.assertEqual(guard_reason("shell", {"command": "ls", "workdir": "x" * 300}, docs), "")
 
     def test_given_command_as_a_list_when_guarding_then_each_word_stays_whole(self) -> None:
         for script in ("rm -rf .", "git reset --hard", "cd docs; rm -rf ../*"):
@@ -561,7 +563,8 @@ class RustTestLint(unittest.TestCase):
                 self.assertEqual(len(lint_tests.lint_source(GOOD_TEST.replace("#[test]", attributes), "a.rs")), 1)
 
     def test_given_neighbor_is_ignored_when_linting_then_only_the_neighbor_is_blamed(self) -> None:
-        source = GOOD_TEST.replace("fn helper", "#[ignore]\nfn helper")
+        attribute = '#[ignore]\n#[cfg_attr(any(feature = "x", test), allow(dead_code))]\nfn helper'
+        source = GOOD_TEST.replace("fn helper", attribute)
         self.assertEqual(lint_tests.lint_source(source, "a.rs"), [])
 
 
@@ -941,6 +944,27 @@ class ScratchRepo(unittest.TestCase):
         (self.repo / "build.rs").chmod(0o755)
         self.assertEqual(len({before, with_script, stop_gate.rust_fingerprint(self.repo)}), 3)
 
+    def test_given_doc_built_into_a_crate_when_it_changes_then_rust_counts_as_changed(self) -> None:
+        source, doc = self.repo / "crates/x/src/lib.rs", self.repo / "docs/architecture.md"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text('const GUIDE: &str = include_str!("../../../docs/architecture.md");\n', encoding="utf-8")
+        before = stop_gate.rust_fingerprint(self.repo)
+        (self.repo / "docs/agentic-workflow.md").write_text("x\n", encoding="utf-8")
+        self.assertEqual(stop_gate.rust_fingerprint(self.repo), before)
+        doc.unlink()
+        self.assertNotEqual(stop_gate.rust_fingerprint(self.repo), before)
+
+    def test_given_failure_count_that_cannot_be_removed_when_stopping_then_the_passed_checks_count(self) -> None:
+        doc = self.repo / "docs/architecture.md"
+        text = doc.read_text(encoding="utf-8")
+        doc.write_text("[x](missing.md)\n", encoding="utf-8")
+        self.assertIn("missing.md", self.stop(self.repo, "a")["reason"])
+        doc.write_text(text + "\nMore.\n", encoding="utf-8")
+        folder = self.repo / ".git/agentic/stop-gate"
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        self.assertIn("All checks passed", self.stop(self.repo, "a")["systemMessage"])
+
     def test_given_deleted_source_when_editing_then_its_copies_go_too(self) -> None:
         source, copy = self.repo / ".claude/agents/orca-scout.md", self.repo / ".codex/agents/orca_scout.toml"
         self.assertTrue(copy.is_file())
@@ -1218,13 +1242,13 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), "fresh")
         self.assertEqual([f.read_text(encoding="utf-8") for f in self.base.glob(".replaced-*/new")], ["old late"])
 
-    def test_given_old_folder_kept_beside_when_replacing_again_then_it_is_cleaned_up(self) -> None:
-        stale = self.base / ".replaced-old"
+    def test_given_old_folder_called_like_a_kept_one_when_replacing_then_it_stays(self) -> None:
+        stale = self.base / ".replaced-notes"
         stale.mkdir()
         os.utime(stale, (0, 0))
         with patch.object(sync_agent_assets, "_ours", return_value=True):
             sync_agent_assets._replace(self.base / "a.md", b"new", {})
-        self.assertFalse(stale.exists())
+        self.assertTrue(stale.exists())
 
     def test_given_two_sessions_when_both_ack_a_doc_then_neither_ack_is_lost(self) -> None:
         docs = ["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"]
@@ -1410,6 +1434,16 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(self.script(*check).returncode, 1)
         self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: checked")
         self.assertEqual(self.script(*check).returncode, 0)
+
+    def test_given_undone_change_after_the_doc_edit_when_checking_range_then_it_needs_no_doc(self) -> None:
+        target, other = self.repo / "scripts/agentic/orca_ref.sh", self.repo / "scripts/agentic/cross_review.sh"
+        base, original = self.git("rev-parse", "HEAD").strip(), other.read_text(encoding="utf-8")
+        target.write_text("# 1\n", encoding="utf-8")
+        self.commit("feat: a\n\nDocs-Ack: docs/agentic-workflow.md: same behavior")
+        for text in ("# 2\n", original):
+            other.write_text(text, encoding="utf-8")
+            self.commit("b")
+        self.assertEqual(self.script("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD").returncode, 0)
 
     def test_given_doc_edit_before_a_later_code_change_when_checking_range_then_it_does_not_count(self) -> None:
         target, doc = self.repo / "scripts/agentic/orca_ref.sh", self.repo / "docs/agentic-workflow.md"

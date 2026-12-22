@@ -53,6 +53,14 @@ def read_payload() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def is_dir(folder: Path) -> bool:
+    """False also when it cannot be told: the name is too long, or a folder above is not for us. Older Pythons raise then."""
+    try:
+        return folder.is_dir()
+    except OSError:
+        return False
+
+
 def _git_dirs(cwd: Path) -> list[Path]:
     """[work tree root, common git directory]. Empty list if not a git repository."""
     found = []
@@ -81,7 +89,7 @@ def is_separate(folder: Path) -> bool:
 
 def _tree_of(path: Path) -> Path | None:
     """Same for a file that may not exist yet."""
-    folder = next((p for p in path.parents if p.is_dir()), None)
+    folder = next((p for p in path.parents if is_dir(p)), None)
     return own_tree(folder) if folder else None
 
 
@@ -92,7 +100,7 @@ def repo_root(payload: dict[str, Any]) -> Path:
     repository (.upstream/orca, a temporary repository), the repository containing this script is used.
     """
     cwd = payload.get("cwd")
-    return (own_tree(Path(cwd)) if isinstance(cwd, str) and Path(cwd).is_dir() else None) or OWN_ROOT
+    return (own_tree(Path(cwd)) if isinstance(cwd, str) and is_dir(Path(cwd)) else None) or OWN_ROOT
 
 
 def handed_over() -> bool:

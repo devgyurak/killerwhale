@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from _hookio import is_dir
+
 # a `$` that the shell does not expand
 LITERAL = "\ue000"
 # commands in commands. Nobody writes more, and Python's own stack ends at some point
@@ -335,7 +337,7 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
             if program == "mkdir" and place:
                 makes_parents = any(re.match(r"-\w*p|--parents", word) for word in words)
                 for folder in (place / os.path.expanduser(name) for name in _arguments(words[1:])):
-                    if makes_parents or folder.parent in made or folder.parent.is_dir():
+                    if makes_parents or folder.parent in made or is_dir(folder.parent):
                         made.add(folder)
         if program in ("cd", "pushd", "popd") and command.then != "|" and joined != "|":
             left = places
@@ -369,9 +371,6 @@ def _entered(place: Path | None, where: str, then: str, made: set[Path]) -> tupl
     if place is None and not target.is_absolute():
         return None, True
     target = (place or Path()) / target
-    try:
-        exists = target.is_dir() or target in made
-    except OSError:
-        exists = False
+    exists = is_dir(target) or target in made
     # after `&&` the rest runs only if somebody makes the folder before
     return (target if exists or then == "&&" else place), exists
