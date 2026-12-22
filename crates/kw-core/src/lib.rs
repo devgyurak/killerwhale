@@ -7,6 +7,7 @@ pub mod git;
 pub mod id;
 pub mod limits;
 pub mod name;
+pub mod orchestration;
 pub mod path;
 pub mod project;
 pub mod removal;

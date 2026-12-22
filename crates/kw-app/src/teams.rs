@@ -1,0 +1,271 @@
+//! Runs of agents that work together: keeps the board, watches the workers, and tells agents about their mail.
+//!
+//! The board only changes together with the store, so nobody is told about something a restart would forget.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use kw_core::agent::{Activity, Agent};
+use kw_core::id::{RunId, SessionId, WorkerId};
+use kw_core::orchestration::{Board, BoardError, Key, Mail, Now, Overview, Worker, WorkerState, pointer};
+use kw_core::project::Millis;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::api::{Failure, FailureKind};
+use crate::changes::Changes;
+use crate::ports::{Change, Clock, Ids, Store, StoreError};
+use crate::prompts::Prompts;
+use crate::sessions::Sessions;
+
+const RUN: &str = "run";
+const TASK: &str = "task";
+const WORKER: &str = "worker";
+const MAIL: &str = "mail";
+const DECISION: &str = "decision";
+
+/// A worker without a sign of work for this long is reported. Source: Orca
+/// src/shared/orchestration/orchestration-timing-budgets.ts
+const START_PATIENCE: Millis = 60_000;
+/// Agents rest for a moment between two steps, too.
+const REST: Millis = 15_000;
+/// An agent that did not read its mail is told again.
+const REMIND: Millis = 10 * 60_000;
+
+pub struct TeamPorts {
+    pub store: Arc<dyn Store>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn Ids>,
+}
+
+/// What an agent was told about its mail.
+struct Told {
+    /// Number of the newest message at that time.
+    newest: u64,
+    at: Millis,
+}
+
+pub struct Teams {
+    ports: TeamPorts,
+    changes: Arc<Changes>,
+    board: Mutex<Arc<Board>>,
+    told: Mutex<HashMap<SessionId, Told>>,
+}
+
+impl From<BoardError> for Failure {
+    fn from(e: BoardError) -> Self {
+        use BoardError as E;
+        let kind = match &e {
+            E::NotFound(_) => FailureKind::NotFound,
+            E::NoQuestion(_) | E::OtherRun | E::Empty | E::TooLong { .. } | E::TooDeep => FailureKind::Invalid,
+            _ => FailureKind::Conflict,
+        };
+        Self::new(kind, e.to_string())
+    }
+}
+
+fn stored(e: StoreError) -> Failure {
+    Failure::new(FailureKind::Unavailable, e.to_string())
+}
+
+fn load<T: DeserializeOwned>(store: &dyn Store, kind: &str) -> Result<Vec<T>, Failure> {
+    let read = |(id, json): (String, String)| {
+        let unreadable = |e| Failure::new(FailureKind::Unavailable, format!("stored {kind} {id} is unreadable: {e}"));
+        serde_json::from_str(&json).map_err(unreadable)
+    };
+    store.load(kind).map_err(stored)?.into_iter().map(read).collect()
+}
+
+fn change<T: Serialize>(kind: &'static str, id: &impl ToString, record: Option<&T>) -> Result<Change, Failure> {
+    let id = id.to_string();
+    let Some(record) = record else { return Ok(Change::Delete { kind, id }) };
+    let json = serde_json::to_string(record).map_err(|e| Failure::new(FailureKind::Unavailable, e.to_string()))?;
+    Ok(Change::Put { kind, id, json })
+}
+
+fn update(board: &Board, key: &Key) -> Result<Change, Failure> {
+    match key {
+        Key::Run(id) => change(RUN, id, board.run(id).ok()),
+        Key::Task(id) => change(TASK, id, board.task(id).ok()),
+        Key::Worker(id) => change(WORKER, id, board.worker(id).ok()),
+        Key::Mail(id) => change(MAIL, id, board.mail(id).ok().map(AsRef::as_ref)),
+        Key::Decision(id) => change(DECISION, id, board.decision(id).ok()),
+    }
+}
+
+/// What the terminal of a worker shows about it.
+enum Seen {
+    /// Its agent, or its terminal, has ended.
+    Gone,
+    Works,
+    Rests { since: Millis },
+    /// Nothing that proves anything.
+    Nothing,
+}
+
+fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker, session: &SessionId) -> Seen {
+    // Agents that ended before belong to an earlier use of the terminal.
+    let own = agents.iter().filter(|agent| {
+        agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= worker.started_at)
+    });
+    // A terminal that is not there any more was removed, which only ended ones can be.
+    if !sessions.get(session).is_ok_and(|session| session.is_running()) {
+        return Seen::Gone;
+    }
+    match own.max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
+        Some(agent) if !agent.is_alive() => Seen::Gone,
+        Some(agent) => match agent.status.activity {
+            Activity::Working => Seen::Works,
+            Activity::Done(_) => Seen::Rests { since: agent.status.since },
+            Activity::Idle | Activity::NeedsYou(_) | Activity::Unknown => Seen::Nothing,
+        },
+        None => Seen::Nothing,
+    }
+}
+
+impl Teams {
+    /// Workers of an earlier daemon are cut off: their terminals are gone.
+    pub fn open(ports: TeamPorts, changes: Arc<Changes>) -> Result<Self, Failure> {
+        let store = ports.store.as_ref();
+        let board = Board::load(
+            load(store, RUN)?,
+            load(store, TASK)?,
+            load(store, WORKER)?,
+            load(store, MAIL)?,
+            load(store, DECISION)?,
+        );
+        let teams = Self { ports, changes, board: Mutex::new(Arc::new(board)), told: Mutex::default() };
+        teams.change(Board::cut_off)?;
+        Ok(teams)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Arc<Board>> {
+        self.board.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// As it is now. Later changes do not show in it.
+    pub fn board(&self) -> Arc<Board> {
+        self.lock().clone()
+    }
+
+    pub fn overview(&self) -> Overview {
+        self.board().overview()
+    }
+
+    /// All of a change happens and is stored, or none of it.
+    pub fn change<T>(&self, run: impl FnOnce(&mut Board, Now<'_>) -> Result<T, BoardError>) -> Result<T, Failure> {
+        let fresh = || self.ports.ids.fresh();
+        let mut board = self.lock();
+        let mut next = Board::clone(&board);
+        let result = run(&mut next, Now { time: self.ports.clock.now(), fresh: &fresh })?;
+        let updates = next.take_touched().iter().map(|key| update(&next, key)).collect::<Result<Vec<_>, _>>()?;
+        if updates.is_empty() {
+            return Ok(result);
+        }
+        self.ports.store.commit(&updates).map_err(stored)?;
+        *board = Arc::new(next);
+        drop(board);
+        self.changes.announce();
+        Ok(result)
+    }
+
+    /// Compares every worker with what its terminal shows. `agents` must have been looked at just before.
+    pub fn observe(&self, sessions: &Sessions) {
+        let board = self.board();
+        let now = self.ports.clock.now();
+        let active: Vec<_> = board.workers().filter(|worker| worker.state.is_active()).collect();
+        if active.is_empty() {
+            return;
+        }
+        let agents = sessions.agents().all();
+        for worker in active {
+            let Some(session) = &worker.session else { continue };
+            let id = &worker.id;
+            let seen = look(sessions, &agents, worker, session);
+            // Whoever changed it meanwhile knows better, so a refused change is not repeated here.
+            let _ = match seen {
+                // Its terminal ended together with the daemon, and can be started again.
+                Seen::Gone if worker.state == WorkerState::CutOff => Ok(()),
+                Seen::Gone => self.change(|board, now| board.vanished(id, now)),
+                Seen::Works if worker.stalled || worker.state != WorkerState::Working => {
+                    self.change(|board, _| {
+                        board.confirmed(id);
+                        Ok(())
+                    })
+                }
+                Seen::Rests { since }
+                    if worker.state == WorkerState::Working
+                        && !worker.stalled
+                        && now.saturating_sub(since) >= REST
+                        && !board.is_asking(id) =>
+                {
+                    self.change(|board, now| board.stalled(id, now))
+                }
+                Seen::Rests { .. } | Seen::Nothing | Seen::Works => {
+                    let late = now.saturating_sub(worker.started_at) >= START_PATIENCE;
+                    if late && worker.state == WorkerState::Starting {
+                        self.change(|board, now| board.unconfirmed(id, now))
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+        }
+    }
+
+    /// Agents that rest and have mail they were not told about.
+    fn due(&self, sessions: &Sessions) -> Vec<(Agent, SessionId, u64, usize)> {
+        let board = self.board();
+        let now = self.ports.clock.now();
+        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_resting = |agent: &Agent| matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+        let mut due = Vec::new();
+        for agent in sessions.agents().all().into_iter().filter(|agent| agent.is_alive() && is_resting(agent)) {
+            let Some(session) = agent.session.clone() else { continue };
+            let unread = board.unread(&board.mailboxes(&session));
+            let Some(newest) = unread.last().map(|mail| mail.number) else { continue };
+            let is_told = |told: &Told| told.newest >= newest && now.saturating_sub(told.at) < REMIND;
+            if !told.get(&session).is_some_and(is_told) && !sessions.has_draft(&session) {
+                due.push((agent, session, newest, unread.len()));
+            }
+        }
+        due
+    }
+
+    /// Wakes resting agents that have mail. Can take a while, because it waits for the agents to react.
+    pub fn deliver(&self, sessions: &Sessions, prompts: &Prompts) {
+        for (agent, session, newest, count) in self.due(sessions) {
+            // An agent that cannot be reached now is tried again on the next call. Its mail stays unread.
+            if prompts.send(sessions, &agent.id, &pointer(count), false).is_ok() {
+                let told = Told { newest, at: self.ports.clock.now() };
+                self.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session, told);
+            }
+        }
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.retain(|session, _| sessions.get(session).is_ok());
+    }
+
+    /// Everything in the mailboxes of a terminal, which counts as read from now on.
+    pub fn take_mail(&self, session: &SessionId) -> Result<Vec<Arc<Mail>>, Failure> {
+        self.change(|board, now| Ok(board.take_mail(&board.mailboxes(session), now.time)))
+    }
+
+    /// The run a caller means: the one named, or the one it coordinates or works for.
+    pub fn run_of(&self, session: Option<&SessionId>, named: Option<RunId>) -> Result<RunId, Failure> {
+        let board = self.board();
+        if let Some(run) = named {
+            return Ok(board.run(&run)?.id.clone());
+        }
+        let own = session.and_then(|session| {
+            let worker = || board.worker_in(session).map(|worker| worker.run.clone());
+            board.coordinated_by(session).map(|run| run.id.clone()).or_else(worker)
+        });
+        let mut open = board.runs().filter(|run| run.is_open());
+        let only = open.next().filter(|_| open.next().is_none()).map(|run| run.id.clone());
+        own.or(only).ok_or_else(|| Failure::new(FailureKind::Invalid, "this terminal has no run; name one with --run"))
+    }
+
+    pub fn worker(&self, id: &WorkerId) -> Result<Worker, Failure> {
+        Ok(self.board().worker(id)?.clone())
+    }
+}

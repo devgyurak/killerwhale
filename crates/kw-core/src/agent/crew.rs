@@ -1,0 +1,465 @@
+//! Subagents: what an agent starts to work for it, and what those start in turn.
+//!
+//! No event names the parent of a subagent. But the call that starts one is an event of whoever makes it, and the start
+//! follows, so the two are matched by the kind of the subagent and their order. Where that fails, the parent is unknown.
+//! Behavior: Orca src/shared/agent-hook-listener/providers/claude/lifecycle/claude-subagent-roster.ts
+
+use serde::{Deserialize, Serialize};
+
+use crate::project::Millis;
+
+/// Most subagents remembered for one agent.
+const MOST: usize = 200;
+/// Calls that were refused never lead to a start.
+const MOST_AWAITED: usize = 64;
+/// Longest id taken for one. Source: Orca, same file.
+const ID_CHARS: usize = 64;
+/// Events of a subagent that arrive so soon after its end were sent before it.
+const LATE: Millis = 2_000;
+/// Marks subagents that are programs of their own.
+const PROGRAM: &str = "pid:";
+/// What Claude Code starts when no kind is given.
+const DEFAULT_KIND: &str = "general-purpose";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Parent {
+    /// The agent itself.
+    Agent,
+    /// Another subagent.
+    Subagent(String),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    /// The agent's own id for it.
+    pub id: String,
+    pub parent: Parent,
+    /// `Explore`, `code-reviewer`, or the name of the program.
+    pub kind: Option<String>,
+    /// What it was asked to do, in a few words.
+    pub task: Option<String>,
+    pub started_at: Millis,
+    pub ended_at: Option<Millis>,
+}
+
+impl Subagent {
+    pub fn is_alive(&self) -> bool {
+        self.ended_at.is_none()
+    }
+}
+
+/// A subagent as a list of running work names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub kind: Option<String>,
+    pub task: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrewEvent {
+    /// The agent, or the subagent `by`, is about to start one.
+    Called {
+        by: Option<String>,
+        kind: Option<String>,
+        task: Option<String>,
+    },
+    Started {
+        id: String,
+        kind: Option<String>,
+    },
+    /// It did something.
+    Seen {
+        id: String,
+        kind: Option<String>,
+    },
+    Ended {
+        id: String,
+    },
+    /// The agent finished its turn. `running` is everything that goes on, or None when it did not say.
+    TurnEnded {
+        running: Option<Vec<Listed>>,
+        teammates: bool,
+    },
+    NewTurn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Call {
+    by: Option<String>,
+    kind: Option<String>,
+    task: Option<String>,
+}
+
+/// A program that an agent started and that is an agent itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub pid: u32,
+    /// The program that started it, when that is one of these, too.
+    pub parent: Option<u32>,
+    pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Crew {
+    members: Vec<Subagent>,
+    /// Calls whose subagent has not started yet.
+    #[serde(skip)]
+    calls: Vec<Call>,
+}
+
+/// Teammates of Claude Code rest between messages and are listed under another id. Source: Orca, same file.
+fn is_teammate(id: &str) -> bool {
+    let hex = |rest: &str| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit());
+    id.starts_with('a') && id.rsplit_once('-').is_some_and(|(name, rest)| name.len() > 1 && hex(rest))
+}
+
+impl Crew {
+    pub fn members(&self) -> &[Subagent] {
+        &self.members
+    }
+
+    pub fn alive(&self) -> usize {
+        self.members.iter().filter(|member| member.is_alive()).count()
+    }
+
+    fn find(&mut self, id: &str) -> Option<&mut Subagent> {
+        self.members.iter_mut().find(|member| member.id == id)
+    }
+
+    /// The call that led to a start.
+    fn take_call(&mut self, kind: Option<&str>) -> Option<Call> {
+        let is_same = |call: &Call| Some(call.kind.as_deref().unwrap_or(DEFAULT_KIND)) == kind;
+        // Names can differ, as with subagents of plugins. A single call leaves no doubt.
+        let at = self.calls.iter().position(is_same).or((self.calls.len() == 1).then_some(0))?;
+        Some(self.calls.remove(at))
+    }
+
+    fn add(&mut self, id: &str, parent: Parent, kind: Option<String>, task: Option<String>, now: Millis) -> bool {
+        if id.is_empty() || id.chars().count() > ID_CHARS {
+            return false;
+        }
+        while self.members.len() >= MOST {
+            let ended = self.members.iter().position(|member| !member.is_alive());
+            self.members.remove(ended.unwrap_or(0));
+        }
+        self.members.push(Subagent { id: id.to_owned(), parent, kind, task, started_at: now, ended_at: None });
+        true
+    }
+
+    fn start(&mut self, id: &str, kind: Option<String>, now: Millis) -> bool {
+        if let Some(member) = self.find(id) {
+            let was_over = member.ended_at.take().is_some();
+            return was_over;
+        }
+        let call = self.take_call(kind.as_deref());
+        let parent = match &call {
+            Some(Call { by: Some(by), .. }) => Parent::Subagent(by.clone()),
+            Some(_) => Parent::Agent,
+            None => Parent::Unknown,
+        };
+        self.add(id, parent, kind, call.and_then(|call| call.task), now)
+    }
+
+    /// Is it, or somebody it works for, among these?
+    fn belongs_to(&self, member: &Subagent, ids: &[&str]) -> bool {
+        let mut next = Some(member);
+        for _ in 0..self.members.len() {
+            let Some(member) = next else { return false };
+            if ids.contains(&member.id.as_str()) {
+                return true;
+            }
+            next = match &member.parent {
+                Parent::Subagent(id) => self.members.iter().find(|other| other.id == *id),
+                Parent::Agent | Parent::Unknown => None,
+            };
+        }
+        false
+    }
+
+    /// Ends all but the ones that go on. Being stopped is no event, so this is the only way to know.
+    fn turn_ended(&mut self, running: &[Listed], teammates: bool, now: Millis) -> bool {
+        let ids: Vec<_> = running.iter().map(|listed| listed.id.as_str()).collect();
+        let goes_on = |member: &Subagent| {
+            member.id.starts_with(PROGRAM) || (teammates && is_teammate(&member.id)) || self.belongs_to(member, &ids)
+        };
+        let over: Vec<_> = self.members.iter().map(|member| member.is_alive() && !goes_on(member)).collect();
+        let mut changed = false;
+        for (member, over) in self.members.iter_mut().zip(over) {
+            if over {
+                member.ended_at = Some(now);
+                changed = true;
+            }
+        }
+        for listed in running {
+            changed |= match self.find(&listed.id) {
+                Some(member) => member.ended_at.take().is_some(),
+                None => self.add(&listed.id, Parent::Unknown, listed.kind.clone(), listed.task.clone(), now),
+            };
+        }
+        changed
+    }
+
+    /// True when something visible changed.
+    pub fn apply(&mut self, event: CrewEvent, now: Millis) -> bool {
+        match event {
+            CrewEvent::Called { by, kind, task } => {
+                if self.calls.len() >= MOST_AWAITED {
+                    self.calls.remove(0);
+                }
+                self.calls.push(Call { by, kind, task });
+                false
+            }
+            CrewEvent::Started { id, kind } => self.start(&id, kind, now),
+            CrewEvent::Seen { id, kind } => match self.find(&id) {
+                Some(member) if member.ended_at.is_some_and(|end| now.saturating_sub(end) > LATE) => {
+                    member.ended_at = None;
+                    true
+                }
+                Some(_) => false,
+                None => self.start(&id, kind, now),
+            },
+            CrewEvent::Ended { id } => match self.find(&id) {
+                Some(member) if member.is_alive() => {
+                    member.ended_at = Some(now);
+                    true
+                }
+                _ => false,
+            },
+            CrewEvent::TurnEnded { running, teammates } => {
+                self.calls.clear();
+                running.is_some_and(|running| self.turn_ended(&running, teammates, now))
+            }
+            CrewEvent::NewTurn => self.forget_ended(),
+        }
+    }
+
+    /// Drops the ones of earlier turns, unless somebody they started goes on.
+    fn forget_ended(&mut self) -> bool {
+        let before = self.members.len();
+        let alive: Vec<_> = self.members.iter().filter(|member| member.is_alive()).cloned().collect();
+        let is_needed = |id: &str| alive.iter().any(|member| self.belongs_to(member, &[id]));
+        let needed: Vec<_> = self.members.iter().map(|member| member.is_alive() || is_needed(&member.id)).collect();
+        let mut needed = needed.into_iter();
+        self.members.retain(|_| needed.next().unwrap_or(true));
+        self.members.len() != before
+    }
+
+    /// The agent is gone, and everybody who worked for it.
+    pub fn close(&mut self, now: Millis) {
+        self.calls.clear();
+        for member in &mut self.members {
+            member.ended_at = member.ended_at.or(Some(now));
+        }
+    }
+
+    /// Applies which programs run now. True when something changed.
+    pub fn programs(&mut self, running: &[Program], now: Millis) -> bool {
+        let id = |pid: u32| format!("{PROGRAM}{pid}");
+        let mut changed = false;
+        for member in self.members.iter_mut().filter(|member| member.is_alive()) {
+            let is_gone = member.id.starts_with(PROGRAM) && !running.iter().any(|program| id(program.pid) == member.id);
+            if is_gone {
+                member.ended_at = Some(now);
+                changed = true;
+            }
+        }
+        for program in running {
+            let own = id(program.pid);
+            let parent = program.parent.map_or(Parent::Agent, |pid| Parent::Subagent(id(pid)));
+            changed |= match self.find(&own) {
+                Some(member) if member.is_alive() => false,
+                // Another program has the number now.
+                Some(member) => {
+                    let kind = Some(program.kind.to_owned());
+                    *member = Subagent { id: own, parent, kind, task: None, started_at: now, ended_at: None };
+                    true
+                }
+                None => self.add(&own, parent, Some(program.kind.to_owned()), None, now),
+            };
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> Option<String> {
+        Some(value.to_owned())
+    }
+
+    fn called(by: Option<&str>, kind: &str, task: &str) -> CrewEvent {
+        CrewEvent::Called { by: by.map(str::to_owned), kind: text(kind), task: text(task) }
+    }
+
+    fn started(id: &str, kind: &str) -> CrewEvent {
+        CrewEvent::Started { id: id.into(), kind: text(kind) }
+    }
+
+    fn turn_ended(running: &[&str], teammates: bool) -> CrewEvent {
+        let listed = |id: &&str| Listed { id: (*id).to_owned(), kind: None, task: None };
+        CrewEvent::TurnEnded { running: Some(running.iter().map(listed).collect()), teammates }
+    }
+
+    fn after(events: impl IntoIterator<Item = CrewEvent>) -> Crew {
+        let mut crew = Crew::default();
+        for (at, event) in (0..).zip(events) {
+            crew.apply(event, at);
+        }
+        crew
+    }
+
+    fn alive(crew: &Crew) -> Vec<&str> {
+        crew.members().iter().filter(|member| member.is_alive()).map(|member| member.id.as_str()).collect()
+    }
+
+    fn parents(crew: &Crew) -> Vec<(&str, Parent, Option<&str>)> {
+        crew.members().iter().map(|m| (m.id.as_str(), m.parent.clone(), m.task.as_deref())).collect()
+    }
+
+    #[test]
+    fn given_subagents_that_start_others_when_started_then_each_is_below_the_one_that_called_it() {
+        // Given
+        let calls = [called(None, "Explore", "look"), called(None, "Plan", "think")];
+        let nested = [called(Some("a2"), "Explore", "look deeper"), started("a3", "Explore")];
+
+        // When
+        let crew = after(calls.into_iter().chain([started("a2", "Plan"), started("a1", "Explore")]).chain(nested));
+
+        // Then
+        assert_eq!(
+            parents(&crew),
+            [
+                ("a2", Parent::Agent, Some("think")),
+                ("a1", Parent::Agent, Some("look")),
+                ("a3", Parent::Subagent("a2".into()), Some("look deeper")),
+            ]
+        );
+    }
+
+    #[test]
+    fn given_start_without_a_matching_call_when_started_then_the_parent_is_unknown() {
+        // Given
+        let calls = [called(None, "Plan", "a"), called(None, "Plan", "b")];
+
+        // When
+        let crew = after(calls.into_iter().chain([started("a1", "Explore")]));
+
+        // Then
+        assert_eq!(parents(&crew), [("a1", Parent::Unknown, None)]);
+    }
+
+    #[test]
+    fn given_refused_call_when_the_turn_ends_then_it_does_not_name_a_later_subagent() {
+        // Given
+        let refused = [called(None, "Explore", "refused"), turn_ended(&[], false)];
+
+        // When
+        let crew = after(refused.into_iter().chain([started("a1", "Explore")]));
+
+        // Then
+        assert_eq!(parents(&crew), [("a1", Parent::Unknown, None)]);
+    }
+
+    #[test]
+    fn given_subagent_that_was_stopped_when_the_turn_ends_then_only_the_listed_and_their_own_go_on() {
+        // Given
+        let calls = [called(None, "x", "1"), started("a1", "x"), called(None, "x", "2"), started("a2", "x")];
+        let nested = [called(Some("a2"), "x", "3"), started("a3", "x")];
+
+        // When
+        let crew = after(calls.into_iter().chain(nested).chain([turn_ended(&["a2"], false)]));
+
+        // Then
+        assert_eq!(alive(&crew), ["a2", "a3"]);
+    }
+
+    #[test]
+    fn given_agent_that_lists_nothing_when_the_turn_ends_then_nothing_is_assumed() {
+        // Given
+        let silent = CrewEvent::TurnEnded { running: None, teammates: false };
+
+        // When
+        let crew = after([started("a1", "x"), silent]);
+
+        // Then
+        assert_eq!(alive(&crew), ["a1"]);
+    }
+
+    #[test]
+    fn given_teammate_when_the_turn_ends_then_it_stays_while_teammates_are_listed() {
+        // Given
+        let mut crew = after([started("areviewer-0f3c", "x"), started("a17", "x")]);
+
+        // When
+        crew.apply(turn_ended(&["other-id"], true), 9);
+
+        // Then
+        assert_eq!(alive(&crew), ["areviewer-0f3c", "other-id"]);
+    }
+
+    #[test]
+    fn given_ended_subagent_when_an_event_comes_late_then_it_stays_ended_and_later_ones_revive_it() {
+        // Given
+        let mut crew = after([started("a1", "x"), CrewEvent::Ended { id: "a1".into() }]);
+        let seen = || CrewEvent::Seen { id: "a1".into(), kind: None };
+
+        // When
+        let late = crew.apply(seen(), 1_000);
+        let revived = crew.apply(seen(), 10_000);
+
+        // Then
+        assert_eq!((late, revived, alive(&crew)), (false, true, vec!["a1"]));
+    }
+
+    #[test]
+    fn given_new_turn_when_applied_then_ended_ones_go_unless_they_lead_to_a_living_one() {
+        // Given
+        let first = [called(None, "x", "1"), started("a1", "x"), called(Some("a1"), "x", "2"), started("a2", "x")];
+        let ends = [started("a3", "x"), CrewEvent::Ended { id: "a1".into() }, CrewEvent::Ended { id: "a3".into() }];
+
+        // When
+        let crew = after(first.into_iter().chain(ends).chain([CrewEvent::NewTurn]));
+
+        // Then
+        assert_eq!(crew.members().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+    }
+
+    #[test]
+    fn given_programs_when_one_ends_and_its_number_returns_then_it_is_a_new_subagent() {
+        // Given
+        let mut crew = Crew::default();
+        let codex = Program { pid: 7, parent: None, kind: "codex" };
+        let below = Program { pid: 8, parent: Some(7), kind: "claude" };
+        crew.programs(&[codex.clone(), below], 1);
+
+        // When
+        crew.programs(&[codex], 2);
+        let after_end = alive(&crew).len();
+        crew.programs(&[Program { pid: 8, parent: None, kind: "grok" }], 3);
+
+        // Then
+        assert_eq!((after_end, alive(&crew)), (1, vec!["pid:8"]));
+        assert_eq!(crew.members()[1].kind.as_deref(), Some("grok"));
+        assert_eq!(crew.members()[1].parent, Parent::Agent);
+    }
+
+    #[test]
+    fn given_more_subagents_than_are_kept_when_started_then_ended_ones_make_room() {
+        // Given
+        let mut crew = after([started("old", "x"), CrewEvent::Ended { id: "old".into() }]);
+
+        // When
+        (0..200).for_each(|at| {
+            crew.apply(started(&format!("a{at}"), "x"), 5);
+        });
+
+        // Then
+        assert_eq!((crew.members().len(), crew.members()[0].id.as_str()), (200, "a0"));
+    }
+}
