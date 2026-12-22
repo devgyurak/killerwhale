@@ -569,23 +569,26 @@ fn given_unreadable_repository_when_refreshing_then_known_workspaces_are_kept() 
     assert_eq!(s.service.all().len(), 2);
 }
 
-#[test]
-fn given_file_in_an_uninitialized_submodule_folder_when_archiving_then_it_is_refused() {
+#[rstest]
+#[case::usual("vendor/library")]
+#[case::newline_at_the_end("vendor/library\n")]
+fn given_file_in_an_uninitialized_submodule_folder_when_archiving_then_it_is_refused(#[case] folder: &str) {
     // Given
     let mut s = setup();
     let library = s.world.monorepo("library");
     let source = library.to_str().unwrap();
-    git(&s.repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "library", source, folder];
+    git(&s.repo, &add);
     git(&s.repo, &["commit", "-qm", "submodule"]);
     let (id, path) = s.create("fix");
-    write(&path.join("vendor/library/draft.txt"), "only here");
+    write(&path.join(folder).join("draft.txt"), "only here");
 
     // When
     let result = s.service.remove(&id, RemovalMode::Archive, &[]);
 
     // Then
     assert_eq!(blocked(result), [Blocker::Submodules]);
-    assert_eq!(read(&path.join("vendor/library/draft.txt")), "only here");
+    assert_eq!(read(&path.join(folder).join("draft.txt")), "only here");
 }
 
 #[test]
@@ -594,6 +597,7 @@ fn given_folder_git_cannot_delete_when_archiving_then_archive_is_kept_and_leftov
     let mut s = setup();
     let (id, path) = s.create("fix");
     write(&path.join("node_modules/locked/file"), "x");
+    write(&path.join("node_modules/.package-lock.json"), "{}");
     set_mode(&path.join("node_modules/locked"), 0o500);
 
     // When
@@ -664,6 +668,8 @@ fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_afte
     let (id, path) = s.create("fix");
     write(&path.join("packages/web/.env"), "KEY=1");
     write(&path.join("node_modules/a/index.js"), "x");
+    write(&path.join("node_modules/.package-lock.json"), "{}");
+    write(&path.join("node_modules/.cache/later.json"), "{}");
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -679,6 +685,31 @@ fn given_ignored_files_when_archiving_then_only_what_can_be_rebuilt_is_gone_afte
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }
 
+#[rstest]
+#[case::patched_package(".package-lock.json", "a/index.js")]
+#[case::patched_package_of_pnpm(".modules.yaml", ".pnpm/a@1/node_modules/a/index.js")]
+#[case::folder_nothing_was_installed_into("README", "a/index.js")]
+fn given_packages_somebody_may_have_changed_when_archiving_then_they_are_kept(
+    #[case] record: &str,
+    #[case] changed: &str,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let folder = path.join("node_modules");
+    write(&folder.join(record), "{}");
+    std::process::Command::new("touch").args(["-t", "202001010000"]).arg(folder.join(record)).status().unwrap();
+    write(&folder.join(changed), "patched");
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
+    s.service.restore(&removed.archive.unwrap()).unwrap();
+
+    // Then
+    assert_eq!(removed.dropped, Vec::<PathBuf>::new());
+    assert_eq!(read(&folder.join(changed)), "patched");
+}
+
 #[test]
 fn given_bare_repository_in_an_ignored_folder_when_archiving_then_the_folder_is_kept() {
     // Given
@@ -686,6 +717,7 @@ fn given_bare_repository_in_an_ignored_folder_when_archiving_then_the_folder_is_
     let (id, path) = s.create("fix");
     let mirror = path.join("node_modules/vendor/mirror");
     git(&s.repo, &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+    write(&path.join("node_modules/.package-lock.json"), "{}");
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();
@@ -703,6 +735,7 @@ fn given_repository_deep_in_an_ignored_folder_when_archiving_then_the_folder_is_
     let fork = path.join("node_modules/vendor/fork");
     write(&fork.join("a.txt"), "only here");
     git(&fork, &["init", "-q"]);
+    write(&path.join("node_modules/.package-lock.json"), "{}");
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap();

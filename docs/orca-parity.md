@@ -35,6 +35,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
 | A terminal cannot end itself by removing its own worktree; Orca answers the command first and then ends the terminal | The command would never hear that the removal failed |
+| A permanent removal of a worktree with submodules always needs a confirmation; Orca does without when they are clean and pushed | Their stashes, branches, and reflogs are in the git data of the worktree, which no check of files and pushes covers |
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |

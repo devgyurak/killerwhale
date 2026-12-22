@@ -328,12 +328,12 @@ fn given_client_of_an_ended_terminal_when_it_types_after_a_restart_then_the_new_
 
     // When
     // Many, so that the first ones arrive before the client below types.
-    let typed = old.writer.write(&b"late\r".repeat(200));
+    // The daemon has closed the old connection, or is about to.
+    let _ = old.writer.write(&b"late\r".repeat(200));
     new.writer.write(b"second\r").unwrap();
     let output = output_until(&mut new, "got ");
 
     // Then
-    assert!(typed.is_ok());
     assert!(!output.contains("late"), "{output}");
 }
 
@@ -646,6 +646,39 @@ fn given_folder_of_a_deleted_worktree_in_another_project_when_starting_there_the
     assert!(current.contains(world.path("app").to_str().unwrap()) && !current.contains("clone"), "{current}");
 }
 
+/// The disk with the repository of the deleted worktree may be gone, too.
+#[test]
+fn given_former_worktree_of_a_repository_that_is_gone_when_starting_in_its_folder_then_the_one_around_it_owns_it() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let around = world.path("app/clone");
+    let git = |dir: &str| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        git.current_dir(world.path(dir));
+        git
+    };
+    git("").args(["clone", "-q", "app", "library"]).status().unwrap();
+    git("library").args(["worktree", "add", "-q", "-b", "fix"]).arg(&around).status().unwrap();
+    world.kw("library", &["project", "add"]);
+    std::fs::remove_dir_all(&around).unwrap();
+    std::fs::create_dir_all(around.join("packages/web")).unwrap();
+    std::fs::rename(world.path("library"), world.path("unmounted")).unwrap();
+
+    // When
+    let current = world.kw("app/clone/packages/web", &["worktree", "current"]);
+    let terminal = world.id("app/clone/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    world.kw("app", &["worktree", "create", "other"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let main = find(&state["workspaces"], |w| w["is_main"] == true && w["path"].as_str().unwrap().ends_with("/app"));
+    assert!(!current.contains("clone"), "{current}");
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+    assert_eq!(state["projects"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfolders_belong_to_it() {
     // Given
@@ -765,4 +798,24 @@ fn read_until(from: &mut std::fs::File, wanted: &str) {
         let size = from.read(&mut buffer).unwrap();
         seen.push_str(&String::from_utf8_lossy(&buffer[..size]));
     }
+}
+
+#[test]
+fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_closed() {
+    // Given
+    let world = World::new();
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "read x"]);
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    send(&mut socket, br#"{"protocol":1,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, format!(r#"{{"do":"attach","session":"{id}","size":null}}"#).as_bytes());
+
+    // When
+    world.kw("", &["terminal", "send", &id, "--enter", "bye"]);
+    let mut everything = Vec::new();
+    let ended = socket.read_to_end(&mut everything);
+
+    // Then
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(String::from_utf8_lossy(&everything).contains("exited"));
 }

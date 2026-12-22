@@ -78,6 +78,8 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
         return Err("attaching needs a terminal; use `kw terminal read` and `send` in scripts".into());
     }
     let mut stream = client.attach(session, window_size())?;
+    // First: a signal that comes before this ends the program at once, and nobody puts the terminal back.
+    let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
     let raw = Raw::enable()?;
     let mut out = std::io::stdout();
     out.write_all(b"\x1b[2J\x1b[H")?;
@@ -87,7 +89,6 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     out.flush()?;
     let (writer, resizer) = (stream.writer.clone(), stream.writer.clone());
     std::thread::spawn(move || forward_input(&writer));
-    let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
     let told_to_end = Arc::new(OnceLock::new());
     let told = told_to_end.clone();
     std::thread::spawn(move || {

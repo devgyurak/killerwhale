@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use kw_app::workspaces::{Owner, WorkspaceError, Workspaces};
 use kw_core::path::CanonicalPath;
 use kw_core::project::ProjectKind;
-use kw_core::removal::{Blocker, RemovalMode};
+#[cfg(target_os = "macos")]
+use kw_core::removal::Blocker;
+use kw_core::removal::RemovalMode;
 use rstest::rstest;
 use support::{World, git, write};
 

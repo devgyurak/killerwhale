@@ -184,16 +184,23 @@ impl Engine {
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         // A worktree that was deleted, and its folder made again as a part of the one around it, maybe of another project.
         let is_stale = |w: &&Workspace| w.present && w.path != top && top.contains(&w.path) && is_git(&w.project);
-        let stale = known.as_ref().filter(is_stale).map(|w| w.project.clone());
+        let real = self.canonical(dir)?;
+        let stale: Vec<_> = view.workspaces.iter().filter(|w| w.path.contains(&real)).filter(is_stale).collect();
         // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
         let found = project_of(&*self.git, &view.projects, &place);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
-        let outdated: BTreeSet<_> = stale.into_iter().chain(unlisted).collect();
-        if outdated.is_empty() {
+        if stale.is_empty() && unlisted.is_none() {
             return Ok(known);
         }
-        outdated.iter().try_for_each(|id| self.change(|w| w.refresh(id)).map(drop))?;
+        for project in stale.iter().map(|w| &w.project).collect::<BTreeSet<_>>() {
+            // Its repository may be on a disk that is not there. That must not keep others from having the folder.
+            if self.change(|w| w.refresh(project)).is_err() {
+                let ids: Vec<_> = stale.iter().filter(|w| w.project == *project).map(|w| w.id.clone()).collect();
+                self.change(|w| w.mark_missing(&ids))?;
+            }
+        }
+        unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
         self.owner_of(dir)
     }
 

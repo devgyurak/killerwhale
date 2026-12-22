@@ -127,7 +127,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Removing a worktree | Archive by default, so it can be brought back. Orca deletes. Permanent deletion needs a confirmation per kind of loss |
 | Archived places | The path and ports of an archived worktree stay reserved, so restoring does not collide |
 | Ports | Ten ports per worktree from 41000, so dev servers of parallel worktrees do not collide |
-| Ignored files of archived worktrees | Kept on disk next to the original place, because git cannot store them. Only folders that are certainly caches are deleted |
+| Ignored files of archived worktrees | Kept on disk next to the original place, because git cannot store them. Only folders with the tag of a cache, and installed packages nobody has changed since, are deleted |
 | Restoring without the checkout hook | The hook ran when the worktree was created, and could overwrite what the archive brings back. Dependencies it installs have to be installed again by hand |
 | Commits of a worktree without a branch | Permanent deletion puts them on a new branch, `detached-<name>-<commit>`, as Orca does. When that fails nothing is deleted; Orca deletes and shows the command that recovers them |
 | Data folder | `~/.killerwhale` on both systems, like the agents' own folders. One place to look at, back up, or delete |

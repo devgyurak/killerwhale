@@ -287,6 +287,16 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Git has said that something else is in the folders of these worktrees, while their own repository does not answer.
+    pub fn mark_missing(&mut self, ids: &[WorkspaceId]) -> Result<(), WorkspaceError> {
+        let mut gone: Vec<_> = self.workspaces.iter().filter(|w| ids.contains(&w.id)).cloned().collect();
+        gone.iter_mut().for_each(|w| w.present = false);
+        let changes: Vec<_> = gone.iter().map(|w| put(WORKSPACE, w.id.as_str(), w)).collect::<Result<_, _>>()?;
+        self.ports.store.commit(&changes)?;
+        self.workspaces.iter_mut().filter(|w| ids.contains(&w.id)).for_each(|w| w.present = false);
+        Ok(())
+    }
+
     fn scan(&self, project: &Project) -> Result<Vec<Workspace>, WorkspaceError> {
         let listed = match project.kind {
             ProjectKind::Git => self.ports.git.worktrees(&project.root)?,

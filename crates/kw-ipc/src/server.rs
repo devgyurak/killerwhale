@@ -129,8 +129,8 @@ impl Connection {
         self.reply(Ok(Reply::Attached { size: attachment.size }))?;
         frame::write(&mut self.output, Kind::Snapshot, &attachment.snapshot)?;
         let Self { mut input, mut output, .. } = self;
-        let watching = Watching(Arc::new(AtomicBool::new(true)));
-        let watched = watching.0.clone();
+        let watching = Watching { is_on: Arc::new(AtomicBool::new(true)), socket: output.get_ref().try_clone()? };
+        let watched = watching.is_on.clone();
         std::thread::Builder::new().name("client-input".into()).spawn(move || {
             let _ = take_input(&mut input, terminal.as_ref(), &watched);
             // Ends the loop below when the client is gone but the terminal is quiet.
@@ -148,12 +148,17 @@ impl Connection {
     }
 }
 
-/// True until the client no longer gets output.
-struct Watching(Arc<AtomicBool>);
+/// An attached client. Once it gets no more output, nothing waits for its input either.
+struct Watching {
+    is_on: Arc<AtomicBool>,
+    socket: UnixStream,
+}
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.is_on.store(false, Ordering::Release);
+        // What was already sent still arrives.
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
     }
 }
 
