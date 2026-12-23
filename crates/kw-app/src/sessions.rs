@@ -580,10 +580,13 @@ impl Sessions {
                     of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
                 })
                 .filter(|_| !is_held);
-            let cwd = own
-                .filter(|_| start.is_some())
-                .and_then(|own| own.rebased(&session.cwd))
-                .or_else(|| of(&session.cwd).filter(|_| !is_there(&session.cwd))?.rebased(&session.cwd));
+            let along = |dir: &Path| {
+                let own = own.filter(|_| start.is_some()).and_then(|own| own.rebased(dir));
+                own.or_else(|| of(dir).filter(|_| !is_there(dir))?.rebased(dir))
+            };
+            // A shell reports the way it went, which may lead through links such as `/tmp` on macOS.
+            let real = || self.ports.files.canonicalize_lossy(&session.cwd).ok();
+            let cwd = along(&session.cwd).or_else(|| along(real()?.as_path()));
             if start.is_some() || cwd.is_some() {
                 session.start_dir = start.unwrap_or_else(|| session.start_dir.clone());
                 session.cwd = cwd.unwrap_or_else(|| session.cwd.clone());

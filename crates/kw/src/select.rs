@@ -1,8 +1,12 @@
 //! Finds what a user means by a short name.
 
+use std::path::Path;
+
 use kw_app::api::State;
+use kw_app::ports::Files;
 use kw_core::project::{Project, Workspace};
 use kw_core::session::Session;
+use kw_host::SystemFiles;
 
 /// Characters needed after `ws_` and the like.
 const SHORTEST_ID: usize = 4;
@@ -41,6 +45,13 @@ pub fn workspace<'a>(state: &'a State, wanted: &str) -> Result<&'a Workspace, St
         w.branch.iter().cloned().chain(folder).chain([w.path.to_string()]).collect()
     };
     pick("worktree", wanted, &state.workspaces, |w| w.id.as_str(), names)
+}
+
+/// A listed worktree whose own folder is gone. For its path the folder around it would be found, which is another one.
+pub fn missing_at<'a>(state: &'a State, dir: &Path) -> Option<&'a Workspace> {
+    let dir = SystemFiles.canonicalize_lossy(dir).ok()?;
+    let there: Vec<_> = state.workspaces.iter().filter(|w| w.path == dir).collect();
+    there.iter().all(|w| !w.present).then(|| there.first().copied())?
 }
 
 pub fn session<'a>(state: &'a State, wanted: &str) -> Result<&'a Session, String> {

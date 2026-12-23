@@ -322,6 +322,11 @@ impl App {
             Some(path) => absolute(path.into())?,
             None => std::env::current_dir()?,
         };
+        if wanted.is_some()
+            && let Some(missing) = select::missing_at(&self.state()?, &dir)
+        {
+            return Ok(missing.clone());
+        }
         match self.ask(&Request::Resolve { dir: dir.clone() })? {
             Reply::Owner(Some(workspace)) => Ok(workspace),
             _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
