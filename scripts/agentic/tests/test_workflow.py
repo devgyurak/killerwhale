@@ -99,6 +99,19 @@ class GuardCommands(unittest.TestCase):
             "rm -rf -- ${PWD}/*",
             "rm -rf $(pwd)",
             'rm -rf "$(git rev-parse --show-toplevel)"',
+            "rm -rf `git rev-parse --show-toplevel`",
+            'rm -rf "$(git rev-parse --path-format=absolute --show-toplevel)"',
+            "rm -rf $(git rev-parse --show-toplevel 2>/dev/null)/*",
+            'rm -rf "$(git -C . rev-parse --show-toplevel 2>&1)"/.git',
+            "cd docs && rm -rf $(git -C ../scripts rev-parse --show-toplevel)",
+            "rm -rf $(git rev-parse --git-dir)",
+            "git rev-parse --show-toplevel | xargs rm -rf",
+            "cd crates; git rev-parse --show-toplevel | xargs -I{} rm -rf {}",
+            "pwd | xargs rm -rf",
+            "/bin/pwd -P | xargs -I{} rm -rf {}",
+            "realpath . | xargs rm -rf",
+            "rm -rf $(realpath docs/..)",
+            'cd "$x"; rm -rf "$(git rev-parse --show-cdup)."',
             f"rm -rf {ROOT}",
             f"rm -rf '{ROOT}/'",
             f"cd docs && rm -rf ../../{ROOT.name}",
@@ -265,6 +278,12 @@ class GuardCommands(unittest.TestCase):
             "git worktree remove ../wt",
             "git clean -nd",
             "git -C ../wt push origin feature",
+            'rm -rf "$(git rev-parse --show-toplevel)/target/debug"',
+            "rm -rf `git rev-parse --show-toplevel`/target/debug",
+            "rm -rf $(git rev-parse --git-dir)/agentic/tmp",
+            "cd /private/tmp && pwd | xargs ls",
+            "rm -rf $(realpath docs)/generated",
+            "git rev-parse HEAD | xargs git show",
             "git -C ../wt status && rm -f a.txt",
             "kill 4242",
             "rm -rf target/tmp",
@@ -508,6 +527,7 @@ class GuardCommands(unittest.TestCase):
 
     def test_given_grok_shell_tool_when_guarding_then_the_command_is_checked(self) -> None:
         self.assertTrue(guard_reason("run_terminal_command", {"command": "git push --force"}))
+        self.assertTrue(guard_reason("run_terminal_cmd", {"command": "git push --force"}))
 
     def test_given_forbidden_command_quoted_in_an_edit_when_guarding_then_it_is_allowed(self) -> None:
         patch_body = "*** Begin Patch\n*** Update File: docs/a.md\n+git push --force\n*** End Patch"
@@ -1872,12 +1892,13 @@ class HarnessConfig(unittest.TestCase):
         self.assertLessEqual({"Bash", "Read", "Glob", "Grep", "LS", "Edit", "Write", "NotebookEdit", "Delete"}, matcher)  # Grok has the last one
         self.assertLessEqual({"Edit", "Write", "NotebookEdit", "Delete"}, set(hooks["PostToolUse"][0]["matcher"].split("|")))
         self.assertTrue(guard_reason("Delete", {"file_path": ".agents/rules/rust.md"}))
+        self.assertTrue(guard_reason("Delete", {"path": f"file://{ROOT}/.agents/rules/rust.md"}))
 
     def test_given_codex_hooks_when_reading_then_every_name_of_its_shell_reaches_the_guard(self) -> None:
         hooks = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
         matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
         names = {name.lower() for name in matcher}
-        self.assertLessEqual({"apply_patch", *_hookio.SHELL_TOOLS} - {"run_terminal_command"}, names)
+        self.assertLessEqual({"apply_patch", *_hookio.SHELL_TOOLS} - {"run_terminal_command", "run_terminal_cmd"}, names)
 
 
 if __name__ == "__main__":

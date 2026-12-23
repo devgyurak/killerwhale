@@ -299,7 +299,7 @@ def _trees() -> list[Path]:
 def _wipes(command: str, cwd: Path) -> bool:
     """Would it delete a whole folder of work? What only the shell knows, such as the value of `$x`, is let through."""
     text = re.sub(r"\$\(\s*pwd(?:\s+-\w)?\s*\)|`\s*pwd\s*`|\$\{PWD\}|\$PWD\b", ".", command)
-    text = re.sub(r"\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)", lambda _: shlex.quote(str(OWN_ROOT)).strip("'"), text)
+    text = re.sub(r"(?:\$\(|`)\s*git\s+rev-parse\s[^()`;|&]*--show-toplevel\b[^()`;|&]*[)`]", lambda _: shlex.quote(str(OWN_ROOT)).strip("'"), text)
     text = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), text)
     deleted = list(deletions(text, cwd))
     if not deleted:

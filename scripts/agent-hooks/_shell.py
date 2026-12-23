@@ -255,8 +255,43 @@ def _arguments(words: list[str]) -> list[str]:
     return [word for word in words if not word.startswith("-") or word == "-"]
 
 
+_TREE = "\0tree:"  # then a folder, a NUL, and a path from the root of the work tree around that folder
+
+
+def _folders_printed(program: str, words: list[str]) -> list[str]:
+    """Folders that a program prints the path of."""
+    if program == "pwd":
+        return ["."]
+    if program in ("realpath", "readlink"):
+        return _arguments(words)
+    if program != "git":
+        return []
+    folder = ""
+    while words and words[0].startswith("-"):
+        if words[0] == "-C":
+            folder = os.path.join(folder, *words[1:2])
+        words = words[2:] if words[0] in ("-C", "-c") else words[1:]
+    if words[:1] != ["rev-parse"]:
+        return []
+    if any(word in ("--show-toplevel", "--show-cdup") for word in words):
+        return [f"{_TREE}{folder}\0"]
+    return [f"{_TREE}{folder}\0/.git"] if any(re.fullmatch(r"--(?:absolute-)?git-(?:common-)?dir", word) for word in words) else []
+
+
+def _in_tree(target: str, place: Path | None) -> str:
+    """Puts the root of the work tree into a name from `_folders_printed`."""
+    if not target.startswith(_TREE):
+        return target
+    folder, _, rest = target.removeprefix(_TREE).partition("\0")
+    if place is None and not os.path.isabs(folder):
+        return "."  # some work tree, so better not
+    start = (place or Path()) / folder
+    root = next((above for above in (start, *start.parents) if (above / ".git").exists()), None)
+    return f"{root}{rest}" if root else "/nonexistent"
+
+
 def _listed(commands: list[_Command], at: int) -> list[str]:
-    """What the output of a command names, when that is everything in some folder."""
+    """What the output of a command names, when that is everything in some folder, or the folder."""
     while at >= 0:
         words, _ = _unwrap(commands[at].words)
         program, words = (os.path.basename(words[0]), words[1:]) if words else ("", [])
@@ -268,6 +303,8 @@ def _listed(commands: list[_Command], at: int) -> list[str]:
             return _arguments(words)
         if program == "git" and words[:1] == ["ls-files"]:
             return ["."] if all(word in ("-z", "--cached", "-c") for word in words[1:]) else []
+        if folders := _folders_printed(program, words):
+            return folders
         if program not in _PASSES_ON or _arguments(words) or at == 0 or commands[at - 1].then != "|":
             return []
         at -= 1
@@ -276,10 +313,14 @@ def _listed(commands: list[_Command], at: int) -> list[str]:
 
 def _expanded(word: str) -> list[str]:
     """The word, or the names a `$(…)` puts in its place."""
-    if not word.startswith("$(") or _end_of(word, 2) != len(word) - 1:
+    end = _end_of(word, 2) if word.startswith("$(") else -1
+    if end < 0:
         return [word]
-    inner = [command for command in _read(word[2:-1]) if command.words]
-    return _listed(inner, len(inner) - 1) or [word]
+    inner = [command for command in _read(word[2:end]) if command.words]
+    names, rest = _listed(inner, len(inner) - 1), word[end + 1 :]
+    if rest and len(names) > 1:  # it belongs to the last one only
+        names = names[-1:]
+    return [name + rest for name in names] or [word]
 
 
 def _removed(words: list[str], names: list[str], stands_for: str | None) -> list[str]:
@@ -323,7 +364,7 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
             for target, there in deletions(script, step.place or Path("/nonexistent"), depth + 1):
                 yield target, None if step.place is None else there
         for target in _removed(step.words, step.names, step.stands_for):
-            yield target, step.place
+            yield _in_tree(target, step.place), step.place
 
 
 def scripts(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path | None]]:

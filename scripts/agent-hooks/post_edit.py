@@ -68,7 +68,7 @@ def main() -> None:
                 if docs
                 else f"{posix} has no mapping in docs/doc-map.toml. Map the doc that describes it."
             )
-    if any(p.as_posix().startswith(ASSET_SOURCES) for p in own):  # a deleted source also takes its copies along
+    if any(p.as_posix().startswith(ASSET_SOURCES) for p in own):  # also after a source was deleted
         result = sync_agent_assets.sync()
         notes.append(f"Regenerated Codex and Pi assets from the sources ({len(result.written)} files).")
         if left := result.render_left():

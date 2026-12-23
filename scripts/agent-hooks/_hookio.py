@@ -16,6 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import unquote, urlsplit
 
 # These would point every git command at another repository. Set by git for the programs it starts
 for _name in ("DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "NAMESPACE", "PREFIX"):
@@ -35,7 +36,7 @@ def agent_is_gone() -> bool:
 OWN_ROOT = Path(__file__).resolve().parents[2]
 _HANDED_OVER = "KILLERWHALE_HOOK_HANDED_OVER"  # in the environment, so it also passes through older versions of the hooks
 READ_TOOLS = {"read", "read_file", "glob", "grep", "find", "ls", "list_dir"}
-SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "shell_command", "run_terminal_command"}
+SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "shell_command", "run_terminal_command", "run_terminal_cmd"}
 _PATH_KEYS = ("file_path", "path", "notebook_path", "target_file")
 _PATCH_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE)
 
@@ -209,6 +210,8 @@ def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
     base = Path(cwd) if isinstance(cwd, str) and cwd else OWN_ROOT
     result: list[tuple[Path | None, Path]] = []
     for raw in found:
+        if raw.startswith("file://"):
+            raw = unquote(urlsplit(raw).path)
         try:
             path = (base / Path(raw).expanduser()).resolve()
         except (RuntimeError, ValueError):  # an unknown user or a NUL: no tool can open that either
