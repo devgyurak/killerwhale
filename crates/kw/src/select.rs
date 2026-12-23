@@ -47,11 +47,19 @@ pub fn workspace<'a>(state: &'a State, wanted: &str) -> Result<&'a Workspace, St
     pick("worktree", wanted, &state.workspaces, |w| w.id.as_str(), names)
 }
 
-/// A listed worktree whose own folder is gone. For its path the folder around it would be found, which is another one.
+/// The listed worktree at a path, or around it, whose own folder is gone. The folder around that one is another worktree.
 pub fn missing_at<'a>(state: &'a State, dir: &Path) -> Option<&'a Workspace> {
+    let is_there = dir.exists();
     let dir = SystemFiles.canonicalize_lossy(dir).ok()?;
-    let there: Vec<_> = state.workspaces.iter().filter(|w| w.path == dir).collect();
-    there.iter().all(|w| !w.present).then(|| there.first().copied())?
+    // What is there now is no part of a worktree that is gone.
+    let is_meant = |w: &&Workspace| match w.present {
+        true => w.path.contains(&dir),
+        false if is_there => w.path.may_have_been(&dir, w.ignores_case),
+        false => w.path.may_have_contained(&dir, w.ignores_case),
+    };
+    let around = state.workspaces.iter().filter(is_meant);
+    let nearest = around.max_by_key(|w| (w.path.as_path().components().count(), w.present))?;
+    (!nearest.present).then_some(nearest)
 }
 
 pub fn session<'a>(state: &'a State, wanted: &str) -> Result<&'a Session, String> {

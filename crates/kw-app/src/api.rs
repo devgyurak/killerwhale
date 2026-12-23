@@ -71,6 +71,9 @@ pub enum Request {
     },
     RemoveWorktree {
         workspace: WorkspaceId,
+        /// Where the user has seen it. Refused when it is somewhere else by now: they may mean what is there instead.
+        #[serde(with = "any_path")]
+        path: PathBuf,
         mode: RemovalMode,
         #[serde(default)]
         confirmed: Vec<Blocker>,

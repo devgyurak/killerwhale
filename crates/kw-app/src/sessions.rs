@@ -580,8 +580,12 @@ impl Sessions {
                     of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
                 })
                 .filter(|_| !is_held);
+            // One that is held was moved along only if that folder is in the new place.
+            let held = live.get(&session.id).and_then(|live| live.folder.as_ref()?.path());
+            let went_along =
+                |own: &&Move| held.as_ref().map_or(start.is_some(), |now| now.starts_with(own.to.as_path()));
             let along = |dir: &Path| {
-                let own = own.filter(|_| start.is_some()).and_then(|own| own.rebased(dir));
+                let own = own.filter(went_along).and_then(|own| own.rebased(dir));
                 own.or_else(|| of(dir).filter(|_| !is_there(dir))?.rebased(dir))
             };
             // A shell reports the way it went, which may lead through links such as `/tmp` on macOS.
