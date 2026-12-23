@@ -465,10 +465,10 @@ class GuardCommands(unittest.TestCase):
             self.assertIn("local.toml", guard_reason("Bash", {"command": 'git -C "$PWD" switch theirs'}, repo))
 
     def test_given_usual_ways_to_check_out_a_file_when_guarding_then_all_are_stopped(self) -> None:
-        for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)", "bash -c 'cd docs && git checkout agentic-workflow.md'", 'sh -c "cd docs; git checkout agentic-workflow.md"', "eval 'cd docs && git checkout agentic-workflow.md'", "cd docs && bash -lc 'git checkout agentic-workflow.md'", "bash <<'X'\ncd docs\ngit checkout agentic-workflow.md\nX"):
+        for command in ("git checkout -p AGENTS.md", "yes | git checkout --patch", "cd docs && bash -c 'git checkout -qp ../AGENTS.md'", "git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)", "bash -c 'cd docs && git checkout agentic-workflow.md'", 'sh -c "cd docs; git checkout agentic-workflow.md"', "eval 'cd docs && git checkout agentic-workflow.md'", "cd docs && bash -lc 'git checkout agentic-workflow.md'", "bash <<'X'\ncd docs\ngit checkout agentic-workflow.md\nX"):
             with self.subTest(command):
                 self.assertTrue(guard_reason("Bash", {"command": command}))
-        for command in ("git -C checkout docs", "bash -c 'git checkout agentic-workflow.md'", "git commit -m 'cd docs && git checkout agentic-workflow.md'"):
+        for command in ("git -C checkout docs", "bash -c 'git checkout agentic-workflow.md'", "git commit -m 'cd docs && git checkout agentic-workflow.md'", "git commit -m \"$(cat <<'EOF'\nUse git checkout docs\ngit checkout AGENTS.md\nEOF\n)\"", "gh pr create --body \"$(cat <<'EOF'\ncd docs\ngit checkout -p agentic-workflow.md\nEOF\n)\""):
             with self.subTest(command):
                 self.assertEqual(guard_reason("Bash", {"command": command}), "")
 

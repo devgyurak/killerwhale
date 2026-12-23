@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_dir, is_read, is_separate, read_payload, targets, tool_input, tool_name
+from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_dir, is_read, is_separate, read_payload, targets, tool_input, tool_name, without_text
 from _shell import deletions, scripts
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
@@ -72,7 +72,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b|--merge\b|--conflict\b|-m\b)|"  # a merge loses what is staged
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.|--ours|--theirs|-[2-3])(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
-            rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
+            rf"{_GIT}checkout\b{_SEG}\s(?:--pathspec-from-file\b|--patch\b|-[a-zA-Z]*p\b)|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
             rf"{_GIT}update-ref\b{_SEG}(?:\s-d\b|\s--stdin\b|[\s\"']refs/heads/)|"
             rf"{_GIT}update-ref(?:\s+-m\s*(?:\"[^\"]*\"|'[^']*'|\S+)|\s+--?[a-z-]+)*\s+[\"']?HEAD\b|"  # moves the branch, too
             rf"{_GIT}stash\s+(?:drop|clear)\b|"
@@ -155,8 +155,10 @@ def _where(options: list[str]) -> tuple[Path, list[str]]:
     return folder, where
 
 
-def _overwritten(command: str, cwd: Path) -> str | None:
-    """An ignored file that a switch would replace. git refuses only for files it does not ignore."""
+def _overwritten(command: str, cwd: Path, safe: set[tuple[str, ...]]) -> str | None:
+    """An ignored file that a switch would replace. git refuses only for files it does not ignore.
+
+    `safe` remembers what was looked at: the same text is seen in a script and around it, and in several folders."""
     command = re.sub(r"\$\{PWD\}|\$PWD\b", ".", command)
     for match in _SWITCH_RE.finditer(command):
         rest = match["rest"].split("#")[0]
@@ -171,35 +173,39 @@ def _overwritten(command: str, cwd: Path) -> str | None:
         git = ["git", *_where(options)[1]]
         for place in _places(command, match.start(), cwd):
             names = _branches(git, place) if is_unknown else ["@{-1}" if word == "-" else word for word in words if word == "-" or not word.startswith("-")]
-            for name in names:
-                if (file := _collision(git, place, name, makes_one)) is not None:
+            top = _output(git, place, "rev-parse", "--show-toplevel")
+            for name in names if top else ():
+                looked_at = (top, name, str(makes_one), *(option for option in git if option.startswith("--")))
+                if looked_at not in safe and (file := _collision(git, place, top.removesuffix("\n"), name, makes_one or is_unknown)) is not None:
                     return file
+                safe.add(looked_at)
     return None
 
 
+def _output(git: list[str], place: Path, *args: str) -> str:
+    """Empty when git fails, too."""
+    done = subprocess.run([*git, *args], cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
+    return done.stdout if done.returncode == 0 else ""
+
+
 def _branches(git: list[str], place: Path) -> list[str]:
-    cmd = [*git, "for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname)", "refs/heads", "refs/remotes"]
-    return subprocess.run(cmd, cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False).stdout.split()
+    return _output(git, place, "for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname)", "refs/heads", "refs/remotes").split()
 
 
-def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str | None:
-    def output(*args: str) -> str | None:
-        done = subprocess.run([*git, *args], cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
-        return done.stdout if done.returncode == 0 else None
-
-    top = (output("rev-parse", "--show-toplevel") or "").removesuffix("\n")
+def _collision(git: list[str], place: Path, top: str, name: str, is_there: bool) -> str | None:
+    """`is_there`: git does not look for the name among the branches of remotes."""
     refs = [name]
-    if not makes_one and output("rev-parse", "-q", "--verify", f"{name}^{{commit}}") is None:  # git makes it from the branch of any remote
-        refs = (output("for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}") or "").split()
+    if not is_there and not _output(git, place, "rev-parse", "-q", "--verify", f"{name}^{{commit}}"):  # git makes it from the branch of any remote
+        refs = _output(git, place, "for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}").split()
     for ref in refs:
-        added = output("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--") if top else None
-        if added is not None:
-            there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))]
-            for start in range(0, len(there), 500):  # as many as fit on a command line
-                # not a file that git knows by another spelling, or a folder of such files
-                own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500])
-                if own is None or own:  # what cannot be checked may be lost
-                    return (own or there[start]).split("\0")[0]
+        added = _output(git, place, "diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--")
+        there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))]
+        for start in range(0, len(there), 500):  # as many as fit on a command line
+            # not a file that git knows by another spelling, or a folder of such files
+            cmd = [*git, "-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500]]
+            own = subprocess.run(cmd, cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
+            if own.returncode or own.stdout:  # what cannot be checked may be lost
+                return (own.stdout or there[start]).split("\0")[0]
     return None
 
 
@@ -368,12 +374,13 @@ def main() -> None:
         if pattern.search(text):
             deny(f"Blocked command: {reason}")
     # what `sh -c` and `eval` run stands in quotes there, and may begin in another folder
-    inside = [(_plain(text), place or cwd) for text, place in scripts(full_command(payload), cwd) if "git" in text]
+    inside = [(_plain(without_text(text)), place or cwd) for text, place in scripts(full_command(payload), cwd) if "git" in text]
+    safe: set[tuple[str, ...]] = set()
     for text, place in dict.fromkeys([(command, cwd), *inside]):
         text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         if _checks_out_a_file(text, place):
             deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {_LOSES_WORK}")
-        if (file := _overwritten(text, place)) is not None:
+        if (file := _overwritten(text, place, safe)) is not None:
             deny(f"Blocked command: the branch has `{file}`, and the one on disk is in no commit. Move it away first, or use --no-overwrite-ignore")
         if (why := _loses_tree(text, place)) is not None:
             deny(f"Blocked command: {why}")

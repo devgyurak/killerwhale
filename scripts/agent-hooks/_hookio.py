@@ -269,7 +269,11 @@ def full_command(payload: dict[str, Any]) -> str:
 
 def extract_command(payload: dict[str, Any]) -> str:
     """The command without the text it only writes or prints."""
-    text = _without_heredoc_text(full_command(payload))
+    return without_text(full_command(payload))
+
+
+def without_text(command: str) -> str:
+    text = _without_heredoc_text(command)
     text = _MESSAGE_RE.sub(r"\1MESSAGE", text.replace("\\\n", " "))  # a line continuation is one command
     return _without_text_arguments(text)
 
