@@ -166,6 +166,9 @@ pub trait Files: Send + Sync {
     fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath>;
     /// Does the volume of a folder, which may be gone, take names in any letter case? False when it does not tell.
     fn ignores_case(&self, path: &Path) -> bool;
+    /// The same for a folder however it is moved or renamed on its volume, and different for one that is made later. None
+    /// when that cannot be told.
+    fn identity(&self, path: &Path) -> Option<String>;
     fn is_dir(&self, path: &Path) -> bool;
     /// Counts as present when it cannot be checked.
     fn may_exist(&self, path: &Path) -> bool;

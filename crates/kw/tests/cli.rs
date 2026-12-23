@@ -88,6 +88,18 @@ impl World {
         self.kw(dir, args).split_whitespace().next().unwrap().to_owned()
     }
 
+    fn until_ended(&self, terminal: &str) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let is_running = || {
+            let state: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "status"])).unwrap();
+            find(&state["sessions"], |s| s["id"] == terminal)["state"].to_string().contains("running")
+        };
+        while is_running() {
+            assert!(Instant::now() < until, "{terminal} never ended");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
     fn until_shown(&self, terminal: &str, text: &str) {
         let until = Instant::now() + Duration::from_secs(60);
         while !self.kw("", &["terminal", "read", terminal]).contains(text) {
@@ -823,6 +835,36 @@ fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along(
     world.kw("", &["project", "refresh", &project]);
 
     // Then
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+/// The second one finds something else in the old place.
+#[rstest]
+#[case::old_place_is_empty(false)]
+#[case::ordinary_folder_in_the_old_place(true)]
+fn given_ended_terminal_when_git_moves_its_worktree_then_it_goes_along_and_starts_again_there(
+    #[case] made_again: bool,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let script = "printf '\\033]7;file://%s\\007' \"${PWD%/web}\"; echo \"at ${PWD##*/app/}.\"";
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", script]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+    world.until_ended(&terminal);
+    let before = place_of(&world, &terminal);
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    made_again.then(|| std::fs::create_dir_all(world.path(web)).unwrap());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+    assert_eq!(before, world.path("app/trees/fix"));
     assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
 }
 

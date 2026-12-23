@@ -50,6 +50,13 @@ impl Files for SystemFiles {
         false
     }
 
+    fn identity(&self, path: &Path) -> Option<String> {
+        let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_dir)?;
+        // Numbers of deleted folders are given out again, but not with the same time.
+        let made = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(format!("{}:{}", meta.ino(), made.as_nanos()))
+    }
+
     fn canonicalize_lossy(&self, path: &Path) -> Result<CanonicalPath> {
         if !path.is_absolute() {
             return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path"));
@@ -82,11 +89,11 @@ impl Files for SystemFiles {
     }
 
     fn hold(&self, path: &Path) -> Result<Box<dyn HeldFolder>> {
-        // On Linux this needs no permission to list the folder.
-        #[cfg(target_os = "linux")]
+        // This needs no permission to list the folder, and does not keep its volume from being ejected.
+        #[cfg(target_os = "macos")]
+        let kind = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SEARCH).cast_unsigned());
+        #[cfg(not(target_os = "macos"))]
         let kind = OFlags::PATH;
-        #[cfg(not(target_os = "linux"))]
-        let kind = OFlags::RDONLY;
         let folder = rustix::fs::open(path, kind | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
         Ok(Box::new(OpenFolder(folder)))
     }

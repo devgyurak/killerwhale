@@ -143,6 +143,12 @@ fn record(session: &Session) -> Result<Change, Failure> {
     Ok(Change::Put { kind: SESSION, id: session.id.to_string(), json })
 }
 
+/// Where something is now that was in a folder before that was moved.
+fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    // An empty rest would leave a slash at the end.
+    path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
+}
+
 impl Sessions {
     /// Records that still say "running" belong to a daemon that is gone.
     pub fn open(ports: SessionPorts, changes: Arc<Changes>, env: Vec<(String, String)>) -> Result<Self, Failure> {
@@ -535,6 +541,34 @@ impl Sessions {
         self.inside(workspace).unwrap_or_default().others
     }
 
+    /// A workspace was moved. Terminals that run know where their folder is, the others go along with the workspace.
+    pub fn follow(&self, workspace: &WorkspaceId, from: &Path, to: &Path) {
+        let is_there = |dir: &Path| self.ports.files.is_dir(dir);
+        let mut table = self.table();
+        let mut updates = Vec::new();
+        let Table { records, live, .. } = &mut *table;
+        for session in records.values_mut() {
+            let is_held = live.get(&session.id).is_some_and(|live| live.folder.is_some());
+            let mut moved = false;
+            // Something else may have been made in the old place, and terminals may have been started there since then.
+            if !is_held
+                && (session.workspace.as_ref() == Some(workspace) || !is_there(&session.start_dir))
+                && let Some(dir) = rebased(&session.start_dir, from, to)
+            {
+                (session.start_dir, moved) = (dir, true);
+            }
+            if (moved || !is_there(&session.cwd))
+                && let Some(dir) = rebased(&session.cwd, from, to)
+            {
+                (session.cwd, moved) = (dir, true);
+            }
+            if moved {
+                updates.extend(record(session).ok());
+            }
+        }
+        let _ = self.ports.store.commit(&updates);
+    }
+
     /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
     /// and `current` for the one it reports. They return None when they cannot tell. A folder that was moved to another
     /// workspace, or along with its own, takes its terminals with it.
@@ -552,8 +586,8 @@ impl Sessions {
             if let Some(path) = moved
                 && matches!(started(&path), Some(Some(_)))
             {
-                if session.cwd == session.start_dir {
-                    session.cwd.clone_from(&path);
+                if let Some(cwd) = rebased(&session.cwd, &session.start_dir, &path) {
+                    session.cwd = cwd;
                 }
                 session.start_dir = path;
                 updates.extend(record(session).ok());

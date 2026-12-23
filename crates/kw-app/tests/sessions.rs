@@ -57,6 +57,7 @@ fn place(id: &WorkspaceId, path: &str) -> Workspace {
         locked: false,
         present: true,
         ignores_case: false,
+        identity: None,
         created_by_us: true,
         base_ref: None,
         port_base: None,
@@ -345,6 +346,24 @@ fn given_running_terminal_whose_folder_was_moved_when_assigning_then_it_goes_alo
     let session = s.sessions.get(&session.id).unwrap();
     assert_eq!((session.start_dir.as_path(), session.cwd.as_path()), (Path::new(folder), Path::new(folder)));
     assert_eq!(session.workspace, owner.map(WorkspaceId::new));
+}
+
+#[test]
+fn given_ended_terminal_that_went_to_another_folder_when_its_workspace_is_moved_then_both_folders_follow() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    let tell = s.terminals.sinks.lock().unwrap().remove(0);
+    tell(TerminalNotice::Cwd("/w/app/packages".into()));
+    tell(exit("last"));
+    s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))), |_| None);
+
+    // When
+    s.sessions.follow(&WorkspaceId::new("ws_1"), Path::new("/w/app"), Path::new("/w/new"));
+
+    // Then
+    let session = s.sessions.get(&id).unwrap();
+    assert_eq!((session.start_dir, session.cwd), ("/w/new/packages/web".into(), "/w/new/packages".into()));
 }
 
 #[test]

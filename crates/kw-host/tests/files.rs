@@ -92,3 +92,39 @@ fn given_folder_that_is_held_when_it_is_moved_or_deleted_then_its_place_now_is_k
     // Then
     assert_eq!((moved, held.path()), (Some(root.join("moved/app/web")), None));
 }
+
+#[test]
+fn given_folder_nobody_may_list_when_holding_it_then_it_is_followed() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("a/secret")).unwrap();
+    std::fs::set_permissions(root.join("a/secret"), std::os::unix::fs::PermissionsExt::from_mode(0o300)).unwrap();
+
+    // When
+    let held = SystemFiles.hold(&root.join("a/secret")).unwrap();
+    std::fs::rename(root.join("a"), root.join("b")).unwrap();
+
+    // Then
+    assert_eq!(held.path(), Some(root.join("b/secret")));
+}
+
+#[test]
+fn given_folder_when_it_is_renamed_or_made_again_then_only_the_same_one_keeps_its_identity() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    std::fs::create_dir(&old).unwrap();
+    let before = SystemFiles.identity(&old);
+
+    // When
+    std::fs::rename(&old, &new).unwrap();
+    let renamed = SystemFiles.identity(&new);
+    std::fs::remove_dir(&new).unwrap();
+    std::fs::create_dir(&new).unwrap();
+
+    // Then
+    assert!(before.is_some());
+    assert_eq!(renamed, before);
+    assert_ne!(SystemFiles.identity(&new), before);
+}

@@ -120,7 +120,13 @@ impl Engine {
             workspaces: workspaces.all().to_vec(),
             archives: workspaces.archives().to_vec(),
         };
-        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+        let view = Arc::new(view);
+        let before = std::mem::replace(&mut *self.view.write().unwrap_or_else(PoisonError::into_inner), view.clone());
+        for old in &before.workspaces {
+            if let Some(new) = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path) {
+                self.sessions.follow(&new.id, old.path.as_path(), new.path.as_path());
+            }
+        }
         // A terminal may have been started before its project was added, or outlive its workspace.
         self.assign();
         self.changes.announce();
@@ -374,6 +380,15 @@ impl Engine {
             }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new)?),
             Request::RestartSession { session, size } => {
+                // Its worktree may have been moved, and something else may be in the old place. Without git the last known
+                // place has to do.
+                let project = {
+                    let (view, last) = (self.view(), self.sessions.get(&session)?);
+                    view.workspaces.iter().find(|w| Some(&w.id) == last.workspace.as_ref()).map(|w| w.project.clone())
+                };
+                if let Some(project) = project {
+                    let _ = self.change(|w| w.refresh(&project));
+                }
                 let last = self.sessions.get(&session)?;
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };

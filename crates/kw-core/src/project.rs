@@ -51,6 +51,9 @@ pub struct Workspace {
     /// Whether its volume takes names in any letter case. Matters once the folder is gone.
     #[serde(default)]
     pub ignores_case: bool,
+    /// Of the folder itself, which it keeps when it is moved.
+    #[serde(default)]
+    pub identity: Option<String>,
     /// Only worktrees made by killerwhale are suggested for cleanup.
     pub created_by_us: bool,
     pub base_ref: Option<String>,
@@ -96,6 +99,8 @@ pub struct SeenWorktree {
     pub is_main: bool,
     /// Whether its volume takes names in any letter case.
     pub ignores_case: bool,
+    /// Of the folder, whatever it is called. None when it is gone.
+    pub identity: Option<String>,
 }
 
 /// The workspace a folder belongs to, which is the innermost one that holds it. Launching, hooks, session restore, usage
@@ -109,7 +114,8 @@ pub fn owner<'a>(dir: &CanonicalPath, workspaces: &'a [Workspace]) -> Option<&'a
     among(true).or_else(|| among(false))
 }
 
-/// Updates stored workspaces to match git's list. User-provided details are kept by path.
+/// Updates stored workspaces to match git's list. User-provided details stay with the folder, also when it was moved, and
+/// with the path when the folder was made again.
 /// Call it only after git listed worktrees successfully: a failure passed as an empty list drops them all.
 pub fn reconcile(
     project: &ProjectId,
@@ -120,6 +126,7 @@ pub fn reconcile(
 ) -> Vec<Workspace> {
     let mut known = known;
     let paths: HashSet<_> = seen.iter().map(|s| s.path.clone()).collect();
+    let folders: HashSet<_> = seen.iter().filter_map(|s| s.identity.clone()).collect();
     seen.into_iter()
         .filter(|s| !s.listed.bare)
         .map(|s| {
@@ -130,7 +137,12 @@ pub fn reconcile(
                     && w.path.may_have_been(&s.path, w.ignores_case && (s.listed.prunable || s.ignores_case))
                     && !paths.contains(&w.path)
             };
-            let at = known.iter().position(|w| w.path == s.path).or_else(|| known.iter().position(same_name));
+            let same_folder = |w: &Workspace| w.identity.is_some() && w.identity == s.identity;
+            // Its folder is in the list, so what has its path now is another one.
+            let was_moved = |w: &Workspace| w.identity.as_ref().is_some_and(|own| folders.contains(own));
+            let at = known.iter().position(same_folder);
+            let at = at.or_else(|| known.iter().position(|w| w.path == s.path && !was_moved(w)));
+            let at = at.or_else(|| known.iter().position(|w| same_name(w) && !was_moved(w)));
             let mut workspace = at.map(|i| known.swap_remove(i)).unwrap_or_else(|| Workspace {
                 id: fresh_id(),
                 project: project.clone(),
@@ -142,6 +154,7 @@ pub fn reconcile(
                 locked: false,
                 present: true,
                 ignores_case: s.ignores_case,
+                identity: None,
                 created_by_us: false,
                 base_ref: None,
                 port_base: None,
@@ -150,7 +163,11 @@ pub fn reconcile(
                 created_at: now,
             });
             if !s.listed.prunable {
+                if Some(&*workspace.name) == workspace.path.name().as_deref() {
+                    workspace.name = display_name(&s);
+                }
                 workspace.path = s.path;
+                workspace.identity = s.identity;
                 // The disk of a folder that is gone may be gone, too. Then the answer is that of another disk.
                 workspace.ignores_case = s.ignores_case;
             }
@@ -165,8 +182,7 @@ pub fn reconcile(
 }
 
 fn display_name(seen: &SeenWorktree) -> String {
-    let folder = seen.path.as_path().file_name().map(|n| n.to_string_lossy().into_owned());
-    folder.unwrap_or_else(|| seen.path.to_string())
+    seen.path.name().unwrap_or_else(|| seen.path.to_string())
 }
 
 #[cfg(test)]
@@ -181,7 +197,12 @@ mod tests {
             listed: ListedWorktree { path: path.into(), branch: Some(branch.into()), ..Default::default() },
             is_main: false,
             ignores_case: false,
+            identity: None,
         }
+    }
+
+    fn folder(identity: &str, path: &str) -> SeenWorktree {
+        SeenWorktree { identity: Some(identity.into()), ..seen(path, "main") }
     }
 
     fn reconcile_with(known: Vec<Workspace>, seen: Vec<SeenWorktree>) -> Vec<Workspace> {
@@ -268,6 +289,29 @@ mod tests {
         assert_eq!(next[0].branch.as_deref(), Some("two"));
         assert_eq!(next[0].note, "memo");
         assert_eq!(next[1].id, WorkspaceId::new("ws_2"));
+    }
+
+    #[rstest]
+    #[case::moved(&[("1", "/w/b")], &[("ws_1", "b", "/w/b")])]
+    #[case::moved_and_another_made_in_its_place(&[("2", "/w/a"), ("1", "/w/b")], &[("ws_2", "a", "/w/a"), ("ws_1", "b", "/w/b")])]
+    #[case::deleted_and_made_again(&[("2", "/w/a")], &[("ws_1", "a", "/w/a")])]
+    #[case::deleted_and_another_made_elsewhere(&[("2", "/w/b")], &[("ws_2", "b", "/w/b")])]
+    fn given_known_worktree_when_folders_were_moved_then_it_stays_the_one_with_its_folder(
+        #[case] now: &[(&str, &str)],
+        #[case] expected: &[(&str, &str, &str)],
+    ) {
+        // Given
+        let known = reconcile_with(vec![], vec![folder("1", "/w/a")]);
+
+        // When
+        let next = reconcile_with(known, now.iter().map(|(identity, path)| folder(identity, path)).collect());
+
+        // Then
+        let found: Vec<_> = next.iter().map(|w| (w.id.as_str(), w.name.as_str(), w.path.as_path())).collect();
+        assert_eq!(
+            found,
+            expected.iter().map(|(id, name, path)| (*id, *name, std::path::Path::new(*path))).collect::<Vec<_>>()
+        );
     }
 
     #[test]
