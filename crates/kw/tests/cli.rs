@@ -902,6 +902,26 @@ fn given_running_terminal_when_its_worktree_is_moved_and_the_old_place_made_agai
     world.until_shown(&terminal, "at trees/renamed/packages.");
 }
 
+#[test]
+fn given_new_worktree_in_the_place_of_a_moved_one_when_asking_for_it_from_a_subfolder_then_it_is_the_new_one() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "first", "trees/one"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.git("app", &["worktree", "move", "trees/one", "trees/uno"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "other", "trees/one"]);
+
+    // When
+    let current = world.kw("app/trees/one/packages/web", &["worktree", "current"]);
+
+    // Then
+    world.kw("", &["project", "refresh", &project]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let meant = find(&state["workspaces"], |w| w["id"].as_str() == current.split_whitespace().next());
+    assert_eq!(meant["path"].as_str(), world.path("app/trees/one").canonicalize().unwrap().to_str());
+}
+
 /// kw has not looked since then, so it knows the name and the path for the one that was moved.
 #[rstest]
 #[case::by_path("app/trees/one")]

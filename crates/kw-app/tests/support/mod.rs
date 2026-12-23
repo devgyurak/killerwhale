@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -80,7 +80,11 @@ pub const LEADER: u32 = 100;
 
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
-pub struct FakeProcesses(Mutex<Option<Vec<(Process, PathBuf, u32)>>>, Mutex<HashMap<u32, TerminalUse>>);
+pub struct FakeProcesses(
+    Mutex<Option<Vec<(Process, PathBuf, u32)>>>,
+    Mutex<HashMap<u32, TerminalUse>>,
+    Mutex<HashSet<u32>>,
+);
 
 impl FakeProcesses {
     pub fn clear(&self) {
@@ -95,6 +99,11 @@ impl FakeProcesses {
     /// A program of another user, whose folder the system does not tell.
     pub fn run_unreadable(&self, pid: u32, parent: u32, session: u32, command: &str) {
         self.run(pid, parent, session, command, "");
+    }
+
+    /// Still in the list, as one that ends right after the system made it.
+    pub fn end_once_listed(&self, pid: u32) {
+        self.2.lock().unwrap().insert(pid);
     }
 
     pub fn without_terminal(&self, pid: u32) {
@@ -117,6 +126,9 @@ impl FakeProcesses {
     }
 
     fn find<T>(&self, pid: u32, get: impl Fn(&(Process, PathBuf, u32)) -> T) -> Option<T> {
+        if self.2.lock().unwrap().contains(&pid) {
+            return None;
+        }
         self.0.lock().unwrap().iter().flatten().find(|(p, ..)| p.pid == pid).map(get)
     }
 }

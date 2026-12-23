@@ -284,6 +284,23 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
+/// A build starts many short programs. One of them counted as a program outside of our terminals.
+#[test]
+fn given_program_that_ends_while_we_look_when_counting_then_only_its_terminal_counts() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "sh build.sh", "/w/fix/packages");
+    s.processes.run(401, LEADER, LEADER, "cc main.c", "/w/fix/packages");
+    s.processes.end_once_listed(401);
+
+    // When
+    let counted = s.sessions.count_in(&place(&WorkspaceId::new("ws_fix"), "/w/fix"));
+
+    // Then
+    assert_eq!(counted, working(1, 0));
+}
+
 /// It may be anywhere, so the user has to confirm. It probably does something else, so it goes on.
 #[test]
 fn given_terminal_with_a_program_of_another_user_when_removing_an_unrelated_workspace_then_it_counts_and_goes_on() {
