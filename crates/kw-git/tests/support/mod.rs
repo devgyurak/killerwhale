@@ -18,6 +18,9 @@ use kw_store::SqliteStore;
 const ISOLATED: &[(&str, &str)] = &[
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    // Nothing is there, so nothing of the user is read.
+    ("HOME", "/dev/null"),
+    ("XDG_CONFIG_HOME", "/dev/null"),
     ("GIT_AUTHOR_NAME", "t"),
     ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
     ("GIT_COMMITTER_NAME", "t"),

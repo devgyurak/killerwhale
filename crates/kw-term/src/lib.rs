@@ -143,7 +143,15 @@ impl Shared {
         request: impl FnOnce(SyncSender<Result<T, TerminalError>>) -> Request,
     ) -> Result<T, TerminalError> {
         let (reply, answer) = mpsc::sync_channel(1);
-        self.requests.send(request(reply)).map_err(|_| TerminalError::Ended)?;
+        match self.requests.try_send(request(reply)) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(_)) => return Err(TerminalError::Ended),
+            // It waits for its turn among the output, but nobody waits longer than below, also when the terminal hangs.
+            Err(TrySendError::Full(request)) => {
+                let requests = self.requests.clone();
+                std::thread::spawn(move || requests.send(request));
+            }
+        }
         answer.recv_timeout(REPLY_TIMEOUT).map_err(|e| match e {
             RecvTimeoutError::Timeout => TerminalError::Failed("the terminal did not answer in time".into()),
             RecvTimeoutError::Disconnected => TerminalError::Ended,

@@ -53,6 +53,12 @@ impl World {
         self.dir.path().canonicalize().unwrap().join(relative)
     }
 
+    fn git(&self, dir: &str, args: &[&str]) {
+        let mut git = Command::new("git");
+        isolated(&mut git, &self.path(""));
+        assert!(git.current_dir(self.path(dir)).args(args).status().unwrap().success());
+    }
+
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
         isolated(&mut command, &self.path(""));
@@ -786,6 +792,56 @@ fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_s
     // Then
     assert!(before.is_string());
     assert_eq!(owner(), before);
+}
+
+/// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
+fn terminal_in_worktree(world: &World, repo: &str) -> (String, String) {
+    let project = world.id(repo, &["project", "add", "."]);
+    world.git(repo, &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = format!("{repo}/trees/fix/packages/web");
+    let terminal = world.id(&web, &["terminal", "create", "--", "sleep", "60"]);
+    (project, terminal)
+}
+
+/// The worktree a terminal belongs to.
+fn place_of(world: &World, terminal: &str) -> PathBuf {
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let owner = find(&state["sessions"], |s| s["id"] == terminal)["workspace"].clone();
+    assert!(owner.is_string(), "it belongs to no worktree");
+    find(&state["workspaces"], |w| w["id"] == owner)["path"].as_str().unwrap().into()
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    let (project, terminal) = terminal_in_worktree(&world, "app");
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_a_folder_above_becomes_a_link_to_its_new_place_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("dev")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let (_, terminal) = terminal_in_worktree(&world, "dev/app");
+
+    // When
+    std::fs::rename(world.path("dev"), world.path("moved")).unwrap();
+    std::os::unix::fs::symlink(world.path("moved"), world.path("dev")).unwrap();
+    world.git("moved/app", &["worktree", "repair", "trees/fix"]);
+    world.kw("moved/app", &["project", "add", "."]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("moved/app/trees/fix"));
 }
 
 #[test]

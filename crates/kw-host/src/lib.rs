@@ -2,15 +2,23 @@
 
 mod processes;
 
+#[cfg(target_os = "macos")]
+use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Result, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kw_app::ports::{Clock, Files, Ids, Screens};
+use kw_app::ports::{Clock, Files, HeldFolder, Ids, Screens};
 use kw_core::id::SessionId;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
+use rustix::fs::{Mode, OFlags};
 
 pub use processes::SystemProcesses;
 
@@ -71,6 +79,32 @@ impl Files for SystemFiles {
 
     fn create_dir_all(&self, path: &Path) -> Result<()> {
         std::fs::create_dir_all(path)
+    }
+
+    fn hold(&self, path: &Path) -> Result<Box<dyn HeldFolder>> {
+        // On Linux this needs no permission to list the folder.
+        #[cfg(target_os = "linux")]
+        let kind = OFlags::PATH;
+        #[cfg(not(target_os = "linux"))]
+        let kind = OFlags::RDONLY;
+        let folder = rustix::fs::open(path, kind | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        Ok(Box::new(OpenFolder(folder)))
+    }
+}
+
+struct OpenFolder(OwnedFd);
+
+impl HeldFolder for OpenFolder {
+    fn path(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        let path = PathBuf::from(OsString::from_vec(rustix::fs::getpath(&self.0).ok()?.into_bytes()));
+        #[cfg(not(target_os = "macos"))]
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", self.0.as_raw_fd())).ok()?;
+        // What the system says about a deleted folder is where it was, and something else may be there now.
+        let (held, there) = (rustix::fs::fstat(&self.0).ok()?, std::fs::symlink_metadata(&path).ok()?);
+        #[allow(clippy::cast_sign_loss, clippy::unnecessary_cast, reason = "the standard library shows it this way")]
+        let is_same = (held.st_dev as u64, held.st_ino as u64) == (there.dev(), there.ino());
+        is_same.then_some(path)
     }
 }
 
