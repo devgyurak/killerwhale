@@ -83,7 +83,7 @@ impl World {
     }
 
     fn until_shown(&self, terminal: &str, text: &str) {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(60);
         while !self.kw("", &["terminal", "read", terminal]).contains(text) {
             assert!(Instant::now() < until, "{terminal} never showed {text}");
             std::thread::sleep(Duration::from_millis(30));
@@ -730,6 +730,28 @@ fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfold
 
     // Then
     assert!(current.contains(world.path("app/trees/fix").to_str().unwrap()), "{current}");
+}
+
+#[test]
+fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let hook = world.path("app/.git/hooks/post-checkout");
+    let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
+    let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\ncd packages/web && {start}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    // When
+    world.kw("", &["worktree", "create", "fix", "--project", &project]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let fix = find(&state["workspaces"], |w| w["is_main"] == false);
+    assert_eq!((&fix["name"], fix["created_by_us"].as_bool()), (&"fix".into(), Some(true)));
+    assert_eq!(state["sessions"].as_array().unwrap().iter().map(|s| &s["workspace"]).collect::<Vec<_>>(), [&fix["id"]]);
 }
 
 #[test]

@@ -84,22 +84,35 @@ impl SystemGit {
         Ok((scratch, index))
     }
 
+    /// A copy of the index of a worktree.
+    pub(crate) fn scratch_index(&self, worktree: &Path) -> Result<(tempfile::TempDir, ScratchIndex), GitError> {
+        let dir = self.git_dir(worktree)?;
+        let (scratch, index) = self.scratch(&dir)?;
+        match copy_with_time(&dir.join("index"), &index.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("copy index", e)),
+            _ => Ok((scratch, index)),
+        }
+    }
+
     fn capture(&self, worktree: &Path) -> Result<Trees, GitError> {
         let head = self.commit_of(worktree, "HEAD")?;
         let head = head.ok_or_else(|| GitError::Refused("a branch without commits cannot be archived".into()))?;
-        let dir = self.git_dir(worktree)?;
-        let (_scratch, index) = self.scratch(&dir)?;
-        match copy_with_time(&dir.join("index"), &index.0) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("copy index", e)),
-            _ => {}
-        }
+        let (scratch, index) = self.scratch_index(worktree)?;
         let staged = self.ok(Invocation::write(worktree, &["write-tree"]).env("GIT_INDEX_FILE", &index.0))?;
         let links = self.gitlinks(worktree, Some(&index.0))?;
         // Without `--sparse` git leaves out changed files that a sparse checkout does not show, and says nothing.
         let is_sparse = self.flag(worktree, "core.sparseCheckout")? == Some(true);
         let all: &[&str] = if is_sparse { &["add", "--all", "--sparse"] } else { &["add", "--all"] };
-        let add = [&["-c", "core.fsync=all", "-c", "core.fsmonitor=false"], all, &["--", ":/"]].concat();
-        self.ok(Invocation::write(worktree, &add).env("GIT_INDEX_FILE", &index.0))?;
+        // The archive keeps the private ones as they are, in the folder of the worktree.
+        let mut wanted = b":/".to_vec();
+        for path in self.private(worktree, &index.0)? {
+            wanted.extend([b"\0:(top,exclude,literal)", path.as_os_str().as_encoded_bytes()].concat());
+        }
+        let list = scratch.path().join("paths");
+        std::fs::write(&list, wanted).map_err(|e| io_failed("list of files", e))?;
+        let from = ["--pathspec-file-nul", "--pathspec-from-file"];
+        let add = [&["-c", "core.fsync=all", "-c", "core.fsmonitor=false"], all, &from].concat();
+        self.ok(Invocation::write(worktree, &add).arg(&list).env("GIT_INDEX_FILE", &index.0))?;
         if self.gitlinks(worktree, Some(&index.0))?.iter().any(|link| !links.contains(link)) {
             // A nested repository is stored as a commit id, not as its contents.
             return Err(GitError::Refused("another git repository inside this worktree cannot be archived".into()));

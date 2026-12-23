@@ -151,7 +151,11 @@ impl Engine {
     /// Waits until no worktree is being created or removed, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
-        while matches!(self.workspaces.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        let is_busy = || match self.workspaces.try_lock() {
+            Ok(workspaces) => workspaces.is_creating(),
+            Err(e) => matches!(e, TryLockError::WouldBlock),
+        };
+        while is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -298,11 +302,12 @@ impl Engine {
             }
             Request::CreateWorktree { project, name, base, exact } => {
                 let request = CreateWorktree { name, base, exact };
-                let create = |w: &mut Workspaces| {
-                    let id = w.create_worktree(&project, &request)?;
+                let place = self.change(|w| w.reserve(&project, &request))?;
+                let made = self.git.add_worktree(&place.new_worktree());
+                Reply::Workspace(self.change(|w| {
+                    let id = w.finish(place, made)?;
                     w.workspace(&id).cloned()
-                };
-                Reply::Workspace(self.change(create)?)
+                })?)
             }
             Request::PlanRemoval { workspace, mode } => {
                 self.assign();

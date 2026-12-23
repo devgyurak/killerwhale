@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kw_core::git::{ChangeKind, Status};
 
-use crate::converted::is_same_inode;
+use crate::converted::{close_like, is_same_inode};
 
 /// Folders that building and testing brings back, when they have the tag of a cache. Everything else stays, also
 /// `node_modules`: nothing tells whether somebody has patched a package, and keeping it costs nothing but space.
@@ -156,7 +156,10 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
         match target.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(entry.path(), target)?,
             Err(e) => return Err(e),
-            Ok(there) if there.is_dir() && entry.file_type()?.is_dir() => merge(&entry.path(), &target)?,
+            Ok(there) if there.is_dir() && entry.file_type()?.is_dir() => {
+                close_like(&entry.path(), &target)?;
+                merge(&entry.path(), &target)?;
+            }
             Ok(_) => {
                 if is_same_file(&entry.path(), &target) {
                     std::fs::remove_file(entry.path())?;

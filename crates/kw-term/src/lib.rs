@@ -393,6 +393,13 @@ impl Terminals for PtyTerminals {
         let spec = TerminalSpec { size: spec.size.clamped(), ..spec.clone() };
         let (wake, woken) = UnixStream::pair().map_err(|e| TerminalError::Failed(e.to_string()))?;
         let woken_writer = woken.try_clone().map_err(|e| TerminalError::Failed(e.to_string()))?;
+        // Runs before there is a program to wait for: a program nobody waits for would stay as a zombie.
+        let (hand_over, handed) = mpsc::channel::<(Arc<Shared>, Child)>();
+        thread("waiter", move || {
+            if let Ok((shared, child)) = handed.recv() {
+                wait_child(&shared, child);
+            }
+        })?;
         let pty = pty::start(&spec)?;
         let (requests, inbox) = mpsc::sync_channel(PENDING_OUTPUT);
         let (queue, input) = mpsc::channel();
@@ -408,8 +415,8 @@ impl Terminals for PtyTerminals {
         });
         // From here on, dropping the handle ends the program, so an early return leaves nothing behind.
         let handle = Arc::new(PtyTerminal(shared.clone()));
-        let waiter = shared.clone();
-        thread("waiter", move || wait_child(&waiter, pty.child))?;
+        // It waits for exactly this.
+        let _ = hand_over.send((shared.clone(), pty.child));
         let (ready, started) = mpsc::sync_channel(1);
         let owner = shared.clone();
         thread("screen", move || match Screen::new(spec.size, spec.previous.as_deref()) {

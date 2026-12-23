@@ -1011,6 +1011,56 @@ fn given_folder_somebody_made_where_kept_files_were_when_discarding_or_restoring
     assert_eq!(read(&s.world.path("moved/a.env")), "KEY=1");
 }
 
+#[rstest]
+#[case::archive(RemovalMode::Archive)]
+#[case::delete(RemovalMode::Delete)]
+fn given_program_that_starts_there_after_the_last_look_when_removing_then_the_worktree_stays(
+    #[case] mode: RemovalMode,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    s.world.start_late();
+
+    // When
+    let result = s.service.remove(&id, mode, &[]);
+
+    // Then
+    assert!(result.unwrap_err().to_string().contains("a program has started"));
+    assert!(path.join("packages/web/src/main.ts").exists());
+    assert_eq!((s.service.archives().len(), git(&s.repo, &["worktree", "list"]).lines().count()), (0, 2));
+}
+
+/// Whoever can read the repository can read everything git stores.
+#[test]
+fn given_private_files_when_archiving_then_git_never_gets_them_and_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("key.txt"), "private one\n");
+    set_mode(&path.join("key.txt"), 0o600);
+    write(&path.join("packages/web/src/main.ts"), "private two\n");
+    set_mode(&path.join("packages/web/src/main.ts"), 0o600);
+    write(&path.join("closed/deep/note.txt"), "private three\n");
+    set_mode(&path.join("closed"), 0o700);
+    let before = status(&path);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let objects = git(&s.repo, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]);
+    let blobs = objects.lines().filter_map(|line| line.strip_suffix(" blob"));
+    let stored: String = blobs.map(|id| git(&s.repo, &["cat-file", "blob", id])).collect();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(!stored.contains("private"), "{stored}");
+    let names = ["key.txt", "packages/web/src/main.ts", "closed/deep/note.txt"];
+    assert_eq!(names.map(|name| read(&path.join(name))), ["private one\n", "private two\n", "private three\n"]);
+    let mode = |name: &str| std::os::unix::fs::MetadataExt::mode(&path.join(name).metadata().unwrap()) & 0o777;
+    assert_eq!((mode("key.txt"), mode("packages/web/src/main.ts"), mode("closed")), (0o600, 0o600, 0o700));
+    assert_eq!(status(&path), before);
+}
+
 /// git writes a private file with the usual permissions first.
 #[test]
 fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_until_it_is_done() {
@@ -1351,6 +1401,25 @@ fn given_merged_branch_that_is_checked_out_while_it_is_deleted_when_deleting_its
     assert_eq!(removed.branch, None);
     assert_eq!(git(&other, &["branch", "--show-current"]), "fix");
     assert_eq!(git(&other, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "HEAD"]));
+}
+
+/// git takes the tag when it is asked for `origin/main`.
+#[test]
+fn given_tag_called_like_the_remote_branch_when_deleting_a_worktree_then_its_unmerged_branch_stays() {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["remote", "add", "origin", "/nowhere"]);
+    git(&s.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (id, path) = s.create("fix");
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    git(&s.repo, &["tag", "origin/main", "fix"]);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch, None);
+    assert_eq!(git(&s.repo, &["log", "-1", "--format=%s", "refs/heads/fix"]), "only here");
 }
 
 #[test]
