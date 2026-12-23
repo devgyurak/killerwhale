@@ -54,7 +54,8 @@ fn given_program_whose_name_is_not_text_when_listing_processes_then_it_is_listed
     // Given
     let home = tempfile::tempdir().unwrap();
     let program = home.path().join(std::ffi::OsString::from_vec(b"slee\xff) p".to_vec()));
-    std::fs::copy("/bin/sleep", &program).unwrap();
+    // A copy could still be open for writing in a child of another test, and then it does not start.
+    std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
     let mut child = Command::new(&program).arg("60").spawn().unwrap();
 
     // When
