@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -146,6 +147,7 @@ class GuardCommands(unittest.TestCase):
             "cat <<'EOF'\nit's fine\nEOF\nrm -rf .",
             "pushd docs >/dev/null && ls && popd >/dev/null && rm -rf .git",
             "cd docs; cd -; rm -rf .git",
+            "".join(f"cd missing-{n} && make\n" for n in range(20)) + "rm -rf .git",
             "true && cd docs; rm -rf .git",
             "true || cd /opt; true || cd /usr; true || cd /Library; true || cd /bin; rm -rf -- *",
             "".join(f"true || cd /{n}; " for n in ("", "bin", "dev", "etc", "opt", "usr", "var", "tmp", "sbin")) + "rm -rf .git",
@@ -459,13 +461,16 @@ class GuardCommands(unittest.TestCase):
                 with self.subTest(command):
                     self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"git -C '{repo}' {command}"}), denied)
                     self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"cd '{repo}/sub' && git {command}"}), denied)
+                    self.assertEqual("local.toml" in guard_reason("Bash", {"command": f"bash -c {shlex.quote(f'git {command}')}"}, repo), denied)
             self.assertIn("local.toml", guard_reason("Bash", {"command": 'git -C "$PWD" switch theirs'}, repo))
 
     def test_given_usual_ways_to_check_out_a_file_when_guarding_then_all_are_stopped(self) -> None:
-        for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)"):
+        for command in ("git checkout AGENTS.md 2>&1 | tail -3", "git checkout --quiet docs", "(cd docs; git checkout agentic-workflow.md)", "bash -c 'cd docs && git checkout agentic-workflow.md'", 'sh -c "cd docs; git checkout agentic-workflow.md"', "eval 'cd docs && git checkout agentic-workflow.md'", "cd docs && bash -lc 'git checkout agentic-workflow.md'", "bash <<'X'\ncd docs\ngit checkout agentic-workflow.md\nX"):
             with self.subTest(command):
                 self.assertTrue(guard_reason("Bash", {"command": command}))
-        self.assertEqual(guard_reason("Bash", {"command": "git -C checkout docs"}), "")
+        for command in ("git -C checkout docs", "bash -c 'git checkout agentic-workflow.md'", "git commit -m 'cd docs && git checkout agentic-workflow.md'"):
+            with self.subTest(command):
+                self.assertEqual(guard_reason("Bash", {"command": command}), "")
 
     def test_given_repository_a_user_put_in_a_temporary_folder_when_guarding_then_its_work_is_protected(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="my-project-") as folder:
@@ -1048,7 +1053,8 @@ class ScratchRepo(unittest.TestCase):
         self.git("worktree", "add", "-q", str(used))
         program = subprocess.Popen(["sleep", "60"], cwd=used / "docs")
         self.addCleanup(lambda: (program.kill(), program.wait()))
-        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"git worktree remove {alone.name}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"))
+        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"git worktree remove {alone.name}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"),
+                 (f"bash -c 'git worktree remove {alone}'", "no branch"), (f'eval "git worktree remove {used}"', "still runs"), (f"sh -c 'cd .. && git -C {self.repo.name} worktree remove plain'", None))  # fmt: skip
         for command, expected in cases:
             with self.subTest(command):
                 out = self.script("scripts/agent-hooks/guard.py", payload={"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": command}}).stdout
@@ -1478,14 +1484,15 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_changed_file_whose_name_is_not_text_when_stopping_then_everything_is_checked(self) -> None:
         blob = self.git("rev-parse", "HEAD:AGENTS.md").strip()
-        for name in (b"notes-\xff.txt", b"docs/notes-\xff.md"):  # only the index has them: macOS cannot store such a name
+        for name in (b"notes-\xff.txt", b"docs/notes-\xff.md", b"scripts/notes-\xff.txt"):  # only the index has them: macOS cannot store such a name
             subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + name], cwd=self.repo, check=True)
         (self.repo / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
         self.assertIn("missing.md", self.stop(self.repo, "a")["reason"])
-        for script in ("doc_sync.py check --working", "lint_language.py"):
+        for script in ("doc_sync.py check --working", "lint_language.py", "doc_sync.py ack docs/agentic-workflow.md --reason nothing-to-change"):
             with self.subTest(script):
                 name, *args = script.split()
                 self.assertNotIn("Traceback", self.script(f"scripts/agentic/{name}", *args).stderr)
+        self.assertIn("nothing-to-change", (self.repo / ".git/agentic/doc-acks.json").read_text(encoding="utf-8"))
 
     def test_given_source_renamed_in_letter_case_only_when_generating_then_the_copy_follows(self) -> None:
         for source in (self.repo / ".claude/rules/rust.md", self.repo / ".claude/agents/orca-scout.md"):

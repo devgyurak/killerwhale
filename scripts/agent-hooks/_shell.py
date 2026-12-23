@@ -303,10 +303,39 @@ def _removed(words: list[str], names: list[str], stands_for: str | None) -> list
     return listed + named
 
 
+@dataclass
+class _Step:
+    """A simple command in one of the folders the shell may be in. None is a folder only the shell knows."""
+
+    words: list[str]
+    place: Path | None
+    # what `xargs` gives it, and what stands for that
+    names: list[str]
+    stands_for: str | None
+    # the text of `sh -c`, `eval`, and `$(…)`
+    scripts: list[str]
+
+
 def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path | None]]:
     """Everything the command deletes with all that is inside, and the folder it is in then, if that is known."""
-    if depth > _DEEPEST:
-        return
+    for step in _steps(text, cwd) if depth <= _DEEPEST else ():
+        for script in step.scripts:
+            for target, there in deletions(script, step.place or Path("/nonexistent"), depth + 1):
+                yield target, None if step.place is None else there
+        for target in _removed(step.words, step.names, step.stands_for):
+            yield target, step.place
+
+
+def scripts(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path | None]]:
+    """Every script inside the command, such as that of `sh -c`, and the folder it starts in, if that is known."""
+    for step in _steps(text, cwd) if depth <= _DEEPEST else ():
+        for script in step.scripts:
+            yield script, step.place
+            for inner, there in scripts(script, step.place or Path("/nonexistent"), depth + 1):
+                yield inner, None if step.place is None else there
+
+
+def _steps(text: str, cwd: Path) -> Iterator[_Step]:
     # where the shell may be. None is a folder only the shell knows
     places: list[Path | None] = [cwd]
     before: list[Path | None] = [cwd]  # for `cd -`
@@ -321,19 +350,15 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
         program = os.path.basename(words[0]) if words else ""
         joined = commands[at - 1].then if at > 0 else ";"
         names = _listed(commands, at - 1) if stands_for is not None and joined == "|" else []
-        scripts = [inner for word in command.words for inner in _inner(word)]
+        inside = [inner for word in command.words for inner in _inner(word)]
         if program == "eval":
-            scripts.append(" ".join(words[1:]).replace(LITERAL, "$"))
+            inside.append(" ".join(words[1:]).replace(LITERAL, "$"))
         elif program in _SHELLS:
             flag = next((i for i, word in enumerate(words) if re.fullmatch(r"-\w*c", word)), None)
             script = command.here if flag is None else " ".join(words[flag + 1 : flag + 2])
-            scripts.append(script.replace(LITERAL, "$"))
+            inside.append(script.replace(LITERAL, "$"))
         for place in places:
-            for script in filter(None, scripts):
-                for target, there in deletions(script, place or Path("/nonexistent"), depth + 1):
-                    yield target, None if place is None else there
-            for target in _removed(words, names, stands_for):
-                yield target, place
+            yield _Step(words, place, names, stands_for, [script for script in inside if script])
             if program == "mkdir" and place:
                 makes_parents = any(re.match(r"-\w*p|--parents", word) for word in words)
                 for folder in (place / os.path.expanduser(name) for name in _arguments(words[1:])):
@@ -350,23 +375,27 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
             else:
                 entered = [_entered(place, where, command.then, made) for place in places]
                 is_sure = is_sure and all(is_there for _, is_there in entered)
-                places = _few(folder for folder, _ in entered)
+                places = _few((folder for folder, _ in entered), cwd)
             if program == "pushd":
                 pushed.append(left)
             before = left
             doubts += [] if is_sure else left
         if command.then not in ("&&", "||", "|"):
-            places, doubts = _few([*places, *doubts]), []
+            places, doubts = _few([*places, *doubts], cwd), []
         if command.then == "(":
             outside.append((places, before, [*pushed]))
         elif command.then == ")" and outside:
             places, before, pushed = outside.pop()
 
 
-def _few(places: Iterable[Path | None]) -> list[Path | None]:
-    """Each folder once. When there are too many to follow, some other folder stands for the rest."""
+def _few(places: Iterable[Path | None], start: Path) -> list[Path | None]:
+    """Each folder once. When there are too many to follow, a folder nobody knows stands for the rest, but never for the
+    one the command started in."""
     found = list(dict.fromkeys(places))
-    return found if len(found) <= _MOST_PLACES else [*found[: _MOST_PLACES - 1], None]
+    if len(found) <= _MOST_PLACES:
+        return found
+    first = [start] if start in found else []
+    return [*first, *[place for place in found if place != start][: _MOST_PLACES - 1 - len(first)], None]
 
 
 def _entered(place: Path | None, where: str, then: str, made: set[Path]) -> tuple[Path | None, bool]:

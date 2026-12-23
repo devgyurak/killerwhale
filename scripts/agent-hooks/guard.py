@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_dir, is_read, is_separate, read_payload, targets, tool_input, tool_name
-from _shell import deletions
+from _shell import deletions, scripts
 
 _CREDENTIAL = r"\.(?:codex|grok)/auth\.json|\.pi/agent/auth\.json|\.claude/\.credentials\.json"
 _ENV = r"\.env(?:\.(?!example\b)[\w.-]+)?"
@@ -326,6 +326,11 @@ def _unless_ours(match: re.Match[str]) -> str:
     return "" if not is_dir(folder) or is_separate(folder) else match.group()
 
 
+def _plain(command: str) -> str:
+    """Quotes around a plain word change nothing."""
+    return re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
+
+
 def main() -> None:
     payload = read_payload()
     # Codex names the folder of a command next to it
@@ -349,9 +354,7 @@ def main() -> None:
     pattern_glob = tool_input(payload).get("pattern" if tool_name(payload).lower() == "glob" else "glob")
     if isinstance(pattern_glob, str) and SECRET_PATH_RE.search(pattern_glob.rstrip(".*")):
         deny(f"Blocked a search for secret files: {pattern_glob}")
-    command = extract_command(payload)
-    # quotes around a plain word change nothing
-    command = re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
+    command = _plain(extract_command(payload))
     cwd = Path(str(payload.get("cwd") or "."))
     cwd = cwd if is_dir(cwd) else Path(".")
     if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):
@@ -364,11 +367,15 @@ def main() -> None:
             text = _HOME_RE.sub("/temporary/", text)
         if pattern.search(text):
             deny(f"Blocked command: {reason}")
-        if reason == _LOSES_WORK and _checks_out_a_file(text, cwd):
-            deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {reason}")
-        if reason == _LOSES_WORK and (file := _overwritten(text, cwd)) is not None:
+    # what `sh -c` and `eval` run stands in quotes there, and may begin in another folder
+    inside = [(_plain(text), place or cwd) for text, place in scripts(full_command(payload), cwd) if "git" in text]
+    for text, place in dict.fromkeys([(command, cwd), *inside]):
+        text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
+        if _checks_out_a_file(text, place):
+            deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {_LOSES_WORK}")
+        if (file := _overwritten(text, place)) is not None:
             deny(f"Blocked command: the branch has `{file}`, and the one on disk is in no commit. Move it away first, or use --no-overwrite-ignore")
-        if reason == _LOSES_WORK and (why := _loses_tree(text, cwd)) is not None:
+        if (why := _loses_tree(text, place)) is not None:
             deny(f"Blocked command: {why}")
     if _wipes(full_command(payload), cwd):
         deny(f"Blocked command: {_WIPES}")
