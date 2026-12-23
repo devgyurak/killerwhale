@@ -42,6 +42,7 @@ except Exception as exc:  # the agent may have broken one of them. Exiting with 
 
 # seconds. Together they stay below the 900 the tools give this hook, or its result would be lost
 LIMITS = {"cargo metadata": 60, "cargo fmt": 30, "clippy": 320, "tests": 360, "doc tests": 35}
+ENDING = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 TAIL = 3000  # characters of a failure that are shown
 MAX_CONSECUTIVE_BLOCKS = 3
 MAX_BLOCKS = 12
@@ -112,12 +113,21 @@ def ends_in_time(process: subprocess.Popen[bytes], timeout: float) -> bool:
 def run(cmd: list[str], root: Path, timeout: int) -> str | None:
     """None on success, the tail of the output on failure."""
     with tempfile.TemporaryDirectory(prefix="killerwhale-gate-", ignore_cleanup_errors=True) as home, tempfile.TemporaryFile() as log:
+        # an order to end that comes while the process starts waits until we know which one to end
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, ENDING)
         try:
             # its own group, so a timeout also ends the test processes. A file, so a leftover child cannot hold a pipe open
-            process = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=log, env=isolated_env(home), start_new_session=True)
-        except FileNotFoundError:
-            return f"Executable not found: {cmd[0]}"
+            process = subprocess.Popen(
+                cmd, cwd=root, stdout=log, stderr=log, env=isolated_env(home), start_new_session=True,
+                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held),
+            )  # fmt: skip
+        except BaseException as error:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            if isinstance(error, FileNotFoundError):
+                return f"Executable not found: {cmd[0]}"
+            raise
         try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
             in_time = ends_in_time(process, timeout)
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
             end_group(process)
@@ -319,6 +329,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    for ending in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for ending in ENDING:
         signal.signal(ending, lambda number, _: sys.exit(128 + number))  # an exception, so that `run` ends cargo first
     main()

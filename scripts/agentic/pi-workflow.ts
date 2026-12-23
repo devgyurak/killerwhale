@@ -44,7 +44,8 @@ export function runHook(script: string, payload: object, cancelled?: AbortSignal
     };
     const ask = () => end("SIGTERM"); // lets the stop gate end cargo, which runs in a group of its own
     active.add(ask);
-    cancelled?.addEventListener("abort", ask, { once: true });
+    if (cancelled?.aborted) ask();
+    else cancelled?.addEventListener("abort", ask, { once: true });
     const settle = () => {
       clearTimeout(timer);
       active.delete(ask);
@@ -105,7 +106,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     const input = { ...event.input } as Record<string, unknown>;
     try {
       if (typeof input.path === "string") input.path = toolPath(input.path, ctx.cwd);
-      const output = await hook("guard.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input });
+      const output = await hook("guard.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input }, ctx.signal);
       if (output.hookSpecificOutput?.permissionDecision === "deny") {
         return { block: true, reason: message(output) };
       }
@@ -116,7 +117,7 @@ export default function workflow(pi: ExtensionAPI, hook = runHook) {
     const input = { ...event.input } as Record<string, unknown>;
     try {
       if (typeof input.path === "string") input.path = toolPath(input.path, ctx.cwd);
-      const output = await hook("post_edit.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input });
+      const output = await hook("post_edit.py", { cwd: ctx.cwd, tool_name: event.toolName, tool_input: input }, ctx.signal);
       const note = message(output);
       if (note) return {
         content: [...event.content, { type: "text" as const, text: note }],

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -686,6 +688,25 @@ class StopGateRunner(unittest.TestCase):
             gate.wait(10)
             wait_until(lambda: subprocess.run(["ps", "-p", pid.read_text().strip()], capture_output=True).returncode != 0)
 
+    def test_given_order_to_end_while_a_check_starts_when_running_then_the_check_ends_too(self) -> None:
+        started: list[subprocess.Popen[bytes]] = []
+        start = subprocess.Popen
+
+        def told_to_end(*args: Any, **options: Any) -> subprocess.Popen[bytes]:
+            started.append(start(*args, **options))
+            os.kill(os.getpid(), signal.SIGTERM)
+            return started[0]
+
+        before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with patch.object(stop_gate.subprocess, "Popen", side_effect=told_to_end), self.assertRaises(SystemExit):
+            stop_gate.run(["sleep", "60"], ROOT, timeout=60)
+        self.assertIsNotNone(started[0].returncode)
+
+    def test_given_check_that_asks_which_signals_wait_when_running_then_none_does(self) -> None:
+        code = "import signal, sys; sys.exit(bool(signal.pthread_sigmask(signal.SIG_BLOCK, ())))"
+        self.assertIsNone(stop_gate.run([sys.executable, "-c", code], ROOT, timeout=60))
+
     def test_given_agent_that_is_gone_when_its_gate_still_runs_then_the_checks_end(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             pid = Path(folder) / "pid"
@@ -987,6 +1008,21 @@ class ScratchRepo(unittest.TestCase):
         for folder, denied in folders:
             payload = {"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": f"git -C {folder} stash clear"}}
             self.assertEqual("deny" in self.script("scripts/agent-hooks/guard.py", payload=payload).stdout, denied, folder)
+
+    def test_given_worktree_with_the_only_copy_of_a_commit_or_a_program_when_removing_it_then_it_is_stopped(self) -> None:
+        plain, alone, used = (self.base / name for name in ("plain", "alone", "used"))
+        self.git("worktree", "add", "-q", str(plain))
+        self.git("worktree", "add", "-q", "--detach", str(alone))
+        self.git("-C", str(alone), "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "only here")
+        self.git("worktree", "add", "-q", str(used))
+        program = subprocess.Popen(["sleep", "60"], cwd=used / "docs")
+        self.addCleanup(lambda: (program.kill(), program.wait()))
+        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"))
+        for command, expected in cases:
+            with self.subTest(command):
+                out = self.script("scripts/agent-hooks/guard.py", payload={"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": command}}).stdout
+                self.assertIn(expected or "", out)
+                self.assertEqual("deny" in out, expected is not None)
 
     def test_given_gate_of_another_worktree_that_crashes_when_stopping_then_it_lets_go_in_the_end(self) -> None:
         worktree = self.base / "linked"
@@ -1374,6 +1410,19 @@ class ScratchRepo(unittest.TestCase):
                 with patch.object(sync_agent_assets, "_ours", return_value=ours), patch.object(sync_agent_assets, "_keep", return_value=True):
                     self.assertEqual(sync_agent_assets._replace(path, b"new", {}), ours)
                 self.assertEqual(path.read_text(encoding="utf-8"), expected)
+
+    def test_given_run_killed_while_copying_when_syncing_then_the_part_is_replaced_and_other_files_stay(self) -> None:
+        path, empty = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/empty.md"
+        whole = path.read_bytes()
+        folder = path.parent / f"{sync_agent_assets.UNJUDGED}x"
+        folder.mkdir()
+        (folder / sync_agent_assets.MARK).write_text(path.name, encoding="utf-8")
+        (folder / sync_agent_assets.STAGED).write_bytes(whole)
+        path.write_bytes(whole[:40])
+        empty.touch()
+        with patch.object(sync_agent_assets, "ROOT", self.repo):
+            sync_agent_assets._recover({})
+        self.assertEqual((path.exists(), empty.exists(), folder.exists()), (False, True, False))
 
     def test_given_full_disk_when_putting_an_edit_back_then_its_only_copy_is_not_deleted(self) -> None:
         path = self.base / "a.md"

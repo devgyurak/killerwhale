@@ -214,7 +214,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=UNJUDGED))
-    (folder / MARK).touch()
+    (folder / MARK).write_text(path.name, encoding="utf-8")
     old, new = folder / path.name, folder / STAGED
     disposable = True  # the folder, once nothing in it is the only copy
     try:
@@ -262,13 +262,26 @@ def _drop(folder: Path, *files: Path) -> None:
         folder.rmdir()
 
 
+def _is_begun_copy(path: Path, whole: Path) -> bool:
+    """Is this what a killed run had copied of the file? Nothing is lost with it: the other file has all of it."""
+    if not path.is_file() or not whole.is_file():
+        return False
+    content, everything = path.read_bytes(), whole.read_bytes()
+    return len(content) < len(everything) and everything.startswith(content)
+
+
 def _recover(recorded: dict[str, str]) -> None:
     """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
     for top in (".agents", ".codex", ".pi"):
         for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
             if _linked(folder) or not (folder / MARK).is_file():
                 continue
-            (folder / STAGED).unlink(missing_ok=True)  # maybe only half of it
+            staged = folder / STAGED
+            name = (folder / MARK).read_text(encoding="utf-8")
+            place = folder.parent / (name or MARK)
+            if any(_is_begun_copy(place, whole) for whole in (staged, folder / place.name)):
+                place.unlink()
+            staged.unlink(missing_ok=True)  # maybe only half of it
             files = sorted(f for f in folder.iterdir() if f.name != MARK)
             if not files:
                 _drop(folder)

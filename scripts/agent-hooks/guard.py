@@ -222,6 +222,50 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
     return False
 
 
+_REMOVED_TREE_RE = re.compile(rf"\bgit\s+(?P<options>{_OPTIONS})worktree\s+remove\b(?P<rest>{_SEG})")
+
+
+def _folders_in_use() -> list[Path] | None:
+    """Folders that programs of this user are in. None when that cannot be told."""
+    if Path("/proc/self/cwd").exists():
+        found = []
+        for process in Path("/proc").glob("[0-9]*/cwd"):
+            try:
+                found.append(process.readlink())
+            except OSError:  # it ended, or belongs to somebody else
+                continue
+        return found
+    try:
+        cmd = ["lsof", "-w", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fn"]
+        listed = subprocess.run(cmd, capture_output=True, timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [Path(os.fsdecode(line[1:])) for line in listed.split(b"\n") if line.startswith(b"n")] or None
+
+
+def _loses_tree(command: str, cwd: Path) -> str | None:
+    """git itself refuses to remove a worktree with changes, but not one whose commits nothing else holds, or that is in use."""
+    for match in _REMOVED_TREE_RE.finditer(command):
+        names = [word for word in _words(match["rest"].split("#")[0]) or [] if not word.startswith("-")]
+        options = _words(match["options"]) or []
+        if not names or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
+            continue
+        for place in _places(command, match.start(), cwd):
+            tree = place / _where(options)[0] / names[0]
+            if not (tree / ".git").is_file():  # git removes only linked worktrees
+                continue
+            head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=tree, capture_output=True, check=False)
+            cmd = ["git", "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes", "refs/tags"]
+            if head.returncode == 0 and not subprocess.run(cmd, cwd=tree, capture_output=True, check=False).stdout:
+                return "no branch or tag has the commits of this worktree. Make a branch for them first"
+            used = _folders_in_use()
+            if used is None:
+                return "cannot tell whether a program still runs in this worktree"
+            if any(folder.is_relative_to(tree.resolve()) for folder in used):
+                return "a program, maybe an agent, still runs in this worktree"
+    return None
+
+
 _WIPES = "This deletes a whole folder of work: the one the shell is in, a work tree or .git of this repository, or home. Name what to delete inside of it"
 _EVERYTHING = {"*", "**", ".*", ".[!.]*", "{*,.*}", "{.*,*}", "{,.}*"}
 
@@ -313,6 +357,8 @@ def main() -> None:
             deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {reason}")
         if reason == _LOSES_WORK and (file := _overwritten(text, cwd)) is not None:
             deny(f"Blocked command: the branch has `{file}`, and the one on disk is in no commit. Move it away first, or use --no-overwrite-ignore")
+        if reason == _LOSES_WORK and (why := _loses_tree(text, cwd)) is not None:
+            deny(f"Blocked command: {why}")
     if _wipes(full_command(payload), cwd):
         deny(f"Blocked command: {_WIPES}")
     allow()

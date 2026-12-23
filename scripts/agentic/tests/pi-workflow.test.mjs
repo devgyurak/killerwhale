@@ -170,6 +170,18 @@ for (const [name, end] of [
   });
 }
 
+test("Given a call that is cancelled When its hooks run Then they are told", async () => {
+  // Given
+  const signals = [];
+  const { handlers } = setup(async (_script, _payload, signal) => { signals.push(signal); return {}; });
+  const { signal } = new AbortController();
+  // When
+  await handlers.get("tool_call")({ toolName: "bash", input: { command: "ls" } }, { ...ctx(), signal });
+  await handlers.get("tool_result")({ toolName: "edit", input: { path: "a" }, content: [] }, { ...ctx(), signal });
+  // Then
+  assert.deepEqual(signals, [signal, signal]);
+});
+
 test("Given a running hook When the user cancels Then the hook is ended", async () => {
   // Given
   const folder = mkdtempSync(join(tmpdir(), "killerwhale-pi-"));
