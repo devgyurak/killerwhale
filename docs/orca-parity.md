@@ -41,6 +41,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
+| A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
@@ -60,6 +61,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
 | Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
+| The worktree is moved while the agent runs, also when another worktree takes its old place | Stays with its own workspace. The process tells where it is now, and where the system does not tell, the move does |
 | Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, as far as the volume ignores letter case |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |

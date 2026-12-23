@@ -78,6 +78,8 @@ impl AgentKind {
                     "--append-system-prompt",
                     "--append-system-prompt-file",
                     "--betas",
+                    "--debug",
+                    "-d",
                     "--debug-file",
                     "--disallowed-tools",
                     "--disallowedTools",
@@ -85,6 +87,7 @@ impl AgentKind {
                     "--environment",
                     "--fallback-model",
                     "--file",
+                    "--from-pr",
                     "--input-format",
                     "--json-schema",
                     "--max-budget-usd",
@@ -372,11 +375,47 @@ pub fn recognize(arguments: &[String]) -> Option<AgentKind> {
     (!is_service).then_some(kind)
 }
 
+/// Is this a run that prints one answer and ends? It has no place for another prompt. From Orca,
+/// `print-mode-headless-command.ts`.
+pub fn runs_once(kind: AgentKind, arguments: &[String]) -> bool {
+    let words: Vec<_> = arguments.iter().skip(1).map(String::as_str).take_while(|word| *word != "--").collect();
+    let is_print_mode = |(at, word): (usize, &&str)| {
+        let (name, value) = word.split_once('=').map_or((*word, words.get(at + 1).copied()), |(n, v)| (n, Some(v)));
+        matches!(name, "-p" | "--print")
+            || name == "--output-format"
+                && value.is_some_and(|format| ["json", "stream-json"].contains(&&*format.to_lowercase()))
+    };
+    kind == AgentKind::Claude && words.iter().enumerate().any(is_print_mode)
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case(AgentKind::Claude, &["claude", "-p", "review"], true)]
+    #[case(AgentKind::Claude, &["node", "/x/cli.js", "--print=review"], true)]
+    #[case(AgentKind::Claude, &["claude", "--output-format", "JSON"], true)]
+    #[case(AgentKind::Claude, &["claude", "--output-format=stream-json"], true)]
+    #[case(AgentKind::Claude, &["claude", "--output-format", "text"], false)]
+    #[case::prompt(AgentKind::Claude, &["claude", "--", "-p"], false)]
+    #[case::profile(AgentKind::Codex, &["codex", "-p", "work"], false)]
+    fn given_arguments_when_asking_whether_it_runs_once_then_only_print_mode_does(
+        #[case] kind: AgentKind,
+        #[case] arguments: &[&str],
+        #[case] expected: bool,
+    ) {
+        // Given
+        let arguments: Vec<_> = arguments.iter().map(ToString::to_string).collect();
+
+        // When
+        let once = runs_once(kind, &arguments);
+
+        // Then
+        assert_eq!(once, expected);
+    }
 
     #[rstest]
     #[case(&["claude"], Some(AgentKind::Claude))]

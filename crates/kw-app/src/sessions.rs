@@ -150,6 +150,26 @@ fn record(session: &Session) -> Result<Change, Failure> {
     Ok(Change::Put { kind: SESSION, id: session.id.to_string(), json })
 }
 
+/// A workspace that is in another place now.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub workspace: WorkspaceId,
+    pub from: CanonicalPath,
+    pub to: CanonicalPath,
+}
+
+impl Move {
+    pub(crate) fn rebased(&self, path: &Path) -> Option<PathBuf> {
+        rebased(path, self.from.as_path(), self.to.as_path())
+    }
+}
+
+/// Where something is now that was in a folder before that was moved.
+fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    // An empty rest would leave a slash at the end.
+    path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
+}
+
 impl Sessions {
     /// Records that still say "running" belong to a daemon that is gone.
     pub fn open(
@@ -433,19 +453,8 @@ impl Sessions {
         Ok((Attachment { size: session.size, snapshot, events }, None))
     }
 
-    pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        let terminal = self.live(id)?;
-        self.count_typing(id);
-        terminal.write(bytes).map_err(terminal_failure)?;
-        self.typed(id, bytes);
-        Ok(())
-    }
-
-    /// Before it is typed, so that nobody takes the line for untouched in between.
-    fn count_typing(&self, id: &SessionId) {
-        if let Some(live) = self.table().live.get_mut(id) {
-            live.typed += 1;
-        }
+    pub(crate) fn wait(&self, time: std::time::Duration) {
+        self.ports.clock.wait(time);
     }
 
     fn typed(&self, id: &SessionId, bytes: &[u8]) {
@@ -595,6 +604,44 @@ impl Sessions {
         outside(self.inside(workspace).unwrap_or_default().others, &agents)
     }
 
+    /// Workspaces were moved. Terminals that run know where their folder is, the others go along with the workspace. All
+    /// moves are applied at once: one may lead to where another begins.
+    pub fn follow(&self, moves: &[Move]) {
+        if moves.is_empty() {
+            return;
+        }
+        let is_there = |dir: &Path| self.ports.files.is_dir(dir);
+        // The innermost one that holds the folder.
+        let of = |dir: &Path| {
+            let holding = moves.iter().filter(|of| dir.starts_with(of.from.as_path()));
+            holding.max_by_key(|of| of.from.as_path().components().count())
+        };
+        let mut table = self.table();
+        let mut updates = Vec::new();
+        let Table { records, live, .. } = &mut *table;
+        for session in records.values_mut() {
+            let is_held = live.get(&session.id).is_some_and(|live| live.folder.is_some());
+            let own = moves.iter().find(|of| session.workspace.as_ref() == Some(&of.workspace));
+            // Something else may have been made in the old place, and terminals may have been started there since then.
+            let start = own
+                .and_then(|own| own.rebased(&session.start_dir))
+                .or_else(|| {
+                    of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
+                })
+                .filter(|_| !is_held);
+            let cwd = own
+                .filter(|_| start.is_some())
+                .and_then(|own| own.rebased(&session.cwd))
+                .or_else(|| of(&session.cwd).filter(|_| !is_there(&session.cwd))?.rebased(&session.cwd));
+            if start.is_some() || cwd.is_some() {
+                session.start_dir = start.unwrap_or_else(|| session.start_dir.clone());
+                session.cwd = cwd.unwrap_or_else(|| session.cwd.clone());
+                updates.extend(record(session).ok());
+            }
+        }
+        let _ = self.ports.store.commit(&updates);
+    }
+
     /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
     /// and `current` for the one it reports. They return None when they cannot tell. A folder that was moved to another
     /// workspace, or along with its own, takes its terminals with it.
@@ -612,8 +659,8 @@ impl Sessions {
             if let Some(path) = moved
                 && matches!(started(&path), Some(Some(_)))
             {
-                if session.cwd == session.start_dir {
-                    session.cwd.clone_from(&path);
+                if let Some(cwd) = rebased(&session.cwd, &session.start_dir, &path) {
+                    session.cwd = cwd;
                 }
                 session.start_dir = path;
                 updates.extend(record(session).ok());
@@ -720,19 +767,27 @@ pub struct TerminalInput {
 impl TerminalInput {
     /// All of it, or nothing when the program has not read what it got before and there is no room for it.
     pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
-        self.sessions.count_typing(&self.id);
-        self.terminal.write(bytes).map_err(terminal_failure)?;
+        self.type_in(bytes).map_err(terminal_failure)?;
         self.sessions.typed(&self.id, bytes);
+        Ok(())
+    }
+
+    /// Counted together with it, so that nobody takes the line for untouched in between.
+    fn type_in(&self, bytes: &[u8]) -> Result<(), TerminalError> {
+        let mut table = self.sessions.table();
+        let live = table.live.get_mut(&self.id).filter(|live| Arc::ptr_eq(&live.terminal, &self.terminal));
+        let live = live.ok_or(TerminalError::Ended)?;
+        live.terminal.write(bytes)?;
+        live.typed += 1;
         Ok(())
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
     /// Gives up when `wanted` says so.
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
-        self.sessions.count_typing(&self.id);
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
-                match self.terminal.write(piece) {
+                match self.type_in(piece) {
                     Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
                     other => break other.map_err(terminal_failure)?,
                 }

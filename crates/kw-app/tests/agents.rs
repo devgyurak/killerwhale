@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 
 use kw_app::agents::{AgentPorts, Agents, Place};
 use kw_app::changes::Changes;
+use kw_app::sessions::Move;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -125,10 +126,85 @@ fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_t
     let before = s.only().workspace;
 
     // When
-    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_new"))));
+    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_new"))), |_| true);
 
     // Then
     assert_eq!((before, s.only().workspace), (None, Some(WorkspaceId::new("ws_new"))));
+}
+
+#[rstest]
+#[case::went_along("/w/moved/packages", "/w/moved/packages")]
+#[case::system_does_not_tell("", "/w/moved/packages")]
+#[case::started_in_what_took_its_place("/w/fix/packages", "/w/fix/packages")]
+fn given_running_agent_when_its_worktree_was_moved_then_it_follows_if_its_process_did(
+    #[case] now: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.scan();
+    s.processes.move_to(200, now);
+    let [from, to] = ["/w/fix", "/w/moved"].map(|path| CanonicalPath::new(path).unwrap());
+
+    // When
+    s.agents.follow(&[Move { workspace: WorkspaceId::new("ws_fix"), from, to }]);
+
+    // Then
+    assert_eq!(s.only().cwd.to_str(), Some(expected));
+}
+
+#[rstest]
+#[case::to_a_workspace("/w/app/packages", "/w/app/packages")]
+#[case::out_of_every_workspace("/elsewhere", "/w/fix/packages")]
+fn given_agent_whose_folder_is_gone_when_assigning_then_its_process_tells_where_it_is(
+    #[case] now: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.scan();
+    s.processes.move_to(200, now);
+
+    // When
+    s.agents.assign(owner, |dir| dir != Path::new("/w/fix/packages"));
+
+    // Then
+    assert_eq!(s.only().cwd.to_str(), Some(expected));
+}
+
+#[test]
+fn given_run_that_only_prints_an_answer_when_it_reports_then_it_is_no_agent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude -p review", "/w/app/packages");
+
+    // When
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "SessionStart"}));
+
+    // Then
+    assert_eq!(s.agents.all(), []);
+}
+
+/// git never answers in a repository of somebody else.
+#[test]
+fn given_workspace_that_can_never_be_told_when_looking_again_and_again_then_it_is_asked_for_less_and_less() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let asked = std::cell::Cell::new(0);
+    let unsure = |_: &Path| {
+        asked.set(asked.get() + 1);
+        None
+    };
+
+    // When
+    (0..100).for_each(|_| s.agents.scan(&places, &unsure));
+
+    // Then
+    assert!((10..40).contains(&asked.get()), "{}", asked.get());
 }
 
 /// Looking up the owner refreshes the workspaces when somebody has added a worktree, which assigns all agents anew.
@@ -142,7 +218,7 @@ fn given_lookup_that_changes_the_workspaces_when_looking_then_the_agent_belongs_
     // When
     s.agents.scan(&places, &|dir| {
         let is_outdated = !first_look.is_completed();
-        first_look.call_once(|| s.agents.assign(owner));
+        first_look.call_once(|| s.agents.assign(owner, |_| true));
         if_else(is_outdated, Some(None), owner(dir))
     });
 
@@ -389,10 +465,10 @@ fn given_agent_elsewhere_when_its_project_is_removed_and_added_again_then_it_is_
     s.scan();
 
     // When
-    s.agents.assign(|_| Some(None));
+    s.agents.assign(|_| Some(None), |_| true);
     s.scan();
     let removed = s.only().workspace;
-    s.agents.assign(owner);
+    s.agents.assign(owner, |_| true);
 
     // Then
     assert_eq!((removed, s.only().workspace), (None, Some(WorkspaceId::new("ws_fix"))));
@@ -493,16 +569,18 @@ fn given_nobody_has_looked_yet_when_asking_who_works_in_a_workspace_then_it_is_u
 #[rstest]
 #[case::notice_of_the_agent("<task-notification>x</task-notification>", true)]
 #[case::message_of_another_session("Another Claude session sent a message: rebase", true)]
+#[case::element_we_do_not_know("<Button> is too small", true)]
 #[case::the_user("go on", false)]
-fn given_subagent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_the_question(
+fn given_agent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_the_question(
     #[case] prompt: &str,
     #[case] is_open: bool,
+    #[values(json!(null), json!("a1"))] subagent: serde_json::Value,
 ) {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
     s.scan();
-    s.report(200, &json!({"hook_event_name": "PermissionRequest", "agent_id": "a1", "tool_name": "Bash"}));
+    s.report(200, &json!({"hook_event_name": "PermissionRequest", "agent_id": subagent, "tool_name": "Bash"}));
 
     // When
     s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));

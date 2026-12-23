@@ -327,22 +327,21 @@ impl App {
 
 fn folder(variable: Option<&str>, home: &Path, default: &str) -> PathBuf {
     let set = variable.and_then(std::env::var_os).filter(|dir| !dir.is_empty());
-    let set = set.map(PathBuf::from);
-    // Pi resolves this itself, for a variable no shell has looked at.
-    let set = set.map(|dir| dir.strip_prefix("~").map_or(dir.clone(), |rest| home.join(rest)));
-    set.unwrap_or_else(|| home.join(default))
+    set.map_or_else(|| home.join(default), PathBuf::from)
 }
 
 /// Runs without the daemon: the settings belong to the user who types this.
 pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let home = std::env::home_dir().ok_or("cannot find the home folder")?;
     let cli = std::env::current_exe()?;
+    let pi = folder(Some("PI_CODING_AGENT_DIR"), &home, ".pi/agent");
     let hooks = Hooks {
         claude: folder(Some("CLAUDE_CONFIG_DIR"), &home, ".claude"),
         codex: folder(Some("CODEX_HOME"), &home, ".codex"),
         grok: folder(Some("GROK_HOME"), &home, ".grok"),
         gemini: folder(None, &home, ".gemini"),
-        pi: folder(Some("PI_CODING_AGENT_DIR"), &home, ".pi/agent"),
+        // Pi resolves this itself, for a variable no shell has looked at. The others do not.
+        pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
         cli: cli.clone(),
         backups: data.join("backups"),
     };

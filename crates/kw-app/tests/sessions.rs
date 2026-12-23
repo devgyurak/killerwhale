@@ -12,7 +12,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
-use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -66,6 +66,7 @@ fn place(id: &WorkspaceId, path: &str) -> Workspace {
         locked: false,
         present: true,
         ignores_case: false,
+        identity: None,
         created_by_us: true,
         base_ref: None,
         port_base: None,
@@ -355,6 +356,28 @@ fn given_running_terminal_whose_folder_was_moved_when_assigning_then_it_goes_alo
     let session = s.sessions.get(&session.id).unwrap();
     assert_eq!((session.start_dir.as_path(), session.cwd.as_path()), (Path::new(folder), Path::new(folder)));
     assert_eq!(session.workspace, owner.map(WorkspaceId::new));
+}
+
+#[test]
+fn given_ended_terminal_that_went_to_another_folder_when_its_workspace_is_moved_then_both_folders_follow() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    let tell = s.terminals.sinks.lock().unwrap().remove(0);
+    tell(TerminalNotice::Cwd("/w/app/packages".into()));
+    tell(exit("last"));
+    s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))), |_| None);
+
+    // When
+    let moved = |id: &str, from: &str, to: &str| {
+        let [from, to] = [from, to].map(|path| CanonicalPath::new(path).unwrap());
+        Move { workspace: WorkspaceId::new(id), from, to }
+    };
+    s.sessions.follow(&[moved("ws_1", "/w/app", "/w/new"), moved("ws_2", "/w/new", "/w/app")]);
+
+    // Then
+    let session = s.sessions.get(&id).unwrap();
+    assert_eq!((session.start_dir, session.cwd), ("/w/new/packages/web".into(), "/w/new/packages".into()));
 }
 
 #[test]

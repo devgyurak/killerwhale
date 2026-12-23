@@ -97,8 +97,8 @@ impl Prompts {
         let (_, input) = ready(sessions, id, unsure)?;
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
-        input.write_all(&paste(text), || false)?;
-        std::thread::sleep(PASTE_PAUSE);
+        input.write_whole(&paste(text))?;
+        sessions.wait(PASTE_PAUSE);
         let unsent = |failure: Failure| Failure {
             message: format!("the text was typed but not submitted: {}", failure.message),
             ..failure

@@ -343,7 +343,8 @@ impl Workspaces {
             };
             let path = path.map_err(|source| WorkspaceError::Path { path: listed.path.clone(), source })?;
             let ignores_case = self.ports.files.ignores_case(path.as_path());
-            seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });
+            let identity = if listed.prunable { None } else { self.ports.files.identity(path.as_path()) };
+            seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case, identity });
         }
         let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
         let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));

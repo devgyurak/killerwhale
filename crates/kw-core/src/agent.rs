@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use catalog::{AgentKind, LaunchOptions, recognize};
+pub use catalog::{AgentKind, LaunchOptions, recognize, runs_once};
 pub use hook::{HookReport, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
 pub use title::{read_title, title_shows_questions, title_shows_rest};

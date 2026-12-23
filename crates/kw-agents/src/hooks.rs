@@ -173,6 +173,8 @@ fn take_away(path: &Path, expected: &[u8]) -> Result<(), HookError> {
 
 /// The path without links, also when the end of it does not exist yet.
 fn resolved(path: &Path) -> PathBuf {
+    // Otherwise a folder would get another name once it is there.
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let found = path.ancestors().find_map(|place| Some((place, std::fs::canonicalize(place).ok()?)));
     found
         // Collected, because joining nothing would add a slash to the end.

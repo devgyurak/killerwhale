@@ -186,6 +186,21 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn given_link_that_leads_out_of_a_folder_when_looking_at_its_files_then_nothing_outside_is_visited() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("fix")).unwrap();
+        std::fs::write(home.path().join("outside"), "x").unwrap();
+        std::os::unix::fs::symlink("..", home.path().join("fix/up")).unwrap();
+
+        // When
+        let seen = Seen::of(&home.path().join("fix"));
+
+        // Then
+        assert_eq!(seen.0.keys().copied().collect::<Vec<_>>(), [identity(&home.path().join("fix/up")).unwrap()]);
+    }
+
     /// A program that has a file open saves into it also after the folder was moved.
     #[test]
     fn given_files_saved_after_the_last_look_when_deleting_then_only_they_stay() {

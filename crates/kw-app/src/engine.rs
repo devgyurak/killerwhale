@@ -20,7 +20,7 @@ use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Requ
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::Prompts;
-use crate::sessions::{NewTerminal, Sessions, TerminalInput};
+use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -84,9 +84,11 @@ impl Engine {
         changes: Arc<Changes>,
         version: String,
     ) -> Self {
+        // What was moved while no daemon ran is found by comparing with what was stored.
+        let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
-            view: RwLock::default(),
+            view: RwLock::new(Arc::new(stored)),
             sessions,
             prompts: Prompts::default(),
             files,
@@ -137,7 +139,15 @@ impl Engine {
             workspaces: workspaces.all().to_vec(),
             archives: workspaces.archives().to_vec(),
         };
-        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+        let view = Arc::new(view);
+        let before = std::mem::replace(&mut *self.view.write().unwrap_or_else(PoisonError::into_inner), view.clone());
+        let moves = before.workspaces.iter().filter_map(|old| {
+            let new = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path)?;
+            Some(Move { workspace: new.id.clone(), from: old.path.clone(), to: new.path.clone() })
+        });
+        let moves: Vec<_> = moves.collect();
+        self.sessions.follow(&moves);
+        self.sessions.agents().follow(&moves);
         // A terminal may have been started before its project was added, or outlive its workspace.
         self.assign();
         self.changes.announce();
@@ -155,7 +165,7 @@ impl Engine {
             Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
-        self.sessions.agents().assign(started);
+        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir));
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -456,6 +466,8 @@ impl Engine {
                         Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                     })?;
                 }
+                // The agents of the terminals that were ended would still count.
+                self.find_agents();
                 let removed = self.change(|w| w.remove_with(&workspace, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
@@ -479,6 +491,15 @@ impl Engine {
             }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None)?),
             Request::RestartSession { session, size } => {
+                // Its worktree may have been moved, and something else may be in the old place. Without git the last known
+                // place has to do.
+                let project = {
+                    let (view, last) = (self.view(), self.sessions.get(&session)?);
+                    view.workspaces.iter().find(|w| Some(&w.id) == last.workspace.as_ref()).map(|w| w.project.clone())
+                };
+                if let Some(project) = project {
+                    let _ = self.change(|w| w.refresh(&project));
+                }
                 let last = self.sessions.get(&session)?;
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));

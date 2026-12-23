@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::{Agent, AgentKind, Signal, Source, Status, read_hook, read_title, recognize};
+use kw_core::agent::{Agent, AgentKind, Signal, Source, Status, read_hook, read_title, recognize, runs_once};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
@@ -21,11 +21,14 @@ use serde_json::Value;
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{Change, Clock, Ids, Process, Processes, Store, StoreError};
+use crate::sessions::Move;
 
 const AGENT: &str = "agent";
 const LIMITS: &str = "limits";
 /// How often to look up an owner again that has changed meanwhile.
 const OWNER_TRIES: usize = 5;
+/// How many looks in a row ask for a workspace that cannot be told. Later only one in so many does.
+const EAGER_TRIES: u32 = 15;
 /// Longest chain of parent processes looked at.
 const ANCESTORS: usize = 64;
 
@@ -76,8 +79,8 @@ enum Met {
 struct Table {
     records: BTreeMap<AgentId, Agent>,
     seen: HashMap<u32, Seen>,
-    /// Agents whose workspace could not be told yet.
-    unplaced: HashSet<AgentId>,
+    /// Agents whose workspace could not be told yet, and how often that was tried.
+    unplaced: HashMap<AgentId, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
     /// Status a program sent before its agent was found.
@@ -127,7 +130,7 @@ impl Table {
         let alive: HashSet<_> = self.alive().filter_map(|agent| agent.pid).collect();
         self.seen.retain(|_, seen| seen.root.is_none_or(|root| alive.contains(&root)));
         let Self { records, unplaced, .. } = self;
-        unplaced.retain(|id| records.contains_key(id));
+        unplaced.retain(|id, _| records.contains_key(id));
     }
 }
 
@@ -357,6 +360,10 @@ impl Agents {
         places: &[Place],
         owner: Owner<'_>,
     ) -> Met {
+        // Nobody can talk to it.
+        if runs_once(kind, &process.arguments) {
+            return Met::No;
+        }
         let started = self.ports.processes.started(process.pid);
         let session = self.ports.processes.session_of(process.pid);
         let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
@@ -385,7 +392,7 @@ impl Agents {
         }
         match workspace {
             Some(workspace) => agent.workspace = workspace,
-            None => drop(table.unplaced.insert(agent.id.clone())),
+            None => drop(table.unplaced.insert(agent.id.clone(), 0)),
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
@@ -417,9 +424,15 @@ impl Agents {
 
     /// Asks again for the workspace of agents for which it could not be told.
     fn place(&self, owner: Owner<'_>) {
-        let table = self.table();
-        let wanted = table.unplaced.iter().filter_map(|id| Some((id.clone(), table.records.get(id)?.cwd.clone())));
-        let wanted: Vec<_> = wanted.collect();
+        let mut table = self.table();
+        let Table { records, unplaced, .. } = &mut *table;
+        let mut wanted = Vec::new();
+        for (id, tries) in unplaced {
+            *tries += 1;
+            // git may never answer there, as in a repository of somebody else. Then it is asked less and less.
+            let is_due = *tries <= EAGER_TRIES || *tries % EAGER_TRIES == 0;
+            wanted.extend(records.get(id).filter(|_| is_due).map(|agent| (id.clone(), agent.cwd.clone())));
+        }
         drop(table);
         for (id, cwd) in wanted {
             let (mut table, workspace) = self.table_with_owner(&cwd, owner);
@@ -533,19 +546,53 @@ impl Agents {
         self.changes.announce();
     }
 
+    /// Workspaces were moved, and the agents in them went along.
+    pub fn follow(&self, moves: &[Move]) {
+        let mut table = self.table();
+        let mut changes = Vec::new();
+        for agent in table.records.values_mut() {
+            let Some(own) = moves.iter().find(|own| agent.workspace.as_ref() == Some(&own.workspace)) else { continue };
+            // One that was started in the old place since then belongs to what is there now.
+            let now = agent.pid.filter(|_| agent.is_alive()).and_then(|pid| self.ports.processes.cwd(pid));
+            if now.is_some_and(|now| now.starts_with(own.from.as_path())) {
+                continue;
+            }
+            if let Some(cwd) = own.rebased(&agent.cwd) {
+                agent.cwd = cwd;
+                changes.extend(record(agent));
+            }
+        }
+        self.save(changes);
+    }
+
     /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell.
-    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>, is_there: impl Fn(&Path) -> bool) {
         let mut table = self.table();
         table.assigned += 1;
         let mut changes = Vec::new();
         for agent in table.records.values_mut() {
+            // Its folder was moved, or a folder above it, and only the process knows where to.
+            if agent.is_alive()
+                && !is_there(&agent.cwd)
+                && let Some(now) = agent.pid.and_then(|pid| self.ports.processes.cwd(pid))
+                && now != agent.cwd
+                && matches!(owner(&now), Some(Some(_)))
+            {
+                agent.cwd = now;
+                changes.extend(record(agent));
+            }
             let Some(workspace) = owner(&agent.cwd) else { continue };
             if agent.workspace != workspace {
                 agent.workspace = workspace;
                 changes.extend(record(agent));
             }
         }
+        let changed = !changes.is_empty();
         self.save(changes);
+        drop(table);
+        if changed {
+            self.changes.announce();
+        }
     }
 
     /// The program in a terminal reported its status, or changed the title.

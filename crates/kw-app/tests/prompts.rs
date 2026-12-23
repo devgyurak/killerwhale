@@ -86,7 +86,7 @@ impl Setup {
     }
 
     fn after_typing(&self, run: impl FnOnce() + Send + 'static) {
-        *self.terminals.after_typing.lock().unwrap() = Some(Box::new(run));
+        *self.clock.1.lock().unwrap() = Some(Box::new(run));
     }
 }
 
@@ -197,7 +197,7 @@ fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_n
     let (sessions, typed) = (s.sessions.clone(), s.terminals.typed.clone());
     let somebody = std::thread::spawn(move || {
         support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
-        sessions.write(&sessions.all()[0].id, b"rm").unwrap();
+        sessions.input(&sessions.all()[0].id).unwrap().write_whole(b"rm").unwrap();
     });
 
     // When
@@ -213,7 +213,7 @@ fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submi
     // Given
     let s = setup("claude", Some("SessionStart"));
     let sessions = s.sessions.clone();
-    s.after_typing(move || sessions.write(&sessions.all()[0].id, b" and rm -r").unwrap());
+    s.after_typing(move || sessions.input(&sessions.all()[0].id).unwrap().write_whole(b" and rm -r").unwrap());
 
     // When
     let refused = s.send(false).unwrap_err();
