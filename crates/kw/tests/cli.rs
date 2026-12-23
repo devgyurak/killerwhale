@@ -733,6 +733,25 @@ fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfold
 }
 
 #[test]
+fn given_terminal_in_a_renamed_folder_when_a_link_to_a_worktree_takes_its_place_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    std::fs::rename(world.path("app/packages/web"), world.path("app/packages/web-old")).unwrap();
+    std::os::unix::fs::symlink(world.path("kw/worktrees/app/fix"), world.path("app/packages/web")).unwrap();
+
+    // When
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let main = find(&state["workspaces"], |w| w["is_main"] == true);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+}
+
+#[test]
 fn given_deleted_worktree_whose_folder_was_made_again_when_starting_there_then_the_repository_around_it_owns_it() {
     // Given
     let world = World::new();
@@ -845,11 +864,14 @@ fn chosen_modes(modes: &rustix::termios::Termios) -> rustix::termios::LocalModes
     modes.local_modes - rustix::termios::LocalModes::PENDIN
 }
 
-#[test]
-fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before() {
+/// The second one stops reading, so the command cannot write what the program prints.
+#[rstest]
+#[case::quiet_program("echo ready; read x")]
+#[case::terminal_that_takes_no_more_output("echo ready; yes")]
+fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(#[case] script: &str) {
     // Given
     let world = World::new();
-    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x"]);
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", script]);
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();

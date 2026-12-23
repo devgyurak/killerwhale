@@ -818,6 +818,51 @@ fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
     assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
 }
 
+/// As when its disk is not mounted. git keeps the commits of its submodules in the main repository.
+#[test]
+fn given_missing_folder_with_a_submodule_when_removing_then_the_loss_of_its_commits_is_confirmed_on_its_own() {
+    // Given
+    let mut s = setup();
+    let library = s.world.monorepo("library");
+    let (id, path) = s.create("fix");
+    let source = library.to_str().unwrap();
+    git(&path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+    std::fs::rename(&path, s.world.path("elsewhere")).unwrap();
+    let kept = s.repo.join(".git/worktrees/fix/modules/vendor/library/HEAD");
+
+    // When
+    let refused = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]);
+    let survived = kept.exists();
+    let confirmed = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder, Blocker::Submodules]);
+
+    // Then
+    assert_eq!(blocked(refused), [Blocker::Submodules]);
+    assert!(survived && confirmed.is_ok() && !kept.exists());
+}
+
+/// The usual file system of macOS keeps the letter case of a name but does not tell names apart by it.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_renamed_in_letter_case_only_when_it_is_gone_then_it_can_be_removed_and_its_commits_stay() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("Fix");
+    git(&path, &["checkout", "-q", "--detach"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let commit = git(&path, &["rev-parse", "HEAD"]);
+    let renamed = path.with_file_name("fix");
+    std::fs::rename(&path, &renamed).unwrap();
+    s.service.refresh(&s.project).unwrap();
+    std::fs::remove_dir_all(&renamed).unwrap();
+
+    // When
+    let removed =
+        s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder, Blocker::OrphanCommits]).unwrap();
+
+    // Then
+    assert_eq!(git(&s.repo, &["rev-parse", &removed.preserved.unwrap()]), commit);
+}
+
 /// Its disk was not mounted when the user confirmed that it is gone.
 #[test]
 fn given_missing_folder_that_is_back_when_removing_then_it_is_left_alone() {
@@ -940,6 +985,51 @@ fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed
     // Then
     assert!(s.service.archives().is_empty());
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
+}
+
+#[test]
+fn given_folder_somebody_made_where_kept_files_were_when_discarding_or_restoring_then_it_stays_as_it_is() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "*.env\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join("a.env"), "KEY=1");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let place = Archive::aside(&path, &s.service.archives()[0].snapshot).unwrap();
+    std::fs::rename(&place, s.world.path("moved")).unwrap();
+    write(&place.join("mine.txt"), "mine");
+
+    // When
+    let restored = s.service.restore(&archive);
+    let was_made = path.exists();
+    s.service.discard_archive(&archive).unwrap();
+
+    // Then
+    assert!(restored.unwrap_err().to_string().contains("Move it away"));
+    assert_eq!((was_made, read(&place.join("mine.txt"))), (false, "mine".to_owned()));
+    assert_eq!(read(&s.world.path("moved/a.env")), "KEY=1");
+}
+
+/// git writes a private file with the usual permissions first.
+#[test]
+fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_until_it_is_done() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    set_mode(&path, 0o750);
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let hook = s.repo.join(".git/hooks/post-index-change");
+    write(&hook, &format!("#!/bin/sh\nls -ld . | cut -c1-10 >> '{}'\n", s.world.path("modes").display()));
+    set_mode(&hook, 0o755);
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    let during = read(&s.world.path("modes"));
+    assert!(during.lines().count() > 0 && during.lines().all(|mode| mode == "drwx------"), "{during}");
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&path.metadata().unwrap()) & 0o777, 0o750);
 }
 
 /// Runs on every checkout in the repository.

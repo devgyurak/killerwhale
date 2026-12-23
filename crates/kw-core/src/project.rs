@@ -123,10 +123,11 @@ pub fn reconcile(
     seen.into_iter()
         .filter(|s| !s.listed.bare)
         .map(|s| {
-            // git and the file system may write the name in different ways, which shows once the folder is gone.
+            // git and the file system may write the name in different ways, which shows once the folder is gone. Or
+            // somebody changed the letter case of the name, which leaves it the same folder.
             let same_name = |w: &Workspace| {
-                (s.listed.prunable || !w.present)
-                    && w.path.may_have_been(&s.path, w.ignores_case && s.ignores_case)
+                (s.listed.prunable || !w.present || (w.ignores_case && s.ignores_case))
+                    && w.path.may_have_been(&s.path, w.ignores_case && (s.listed.prunable || s.ignores_case))
                     && !paths.contains(&w.path)
             };
             let at = known.iter().position(|w| w.path == s.path).or_else(|| known.iter().position(same_name));
@@ -150,12 +151,13 @@ pub fn reconcile(
             });
             if !s.listed.prunable {
                 workspace.path = s.path;
+                // The disk of a folder that is gone may be gone, too. Then the answer is that of another disk.
+                workspace.ignores_case = s.ignores_case;
             }
             workspace.branch = s.listed.branch;
             workspace.head = s.listed.head;
             workspace.is_main = s.is_main;
             workspace.locked = s.listed.locked;
-            workspace.ignores_case = s.ignores_case;
             workspace.present = !s.listed.prunable;
             workspace
         })
@@ -236,6 +238,20 @@ mod tests {
         // Then
         assert_eq!(owner.as_deref(), expected);
         assert_eq!(next[0].id == id, ignores_case);
+    }
+
+    #[test]
+    fn given_worktree_whose_disk_is_gone_when_reconciling_then_what_its_disk_said_about_names_stays() {
+        // Given
+        let known = reconcile_with(vec![], vec![seen("/w/Tool", "one")]);
+        let mut gone = SeenWorktree { ignores_case: true, ..seen("/w/Tool", "one") };
+        gone.listed.prunable = true;
+
+        // When
+        let next = reconcile_with(known, vec![gone]);
+
+        // Then
+        assert_eq!((next[0].present, next[0].ignores_case), (false, false));
     }
 
     #[test]

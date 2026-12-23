@@ -418,6 +418,12 @@ impl Workspaces {
         let workspace = self.workspace(id)?;
         let project = self.project(&workspace.project)?;
         let missing = self.is_gone(workspace);
+        let left_submodules = || match project.kind {
+            ProjectKind::Git => {
+                self.ports.git.has_left_submodules(&project.root, &workspace.path, workspace.ignores_case)
+            }
+            ProjectKind::Folder => Known::Yes(false),
+        };
         let seen = if missing {
             WorktreeInspection {
                 uncommitted: Known::Unknown,
@@ -426,7 +432,7 @@ impl Workspaces {
                 unpushed_commits: Known::Unknown,
                 ignored_files: Known::Unknown,
                 operation_in_progress: Known::Unknown,
-                submodules: Known::Unknown,
+                submodules: left_submodules(),
                 hidden_changes: Known::Unknown,
                 digest: None,
             }
@@ -518,7 +524,7 @@ impl Workspaces {
         let removed = match mode {
             RemovalMode::Archive => self.archive(&root, workspace, plan.seen.hidden_changes == Known::Yes(true))?,
             RemovalMode::Delete => {
-                let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
+                let retired = self.ports.git.remove(&root, &workspace.path, workspace.ignores_case, &plan.seen)?;
                 let Retired { leftover, branch, preserved, .. } = retired;
                 Removed { leftover, branch, preserved, ..Removed::default() }
             }

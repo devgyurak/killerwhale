@@ -521,18 +521,23 @@ impl Sessions {
         self.inside(workspace).unwrap_or_default().others
     }
 
-    /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
-    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
+    /// and `current` for the one it reports. They return None when they cannot tell.
+    pub fn assign(
+        &self,
+        started: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+        current: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+    ) {
         let mut table = self.table();
         let mut updates = Vec::new();
         let Table { records, standing, .. } = &mut *table;
         for session in records.values_mut() {
-            match owner(&session.cwd) {
+            match current(&session.cwd) {
                 Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
                 Some(None) => drop(standing.remove(&session.id)),
                 None => {}
             }
-            let Some(workspace) = owner(&session.start_dir) else { continue };
+            let Some(workspace) = started(&session.start_dir) else { continue };
             if session.workspace != workspace {
                 session.workspace = workspace;
                 updates.extend(record(session).ok());

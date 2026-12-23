@@ -1,10 +1,11 @@
 //! Saves a working tree as two commits and brings it back. Never changes the user's index or working tree.
 
 use std::collections::HashSet;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{Git, GitError};
-use kw_core::archive::{Archive, Snapshot, Sparse};
+use kw_core::archive::{Archive, Folder, Snapshot, Sparse};
 use kw_core::path::CanonicalPath;
 
 use crate::converted::records;
@@ -58,6 +59,23 @@ fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::File::options().write(true).open(to)?.set_modified(time)
 }
 
+fn folder_at(path: &Path) -> std::io::Result<Folder> {
+    let found = path.symlink_metadata()?;
+    let created = found.created().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    let created = created.and_then(|time| u64::try_from(time.as_nanos()).ok());
+    Ok(Folder { inode: found.ino(), created, mode: found.mode() & 0o7777 })
+}
+
+/// Is it the folder of the archived worktree, and not one that somebody made there since then?
+pub(crate) fn is_left_by(place: &Path, snapshot: &Snapshot) -> bool {
+    let same = |now: Folder, then: Folder| (now.inode, now.created) == (then.inode, then.created);
+    matches!((folder_at(place), snapshot.folder), (Ok(now), Some(then)) if same(now, then))
+}
+
+fn set_mode(folder: &Path, mode: u32) -> Result<(), GitError> {
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).map_err(|e| io_failed("restore", e))
+}
+
 impl SystemGit {
     pub(crate) fn scratch(&self, git_dir: &Path) -> Result<(tempfile::TempDir, ScratchIndex), GitError> {
         let scratch = tempfile::Builder::new().prefix("killerwhale-index-").tempdir_in(git_dir);
@@ -107,7 +125,8 @@ impl SystemGit {
         let work = self.commit_tree(worktree, &trees.work, &[&trees.head, &index], "killerwhale: archive")?;
         // An empty old value means "create only if absent".
         self.ok(Invocation::write(worktree, &["update-ref", ref_name, &work, ""]))?;
-        Ok(Snapshot { head: trees.head, index, work, sparse: self.sparse_of(worktree)? })
+        let folder = folder_at(worktree).map_err(|e| io_failed("read the folder", e))?;
+        Ok(Snapshot { head: trees.head, index, work, sparse: self.sparse_of(worktree)?, folder: Some(folder) })
     }
 
     /// A setting of git that is on or off. None when it is not set.
@@ -193,11 +212,13 @@ impl SystemGit {
         let started = self.common_dir(repo.as_path())?.join(format!("{RESTORING}{}", snapshot.work));
         let place = path.as_os_str().as_encoded_bytes();
         let aside = Archive::aside(path, snapshot).ok_or_else(|| GitError::Refused("not a worktree".into()))?;
-        if aside.symlink_metadata().is_err() {
-            match std::fs::rename(second_place(&aside), &aside) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_failed("kept files", e)),
-                _ => {}
-            }
+        let second = second_place(&aside);
+        if aside.symlink_metadata().is_err() && is_left_by(&second, snapshot) {
+            std::fs::rename(&second, &aside).map_err(|e| io_failed("kept files", e))?;
+        }
+        if aside.symlink_metadata().is_ok() && !is_left_by(&aside, snapshot) {
+            let message = "is not the folder the archive left there. Move it away to restore without it";
+            return Err(GitError::Refused(format!("{} {message}", aside.display())));
         }
         if self.put_back(repo.as_path(), path, &aside, snapshot)? {
             return Ok(());
@@ -218,6 +239,9 @@ impl SystemGit {
                 return Err(GitError::Refused(format!("the restore location is already taken: {}", path.display())));
             }
             self.fill(path, &aside, snapshot)?;
+        }
+        if started.symlink_metadata().is_ok() {
+            snapshot.folder.map_or(Ok(()), |folder| set_mode(path, folder.mode))?;
         }
         // From here on the mark in the worktree counts.
         let _ = std::fs::remove_file(&started);
@@ -275,6 +299,8 @@ impl SystemGit {
 
     /// Can be repeated when it fails.
     fn fill(&self, path: &Path, aside: &Path, snapshot: &Snapshot) -> Result<(), GitError> {
+        // git writes files that others may read, also those that were closed to them. They are closed again later.
+        set_mode(path, 0o700)?;
         // At worst more files are there than before.
         let _ = self.restore_sparse(path, snapshot.sparse.as_ref());
         self.write_files(path, aside, snapshot, &[])?;

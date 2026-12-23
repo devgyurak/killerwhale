@@ -131,11 +131,15 @@ pub trait Git: Send + Sync {
         snapshot: &Snapshot,
         may_hide: bool,
     ) -> Result<Retired, GitError>;
+    /// Does git still keep repositories of submodules for a worktree whose folder is gone?
+    fn has_left_submodules(&self, repo: &CanonicalPath, worktree: &CanonicalPath, ignores_case: bool) -> Known<bool>;
     /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
+    /// `ignores_case`: what `Files::ignores_case` says, which finds a folder that is gone.
     fn remove(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
+        ignores_case: bool,
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError>;
     /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached, and puts the kept
@@ -148,7 +152,7 @@ pub trait Git: Send + Sync {
         snapshot: &Snapshot,
     ) -> Result<(), GitError>;
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError>;
-    /// Deletes the files kept for an archive.
+    /// Deletes the files kept for an archive. A folder that somebody else put there since then stays.
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
 }
 

@@ -127,7 +127,13 @@ impl Engine {
     }
 
     fn assign(&self) {
-        self.sessions.assign(|dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        let view = self.view();
+        // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
+        let started = |dir: &Path| {
+            let dir = CanonicalPath::new(dir).ok()?;
+            Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
+        };
+        self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.

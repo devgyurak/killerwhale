@@ -214,9 +214,8 @@ impl SystemGit {
         forgotten.map(|_| checked).map_err(|_| back(cause))
     }
 
-    /// Takes a worktree without a folder off git's list. `git worktree remove` would delete a folder that is back by then,
-    /// and nobody has confirmed that.
-    fn forget_missing(&self, repo: &Path, worktree: &Path) -> Result<(), GitError> {
+    /// Where git keeps what it knows of a worktree whose folder is gone.
+    fn left_entry(&self, repo: &Path, worktree: &Path, ignores_case: bool) -> Result<PathBuf, GitError> {
         let failed = |e| snapshot::io_failed("worktree remove", e);
         let refused = |message: &str| GitError::Refused(format!("{} {message}", worktree.display()));
         let entries = self.common_dir(repo)?.join("worktrees");
@@ -228,23 +227,43 @@ impl SystemGit {
             let Ok(link) = std::fs::read(entry.join("gitdir")) else { continue };
             let link = entry.join(output_path(&link));
             let there = link.parent().and_then(real_place);
-            if let Some(there) = there.filter(|there| there.may_have_been(&place, false)) {
+            if let Some(there) = there.filter(|there| there.may_have_been(&place, ignores_case)) {
                 own.push((there == place, entry));
             }
         }
         // macOS has two spellings of letters like `é`. Without the exact one there must be no doubt.
         let is_exact = own.iter().any(|(exact, _)| *exact);
         own.retain(|(exact, _)| *exact || !is_exact);
-        let [(_, own)] = own.as_slice() else { return Err(refused("is not on the list of worktrees any more")) };
+        match <[_; 1]>::try_from(own) {
+            Ok([(_, own)]) => Ok(own),
+            Err(_) => Err(refused("is not on the list of worktrees any more")),
+        }
+    }
+
+    /// Takes a worktree without a folder off git's list. `git worktree remove` would delete a folder that is back by then,
+    /// and nobody has confirmed that.
+    fn forget_missing(
+        &self,
+        repo: &Path,
+        worktree: &Path,
+        ignores_case: bool,
+        may_lose_submodules: bool,
+    ) -> Result<(), GitError> {
+        let failed = |e| snapshot::io_failed("worktree remove", e);
+        let refused = |message: &str| GitError::Refused(format!("{} {message}", worktree.display()));
+        let own = self.left_entry(repo, worktree, ignores_case)?;
+        if !may_lose_submodules && has_modules(&own).map_err(failed)? {
+            return Err(refused("has submodules, whose commits would be lost; nothing was removed. Look again"));
+        }
         if own.join("locked").symlink_metadata().is_ok() {
             return Err(refused("is locked"));
         }
         if !matches!(worktree.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             return Err(refused("is back; nothing was removed. Look again"));
         }
-        std::fs::remove_dir_all(own).map_err(failed)?;
+        std::fs::remove_dir_all(&own).map_err(failed)?;
         // As git does. Fails when others are left.
-        let _ = std::fs::remove_dir(&entries);
+        let _ = own.parent().map(std::fs::remove_dir);
         Ok(())
     }
 
@@ -308,6 +327,7 @@ impl SystemGit {
         &self,
         repo: &Path,
         worktree: &CanonicalPath,
+        ignores_case: bool,
         head: Option<&str>,
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
@@ -322,7 +342,8 @@ impl SystemGit {
         };
         if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             preserved = head.map(|head| self.preserve(repo, path, head)).transpose()?.flatten();
-            self.forget_missing(repo, path).inspect_err(|_| undo(&preserved))?;
+            let may_lose_submodules = seen.submodules != Known::Yes(false);
+            self.forget_missing(repo, path, ignores_case, may_lose_submodules).inspect_err(|_| undo(&preserved))?;
             // Its disk may have come back just now. Nothing in the folder was touched.
             let leftover = path.symlink_metadata().is_ok().then(|| path.to_path_buf());
             return Ok(Retired { leftover, preserved, ..Retired::default() });
@@ -516,6 +537,15 @@ fn is_nested_repository(path: &Path) -> bool {
     path.as_os_str().as_bytes().ends_with(b"/")
 }
 
+/// Does the git folder of a worktree hold repositories of submodules?
+fn has_modules(git_dir: &Path) -> std::io::Result<bool> {
+    match std::fs::read_dir(git_dir.join("modules")) {
+        Ok(mut found) => Ok(found.next().is_some()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl Git for SystemGit {
     fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError> {
         let dir = dir.as_path();
@@ -678,10 +708,16 @@ impl Git for SystemGit {
         self.retire(repo.as_path(), worktree.as_path(), snapshot, may_hide)
     }
 
+    fn has_left_submodules(&self, repo: &CanonicalPath, worktree: &CanonicalPath, ignores_case: bool) -> Known<bool> {
+        let entry = self.left_entry(repo.as_path(), worktree.as_path(), ignores_case);
+        entry.ok().and_then(|entry| has_modules(&entry).ok()).map_or(Known::Unknown, Known::Yes)
+    }
+
     fn remove(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
+        ignores_case: bool,
         seen: &WorktreeInspection,
     ) -> Result<Retired, GitError> {
         let mut listed = self.worktrees(repo)?;
@@ -689,14 +725,16 @@ impl Git for SystemGit {
         let is_gone =
             matches!(worktree.as_path().symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let is_it = |w: &ListedWorktree| w.path == worktree.as_path();
-        let may_be_it =
-            |w: &ListedWorktree| is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree, false));
+        let may_be_it = |w: &ListedWorktree| {
+            is_gone && real_place(&w.path).is_some_and(|path| path.may_have_been(worktree, ignores_case))
+        };
         let at = listed.iter().position(is_it).or_else(|| listed.iter().position(may_be_it));
         let listed = at.map(|at| listed.swap_remove(at));
         // Without it nobody can tell which commits would lose their last place.
         let listed = listed.ok_or_else(|| GitError::Refused(format!("git does not list {worktree} as a worktree")))?;
         let (branch, head) = (listed.branch, listed.head);
-        let retired = self.delete(repo.as_path(), worktree, head.as_deref().filter(|_| branch.is_none()), seen)?;
+        let lost = head.as_deref().filter(|_| branch.is_none());
+        let retired = self.delete(repo.as_path(), worktree, ignores_case, lost, seen)?;
         // The worktree is gone. A branch that cannot be judged stays, which loses nothing.
         let branch = branch.filter(|name| self.delete_merged_branch(repo, name).unwrap_or(false));
         Ok(Retired { branch, ..retired })
@@ -714,8 +752,8 @@ impl Git for SystemGit {
 
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError> {
         let Some(aside) = Archive::aside(worktree.as_path(), snapshot) else { return Ok(()) };
-        for place in [second_place(&aside), aside] {
-            match std::fs::remove_dir_all(&place) {
+        for place in [second_place(&aside), aside].iter().filter(|place| snapshot::is_left_by(place, snapshot)) {
+            match std::fs::remove_dir_all(place) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(GitError::Refused(format!("cannot delete {}: {e}", place.display())));
                 }
