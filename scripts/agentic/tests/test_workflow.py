@@ -1869,7 +1869,9 @@ class HarnessConfig(unittest.TestCase):
     def test_given_claude_settings_when_reading_then_every_guarded_tool_reaches_the_guard(self) -> None:
         hooks = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         matcher = set(hooks["PreToolUse"][0]["matcher"].split("|"))
-        self.assertLessEqual({"Bash", "Read", "Glob", "Grep", "LS", "Edit", "Write", "NotebookEdit"}, matcher)
+        self.assertLessEqual({"Bash", "Read", "Glob", "Grep", "LS", "Edit", "Write", "NotebookEdit", "Delete"}, matcher)  # Grok has the last one
+        self.assertLessEqual({"Edit", "Write", "NotebookEdit", "Delete"}, set(hooks["PostToolUse"][0]["matcher"].split("|")))
+        self.assertTrue(guard_reason("Delete", {"file_path": ".agents/rules/rust.md"}))
 
     def test_given_codex_hooks_when_reading_then_every_name_of_its_shell_reaches_the_guard(self) -> None:
         hooks = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]

@@ -42,7 +42,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Glob|Grep|LS|Edit|Write|NotebookEdit",
+        "matcher": "Bash|Read|Glob|Grep|LS|Edit|Write|NotebookEdit|Delete",
         "hooks": [
           {
             "type": "command",
@@ -54,7 +54,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Edit|Write|NotebookEdit|Delete",
         "hooks": [
           {
             "type": "command",
