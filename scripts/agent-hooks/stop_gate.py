@@ -337,7 +337,7 @@ def main() -> None:
     if problems == [STILL_FAILING]:
         notice(STILL_FAILING)
 
-    digest = hashlib.sha256("\n".join(map(identity, problems)).encode()).hexdigest()
+    digest = hashlib.sha256("\n".join(map(identity, problems)).encode("utf-8", "surrogateescape")).hexdigest()
     count = state.get("count", 0) + 1 if state.get("digest") == digest else 1
     total = state.get("total", 0) + 1
     release = count > MAX_CONSECUTIVE_BLOCKS or total > MAX_BLOCKS

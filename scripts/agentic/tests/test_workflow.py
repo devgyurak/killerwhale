@@ -363,6 +363,11 @@ class GuardCommands(unittest.TestCase):
         with patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(guard_reason("Bash", {"command": "git checkout docs"}), "")
 
+    def test_given_link_whose_target_is_missing_when_checking_it_out_then_it_is_denied(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "current").symlink_to("not-there-yet")
+            self.assertTrue(guard_reason("Bash", {"command": "git checkout current"}, Path(folder)))
+
     def test_given_pattern_when_checking_it_out_then_it_is_denied_although_no_file_has_that_name(self) -> None:
         for pattern in ("'scripts/agent-hooks/*.py'", '"docs/agent?c.md"', "docs/*", "':(top)docs'", ":/docs", "\\*.py", "docs/{a,b}.md"):
             with self.subTest(pattern):
@@ -1211,6 +1216,11 @@ class ScratchRepo(unittest.TestCase):
         out = self.script("scripts/agentic/sync_agent_assets.py")
         self.assertIn(".pi/settings.json", out.stdout)
         self.assertFalse(outside.exists())
+        outside.write_text("private", encoding="utf-8")
+        outside.chmod(0)  # reading it would fail
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertIn(".pi/settings.json", out.stdout)
+        self.assertNotIn("Traceback", out.stderr)
 
     def test_given_conflict_resolved_with_new_code_when_merging_then_old_ack_expires(self) -> None:
         script = self.repo / "scripts/agentic/orca_ref.sh"
@@ -1444,6 +1454,34 @@ class ScratchRepo(unittest.TestCase):
                 with patch.object(sync_agent_assets, "_ours", return_value=ours), patch.object(sync_agent_assets, "_keep", return_value=True):
                     self.assertEqual(sync_agent_assets._replace(path, b"new", {}), ours)
                 self.assertEqual(path.read_text(encoding="utf-8"), expected)
+
+    def test_given_file_saved_over_a_copy_that_fails_when_placing_then_only_an_unfinished_copy_is_removed(self) -> None:
+        folder, place = self.base / "folder", self.base / "a.md"
+        folder.mkdir()
+        (folder / "a.md").write_text("new", encoding="utf-8")
+        for is_saved in (True, False):
+
+            def fail(_: Path, is_saved: bool = is_saved) -> bytes:
+                if is_saved:
+                    (self.base / "saved").write_text("saved by an editor", encoding="utf-8")
+                    (self.base / "saved").rename(place)
+                raise OSError(28, "no space left")
+
+            with self.subTest(is_saved), patch.object(os, "link", side_effect=OSError(95, "")), patch.object(Path, "read_bytes", fail):
+                self.assertRaises(OSError, sync_agent_assets._place, folder / "a.md", place)
+            self.assertEqual(place.exists() and place.read_text(encoding="utf-8"), is_saved and "saved by an editor")
+            place.unlink(missing_ok=True)
+
+    def test_given_changed_file_whose_name_is_not_text_when_stopping_then_everything_is_checked(self) -> None:
+        blob = self.git("rev-parse", "HEAD:AGENTS.md").strip()
+        for name in (b"notes-\xff.txt", b"docs/notes-\xff.md"):  # only the index has them: macOS cannot store such a name
+            subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + name], cwd=self.repo, check=True)
+        (self.repo / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
+        self.assertIn("missing.md", self.stop(self.repo, "a")["reason"])
+        for script in ("doc_sync.py check --working", "lint_language.py"):
+            with self.subTest(script):
+                name, *args = script.split()
+                self.assertNotIn("Traceback", self.script(f"scripts/agentic/{name}", *args).stderr)
 
     def test_given_source_renamed_in_letter_case_only_when_generating_then_the_copy_follows(self) -> None:
         for source in (self.repo / ".claude/rules/rust.md", self.repo / ".claude/agents/orca-scout.md"):

@@ -167,7 +167,8 @@ def _place(file: Path, place: Path) -> bool:
                 copy.write(file.read_bytes())
                 copy.flush()
             except BaseException:  # a part of the file would look like all of it
-                place.unlink()
+                if place.exists() and os.path.samestat(place.lstat(), os.fstat(copy.fileno())):  # not what an editor saved there
+                    place.unlink()
                 raise
             finally:
                 begun.unlink(missing_ok=True)
@@ -394,7 +395,7 @@ def _sync(is_alone: bool) -> SyncResult:
     recorded = {k: [v] if isinstance(v, str) else v for k, v in recorded.items()} if isinstance(recorded, dict) else {}
     if is_alone:
         _recover(recorded)
-    if is_alone and record_file and any(not p.is_file() or p.read_bytes() != c for p, c in expected.items()):
+    if is_alone and record_file and any(not _linked(p) and (not p.is_file() or p.read_bytes() != c) for p, c in expected.items()):
         # before the first file changes, or a run that is killed leaves files that look like edits
         with suppress(OSError):
             _write_record(record_file, {**recorded, **{_rel(p): sorted({*recorded.get(_rel(p), []), _digest(c)}) for p, c in expected.items()}})

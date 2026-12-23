@@ -54,7 +54,8 @@ def collect(root: Path = ROOT) -> list[Path]:
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=root,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         check=False,
     )
     if out.returncode:  # "cannot list files" must not pass as "no files"
@@ -89,4 +90,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # the name of a file can be any bytes
     sys.exit(main())

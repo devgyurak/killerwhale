@@ -275,7 +275,8 @@ def extract_command(payload: dict[str, Any]) -> str:
 
 
 def emit(obj: dict[str, Any]) -> NoReturn:
-    print(json.dumps(obj, ensure_ascii=False))
+    text = json.dumps(obj, ensure_ascii=False)
+    print(text.encode("utf-8", "backslashreplace").decode())  # the name of a file can be any bytes
     sys.exit(0)
 
 

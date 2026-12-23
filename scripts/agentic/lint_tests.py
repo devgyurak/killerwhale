@@ -115,4 +115,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # the name of a file can be any bytes
     sys.exit(main(sys.argv[1:]))

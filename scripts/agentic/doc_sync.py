@@ -33,6 +33,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -124,7 +125,7 @@ class GitError(Exception):
 
 
 def _git(*args: str) -> str:
-    out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
     if out.returncode:
         raise GitError(f"git {' '.join(args[:3])} failed ({out.returncode}): {out.stderr.strip()[-500:]}")
     return out.stdout
@@ -189,7 +190,7 @@ def incoming_acks(doc_map: DocMap) -> dict[str, str]:
     acks = range_acks("HEAD..MERGE_HEAD", doc_map)
     # what git would have merged by itself. Exit code 1 means conflicts, whose files then differ from it
     merged = subprocess.run(
-        ["git", "merge-tree", "--write-tree", "--no-messages", "HEAD", "MERGE_HEAD"], cwd=ROOT, capture_output=True, text=True, check=False
+        ["git", "merge-tree", "--write-tree", "--no-messages", "HEAD", "MERGE_HEAD"], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False
     )
     if merged.returncode not in (0, 1):
         raise GitError(f"git merge-tree failed ({merged.returncode}): {merged.stderr.strip()[-500:]}")
@@ -207,7 +208,7 @@ def _fingerprint(paths: Iterable[str]) -> str:
     h = hashlib.sha256()
     for p in sorted(paths):
         f = ROOT / p
-        h.update(p.encode())
+        h.update(os.fsencode(p))
         h.update(hashlib.sha256(f.read_bytes()).digest() if f.exists() else b"<deleted>")
     return h.hexdigest()
 
@@ -497,6 +498,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # the name of a file can be any bytes
     try:
         sys.exit(main(sys.argv[1:]))
     except GitError as exc:

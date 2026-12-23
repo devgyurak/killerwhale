@@ -179,12 +179,12 @@ def _overwritten(command: str, cwd: Path) -> str | None:
 
 def _branches(git: list[str], place: Path) -> list[str]:
     cmd = [*git, "for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname)", "refs/heads", "refs/remotes"]
-    return subprocess.run(cmd, cwd=place, capture_output=True, text=True, check=False).stdout.split()
+    return subprocess.run(cmd, cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False).stdout.split()
 
 
 def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str | None:
     def output(*args: str) -> str | None:
-        done = subprocess.run([*git, *args], cwd=place, capture_output=True, text=True, check=False)
+        done = subprocess.run([*git, *args], cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
         return done.stdout if done.returncode == 0 else None
 
     top = (output("rev-parse", "--show-toplevel") or "").removesuffix("\n")
@@ -219,7 +219,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
             continue  # git takes `checkout` for the folder, and reports an error
         folder, where = _where(words)
         for place in places:
-            if (place / folder / name).exists() and not _is_branch(name, place, where):
+            if os.path.lexists(place / folder / name) and not _is_branch(name, place, where):
                 return True
     return False
 
