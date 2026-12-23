@@ -338,6 +338,30 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }
 
+/// A shell runs loops and `source` itself, so no other process shows that it works.
+#[rstest]
+#[case::at_its_prompt(None, 0)]
+#[case::runs_a_script_itself(Some(301), 1)]
+#[case::waits_for_a_program_elsewhere(Some(302), 1)]
+#[case::waits_for_the_kw_that_asks(Some(303), 0)]
+fn given_shell_in_another_application_when_counting_then_it_counts_unless_it_waits(
+    #[case] foreground: Option<u32>,
+    #[case] expected: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(301, 1, 301, "-zsh", "/w/fix/packages");
+    s.processes.run(302, 301, 301, "ssh server", "/elsewhere");
+    s.processes.run(303, 301, 301, "kw worktree rm fix", "/w/fix/packages");
+    foreground.iter().for_each(|group| s.processes.use_terminal(301, *group));
+
+    // When
+    let count = s.sessions.count_in(&place(&WorkspaceId::new("ws_fix"), "/w/fix"));
+
+    // Then
+    assert_eq!(count, working(0, expected));
+}
+
 #[test]
 fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_end_and_the_rest_is_named() {
     // Given

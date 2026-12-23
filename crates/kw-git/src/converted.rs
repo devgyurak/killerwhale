@@ -62,9 +62,15 @@ pub(crate) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn is_closed(worktree: &Path, path: &Path, usual: u32) -> bool {
     let lacks = |path: &Path, wanted: u32| path.symlink_metadata().is_ok_and(|meta| wanted & !meta.mode() & 0o077 != 0);
     let folders = path.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
-    // Whoever may read files may enter folders. The worktree itself is closed while it is being restored.
+    // Whoever may read files may enter folders. For the worktree itself see `private`.
     lacks(&worktree.join(path), usual)
         || folders.into_iter().any(|dir| lacks(&worktree.join(dir), (usual & 0o044) >> 2))
+}
+
+/// Permissions of a folder.
+pub(crate) fn mode_of(folder: &Path) -> std::result::Result<u32, GitError> {
+    let meta = folder.symlink_metadata().map_err(|e| io_failed("read the folder", e))?;
+    Ok(meta.mode() & 0o7777)
 }
 
 /// Closes a folder to everybody the kept one is closed to.
@@ -101,14 +107,29 @@ fn usual_mode(folder: &Path) -> Result<u32> {
 
 impl SystemGit {
     /// Files whose content git does not have yet and that are closed to others. What git stores can be read by everybody
-    /// who can read the repository, so they are left out of the snapshot. `index` is a copy of the index.
-    pub(crate) fn private(&self, worktree: &Path, index: &Path) -> std::result::Result<BTreeSet<PathBuf>, GitError> {
+    /// who can read the repository, so they are left out of the snapshot. `index` is a copy of the index. `mode` is that of
+    /// the worktree, which is closed for a while when it is being restored. Folders above it do not count: ours are in
+    /// the data folder of killerwhale, which is closed for other reasons.
+    pub(crate) fn private(
+        &self,
+        worktree: &Path,
+        index: &Path,
+        mode: u32,
+    ) -> std::result::Result<BTreeSet<PathBuf>, GitError> {
         let folder = index.parent().unwrap_or(worktree);
         let usual = usual_mode(folder).map_err(|e| io_failed("temporary file", e))?;
         let changed = ["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", ":/"];
         let changed = self.ok(Invocation::read(worktree, &changed).env("GIT_INDEX_FILE", index))?;
-        let files = records(&changed).map(record_path).filter(|path| is_file(&worktree.join(path)));
-        Ok(files.filter(|path| is_closed(worktree, path, usual)).collect())
+        // git does not look at files outside of a sparse checkout, but `add --sparse` does.
+        let hidden = if self.flag(worktree, "core.sparseCheckout")? == Some(true) {
+            self.ok(Invocation::read(worktree, &["ls-files", "-z", "-t", "--", ":/"]).env("GIT_INDEX_FILE", index))?
+        } else {
+            Vec::new()
+        };
+        let hidden = records(&hidden).filter_map(|record| record.strip_prefix(b"S "));
+        let files = records(&changed).chain(hidden).map(record_path).filter(|path| is_file(&worktree.join(path)));
+        let is_all_closed = (usual & 0o044) >> 2 & !mode != 0;
+        Ok(files.filter(|path| is_all_closed || is_closed(worktree, path, usual)).collect())
     }
 
     /// Files that git may not bring back as they were: byte for byte, and closed to others.
@@ -123,7 +144,7 @@ impl SystemGit {
         let list = |args: &[&str]| self.ok(Invocation::read(worktree, args).env("GIT_INDEX_FILE", index.path()));
         let mut found = {
             let (_scratch, index) = self.scratch_index(worktree)?;
-            self.private(worktree, index.path())?
+            self.private(worktree, index.path(), mode_of(worktree)?)?
         };
         for attribute in ATTRIBUTES {
             let without = format!(":(top,exclude,attr:!{attribute})");

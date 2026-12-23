@@ -733,6 +733,62 @@ fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfold
 }
 
 #[test]
+fn given_plain_folder_in_the_place_of_a_deleted_worktree_when_starting_there_then_no_workspace_owns_it() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        assert!(git.current_dir(world.path("app")).args(args).status().unwrap().success());
+    };
+    git(&["worktree", "add", "-q", "-b", "fix", "../fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    git(&["worktree", "remove", "../fix"]);
+    std::fs::create_dir_all(world.path("fix/packages/app")).unwrap();
+
+    // When
+    let terminal = world.id("fix/packages/app", &["terminal", "create", "--", "sleep", "60"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].is_null());
+    assert_eq!(state["workspaces"].as_array().unwrap().len(), 1);
+}
+
+/// The usual file system of macOS takes both names for the same folder.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::worktree("app/trees/fix", "app/trees/Fix")]
+#[case::folder_around_the_repository("app", "App")]
+fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_stay(
+    #[case] from: &str,
+    #[case] to: &str,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    let owner = || {
+        let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+        find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].clone()
+    };
+    let before = owner();
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+
+    // When
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    assert!(before.is_string());
+    assert_eq!(owner(), before);
+}
+
+#[test]
 fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
     // Given
     let world = World::new();
@@ -886,11 +942,35 @@ fn chosen_modes(modes: &rustix::termios::Termios) -> rustix::termios::LocalModes
     modes.local_modes - rustix::termios::LocalModes::PENDIN
 }
 
-/// The second one stops reading, so the command cannot write what the program prints.
+/// Types this much and returns when nobody takes any more of it.
+fn type_until_stuck(terminal: &std::fs::File, size: usize) {
+    let mut terminal = terminal.try_clone().unwrap();
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = taken.clone();
+    std::thread::spawn(move || {
+        for _ in 0..size / 1024 {
+            terminal.write_all(&[b'x'; 1024]).unwrap();
+            count.fetch_add(1024, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let now = || taken.load(std::sync::atomic::Ordering::SeqCst);
+    let mut before = usize::MAX;
+    while now() < size && now() != before {
+        before = now();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// The second one stops reading, so the command cannot write what the program prints. In the third one the command cannot
+/// pass on what is typed, or a new size.
 #[rstest]
-#[case::quiet_program("echo ready; read x")]
-#[case::terminal_that_takes_no_more_output("echo ready; yes")]
-fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(#[case] script: &str) {
+#[case::quiet_program("echo ready; read x", 0)]
+#[case::terminal_that_takes_no_more_output("echo ready; yes", 0)]
+#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", 64 * 1024 * 1024)]
+fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(
+    #[case] script: &str,
+    #[case] typed: usize,
+) {
     // Given
     let world = World::new();
     let id = world.id("app", &["terminal", "create", "--", "sh", "-c", script]);
@@ -906,9 +986,11 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
     let mut output = std::fs::File::from(outer);
     read_until(&mut output, "ready");
     let during = rustix::termios::tcgetattr(&inner).unwrap();
+    type_until_stuck(&output, typed);
 
     // When
     let pid = rustix::process::Pid::from_child(&attached);
+    rustix::process::kill_process(pid, rustix::process::Signal::WINCH).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let status = attached.wait().unwrap();
 

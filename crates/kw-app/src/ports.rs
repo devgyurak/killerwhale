@@ -271,6 +271,18 @@ pub trait Processes: Send + Sync {
     fn cwd(&self, pid: u32) -> Option<PathBuf>;
     /// Leader of the terminal session a process belongs to.
     fn session_of(&self, pid: u32) -> Option<u32>;
+    /// What happens in the terminal of a process. None when that cannot be told.
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalUse {
+    /// Process group that has it now.
+    pub foreground: u32,
+    /// Is that the group of the process itself?
+    pub is_own: bool,
+    /// Somebody edits a line, or uses a program that fills the screen. A shell turns this off before it runs anything.
+    pub reads_keys: bool,
 }
 
 /// Screens of terminals, kept so that they survive the daemon.

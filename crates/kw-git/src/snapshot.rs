@@ -8,7 +8,7 @@ use kw_app::ports::{Git, GitError};
 use kw_core::archive::{Archive, Folder, Snapshot, Sparse};
 use kw_core::path::CanonicalPath;
 
-use crate::converted::records;
+use crate::converted::{mode_of, records};
 use crate::ignored::merge;
 use crate::run::{Invocation, Output};
 use crate::{SystemGit, real_place, record_path, second_place, text};
@@ -17,6 +17,9 @@ use crate::{SystemGit, real_place, record_path, second_place, text};
 const RESTORED: &str = "killerwhale-restored";
 /// In the common git folder, followed by the snapshot, while it is being restored. Holds the place it is restored to.
 const RESTORING: &str = "killerwhale-restoring-";
+
+/// In the folder with the kept files. Names the snapshot they belong to.
+const KEPT: &str = ".killerwhale-kept";
 
 const IDENTITY: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "killerwhale"),
@@ -66,10 +69,23 @@ fn folder_at(path: &Path) -> std::io::Result<Folder> {
     Ok(Folder { inode: found.ino(), created, mode: found.mode() & 0o7777 })
 }
 
+/// Marks the folder with the kept files as that of the archive.
+pub(crate) fn mark_kept(aside: &Path, snapshot: &Snapshot) {
+    // Without it the folder is still known, as long as it is not a copy.
+    let _ = std::fs::write(aside.join(KEPT), &snapshot.work);
+}
+
 /// Is it the folder of the archived worktree, and not one that somebody made there since then?
 pub(crate) fn is_left_by(place: &Path, snapshot: &Snapshot) -> bool {
+    if std::fs::read_to_string(place.join(KEPT)).is_ok_and(|work| work == snapshot.work) {
+        return true;
+    }
     let same = |now: Folder, then: Folder| (now.inode, now.created) == (then.inode, then.created);
-    matches!((folder_at(place), snapshot.folder), (Ok(now), Some(then)) if same(now, then))
+    match (folder_at(place), snapshot.folder) {
+        // Without a time it may be another folder that got the same number.
+        (Ok(now), Some(then)) => then.created.is_some() && same(now, then),
+        _ => false,
+    }
 }
 
 fn set_mode(folder: &Path, mode: u32) -> Result<(), GitError> {
@@ -94,7 +110,8 @@ impl SystemGit {
         }
     }
 
-    fn capture(&self, worktree: &Path) -> Result<Trees, GitError> {
+    /// `mode`: see `private`.
+    fn capture(&self, worktree: &Path, mode: u32) -> Result<Trees, GitError> {
         let head = self.commit_of(worktree, "HEAD")?;
         let head = head.ok_or_else(|| GitError::Refused("a branch without commits cannot be archived".into()))?;
         let (scratch, index) = self.scratch_index(worktree)?;
@@ -105,7 +122,7 @@ impl SystemGit {
         let all: &[&str] = if is_sparse { &["add", "--all", "--sparse"] } else { &["add", "--all"] };
         // The archive keeps the private ones as they are, in the folder of the worktree.
         let mut wanted = b":/".to_vec();
-        for path in self.private(worktree, &index.0)? {
+        for path in self.private(worktree, &index.0, mode)? {
             wanted.extend([b"\0:(top,exclude,literal)", path.as_os_str().as_encoded_bytes()].concat());
         }
         let list = scratch.path().join("paths");
@@ -133,7 +150,7 @@ impl SystemGit {
     }
 
     pub(crate) fn take_snapshot(&self, worktree: &Path, ref_name: &str) -> Result<Snapshot, GitError> {
-        let trees = self.capture(worktree)?;
+        let trees = self.capture(worktree, mode_of(worktree)?)?;
         let index = self.commit_tree(worktree, &trees.index, &[&trees.head], "killerwhale: index")?;
         let work = self.commit_tree(worktree, &trees.work, &[&trees.head, &index], "killerwhale: archive")?;
         // An empty old value means "create only if absent".
@@ -143,7 +160,7 @@ impl SystemGit {
     }
 
     /// A setting of git that is on or off. None when it is not set.
-    fn flag(&self, dir: &Path, name: &str) -> Result<Option<bool>, GitError> {
+    pub(crate) fn flag(&self, dir: &Path, name: &str) -> Result<Option<bool>, GitError> {
         let value = self.call(Invocation::read(dir, &["config", "--type=bool", "--get", name]))?;
         Ok(value.success.then(|| text(&value.stdout) == "true"))
     }
@@ -188,14 +205,14 @@ impl SystemGit {
     }
 
     pub(crate) fn matches_snapshot(&self, worktree: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
-        let now = self.capture(worktree)?;
+        let now = self.capture(worktree, mode_of(worktree)?)?;
         let (index, work) = (self.tree_of(worktree, &snapshot.index)?, self.tree_of(worktree, &snapshot.work)?);
         Ok(now.head == snapshot.head && now.index == index && now.work == work)
     }
 
     /// Is everything there that the snapshot has? A hook, or whoever works there already, may have added more.
     fn has_all_of(&self, worktree: &Path, aside: &Path, snapshot: &Snapshot) -> Result<bool, GitError> {
-        let now = self.capture(worktree)?;
+        let now = self.capture(worktree, snapshot.folder.map_or(0o755, |folder| folder.mode))?;
         if now.head != snapshot.head || now.index != self.tree_of(worktree, &snapshot.index)? {
             return Ok(false);
         }
@@ -258,6 +275,7 @@ impl SystemGit {
         }
         // From here on the mark in the worktree counts.
         let _ = std::fs::remove_file(&started);
+        let _ = std::fs::remove_file(aside.join(KEPT));
         match merge(&aside, path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
             _ => Ok(()),

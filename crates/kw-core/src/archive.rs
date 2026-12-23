@@ -18,7 +18,8 @@ pub struct Snapshot {
     /// Set when the worktree showed only a part of the repository.
     #[serde(default)]
     pub sparse: Option<Sparse>,
-    /// The folder of the worktree. What is kept stays in it, under another name.
+    /// The folder of the worktree. What is kept stays in it, under another name. A copy of it, as from a backup, is known
+    /// by a file in it.
     #[serde(default)]
     pub folder: Option<Folder>,
 }

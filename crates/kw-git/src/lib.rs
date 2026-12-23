@@ -317,6 +317,9 @@ impl SystemGit {
         })?;
         let clean = ignored::delete_except(&aside, &kept, &seen);
         let kept = aside.symlink_metadata().is_ok();
+        if kept {
+            snapshot::mark_kept(&aside, snapshot);
+        }
         Ok(Retired { leftover: (!clean).then_some(aside), kept, dropped: ignored.drop, ..Retired::default() })
     }
 

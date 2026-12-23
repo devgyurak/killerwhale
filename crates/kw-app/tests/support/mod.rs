@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::ports::{
     Attachment, Change, Clock, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError, Terminal,
-    TerminalError, TerminalSpec, Terminals,
+    TerminalError, TerminalSpec, TerminalUse, Terminals,
 };
 use kw_core::id::SessionId;
 use kw_core::project::Millis;
@@ -79,7 +79,7 @@ pub const LEADER: u32 = 100;
 
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
-pub struct FakeProcesses(Mutex<Option<Vec<(Process, PathBuf, u32)>>>);
+pub struct FakeProcesses(Mutex<Option<Vec<(Process, PathBuf, u32)>>>, Mutex<HashMap<u32, TerminalUse>>);
 
 impl FakeProcesses {
     pub fn clear(&self) {
@@ -99,6 +99,12 @@ impl FakeProcesses {
     pub fn without_terminal(&self, pid: u32) {
         let mut all = self.0.lock().unwrap();
         all.iter_mut().flatten().filter(|(p, ..)| p.pid == pid).for_each(|(p, ..)| p.interactive = false);
+    }
+
+    /// What the terminal of a shell tells. Without this it waits at its prompt.
+    pub fn use_terminal(&self, pid: u32, foreground: u32) {
+        let now = TerminalUse { foreground, is_own: pid == foreground, reads_keys: false };
+        self.1.lock().unwrap().insert(pid, now);
     }
 
     pub fn end(&self, pid: u32) {
@@ -127,6 +133,11 @@ impl Processes for FakeProcesses {
 
     fn session_of(&self, pid: u32) -> Option<u32> {
         self.find(pid, |(.., session)| *session)
+    }
+
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
+        let waiting = TerminalUse { foreground: pid, is_own: true, reads_keys: true };
+        Some(self.1.lock().unwrap().get(&pid).copied().unwrap_or(waiting))
     }
 }
 

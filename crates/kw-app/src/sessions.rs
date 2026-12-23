@@ -8,13 +8,13 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_ours};
 
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Ids, LiveSessions, Processes, Screens, Store, StoreError, Terminal, TerminalError,
-    TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError, Terminal,
+    TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -492,6 +492,16 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
+        // At its prompt, or it waits for the `kw` that asks us.
+        let waits = |pid: u32| {
+            processes.terminal_of(pid).is_some_and(|now| {
+                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.command))
+            })
+        };
+        let is_harmless = |process: &Process, parent: Option<&str>| {
+            is_bystander(&process.command, process.interactive, parent)
+                && (is_ours(&process.command) || waits(process.pid))
+        };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
         for process in &running {
@@ -505,8 +515,8 @@ impl Sessions {
                     inside.unclear.insert(terminal.clone());
                 }
                 (None, here)
-                    if !is_bystander(&process.command, process.interactive, parent)
-                        && here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true) =>
+                    if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
+                        && !is_harmless(process, parent) =>
                 {
                     inside.others.push(process.pid);
                 }

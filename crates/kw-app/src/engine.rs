@@ -131,6 +131,10 @@ impl Engine {
         // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
         let started = |dir: &Path| {
             let dir = CanonicalPath::new(dir).ok()?;
+            // Somebody may have changed the letter case of a name on the way, which leaves it the same folder.
+            let ignores_case = self.files.ignores_case(dir.as_path());
+            let now = self.files.canonicalize_lossy(dir.as_path()).ok();
+            let dir = now.filter(|now| now.may_have_been(&dir, ignores_case)).unwrap_or(dir);
             Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
@@ -192,10 +196,12 @@ impl Engine {
     /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
         let known = self.owner_of(dir)?;
-        let place = self.files.canonicalize_lossy(dir).ok().and_then(|real| self.git.locate(&real).ok());
-        let Some((top, place)) = place.and_then(|place| Some((place.toplevel.clone()?, place))) else {
-            return Ok(known);
+        let place = match self.git.locate(&self.canonical(dir)?) {
+            Ok(place) => place,
+            Err(GitError::NotARepository(_)) => return self.owner_without_git(dir, known),
+            Err(_) => return Ok(known),
         };
+        let Some(top) = place.toplevel.clone() else { return Ok(known) };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found = project_of(&*self.git, &view.projects, &place);
@@ -220,6 +226,16 @@ impl Engine {
             }
         }
         unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
+        self.owner_of(dir)
+    }
+
+    /// For a folder outside of every repository. It may still be listed as a worktree that was deleted in the meantime.
+    fn owner_without_git(&self, dir: &Path, known: Option<Workspace>) -> Result<Option<Workspace>, Failure> {
+        let is_git = |id: &ProjectId| self.view().projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let Some(stale) = known.as_ref().filter(|w| w.present && is_git(&w.project)) else { return Ok(known) };
+        if !self.files.is_dir(dir) || self.change(|w| w.refresh(&stale.project)).is_err() {
+            return Ok(known);
+        }
         self.owner_of(dir)
     }
 

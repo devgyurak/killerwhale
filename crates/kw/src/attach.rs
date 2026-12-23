@@ -85,20 +85,20 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
     let raw = Raw::enable()?;
     let before = raw.0.clone();
-    let mut out = std::io::stdout();
-    out.write_all(b"\x1b[2J\x1b[H")?;
-    if !stream.snapshot.is_empty() {
-        out.write_all(&kw_term::redraw(&stream.snapshot)?)?;
-    }
-    out.flush()?;
+    // Before anything is shown: the terminal may take no output from the start.
     let (writer, resizer) = (stream.writer.clone(), stream.writer.clone());
     std::thread::spawn(move || forward_input(&writer));
     let told_to_end = Arc::new(OnceLock::new());
     let told = told_to_end.clone();
+    // On its own: it waits as long as the program takes no input, and signals must not.
+    let (changed, changes) = std::sync::mpsc::sync_channel(1);
+    let sizes = resizer.clone();
+    std::thread::spawn(move || changes.iter().for_each(|()| drop(window_size().map(|size| sizes.resize(size)))));
     std::thread::spawn(move || {
         for signal in signals.forever() {
             if signal == SIGWINCH {
-                window_size().map(|size| resizer.resize(size));
+                // When one waits already, that one will see this size.
+                let _ = changed.try_send(());
             } else {
                 // Only the first one counts. Closing ends the loop below, which puts the terminal back.
                 let is_first = told.set(signal).is_ok();
@@ -115,6 +115,12 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    let mut out = std::io::stdout();
+    out.write_all(b"\x1b[2J\x1b[H")?;
+    if !stream.snapshot.is_empty() {
+        out.write_all(&kw_term::redraw(&stream.snapshot)?)?;
+    }
+    out.flush()?;
     let mut output = kw_term::WithoutQueries::default();
     let ended = loop {
         match stream.recv() {

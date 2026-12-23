@@ -85,13 +85,19 @@ fn is_shell(command: &str) -> bool {
     matches!(program(command).0, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu")
 }
 
-/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
+/// Is it `kw` itself?
+pub fn is_ours(command: &str) -> bool {
+    program(command).0 == "kw"
+}
+
+/// A program that may lose nothing when its folder goes away: `kw` itself, or a shell somebody types into. Whether that one
+/// waits at its prompt only its terminal tells, because it runs `source` and loops itself.
 pub fn is_bystander(command: &str, has_terminal: bool, parent: Option<&str>) -> bool {
-    let (name, mut arguments) = program(command);
+    let (_, mut arguments) = program(command);
     // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
     // started by another shell.
     let waits = has_terminal && is_shell(command) && !parent.is_some_and(is_shell);
-    name == "kw" || (waits && arguments.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
+    is_ours(command) || (waits && arguments.all(|word| matches!(word, "-l" | "-i" | "-il" | "-li" | "--login")))
 }
 
 #[cfg(test)]

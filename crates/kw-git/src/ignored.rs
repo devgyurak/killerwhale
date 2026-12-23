@@ -92,7 +92,11 @@ impl Kept {
 
 /// How every file was when the last look at a folder began. A program that has a file open can still save into it after
 /// the folder was moved, and nobody else has that version.
-pub(crate) struct Seen(HashMap<(u64, u64), (i64, i64, u64)>);
+pub(crate) struct Seen(HashMap<(u64, u64), Version>);
+
+/// Time of the last change of the content, the same of anything else about the file, and its size. A program can set the
+/// first one back, as some formatters do, but not the second one.
+type Version = ([i64; 2], [i64; 2], u64);
 
 impl Seen {
     pub(crate) fn of(folder: &Path) -> Self {
@@ -111,8 +115,8 @@ impl Seen {
     }
 }
 
-fn version(meta: &Metadata) -> (i64, i64, u64) {
-    (meta.mtime(), meta.mtime_nsec(), meta.len())
+fn version(meta: &Metadata) -> Version {
+    ([meta.mtime(), meta.mtime_nsec()], [meta.ctime(), meta.ctime_nsec()], meta.len())
 }
 
 /// Deletes a folder except what is kept, and what has changed since `seen`. False when anything else than what is kept
@@ -190,13 +194,18 @@ mod tests {
         let folder = home.path().join("fix");
         std::fs::create_dir_all(folder.join("packages/web")).unwrap();
         std::fs::create_dir_all(folder.join("target")).unwrap();
-        let names = ["packages/web/saved.ts", "packages/web/same.ts", "target/cache", "README.md"];
+        let names =
+            ["packages/web/saved.ts", "packages/web/same.ts", "packages/web/formatted.ts", "target/cache", "README.md"];
         names.iter().for_each(|name| std::fs::write(folder.join(name), "before").unwrap());
         let seen = Seen::of(&folder);
         let kept = Kept::find(&folder, &[], &[PathBuf::from("target/")]).unwrap();
         std::fs::write(folder.join("packages/web/saved.ts"), "after!").unwrap();
         std::fs::write(folder.join("packages/web/new.ts"), "new").unwrap();
         std::fs::write(folder.join("target/cache"), "after!").unwrap();
+        let formatted = folder.join("packages/web/formatted.ts");
+        let time = formatted.metadata().unwrap().modified().unwrap();
+        std::fs::write(&formatted, "AFTER!").unwrap();
+        File::options().write(true).open(&formatted).unwrap().set_modified(time).unwrap();
 
         // When
         let clean = delete_except(&folder, &kept, &seen);
@@ -209,6 +218,6 @@ mod tests {
         };
         assert!(!clean);
         assert_eq!(left(&folder), ["packages"]);
-        assert_eq!(left(&folder.join("packages/web")), ["new.ts", "saved.ts"]);
+        assert_eq!(left(&folder.join("packages/web")), ["formatted.ts", "new.ts", "saved.ts"]);
     }
 }

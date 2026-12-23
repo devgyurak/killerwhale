@@ -1061,6 +1061,47 @@ fn given_private_files_when_archiving_then_git_never_gets_them_and_they_come_bac
     assert_eq!(status(&path), before);
 }
 
+#[test]
+fn given_worktree_closed_to_others_when_archiving_then_git_never_gets_its_new_files_and_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("packages/web/new.txt"), "only for me\n");
+    set_mode(&path, 0o700);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let work = s.service.archives()[0].snapshot.work.clone();
+    let stored = git(&s.repo, &["ls-tree", "-r", "--name-only", &work]);
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(!stored.contains("new.txt"), "{stored}");
+    assert_eq!(read(&path.join("packages/web/new.txt")), "only for me\n");
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&path.metadata().unwrap()) & 0o777, 0o700);
+}
+
+#[test]
+fn given_kept_files_that_were_copied_as_from_a_backup_when_restoring_then_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let place = Archive::aside(&path, &s.service.archives()[0].snapshot).unwrap();
+    let old = s.world.path("old");
+    std::fs::rename(&place, &old).unwrap();
+    let copied = std::process::Command::new("cp").arg("-Rp").arg(&old).arg(&place).status().unwrap();
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(copied.success());
+    assert_eq!((read(&path.join(".env")), hidden(path.parent().unwrap())), ("KEY=1".to_owned(), 0));
+    assert_eq!(git(&path, &["status", "--porcelain"]), "");
+}
+
 /// git writes a private file with the usual permissions first.
 #[test]
 fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_until_it_is_done() {
