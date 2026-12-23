@@ -219,12 +219,15 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
             Err(ClientError::NotRunning) if Instant::now() < until => {}
             other => {
                 let mut client = other?;
+                let is_late = Instant::now() >= until;
                 // Another client may have been faster. Our daemon then gives way at once; without waiting for that it
-                // could still take over after the other one was stopped.
-                if !matches!(client.request(&Request::Ping)?, Reply::Pong { pid, .. } if pid == child.id()) {
-                    child.wait()?;
+                // could still take over after the other one was stopped. If the other one stops now, ours does take over.
+                match client.request(&Request::Ping) {
+                    Ok(Reply::Pong { pid, .. }) if pid == child.id() => return Ok(client),
+                    Ok(_) if is_late || child.try_wait()?.is_some() => return Ok(client),
+                    Err(e) if is_late => return Err(e.into()),
+                    _ => {}
                 }
-                return Ok(client);
             }
         }
         if let Some(status) = child.try_wait()?

@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
 use kw_app::changes::Changes;
+use kw_app::ports::TerminalNotice;
 use kw_app::prompts::{Manner, Prompts};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::agent::{Activity, AgentKind, Signal};
@@ -33,6 +34,13 @@ struct Setup {
 fn report(sessions: &Sessions, event: &str) {
     let event = json!({"hook_event_name": event, "session_id": "c1"});
     sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| sessions.places(), &|_| Some(None));
+}
+
+/// Ends the program in the only terminal and starts it again.
+fn restart(sessions: &Arc<Sessions>, terminals: &FakeTerminals) {
+    let id = sessions.all()[0].id.clone();
+    terminals.sinks.lock().unwrap()[0](TerminalNotice::Exited { code: Some(0), screen: None });
+    sessions.restart(&id, "/w/app".into(), None, None, None).unwrap();
 }
 
 /// An agent in front in a terminal. `event` is what its hook said last.
@@ -183,6 +191,42 @@ fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_wh
 
     // Then
     assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}{expected}")));
+}
+
+#[test]
+fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_not_repeated() {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let (sessions, typed) = (s.sessions.clone(), s.terminals.typed.clone());
+    let somebody = std::thread::spawn(move || {
+        support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
+        sessions.write(&sessions.all()[0].id, b"rm").unwrap();
+    });
+
+    // When
+    let sent = s.send(false);
+    somebody.join().unwrap();
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\rrm")));
+}
+
+/// The new program may be anything, also a shell.
+#[test]
+fn given_terminal_restarted_after_the_paste_when_prompting_then_enter_does_not_reach_the_new_program() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let (sessions, terminals) = (s.sessions.clone(), s.terminals.clone());
+    // Nobody can restart it while something is being typed, so this happens at the next look at it.
+    let while_looking = s.terminals.while_looking.clone();
+    s.after_typing(move || *while_looking.lock().unwrap() = Some(Box::new(move || restart(&sessions, &terminals))));
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), TYPED);
 }
 
 #[test]

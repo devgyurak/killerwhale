@@ -7,10 +7,10 @@ use std::sync::mpsc::Receiver;
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::git::{ListedWorktree, Status};
-use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::id::SessionId;
 use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
-use kw_core::project::Millis;
+use kw_core::project::{Millis, Workspace};
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
 
@@ -124,12 +124,14 @@ pub trait Git: Send + Sync {
     /// Saves the working tree and index as commits held by `ref_name`. Does not change the working tree.
     fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
     /// Removes only if nothing changed since the snapshot. Ignored files that cannot be rebuilt are kept in
-    /// `Archive::aside`. After an error other than `Stranded` the worktree is in its place and complete.
+    /// `Archive::aside`. `may_hide`: also when git was told not to look at some files, whose changes are lost then. After an
+    /// error other than `Stranded` the worktree is in its place and complete.
     fn remove_snapshotted(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
+        may_hide: bool,
     ) -> Result<Retired, GitError>;
     /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
     fn remove(
@@ -157,6 +159,8 @@ pub trait Files: Send + Sync {
     fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath>;
     /// For a missing path, resolves the nearest existing ancestor and appends the rest. For agents running in a deleted folder.
     fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath>;
+    /// Does the volume of a folder, which may be gone, take names in any letter case? False when it does not tell.
+    fn ignores_case(&self, path: &Path) -> bool;
     fn is_dir(&self, path: &Path) -> bool;
     /// Counts as present when it cannot be checked.
     fn may_exist(&self, path: &Path) -> bool;
@@ -165,7 +169,7 @@ pub trait Files: Send + Sync {
 
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
-    fn count_in(&self, workspace: &WorkspaceId, path: &CanonicalPath, missing: bool) -> Known<Working>;
+    fn count_in(&self, workspace: &Workspace) -> Known<Working>;
 }
 
 /// What to run in a new terminal.

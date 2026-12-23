@@ -77,7 +77,7 @@ pub struct Removed {
     pub archive: Option<ArchiveId>,
     /// Folder that could not be deleted completely.
     pub leftover: Option<PathBuf>,
-    /// Ignored folders the archive does not have, such as `node_modules`.
+    /// Caches the archive does not have.
     pub dropped: Vec<PathBuf>,
     /// Merged branch that was deleted with the worktree.
     pub branch: Option<String>,
@@ -287,6 +287,16 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Git has said that something else is in the folders of these worktrees, while their own repository does not answer.
+    pub fn mark_missing(&mut self, ids: &[WorkspaceId]) -> Result<(), WorkspaceError> {
+        let mut gone: Vec<_> = self.workspaces.iter().filter(|w| ids.contains(&w.id)).cloned().collect();
+        gone.iter_mut().for_each(|w| w.present = false);
+        let changes: Vec<_> = gone.iter().map(|w| put(WORKSPACE, w.id.as_str(), w)).collect::<Result<_, _>>()?;
+        self.ports.store.commit(&changes)?;
+        self.workspaces.iter_mut().filter(|w| ids.contains(&w.id)).for_each(|w| w.present = false);
+        Ok(())
+    }
+
     fn scan(&self, project: &Project) -> Result<Vec<Workspace>, WorkspaceError> {
         let listed = match project.kind {
             ProjectKind::Git => self.ports.git.worktrees(&project.root)?,
@@ -307,7 +317,8 @@ impl Workspaces {
             // file that makes it a worktree.
             let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
             let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
-            seen.push(SeenWorktree { path, listed, is_main: index == 0 });
+            let ignores_case = self.ports.files.ignores_case(path.as_path());
+            seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });
         }
         let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
         let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
@@ -437,7 +448,8 @@ impl Workspaces {
         };
         let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
             || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
-        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(id, &workspace.path, missing) {
+        let now = Workspace { present: !missing, ..workspace.clone() };
+        let (live_sessions, outside_programs) = match self.ports.sessions.count_in(&now) {
             Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),
             Known::Unknown => (Known::Unknown, Known::Unknown),
         };
@@ -484,12 +496,27 @@ impl Workspaces {
         mode: RemovalMode,
         confirmed: &[Blocker],
     ) -> Result<Removed, WorkspaceError> {
+        self.remove_with(id, mode, confirmed, u32::MAX)
+    }
+
+    /// Same, but refuses when more than `terminals` run there. The user confirmed the end of those that were there, and
+    /// another one may have come since.
+    pub fn remove_with(
+        &mut self,
+        id: &WorkspaceId,
+        mode: RemovalMode,
+        confirmed: &[Blocker],
+        terminals: u32,
+    ) -> Result<Removed, WorkspaceError> {
         let (mode, plan) = self.check_removal(id, mode, confirmed)?;
+        if matches!(plan.facts.live_sessions, Known::Yes(running) if running > terminals) {
+            return Err(WorkspaceError::Blocked(vec![Blocker::LiveSessions]));
+        }
         let project = self.workspace(id)?.project.clone();
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
         let removed = match mode {
-            RemovalMode::Archive => self.archive(&root, workspace)?,
+            RemovalMode::Archive => self.archive(&root, workspace, plan.seen.hidden_changes == Known::Yes(true))?,
             RemovalMode::Delete => {
                 let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
                 let Retired { leftover, branch, preserved, .. } = retired;
@@ -501,7 +528,13 @@ impl Workspaces {
         Ok(removed)
     }
 
-    fn archive(&mut self, root: &CanonicalPath, workspace: Workspace) -> Result<Removed, WorkspaceError> {
+    /// `may_hide`: the user has confirmed that git does not see every change.
+    fn archive(
+        &mut self,
+        root: &CanonicalPath,
+        workspace: Workspace,
+        may_hide: bool,
+    ) -> Result<Removed, WorkspaceError> {
         let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
         let ref_name = Archive::ref_name(&id);
         let snapshot = self.ports.git.snapshot(&workspace.path, &ref_name)?;
@@ -515,7 +548,7 @@ impl Workspaces {
         };
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
-        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot) {
+        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot, may_hide) {
             Ok(Retired { leftover, kept, dropped, .. }) => {
                 archive.kept = kept;
                 self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;

@@ -26,6 +26,8 @@ use crate::ports::{Change, Clock, Ids, Process, Processes, Store, StoreError};
 
 const AGENT: &str = "agent";
 const LIMITS: &str = "limits";
+/// How often to look up an owner again that has changed meanwhile.
+const OWNER_TRIES: usize = 5;
 /// Longest chain of parent processes looked at.
 const ANCESTORS: usize = 64;
 
@@ -78,6 +80,8 @@ struct Table {
     seen: HashMap<u32, Seen>,
     /// Agents whose workspace could not be told yet.
     unplaced: HashSet<AgentId>,
+    /// How often the owners were applied to all agents.
+    assigned: u64,
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
@@ -271,7 +275,10 @@ impl Agents {
             changed = true;
         }
         if report.task.is_some() {
-            agent.status.prompted();
+            // An element that we do not know may be from the agent itself, while a question is still open.
+            if !report.task.as_ref().is_some_and(|task| task.starts_with('<')) {
+                agent.status.prompted();
+            }
             changed |= agent.task != report.task;
             agent.task = report.task;
         }
@@ -343,6 +350,21 @@ impl Agents {
         }
     }
 
+    /// The table, and the owner of a folder as of now. Finding it can run git and can assign the agents anew, both of
+    /// which must not happen under the lock. None when it cannot be told, or when the workspaces keep changing.
+    fn table_with_owner(&self, dir: &Path, owner: Owner<'_>) -> (MutexGuard<'_, Table>, Option<Option<WorkspaceId>>) {
+        for _ in 0..OWNER_TRIES {
+            let before = self.table().assigned;
+            let found = owner(dir);
+            let table = self.table();
+            // An `assign` that comes later sees what is recorded now.
+            if table.assigned == before {
+                return (table, found);
+            }
+        }
+        (self.table(), None)
+    }
+
     /// Registers an agent found running. Outside our terminals only agents that somebody sits in front of count.
     fn meet(
         &self,
@@ -359,13 +381,12 @@ impl Agents {
             return Met::No;
         }
         let Some(cwd) = self.ports.processes.cwd(process.pid).or(said) else { return Met::Later };
-        let workspace = owner(&cwd);
         let now = self.ports.clock.now();
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
             session: None,
-            workspace: workspace.clone().flatten(),
+            workspace: None,
             cwd,
             conversation: None,
             pid: Some(process.pid),
@@ -376,12 +397,13 @@ impl Agents {
             cut_off: false,
             crew: Crew::default(),
         };
-        let mut table = self.table();
+        let (mut table, workspace) = self.table_with_owner(&agent.cwd, owner);
         if table.by_pid(process.pid).is_some() {
             return Met::Yes;
         }
-        if workspace.is_none() {
-            table.unplaced.insert(agent.id.clone());
+        match workspace {
+            Some(workspace) => agent.workspace = workspace,
+            None => drop(table.unplaced.insert(agent.id.clone())),
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
@@ -417,8 +439,9 @@ impl Agents {
         let wanted = table.unplaced.iter().filter_map(|id| Some((id.clone(), table.records.get(id)?.cwd.clone())));
         let wanted: Vec<_> = wanted.collect();
         drop(table);
-        for (id, workspace) in wanted.into_iter().filter_map(|(id, cwd)| Some((id, owner(&cwd)?))) {
-            let mut table = self.table();
+        for (id, cwd) in wanted {
+            let (mut table, workspace) = self.table_with_owner(&cwd, owner);
+            let Some(workspace) = workspace else { continue };
             table.unplaced.remove(&id);
             let update = table.records.get_mut(&id).filter(|agent| agent.workspace != workspace).and_then(|agent| {
                 agent.workspace = workspace;
@@ -565,6 +588,7 @@ impl Agents {
     /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell.
     pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
         let mut table = self.table();
+        table.assigned += 1;
         let mut changes = Vec::new();
         for agent in table.records.values_mut() {
             agent.crew.assign(&owner);

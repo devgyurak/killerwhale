@@ -36,7 +36,7 @@ pub struct RemovalFacts {
     /// Commits on no branch or tag, which would disappear with the worktree.
     pub orphan_commits: Known<u32>,
     pub unpushed_commits: Known<u32>,
-    /// Files and folders git ignores, without what can be rebuilt, such as `node_modules`.
+    /// Files and folders git ignores, without caches.
     pub ignored_files: Known<u32>,
     /// A merge, rebase or similar is under way.
     pub operation_in_progress: Known<bool>,

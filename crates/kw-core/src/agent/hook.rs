@@ -74,7 +74,9 @@ fn background_work(payload: &Value) -> Option<bool> {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
         is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
     };
-    Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task)))
+    // They are listed as running for as long as the team exists, also when they are done.
+    let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
+    Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
 }
 
 /// Elements that agents put around messages of their own. Others are what the user wrote.
@@ -216,7 +218,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     match event {
         // Some of these are the only event at the end of a subagent. When it does not list what still runs, something may.
         // Orca: `claude-events.ts` and `codex-events.ts`, where children never decide about the turn.
-        "stop" | "stopfailure" | "stopcancelled" | "interrupt" if child => {
+        "stop" | "stopfailure" | "stopcancelled" | "interrupt" | "subagentstop" if child || event == "subagentstop" => {
             Some(Signal::ChildFinished { background: background_work(payload).unwrap_or(true) })
         }
         "sessionstart" | "sessionend" if child => None,
@@ -239,7 +241,6 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         "permissionrequest" => Some(Signal::NeedsYou(Need::Permission)),
         "elicitation" | "uipromptstart" => Some(Signal::NeedsYou(Need::Question)),
         "notification" => notification(kind, payload),
-        "subagentstop" => Some(Signal::ChildFinished { background: goes_on }),
         "stop" | "afteragent" | "agentend" if payload.get("interrupted") == Some(&Value::Bool(true)) => {
             finished(Outcome::Interrupted)
         }
@@ -387,6 +388,7 @@ mod tests {
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"status": "pending"}]}), Some(Signal::Finished { outcome: Outcome::Completed, background: true }))]
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"type": "monitor", "status": "running", "description": "live updates for artifact https://example.com/a (watch requested)"}]}), Some(DONE))]
     #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"type": "shell", "status": "running", "description": "presence on artifact a"}]}), Some(Signal::Finished { outcome: Outcome::Completed, background: true }))]
+    #[case(AgentKind::Claude, json!({"hook_event_name": "Stop", "background_tasks": [{"type": "teammate", "status": "running"}]}), Some(DONE))]
     #[case(AgentKind::Claude, json!({"hook_event_name": "StopFailure", "agent_id": "a"}), Some(Signal::ChildFinished { background: true }))]
     #[case(AgentKind::Codex, json!({"hook_event_name": "Stop", "agent_id": "a"}), Some(Signal::ChildFinished { background: true }))]
     #[case(AgentKind::Codex, json!({"hook_event_name": "UserPromptSubmit", "agent_id": "a", "prompt": "x"}), Some(Signal::ChildWorking))]
@@ -487,6 +489,7 @@ mod tests {
     #[case::nothing_runs(json!({"hook_event_name": "StopFailure", "agent_id": "a", "background_tasks": []}), false)]
     #[case::all_ended(json!({"hook_event_name": "Stop", "agent_id": "a", "background_tasks": [{"status": "completed"}]}), false)]
     #[case::one_runs(json!({"hook_event_name": "Stop", "agent_id": "a", "background_tasks": [{"status": "running"}]}), true)]
+    #[case::no_list_in_its_own_event(json!({"hook_event_name": "SubagentStop"}), true)]
     #[case::no_list(json!({"hook_event_name": "StopFailure", "agent_id": "a"}), true)]
     fn given_end_of_a_subagent_when_shortening_then_what_still_runs_is_kept(
         #[case] payload: Value,

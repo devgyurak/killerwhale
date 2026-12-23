@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::ports::LiveSessions;
 use kw_app::workspaces::{Ports, Workspaces};
-use kw_core::id::WorkspaceId;
-use kw_core::path::CanonicalPath;
+use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_git::SystemGit;
 use kw_host::{RandomIds, SystemClock, SystemFiles};
@@ -57,7 +56,7 @@ pub struct FakeSessions {
 }
 
 impl LiveSessions for FakeSessions {
-    fn count_in(&self, _: &WorkspaceId, _: &CanonicalPath, _: bool) -> Known<Working> {
+    fn count_in(&self, _: &Workspace) -> Known<Working> {
         if let Some(then) = self.then.lock().unwrap().take() {
             then();
         }
@@ -96,7 +95,7 @@ impl World {
     pub fn monorepo(&self, name: &str) -> PathBuf {
         let root = self.path(name);
         write(&root.join("packages/web/src/main.ts"), "one\n");
-        write(&root.join(".gitignore"), "node_modules/\n.env\n");
+        write(&root.join(".gitignore"), "node_modules/\ntarget/\n.env\n");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "init"]);

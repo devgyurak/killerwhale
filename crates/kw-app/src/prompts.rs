@@ -4,7 +4,7 @@
 //! the agent itself is in front and is not asking anything, and that is checked again before every Enter.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
@@ -12,8 +12,10 @@ use kw_core::id::{AgentId, SessionId};
 use kw_core::session::{Draft, paste};
 
 use crate::api::{Failure, FailureKind};
-use crate::sessions::Sessions;
+use crate::sessions::{Sessions, TerminalInput};
 
+/// The paste and the Enter after it.
+const OWN_WRITES: u64 = 2;
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
@@ -81,7 +83,7 @@ fn may_be_asking(agent: &Agent) -> bool {
 }
 
 /// The agent and its terminal, if a prompt would reach it now.
-fn ready(sessions: &Sessions, id: &AgentId, manner: Manner) -> Result<(Agent, SessionId), Failure> {
+fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
     let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
@@ -97,20 +99,22 @@ fn ready(sessions: &Sessions, id: &AgentId, manner: Manner) -> Result<(Agent, Se
         }
         _ => {}
     }
-    if !agents.is_in_front(&agent, sessions.foreground(&session)?) {
+    // What was looked at and what is typed into is the same run of the terminal, also if somebody restarts it now.
+    let input = sessions.input(&session)?;
+    if !agents.is_in_front(&agent, input.foreground()) {
         return Err(conflict("is not in front in its terminal; it may be suspended"));
     }
-    Ok((agent, session))
+    Ok((agent, input))
 }
 
 /// Same, before anything is typed.
-fn free(sessions: &Sessions, id: &AgentId, manner: Manner) -> Result<(Agent, SessionId), Failure> {
-    let (agent, session) = ready(sessions, id, manner)?;
+fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
+    let (agent, input) = ready(sessions, id, manner)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
-    if manner == Manner::Resting && (!rests || sessions.has_draft(&session)) {
+    if manner == Manner::Resting && (!rests || sessions.has_draft(input.session())) {
         return Err(Failure::new(FailureKind::Conflict, format!("agent {id} is busy, or somebody is typing there")));
     }
-    Ok((agent, session))
+    Ok((agent, input))
 }
 
 impl Prompts {
@@ -127,29 +131,34 @@ impl Prompts {
     }
 
     /// Would a prompt be typed now?
-    pub fn check(&self, sessions: &Sessions, id: &AgentId, manner: Manner) -> Result<(), Failure> {
+    pub fn check(&self, sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(), Failure> {
         free(sessions, id, manner).map(drop)
     }
 
     /// Types a prompt and submits it.
-    pub fn send(&self, sessions: &Sessions, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
+    pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
         let untouched = |failure| Unsent { failure, typed: false };
-        let _turn = self.turn(&free(sessions, id, manner).map_err(untouched)?.1).map_err(untouched)?;
-        let (_, session) = free(sessions, id, manner).map_err(untouched)?;
+        let _turn = self.turn(free(sessions, id, manner).map_err(untouched)?.1.session()).map_err(untouched)?;
+        let (_, input) = free(sessions, id, manner).map_err(untouched)?;
+        let before = input.typing_count();
         let pasted = paste(text);
         let mut own = Draft::default();
         own.type_in(&pasted);
-        sessions.write(&session, &pasted).map_err(untouched)?;
+        input.write(&pasted).map_err(untouched)?;
         std::thread::sleep(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
-        let (agent, _) = ready(sessions, id, manner).map_err(typed)?;
+        let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
+        let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
+        if !now.is_same_run(&input) {
+            return Err(conflict("the terminal was restarted"));
+        }
         if manner == Manner::Resting {
             // The line was empty before, so anything more on it is somebody else's.
-            if !sessions.submit(&session, own.len().unwrap_or_default()).map_err(typed)? {
-                return Err(typed(Failure::new(FailureKind::Conflict, "somebody is typing there, too")));
+            if !input.submit(own.len().unwrap_or_default()).map_err(typed)? {
+                return Err(conflict("somebody is typing there, too"));
             }
         } else {
-            sessions.write(&session, b"\r").map_err(typed)?;
+            input.write(b"\r").map_err(typed)?;
         }
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
@@ -161,8 +170,8 @@ impl Prompts {
             std::thread::sleep(LOOK_AGAIN);
         }
         // On an empty input line another Enter does nothing. What somebody has typed since then is not ours to submit.
-        if is_silent() && ready(sessions, id, manner).is_ok() {
-            sessions.submit(&session, 0).map_err(typed)?;
+        if is_silent() && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input)) {
+            input.submit_untouched(before + OWN_WRITES).map_err(typed)?;
         }
         Ok(())
     }

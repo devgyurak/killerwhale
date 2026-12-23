@@ -114,8 +114,31 @@ impl Engine {
             ticks: AtomicU32::new(0),
             version,
         };
+        engine.look_again();
         engine.publish(&engine.workspaces());
+        // Worktrees that were created meanwhile around the folder of an old terminal or agent.
+        let agents = engine.sessions.agents().all().into_iter().map(|agent| agent.cwd);
+        let folders: BTreeSet<_> =
+            engine.sessions.all().into_iter().map(|session| session.start_dir).chain(agents).collect();
+        for folder in &folders {
+            // One that cannot be told keeps the owner it had.
+            let _ = engine.current_owner_of(folder);
+        }
         engine
+    }
+
+    /// Worktrees that were deleted while no daemon ran. The terminals of the last run would still count there, even when
+    /// the folder is an ordinary part of the repository around it by now.
+    fn look_again(&self) {
+        let mut workspaces = self.workspaces();
+        let is_lost = |w: &&Workspace| w.present && !self.files.may_exist(&w.path.as_path().join(".git"));
+        let is_git = |id: &ProjectId| workspaces.projects().iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let lost = workspaces.all().iter().filter(is_lost).map(|w| w.project.clone());
+        let outdated: BTreeSet<_> = lost.filter(is_git).collect();
+        for project in &outdated {
+            // Its repository may be on a disk that is not mounted now. Then nothing is known, and nothing changes.
+            let _ = workspaces.refresh(project);
+        }
     }
 
     fn workspaces(&self) -> MutexGuard<'_, Workspaces> {
@@ -205,18 +228,28 @@ impl Engine {
         };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
-        // A worktree that was deleted, and its folder made again as a part of the one around it, maybe of another project.
-        let is_stale = |w: &&Workspace| w.present && w.path != top && top.contains(&w.path) && is_git(&w.project);
-        let stale = known.as_ref().filter(is_stale).map(|w| w.project.clone());
+        let found = project_of(&*self.git, &view.projects, &place);
+        // A worktree that was deleted, and its folder made again as a part of the one around it, or as a worktree of
+        // another project.
+        let is_replaced = |w: &Workspace| w.path == top && found.is_some_and(|project| project.id != w.project);
+        let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
+        let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
+        let real = self.canonical(dir)?;
+        let stale: Vec<_> = view.workspaces.iter().filter(|w| w.path.contains(&real)).filter(is_stale).collect();
         // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
-        let found = project_of(&*self.git, &view.projects, &place);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
-        let outdated: BTreeSet<_> = stale.into_iter().chain(unlisted).collect();
-        if outdated.is_empty() {
+        if stale.is_empty() && unlisted.is_none() {
             return Ok(known);
         }
-        outdated.iter().try_for_each(|id| self.change(|w| w.refresh(id)).map(drop))?;
+        for project in stale.iter().map(|w| &w.project).collect::<BTreeSet<_>>() {
+            // Its repository may be on a disk that is not there. That must not keep others from having the folder.
+            if self.change(|w| w.refresh(project)).is_err() {
+                let ids: Vec<_> = stale.iter().filter(|w| w.project == *project).map(|w| w.id.clone()).collect();
+                self.change(|w| w.mark_missing(&ids))?;
+            }
+        }
+        unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
         self.owner_of(dir)
     }
 
@@ -509,18 +542,25 @@ impl Engine {
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
                 self.find_agents();
+                // Terminals that may be there and that nobody can end. Any other one came after the last look.
+                let mut unclear = 0;
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
                     checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let Workspace { path, present, .. } = self.workspace(&workspace)?;
-                    self.sessions.end_all_in(&workspace, &path, !present, END_TIMEOUT).map_err(|pids| {
+                    let target = self.workspace(&workspace)?;
+                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                       from outside of the worktree";
+                        return Err(Failure::new(FailureKind::Conflict, message));
+                    }
+                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
                         let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
                                        still run in this worktree";
                         Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                     })?;
                 }
-                let removed = self.change(|w| w.remove(&workspace, mode, &confirmed));
+                let removed = self.change(|w| w.remove_with(&workspace, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
                     archive: removed.archive,
@@ -557,9 +597,11 @@ impl Engine {
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
             Request::WriteSession { session, text, submit } => {
-                self.sessions.write(&session, text.as_bytes())?;
+                // Both go to the same run of the terminal, also when somebody restarts it in between.
+                let input = self.sessions.input(&session)?;
+                input.write_all(text.as_bytes(), || false)?;
                 if submit {
-                    self.sessions.write(&session, b"\r")?;
+                    input.write_all(b"\r", || false)?;
                 }
                 Reply::Done
             }
