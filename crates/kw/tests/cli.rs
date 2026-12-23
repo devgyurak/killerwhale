@@ -961,14 +961,25 @@ fn type_until_stuck(terminal: &std::fs::File, size: usize) {
     }
 }
 
-/// The second one stops reading, so the command cannot write what the program prints. In the third one the command cannot
-/// pass on what is typed, or a new size.
+/// Returns when what waits to be read from the terminal gets no more.
+fn wait_until_full(terminal: &std::fs::File) {
+    let waiting = || rustix::io::ioctl_fionread(terminal).unwrap();
+    let mut before = u64::MAX;
+    while waiting() != before {
+        before = waiting();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// In the second one nobody reads what the program prints, so the command cannot write it. In the third one the command
+/// cannot pass on what is typed, or a new size.
 #[rstest]
-#[case::quiet_program("echo ready; read x", 0)]
-#[case::terminal_that_takes_no_more_output("echo ready; yes", 0)]
-#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", 64 * 1024 * 1024)]
+#[case::quiet_program("echo ready; read x", "", 0)]
+#[case::terminal_that_takes_no_more_output("echo ready; read x; yes", "\r", 0)]
+#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", "", 64 * 1024 * 1024)]
 fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(
     #[case] script: &str,
+    #[case] answer: &str,
     #[case] typed: usize,
 ) {
     // Given
@@ -986,7 +997,9 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
     let mut output = std::fs::File::from(outer);
     read_until(&mut output, "ready");
     let during = rustix::termios::tcgetattr(&inner).unwrap();
+    output.write_all(answer.as_bytes()).unwrap();
     type_until_stuck(&output, typed);
+    wait_until_full(&output);
 
     // When
     let pid = rustix::process::Pid::from_child(&attached);
