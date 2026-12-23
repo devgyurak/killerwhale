@@ -13,7 +13,7 @@ use kw_core::session::{GridSize, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Raised on every incompatible change of the types below or of the framing.
+/// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
 
 /// Who is asking, from the environment of the client process.

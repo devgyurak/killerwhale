@@ -116,7 +116,7 @@ pub trait Git: Send + Sync {
     /// The first entry is the main working tree.
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError>;
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError>;
-    /// Ref to base new worktrees on. An error when there are no commits.
+    /// Full name of the ref to base new worktrees on, which nothing else can be called. An error when there are no commits.
     fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError>;
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError>;
     fn add_worktree(&self, new: &NewWorktree<'_>) -> Result<(), GitError>;
@@ -125,20 +125,27 @@ pub trait Git: Send + Sync {
     fn snapshot(&self, worktree: &CanonicalPath, ref_name: &str) -> Result<Snapshot, GitError>;
     /// Removes only if nothing changed since the snapshot. Ignored files that cannot be rebuilt are kept in
     /// `Archive::aside`. `may_hide`: also when git was told not to look at some files, whose changes are lost then. After an
-    /// error other than `Stranded` the worktree is in its place and complete.
+    /// error other than `Stranded` the worktree is in its place and complete. `is_free`: see `remove`.
     fn remove_snapshotted(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
         snapshot: &Snapshot,
         may_hide: bool,
+        is_free: &dyn Fn(&CanonicalPath) -> bool,
     ) -> Result<Retired, GitError>;
+    /// Does git still keep repositories of submodules for a worktree whose folder is gone?
+    fn has_left_submodules(&self, repo: &CanonicalPath, worktree: &CanonicalPath, ignores_case: bool) -> Known<bool>;
     /// Deletes a worktree if it still is as `seen`. After an error other than `Stranded` it is in its place and complete.
+    /// `ignores_case`: what `Files::ignores_case` says, which finds a folder that is gone. `is_free` is asked about the
+    /// place the worktree was moved to, right before it is deleted: whoever came in the meantime is there, too.
     fn remove(
         &self,
         repo: &CanonicalPath,
         worktree: &CanonicalPath,
+        ignores_case: bool,
         seen: &WorktreeInspection,
+        is_free: &dyn Fn(&CanonicalPath) -> bool,
     ) -> Result<Retired, GitError>;
     /// Recreates the worktree from a snapshot, on its branch if that has not moved, otherwise detached, and puts the kept
     /// files back. Can be repeated after a failure.
@@ -150,7 +157,7 @@ pub trait Git: Send + Sync {
         snapshot: &Snapshot,
     ) -> Result<(), GitError>;
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError>;
-    /// Deletes the files kept for an archive.
+    /// Deletes the files kept for an archive. A folder that somebody else put there since then stays.
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
 }
 
@@ -274,6 +281,8 @@ pub trait Processes: Send + Sync {
     fn group_of(&self, pid: u32) -> Option<u32>;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;
+    /// What happens in the terminal of a process. None when that cannot be told.
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse>;
 }
 
 /// The agent programs on this computer.
@@ -287,6 +296,16 @@ pub trait AgentPrograms: Send + Sync {
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
     /// Asks a program how much of the plan is used. None when it cannot tell.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Option<Limits>, String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalUse {
+    /// Process group that has it now.
+    pub foreground: u32,
+    /// Is that the group of the process itself?
+    pub is_own: bool,
+    /// Somebody edits a line, or uses a program that fills the screen. A shell turns this off before it runs anything.
+    pub reads_keys: bool,
 }
 
 /// Screens of terminals, kept so that they survive the daemon.

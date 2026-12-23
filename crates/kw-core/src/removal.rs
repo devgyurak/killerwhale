@@ -103,7 +103,8 @@ pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
         (deleting && some(facts.uncommitted), Blocker::Uncommitted),
         (deleting && some(facts.orphan_commits), Blocker::OrphanCommits),
         (yes(facts.operation_in_progress), Blocker::OperationInProgress),
-        (yes(facts.submodules), Blocker::Submodules),
+        // git keeps their repositories apart from a missing folder, so there they can still be found.
+        (yes(facts.submodules) || (facts.missing && facts.submodules == Known::Unknown), Blocker::Submodules),
         (yes(facts.hidden_changes), Blocker::HiddenChanges),
         (deleting && some(facts.ignored_files), Blocker::IgnoredFiles),
         (facts.missing, Blocker::MissingFolder),
@@ -154,6 +155,22 @@ mod tests {
         // Then
         assert_eq!(found, [Blocker::MissingFolder]);
         assert_eq!(uncounted, [Blocker::MissingFolder, Blocker::Unverified]);
+    }
+
+    #[rstest::rstest]
+    #[case::there(Known::Yes(true))]
+    #[case::cannot_tell(Known::Unknown)]
+    fn given_missing_folder_with_submodules_when_removing_then_their_loss_is_confirmed_on_its_own(
+        #[case] submodules: Known<bool>,
+    ) {
+        // Given
+        let facts = RemovalFacts { missing: true, submodules, ..clean() };
+
+        // When
+        let found = blockers(&facts, RemovalMode::Delete);
+
+        // Then
+        assert_eq!(found, [Blocker::Submodules, Blocker::MissingFolder]);
     }
 
     #[test]

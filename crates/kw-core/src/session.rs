@@ -94,13 +94,19 @@ pub fn is_shell(arguments: &[String]) -> bool {
     shells.contains(&program(arguments))
 }
 
-/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
+/// Is it `kw` itself?
+pub fn is_ours(arguments: &[String]) -> bool {
+    program(arguments) == "kw"
+}
+
+/// A program that may lose nothing when its folder goes away: `kw` itself, or a shell somebody types into. Whether that one
+/// waits at its prompt only its terminal tells, because it runs `source` and loops itself.
 pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[String]>) -> bool {
     // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
     // started by another shell.
     let waits = has_terminal && is_shell(arguments) && !parent.is_some_and(is_shell);
     let is_plain = |word: &String| matches!(word.as_str(), "-l" | "-i" | "-il" | "-li" | "--login");
-    program(arguments) == "kw" || (waits && arguments.iter().skip(1).all(is_plain))
+    is_ours(arguments) || (waits && arguments.iter().skip(1).all(is_plain))
 }
 
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the

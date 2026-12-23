@@ -39,6 +39,8 @@ struct Facts {
     versions: Option<&'static str>,
     /// Subcommands that run without a user, such as servers.
     services: &'static [&'static str],
+    /// Options that take the next argument, which is then no subcommand.
+    with_value: &'static [&'static str],
     prompt: Prompt,
     resume: Resume,
     model: Option<&'static str>,
@@ -56,6 +58,7 @@ impl AgentKind {
             packages: &[],
             versions: None,
             services: &["mcp"],
+            with_value: &["--model", "-m"],
             prompt: Prompt::Argument,
             resume: Resume::Option("--resume"),
             model: Some("--model"),
@@ -66,6 +69,48 @@ impl AgentKind {
                 program: "claude",
                 packages: &["/node_modules/@anthropic-ai/claude-code/"],
                 versions: Some("/claude/versions/"),
+                with_value: &[
+                    "--add-dir",
+                    "--agent",
+                    "--agents",
+                    "--allowed-tools",
+                    "--allowedTools",
+                    "--append-system-prompt",
+                    "--append-system-prompt-file",
+                    "--betas",
+                    "--debug-file",
+                    "--disallowed-tools",
+                    "--disallowedTools",
+                    "--effort",
+                    "--environment",
+                    "--fallback-model",
+                    "--file",
+                    "--input-format",
+                    "--json-schema",
+                    "--max-budget-usd",
+                    "--mcp-config",
+                    "--model",
+                    "--name",
+                    "-n",
+                    "--output-format",
+                    "--permission-mode",
+                    "--permission-prompt-tool",
+                    "--permission-prompts",
+                    "--plugin-dir",
+                    "--plugin-url",
+                    "--remote-control-session-name-prefix",
+                    "--resume",
+                    "-r",
+                    "--session-id",
+                    "--setting-sources",
+                    "--settings",
+                    "--system-prompt",
+                    "--system-prompt-file",
+                    "--system-prompt-snapshot",
+                    "--tools",
+                    "--worktree",
+                    "-w",
+                ],
                 ..BASE
             },
             Self::Codex => Facts {
@@ -74,6 +119,28 @@ impl AgentKind {
                 prefix: Some("codex-"),
                 packages: &["/node_modules/@openai/codex/"],
                 services: &["app-server", "mcp-server", "exec-server", "remote-control", "mcp"],
+                with_value: &[
+                    "--config",
+                    "-c",
+                    "--enable",
+                    "--disable",
+                    "--remote",
+                    "--remote-auth-token-env",
+                    "--image",
+                    "-i",
+                    "--model",
+                    "-m",
+                    "--local-provider",
+                    "--profile",
+                    "-p",
+                    "--sandbox",
+                    "-s",
+                    "--cd",
+                    "-C",
+                    "--add-dir",
+                    "--ask-for-approval",
+                    "-a",
+                ],
                 resume: Resume::Command("resume"),
                 ..BASE
             },
@@ -82,6 +149,41 @@ impl AgentKind {
                 program: "grok",
                 prefix: Some("grok-"),
                 services: &["agent-host", "ah", "leader", "worker", "mcp"],
+                with_value: &[
+                    "--add-dir",
+                    "--agent",
+                    "--agents",
+                    "--allow",
+                    "--cwd",
+                    "--debug-file",
+                    "--deny",
+                    "--disallowed-tools",
+                    "--json-schema",
+                    "--leader-socket",
+                    "--model",
+                    "-m",
+                    "--max-turns",
+                    "--output-format",
+                    "--single",
+                    "-p",
+                    "--permission-mode",
+                    "--prompt-file",
+                    "--prompt-json",
+                    "--resume",
+                    "-r",
+                    "--reasoning-effort",
+                    "--rules",
+                    "--session-id",
+                    "-s",
+                    "--sandbox",
+                    "--system-prompt",
+                    "--system-prompt-file",
+                    "--system-prompt-override",
+                    "--tools",
+                    "--worktree",
+                    "-w",
+                    "--worktree-ref",
+                ],
                 ..BASE
             },
             Self::Pi => Facts {
@@ -106,6 +208,7 @@ impl AgentKind {
                 program: "opencode",
                 packages: &["/node_modules/opencode-ai/"],
                 services: &["serve", "web", "service", "acp", "mcp"],
+                with_value: &["--server", "--session", "-s", "--prompt", "--model", "-m", "--agent", "--log-level"],
                 prompt: Prompt::Option("--prompt"),
                 resume: Resume::Option("--session"),
                 ..BASE
@@ -256,9 +359,16 @@ pub fn recognize(arguments: &[String]) -> Option<AgentKind> {
         (by_program(first)?, 0)
     };
     // What follows `--` is a prompt, also when it is called `serve`.
-    let words = arguments[at + 1..].iter().take_while(|word| *word != "--");
-    let subcommand = words.into_iter().find(|word| !word.starts_with('-'));
-    let is_service = subcommand.is_some_and(|word| kind.facts().services.contains(&word.as_str()));
+    let mut words = arguments[at + 1..].iter().map(String::as_str).take_while(|word| *word != "--");
+    let facts = kind.facts();
+    let mut subcommand = words.next();
+    while let Some(option) = subcommand.filter(|word| word.starts_with('-')) {
+        if facts.with_value.contains(&option) {
+            words.next();
+        }
+        subcommand = words.next();
+    }
+    let is_service = subcommand.is_some_and(|word| facts.services.contains(&word));
     (!is_service).then_some(kind)
 }
 
@@ -288,6 +398,10 @@ mod tests {
     #[case::prompt_called_like_a_service(&["codex", "--", "serve"], Some(AgentKind::Codex))]
     #[case::prompt_that_begins_like_a_service(&["codex", "serve the docs"], Some(AgentKind::Codex))]
     #[case::service_of_another_agent(&["claude", "serve"], Some(AgentKind::Claude))]
+    #[case::folder_called_like_a_service(&["codex", "-C", "mcp"], Some(AgentKind::Codex))]
+    #[case::value_in_the_same_word(&["codex", "--cd=mcp", "app-server"], None)]
+    #[case::service_after_a_value(&["codex", "-c", "a=1", "mcp"], None)]
+    #[case::conversation_called_like_a_service(&["claude", "--resume", "mcp"], Some(AgentKind::Claude))]
     #[case(&["codex", "app-server"], None)]
     #[case(&["codex", "--verbose", "mcp"], None)]
     #[case::desktop_application(&["/Applications/Claude.app/Contents/MacOS/Claude"], None)]

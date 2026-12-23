@@ -9,14 +9,14 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Ids, LiveSessions, Processes, Screens, Store, StoreError, Terminal, TerminalError,
-    TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError, Terminal,
+    TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -550,6 +550,16 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
+        // At its prompt, or it waits for the `kw` that asks us.
+        let waits = |pid: u32| {
+            processes.terminal_of(pid).is_some_and(|now| {
+                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
+            })
+        };
+        let is_harmless = |process: &Process, parent: Option<&[String]>| {
+            is_bystander(&process.arguments, process.interactive, parent)
+                && (is_ours(&process.arguments) || waits(process.pid))
+        };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
         for process in &running {
@@ -563,8 +573,8 @@ impl Sessions {
                     inside.unclear.insert(terminal.clone());
                 }
                 (None, here)
-                    if !is_bystander(&process.arguments, process.interactive, parent)
-                        && here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true) =>
+                    if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
+                        && !is_harmless(process, parent) =>
                 {
                     inside.others.push(process.pid);
                 }
@@ -581,18 +591,23 @@ impl Sessions {
         outside(self.inside(workspace).unwrap_or_default().others, &agents)
     }
 
-    /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
-    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
+    /// and `current` for the one it reports. They return None when they cannot tell.
+    pub fn assign(
+        &self,
+        started: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+        current: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+    ) {
         let mut table = self.table();
         let mut updates = Vec::new();
         let Table { records, standing, .. } = &mut *table;
         for session in records.values_mut() {
-            match owner(&session.cwd) {
+            match current(&session.cwd) {
                 Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
                 Some(None) => drop(standing.remove(&session.id)),
                 None => {}
             }
-            let Some(workspace) = owner(&session.start_dir) else { continue };
+            let Some(workspace) = started(&session.start_dir) else { continue };
             if session.workspace != workspace {
                 session.workspace = workspace;
                 updates.extend(record(session).ok());
@@ -721,17 +736,14 @@ impl TerminalInput {
         self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
     }
 
-    /// Presses Enter, unless somebody has typed something since that count.
-    pub fn submit_untouched(&self, count: u64) -> Result<(), Failure> {
+    /// Presses Enter, unless somebody has typed something since that count. Tells whether it did.
+    pub fn submit_untouched(&self, count: u64) -> Result<bool, Failure> {
         let table = self.sessions.table();
         let is_untouched = |live: &&Live| Arc::ptr_eq(&live.terminal, &self.terminal) && live.typed == count;
+        let Some(live) = table.live.get(&self.id).filter(is_untouched) else { return Ok(false) };
         // Still under the lock, which whoever types next has to wait for.
-        table
-            .live
-            .get(&self.id)
-            .filter(is_untouched)
-            .map_or(Ok(()), |live| live.terminal.write(b"\r"))
-            .map_err(terminal_failure)
+        live.terminal.write(b"\r").map_err(terminal_failure)?;
+        Ok(true)
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

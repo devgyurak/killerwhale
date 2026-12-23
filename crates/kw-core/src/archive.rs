@@ -18,6 +18,20 @@ pub struct Snapshot {
     /// Set when the worktree showed only a part of the repository.
     #[serde(default)]
     pub sparse: Option<Sparse>,
+    /// The folder of the worktree. What is kept stays in it, under another name. A copy of it, as from a backup, is known
+    /// by a file in it.
+    #[serde(default)]
+    pub folder: Option<Folder>,
+}
+
+/// Tells a folder from another one that takes its place later. A move changes nothing of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub inode: u64,
+    /// Nanoseconds since 1970. None on file systems that do not keep it.
+    pub created: Option<u64>,
+    /// Who may open it.
+    pub mode: u32,
 }
 
 /// Which files of the repository a worktree has on disk (`git sparse-checkout`).

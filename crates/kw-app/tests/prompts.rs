@@ -207,6 +207,21 @@ fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_n
     assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\rrm")));
 }
 
+#[test]
+fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submitted() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let sessions = s.sessions.clone();
+    s.after_typing(move || sessions.write(&sessions.all()[0].id, b" and rm -r").unwrap());
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
+}
+
 /// The new program may be anything, also a shell.
 #[test]
 fn given_terminal_restarted_after_the_paste_when_prompting_then_enter_does_not_reach_the_new_program() {

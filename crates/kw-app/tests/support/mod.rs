@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::ports::{
     Attachment, Change, Clock, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError, Terminal,
-    TerminalError, TerminalSpec, Terminals,
+    TerminalError, TerminalSpec, TerminalUse, Terminals,
 };
 use kw_core::id::SessionId;
 use kw_core::project::Millis;
@@ -88,7 +88,7 @@ struct Made {
 
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
-pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64, AtomicU64);
+pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64, AtomicU64, Mutex<HashMap<u32, TerminalUse>>);
 
 impl FakeProcesses {
     pub fn clear(&self) {
@@ -137,6 +137,12 @@ impl FakeProcesses {
         self.2.load(Ordering::SeqCst)
     }
 
+    /// What the terminal of a shell tells. Without this it waits at its prompt.
+    pub fn use_terminal(&self, pid: u32, foreground: u32) {
+        let now = TerminalUse { foreground, is_own: pid == foreground, reads_keys: false };
+        self.3.lock().unwrap().insert(pid, now);
+    }
+
     pub fn end(&self, pid: u32) {
         self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|made| made.process.pid != pid));
     }
@@ -172,6 +178,11 @@ impl Processes for FakeProcesses {
 
     fn started(&self, pid: u32) -> Option<u64> {
         self.find(pid, |made| made.started)
+    }
+
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
+        let waiting = TerminalUse { foreground: pid, is_own: true, reads_keys: true };
+        Some(self.3.lock().unwrap().get(&pid).copied().unwrap_or(waiting))
     }
 }
 
@@ -241,7 +252,9 @@ impl Terminal for FakeTerminal {
             return Err(TerminalError::InputFull);
         }
         self.typed.lock().unwrap().extend_from_slice(bytes);
-        if let Some(hook) = self.after_typing.lock().unwrap().take() {
+        // It may type something itself.
+        let hook = self.after_typing.lock().unwrap().take();
+        if let Some(hook) = hook {
             hook();
         }
         Ok(())

@@ -8,7 +8,7 @@
 use std::io::{Error, Result};
 use std::path::PathBuf;
 
-use kw_app::ports::{Process, Processes};
+use kw_app::ports::{Process, Processes, TerminalUse};
 use rustix::process::Pid;
 
 pub struct SystemProcesses;
@@ -41,6 +41,19 @@ impl Processes for SystemProcesses {
     fn started(&self, pid: u32) -> Option<u64> {
         started(pid)
     }
+
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let (group, foreground, path) = terminal(pid)?;
+        // Only to look at its settings. Must not become our terminal, and must not wait for one that is not connected.
+        let flags = rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::NONBLOCK;
+        let flags = i32::try_from(flags.bits()).ok()?;
+        let file = std::fs::File::options().read(true).custom_flags(flags).open(path).ok()?;
+        let settings = rustix::termios::tcgetattr(&file).ok()?;
+        let reads_keys = !settings.local_modes.contains(rustix::termios::LocalModes::ICANON);
+        Some(TerminalUse { foreground, is_own: group == foreground, reads_keys })
+    }
 }
 
 /// The arguments of a program, each ended by a zero byte. A program that writes its own title fills up with zeros.
@@ -50,6 +63,32 @@ fn split_arguments<'a>(texts: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
         arguments.pop();
     }
     arguments
+}
+
+/// Process group, the one that has the terminal, and the terminal itself.
+#[cfg(target_os = "linux")]
+fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
+    let (_, fields) = stat(pid)?;
+    let number: u32 = fields.get(4)?.parse::<i32>().ok()?.cast_unsigned();
+    let (major, minor) = ((number >> 8) & 0xfff, (number & 0xff) | ((number >> 12) & 0xfff00));
+    let path = match major {
+        4 => format!("/dev/tty{minor}"),
+        136..=143 => format!("/dev/pts/{}", (major - 136) * 256 + minor),
+        _ => return None,
+    };
+    Some((fields.get(2)?.parse().ok()?, fields.get(5)?.parse().ok()?, path.into()))
+}
+
+#[cfg(target_os = "macos")]
+fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-o", "pgid=,tpgid=,tty=", "-p", &pid.to_string()]).env_clear();
+    let output = output_of(&mut ps, std::time::Duration::from_secs(5)).ok()?;
+    let output = String::from_utf8_lossy(&output);
+    let mut words = output.split_whitespace();
+    let (group, foreground) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+    let name = words.next().filter(|name| !name.contains('?'))?;
+    Some((group, foreground, std::path::Path::new("/dev").join(name)))
 }
 
 /// Name and other fields of `/proc/<pid>/stat`: `pid (name) state parent group session terminal …`. The name may contain
