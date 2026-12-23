@@ -15,7 +15,7 @@ use kw_core::session::{GridSize, Session};
 use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
 use crate::changes::Changes;
 use crate::ports::{Attachment, Files, Git, GitError};
-use crate::sessions::{NewTerminal, Sessions, TerminalInput};
+use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -72,9 +72,11 @@ impl Engine {
         changes: Arc<Changes>,
         version: String,
     ) -> Self {
+        // What was moved while no daemon ran is found by comparing with what was stored.
+        let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
-            view: RwLock::default(),
+            view: RwLock::new(Arc::new(stored)),
             sessions,
             files,
             git,
@@ -122,11 +124,11 @@ impl Engine {
         };
         let view = Arc::new(view);
         let before = std::mem::replace(&mut *self.view.write().unwrap_or_else(PoisonError::into_inner), view.clone());
-        for old in &before.workspaces {
-            if let Some(new) = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path) {
-                self.sessions.follow(&new.id, old.path.as_path(), new.path.as_path());
-            }
-        }
+        let moves = before.workspaces.iter().filter_map(|old| {
+            let new = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path)?;
+            Some(Move { workspace: new.id.clone(), from: old.path.clone(), to: new.path.clone() })
+        });
+        self.sessions.follow(&moves.collect::<Vec<_>>());
         // A terminal may have been started before its project was added, or outlive its workspace.
         self.assign();
         self.changes.announce();

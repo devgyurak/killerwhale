@@ -405,7 +405,7 @@ fn given_files_committed_before_their_rules_when_archiving_then_restoring_brings
     write(&path.join(".env"), "SECRET=1\n");
     // As after a checkout that took a while: git trusts the times of the files and does not read them.
     let index = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("index");
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
     std::fs::File::options().write(true).open(index).unwrap().set_modified(later).unwrap();
     let before = ["big.bin", "mixed.bat", ".env"].map(|name| read(&path.join(name)));
 

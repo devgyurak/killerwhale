@@ -143,6 +143,20 @@ fn record(session: &Session) -> Result<Change, Failure> {
     Ok(Change::Put { kind: SESSION, id: session.id.to_string(), json })
 }
 
+/// A workspace that is in another place now.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub workspace: WorkspaceId,
+    pub from: CanonicalPath,
+    pub to: CanonicalPath,
+}
+
+impl Move {
+    fn rebased(&self, path: &Path) -> Option<PathBuf> {
+        rebased(path, self.from.as_path(), self.to.as_path())
+    }
+}
+
 /// Where something is now that was in a folder before that was moved.
 fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     // An empty rest would leave a slash at the end.
@@ -541,28 +555,38 @@ impl Sessions {
         self.inside(workspace).unwrap_or_default().others
     }
 
-    /// A workspace was moved. Terminals that run know where their folder is, the others go along with the workspace.
-    pub fn follow(&self, workspace: &WorkspaceId, from: &Path, to: &Path) {
+    /// Workspaces were moved. Terminals that run know where their folder is, the others go along with the workspace. All
+    /// moves are applied at once: one may lead to where another begins.
+    pub fn follow(&self, moves: &[Move]) {
+        if moves.is_empty() {
+            return;
+        }
         let is_there = |dir: &Path| self.ports.files.is_dir(dir);
+        // The innermost one that holds the folder.
+        let of = |dir: &Path| {
+            let holding = moves.iter().filter(|of| dir.starts_with(of.from.as_path()));
+            holding.max_by_key(|of| of.from.as_path().components().count())
+        };
         let mut table = self.table();
         let mut updates = Vec::new();
         let Table { records, live, .. } = &mut *table;
         for session in records.values_mut() {
             let is_held = live.get(&session.id).is_some_and(|live| live.folder.is_some());
-            let mut moved = false;
+            let own = moves.iter().find(|of| session.workspace.as_ref() == Some(&of.workspace));
             // Something else may have been made in the old place, and terminals may have been started there since then.
-            if !is_held
-                && (session.workspace.as_ref() == Some(workspace) || !is_there(&session.start_dir))
-                && let Some(dir) = rebased(&session.start_dir, from, to)
-            {
-                (session.start_dir, moved) = (dir, true);
-            }
-            if (moved || !is_there(&session.cwd))
-                && let Some(dir) = rebased(&session.cwd, from, to)
-            {
-                (session.cwd, moved) = (dir, true);
-            }
-            if moved {
+            let start = own
+                .and_then(|own| own.rebased(&session.start_dir))
+                .or_else(|| {
+                    of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
+                })
+                .filter(|_| !is_held);
+            let cwd = own
+                .filter(|_| start.is_some())
+                .and_then(|own| own.rebased(&session.cwd))
+                .or_else(|| of(&session.cwd).filter(|_| !is_there(&session.cwd))?.rebased(&session.cwd));
+            if start.is_some() || cwd.is_some() {
+                session.start_dir = start.unwrap_or_else(|| session.start_dir.clone());
+                session.cwd = cwd.unwrap_or_else(|| session.cwd.clone());
                 updates.extend(record(session).ok());
             }
         }

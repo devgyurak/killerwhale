@@ -838,12 +838,15 @@ fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along(
     assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
 }
 
-/// The second one finds something else in the old place.
+/// Something else may be in the old place by then, and the daemon may have been away.
 #[rstest]
-#[case::old_place_is_empty(false)]
-#[case::ordinary_folder_in_the_old_place(true)]
+#[case::old_place_is_empty(false, false)]
+#[case::ordinary_folder_in_the_old_place(true, false)]
+#[case::moved_while_no_daemon_ran(false, true)]
+#[case::moved_while_no_daemon_ran_and_made_again(true, true)]
 fn given_ended_terminal_when_git_moves_its_worktree_then_it_goes_along_and_starts_again_there(
     #[case] made_again: bool,
+    #[case] is_away: bool,
 ) {
     // Given
     let world = World::new();
@@ -858,6 +861,7 @@ fn given_ended_terminal_when_git_moves_its_worktree_then_it_goes_along_and_start
     let before = place_of(&world, &terminal);
 
     // When
+    is_away.then(|| world.kw("", &["daemon", "stop"]));
     world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
     made_again.then(|| std::fs::create_dir_all(world.path(web)).unwrap());
     world.kw("", &["terminal", "restart", &terminal]);

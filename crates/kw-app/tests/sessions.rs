@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
-use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -359,7 +359,11 @@ fn given_ended_terminal_that_went_to_another_folder_when_its_workspace_is_moved_
     s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))), |_| None);
 
     // When
-    s.sessions.follow(&WorkspaceId::new("ws_1"), Path::new("/w/app"), Path::new("/w/new"));
+    let moved = |id: &str, from: &str, to: &str| {
+        let [from, to] = [from, to].map(|path| CanonicalPath::new(path).unwrap());
+        Move { workspace: WorkspaceId::new(id), from, to }
+    };
+    s.sessions.follow(&[moved("ws_1", "/w/app", "/w/new"), moved("ws_2", "/w/new", "/w/app")]);
 
     // Then
     let session = s.sessions.get(&id).unwrap();
