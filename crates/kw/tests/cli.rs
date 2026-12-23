@@ -53,6 +53,12 @@ impl World {
         self.dir.path().canonicalize().unwrap().join(relative)
     }
 
+    fn git(&self, dir: &str, args: &[&str]) {
+        let mut git = Command::new("git");
+        isolated(&mut git, &self.path(""));
+        assert!(git.current_dir(self.path(dir)).args(args).status().unwrap().success());
+    }
+
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
         isolated(&mut command, &self.path(""));
@@ -1065,6 +1071,56 @@ fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_s
     assert_eq!(owner(), before);
 }
 
+/// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
+fn terminal_in_worktree(world: &World, repo: &str) -> (String, String) {
+    let project = world.id(repo, &["project", "add", "."]);
+    world.git(repo, &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = format!("{repo}/trees/fix/packages/web");
+    let terminal = world.id(&web, &["terminal", "create", "--", "sleep", "60"]);
+    (project, terminal)
+}
+
+/// The worktree a terminal belongs to.
+fn place_of(world: &World, terminal: &str) -> PathBuf {
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let owner = find(&state["sessions"], |s| s["id"] == terminal)["workspace"].clone();
+    assert!(owner.is_string(), "it belongs to no worktree");
+    find(&state["workspaces"], |w| w["id"] == owner)["path"].as_str().unwrap().into()
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    let (project, terminal) = terminal_in_worktree(&world, "app");
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_a_folder_above_becomes_a_link_to_its_new_place_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("dev")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let (_, terminal) = terminal_in_worktree(&world, "dev/app");
+
+    // When
+    std::fs::rename(world.path("dev"), world.path("moved")).unwrap();
+    std::os::unix::fs::symlink(world.path("moved"), world.path("dev")).unwrap();
+    world.git("moved/app", &["worktree", "repair", "trees/fix"]);
+    world.kw("moved/app", &["project", "add", "."]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("moved/app/trees/fix"));
+}
+
 #[test]
 fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
     // Given
@@ -1238,14 +1294,25 @@ fn type_until_stuck(terminal: &std::fs::File, size: usize) {
     }
 }
 
-/// The second one stops reading, so the command cannot write what the program prints. In the third one the command cannot
-/// pass on what is typed, or a new size.
+/// Returns when what waits to be read from the terminal gets no more.
+fn wait_until_full(terminal: &std::fs::File) {
+    let waiting = || rustix::io::ioctl_fionread(terminal).unwrap();
+    let mut before = u64::MAX;
+    while waiting() != before {
+        before = waiting();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// In the second one nobody reads what the program prints, so the command cannot write it. In the third one the command
+/// cannot pass on what is typed, or a new size.
 #[rstest]
-#[case::quiet_program("echo ready; read x", 0)]
-#[case::terminal_that_takes_no_more_output("echo ready; yes", 0)]
-#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", 64 * 1024 * 1024)]
+#[case::quiet_program("echo ready; read x", "", 0)]
+#[case::terminal_that_takes_no_more_output("echo ready; read x; yes", "\r", 0)]
+#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", "", 64 * 1024 * 1024)]
 fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(
     #[case] script: &str,
+    #[case] answer: &str,
     #[case] typed: usize,
 ) {
     // Given
@@ -1263,7 +1330,9 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
     let mut output = std::fs::File::from(outer);
     read_until(&mut output, "ready");
     let during = rustix::termios::tcgetattr(&inner).unwrap();
+    output.write_all(answer.as_bytes()).unwrap();
     type_until_stuck(&output, typed);
+    wait_until_full(&output);
 
     // When
     let pid = rustix::process::Pid::from_child(&attached);

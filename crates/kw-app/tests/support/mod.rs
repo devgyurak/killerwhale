@@ -3,15 +3,16 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kw_app::ports::{
-    Attachment, Change, Clock, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError, Terminal,
-    TerminalError, TerminalSpec, TerminalUse, Terminals,
+    Attachment, Change, Clock, Files, HeldFolder, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError,
+    Terminal, TerminalError, TerminalSpec, TerminalUse, Terminals,
 };
 use kw_core::id::SessionId;
+use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
 
@@ -298,5 +299,41 @@ pub fn eventually(mut happened: impl FnMut() -> bool) {
     while !happened() {
         assert!(std::time::Instant::now() < until, "it never happened");
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Folders that are elsewhere by now. Nothing else of the file system is used.
+#[derive(Default)]
+pub struct MovedFolders(pub Arc<Mutex<HashMap<PathBuf, PathBuf>>>);
+
+struct Moved(Arc<Mutex<HashMap<PathBuf, PathBuf>>>, PathBuf);
+
+impl HeldFolder for Moved {
+    fn path(&self) -> Option<PathBuf> {
+        Some(self.0.lock().unwrap().get(&self.1).unwrap_or(&self.1).clone())
+    }
+}
+
+impl Files for MovedFolders {
+    fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+        Ok(CanonicalPath::new(path).unwrap())
+    }
+    fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+        self.canonicalize(path)
+    }
+    fn ignores_case(&self, _: &Path) -> bool {
+        false
+    }
+    fn is_dir(&self, _: &Path) -> bool {
+        true
+    }
+    fn may_exist(&self, _: &Path) -> bool {
+        true
+    }
+    fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn hold(&self, path: &Path) -> std::io::Result<Box<dyn HeldFolder>> {
+        Ok(Box::new(Moved(self.0.clone(), path.to_path_buf())))
     }
 }

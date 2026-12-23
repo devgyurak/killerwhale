@@ -15,8 +15,8 @@ use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError, Terminal,
-    TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError,
+    Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -29,6 +29,7 @@ pub struct SessionPorts {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
     pub processes: Arc<dyn Processes>,
+    pub files: Arc<dyn Files>,
 }
 
 struct Live {
@@ -37,6 +38,8 @@ struct Live {
     saved_at: u64,
     /// How often somebody has typed something.
     typed: u64,
+    /// The folder it was started in. None when it could not be opened.
+    folder: Option<Box<dyn HeldFolder>>,
 }
 
 #[derive(Default)]
@@ -268,6 +271,7 @@ impl Sessions {
         // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
         // and its folder may get another owner.
         let before = self.reserve(session.clone())?;
+        let folder = self.ports.files.hold(&session.start_dir).ok();
         let started = self.spawn(&session, workspace, previous, first);
         let mut table = self.table();
         table.starting.remove(&id);
@@ -279,7 +283,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0 });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder });
                 }
                 Ok(session)
             }
@@ -592,7 +596,8 @@ impl Sessions {
     }
 
     /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
-    /// and `current` for the one it reports. They return None when they cannot tell.
+    /// and `current` for the one it reports. They return None when they cannot tell. A folder that was moved to another
+    /// workspace, or along with its own, takes its terminals with it.
     pub fn assign(
         &self,
         started: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
@@ -600,8 +605,19 @@ impl Sessions {
     ) {
         let mut table = self.table();
         let mut updates = Vec::new();
-        let Table { records, standing, .. } = &mut *table;
+        let Table { records, standing, live, .. } = &mut *table;
         for session in records.values_mut() {
+            let folder = live.get(&session.id).and_then(|live| live.folder.as_ref());
+            let moved = folder.and_then(|folder| folder.path()).filter(|path| *path != session.start_dir);
+            if let Some(path) = moved
+                && matches!(started(&path), Some(Some(_)))
+            {
+                if session.cwd == session.start_dir {
+                    session.cwd.clone_from(&path);
+                }
+                session.start_dir = path;
+                updates.extend(record(session).ok());
+            }
             match current(&session.cwd) {
                 Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
                 Some(None) => drop(standing.remove(&session.id)),
@@ -702,6 +718,14 @@ pub struct TerminalInput {
 }
 
 impl TerminalInput {
+    /// All of it, or nothing when the program has not read what it got before and there is no room for it.
+    pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
+        self.sessions.count_typing(&self.id);
+        self.terminal.write(bytes).map_err(terminal_failure)?;
+        self.sessions.typed(&self.id, bytes);
+        Ok(())
+    }
+
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
     /// Gives up when `wanted` says so.
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {

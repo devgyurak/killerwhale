@@ -19,18 +19,20 @@ use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, SessionState};
 use rstest::rstest;
-use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
 struct Setup {
     sessions: Arc<Sessions>,
     terminals: Arc<FakeTerminals>,
     processes: Arc<FakeProcesses>,
+    files: Arc<MovedFolders>,
 }
 
 fn setup() -> Setup {
     let terminals = Arc::new(FakeTerminals::default());
     let processes = Arc::new(FakeProcesses::default());
     processes.clear();
+    let files = Arc::new(MovedFolders::default());
     let ports = SessionPorts {
         store: Arc::new(MemoryStore::default()),
         screens: Arc::new(MemoryScreens::default()),
@@ -38,6 +40,7 @@ fn setup() -> Setup {
         clock: Arc::new(SetClock::default()),
         ids: Arc::new(Counter::default()),
         processes: processes.clone(),
+        files: files.clone(),
     };
     let agents = AgentPorts {
         store: ports.store.clone(),
@@ -48,7 +51,7 @@ fn setup() -> Setup {
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
     sessions.agents().scan(&Vec::new, &|_| None);
-    Setup { sessions, terminals, processes }
+    Setup { sessions, terminals, processes, files }
 }
 
 fn place(id: &WorkspaceId, path: &str) -> Workspace {
@@ -307,6 +310,51 @@ fn given_terminal_with_a_program_of_another_user_when_removing_an_unrelated_work
     // Then
     assert_eq!((counted, ended), (working(1, 0), Ok(1)));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_no_room_for_input_when_writing_it_whole_then_nothing_of_it_arrives() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    let text = vec![b'x'; 200 * 1024];
+    let input = s.sessions.input(&id).unwrap();
+    s.terminals.refuse_input.store(1, Ordering::SeqCst);
+
+    // When
+    let refused = input.write_whole(&text);
+    let between = s.terminals.typed.lock().unwrap().len();
+    let accepted = input.write_whole(&text);
+
+    // Then
+    assert!(refused.is_err() && accepted.is_ok());
+    assert_eq!((between, s.terminals.typed.lock().unwrap().len()), (0, text.len()));
+}
+
+#[rstest]
+#[case::inside_a_workspace("/w/new/web", "/w/new/web", Some("ws_1"))]
+#[case::to_a_place_of_nobody("/elsewhere/web", "/w/app/packages/web", Some("ws_2"))]
+fn given_running_terminal_whose_folder_was_moved_when_assigning_then_it_goes_along_if_a_workspace_has_it(
+    #[case] to: &str,
+    #[case] folder: &str,
+    #[case] owner: Option<&str>,
+) {
+    // Given
+    let s = setup();
+    let session = s.sessions.create(terminal()).unwrap();
+    s.files.0.lock().unwrap().insert(session.start_dir.clone(), to.into());
+    let owner_of = |dir: &Path| {
+        let mut all = [("/w/new", "ws_1"), ("/w/app", "ws_2")].into_iter();
+        Some(all.find(|(place, _)| dir.starts_with(place)).map(|(_, id)| WorkspaceId::new(id)))
+    };
+
+    // When
+    s.sessions.assign(owner_of, owner_of);
+
+    // Then
+    let session = s.sessions.get(&session.id).unwrap();
+    assert_eq!((session.start_dir.as_path(), session.cwd.as_path()), (Path::new(folder), Path::new(folder)));
+    assert_eq!(session.workspace, owner.map(WorkspaceId::new));
 }
 
 #[test]

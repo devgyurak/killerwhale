@@ -17,7 +17,7 @@ use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::session::GridSize;
 use rstest::rstest;
 use serde_json::json;
-use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
 const TYPED: &str = "\x1b[200~fix `it`\x1b[201~";
 const AGENT: u32 = 200;
@@ -54,6 +54,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
         clock: clock.clone(),
         ids: ids.clone(),
         processes: processes.clone(),
+        files: Arc::new(MovedFolders::default()),
     };
     let agents = AgentPorts { store, clock: clock.clone(), ids, processes: processes.clone() };
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());

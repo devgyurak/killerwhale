@@ -172,6 +172,13 @@ pub trait Files: Send + Sync {
     /// Counts as present when it cannot be checked.
     fn may_exist(&self, path: &Path) -> bool;
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    /// Follows a folder from now on, wherever it is moved. An error when it is not there.
+    fn hold(&self, path: &Path) -> std::io::Result<Box<dyn HeldFolder>>;
+}
+
+pub trait HeldFolder: Send + Sync {
+    /// Where it is now, without links. None when it was deleted or that cannot be told.
+    fn path(&self) -> Option<PathBuf>;
 }
 
 /// Terminals and other programs working in a workspace.

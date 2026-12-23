@@ -493,12 +493,10 @@ impl Engine {
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
             Request::WriteSession { session, text, submit } => {
-                // Both go to the same run of the terminal, also when somebody restarts it in between.
-                let input = self.sessions.input(&session)?;
-                input.write_all(text.as_bytes(), || false)?;
-                if submit {
-                    input.write_all(b"\r", || false)?;
-                }
+                // In one piece: who is told that it failed can send it again without anything arriving twice.
+                let mut text = text.into_bytes();
+                text.extend(submit.then_some(b'\r'));
+                self.sessions.input(&session)?.write_whole(&text)?;
                 Reply::Done
             }
             Request::ReadSession { session } => Reply::Text(self.sessions.text(&session)?),
