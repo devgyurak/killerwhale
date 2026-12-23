@@ -54,6 +54,11 @@ code = ["crates/kw-ipc/**", "crates/kw/**"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
+why = "The window: what it shows, and how it draws terminals"
+code = ["crates/kw-gui/**"]
+docs = ["docs/architecture.md"]
+
+[[rule]]
 why = "Pinned porting commit"
 code = ["docs/orca-upstream.toml"]
 docs = ["docs/orca-parity.md"]

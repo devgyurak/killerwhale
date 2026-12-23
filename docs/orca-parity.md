@@ -106,7 +106,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |
-| Tree of agents, workers, and their subagents per project | User decision. The data and `kw agent tree` exist, the diagram is planned | in progress |
+| Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman` | planned |
 
 ## Moving the pinned commit

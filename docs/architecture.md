@@ -1,6 +1,6 @@
 # Architecture
 
-killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the GUI (planned). Closing a client never ends an agent. The daemon is the only writer of stored data.
+killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
 
 ## Layers
 
@@ -26,6 +26,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program |
+| `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in |
 
 ## Daemon
 
@@ -100,6 +101,12 @@ Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/k
 
 - **Layout.** Each workspace has its own tabs, in groups that share the window as splits within splits. <!-- sync: crates/kw-core/src/layout.rs::Node --> A tab is shown once. Every terminal of the workspace has a tab, also one an agent or `kw` has started, which does not come to the front by itself.
 - **Kept by the daemon.** How the window looked is one document. <!-- sync: crates/kw-core/src/ui.rs::Ui --> The layout of an archived workspace stays until the archive is discarded. A document nobody can read any more is replaced by an empty one, because the window has to open. A damaged layout is repaired.
+- **A client like any other.** The window has no data of its own. One thread follows the state of the daemon and keeps only the newest one, each terminal has a reader and a writer, and every request has a thread, so the window never waits. <!-- sync: crates/kw-gui/src/link.rs::Backend --> It starts the daemon once. When the daemon is stopped later, the window says so, keeps what it knew, and starts it only when the user wants that.
+- **Terminals** get the snapshot and then the bytes, and keep their own libghostty state for drawing. Only the terminals in front and the eight seen last have one; the others are opened again when somebody looks. <!-- sync: crates/kw-gui/src/shell.rs::MOST_HIDDEN=8 --> Output is taken in portions, so a flood does not keep the window from answering keys. Lines that did not change are not shaped again.
+- **Colors and fonts** of terminals come from the user's Ghostty settings, which are only read. Everything around them is ours: warm graphite or paper, hairlines, and one orange that means "this needs you" and nothing else. Every state has its own shape, too. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
+- **Agents tab.** Trees of who works for whom in the project, with subagents below who started them. A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
+- **Ending.** A shell the user leaves with success closes its tab. Everything else stays with its last screen, to be restarted or closed. Closing a tab in which something runs asks first.
+- **Tests** draw into a picture without a screen, so they never open a window. With `KW_GUI_SHOTS=<folder>` they leave the pictures there.
 
 ## Workspace settings
 

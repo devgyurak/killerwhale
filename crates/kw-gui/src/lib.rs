@@ -1,0 +1,18 @@
+//! The window: projects and agents beside the terminals they run in.
+//!
+//! The daemon owns everything that lasts. The window shows its state, sends requests, and can end at any time.
+
+pub mod dialogs;
+pub mod emulator;
+pub mod ghostty;
+pub mod graph;
+pub mod keys;
+pub mod link;
+pub mod palette;
+pub mod pane;
+pub mod panes;
+pub mod shell;
+pub mod sidebar;
+pub mod store;
+pub mod terminal;
+pub mod theme;

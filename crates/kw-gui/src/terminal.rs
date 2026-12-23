@@ -1,0 +1,596 @@
+//! One terminal in the window.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
+};
+use kw_core::session::GridSize;
+use libghostty_vt::mouse;
+use libghostty_vt::style::Underline;
+
+use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Row, Run, Spot, UnsafePaste};
+use crate::ghostty::{Color, CursorShape, Settings};
+use crate::keys;
+
+actions!(terminal, [Copy, Paste, SelectAll]);
+
+/// Name of the terminal in key bindings.
+pub const CONTEXT: &str = "Terminal";
+const DEFAULT_FONT_SIZE: f32 = 13.0;
+const FAINT: f32 = 0.5;
+#[cfg(target_os = "macos")]
+const USUAL_FONTS: [&str; 3] = ["JetBrains Mono", "SF Mono", "Menlo"];
+#[cfg(not(target_os = "macos"))]
+const USUAL_FONTS: [&str; 3] = ["JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono"];
+
+/// Where input goes. Must not wait: a program that takes no input would freeze the window.
+pub trait Wire: 'static {
+    fn send(&self, bytes: Vec<u8>);
+    fn resize(&self, size: GridSize);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalSignal {
+    /// Text that could run commands. Pasting it again confirmed types it.
+    UnsafePaste(String),
+}
+
+pub fn hsla(color: Color) -> Hsla {
+    let part = |value: u8| f32::from(value) / 255.0;
+    Rgba { r: part(color.0), g: part(color.1), b: part(color.2), a: 1.0 }.into()
+}
+
+/// Fonts and measures, the same for all terminals.
+#[derive(Clone)]
+struct Type {
+    font: Font,
+    size: Pixels,
+}
+
+impl Type {
+    fn new(settings: &Settings, cx: &App) -> Self {
+        let installed = cx.text_system().all_font_names();
+        let wanted = settings.font_families.iter().map(String::as_str).chain(USUAL_FONTS);
+        let mut found = wanted.filter(|name| installed.iter().any(|font| font == name)).map(str::to_owned);
+        let family = found.next().unwrap_or_else(|| "monospace".to_owned());
+        let font = Font {
+            family: family.into(),
+            // Each character has its own cell.
+            features: FontFeatures::disable_ligatures(),
+            fallbacks: Some(FontFallbacks::from_fonts(found.collect())),
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        };
+        Self { font, size: px(settings.font_size.unwrap_or(DEFAULT_FONT_SIZE)) }
+    }
+
+    fn cell(&self, window: &Window) -> CellSize {
+        let text = window.text_system();
+        let font = text.resolve_font(&self.font);
+        let width = text.advance(font, self.size, 'M').map_or(self.size * 0.6, |advance| advance.width);
+        let height = text.ascent(font, self.size) + text.descent(font, self.size).abs();
+        // Cells that end between two pixels would leave lines between filled ones.
+        let scale = window.scale_factor();
+        let whole = |length: Pixels| ((f32::from(length) * scale).ceil() / scale).max(1.0);
+        CellSize { width: whole(width), height: whole(height) }
+    }
+
+    fn run(&self, text: &str, ink: &Ink) -> TextRun {
+        let mut font = self.font.clone();
+        if ink.is_bold {
+            font.weight = FontWeight::BOLD;
+        }
+        if ink.is_italic {
+            font.style = FontStyle::Italic;
+        }
+        let mut color = hsla(ink.color);
+        if ink.is_faint {
+            color.a = FAINT;
+        }
+        let thickness = px((f32::from(self.size) / 14.0).max(1.0));
+        TextRun {
+            len: text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: ink.underline.map(|(line, color)| UnderlineStyle {
+                thickness: if line == Underline::Double { thickness * 2.0 } else { thickness },
+                color: Some(hsla(color)),
+                wavy: line == Underline::Curly,
+            }),
+            strikethrough: ink.is_struck.then_some(StrikethroughStyle { thickness, color: Some(color) }),
+        }
+    }
+
+    fn shape(&self, run: &Run, cell: CellSize, window: &Window) -> ShapedLine {
+        let width = px(cell.width * f32::from(run.width));
+        let style = self.run(&run.text, &run.ink);
+        window.text_system().shape_line(run.text.clone().into(), self.size, &[style], Some(width))
+    }
+}
+
+type Shaped = (Arc<Row>, Vec<(u16, ShapedLine)>);
+
+pub struct TerminalView {
+    emulator: Emulator,
+    wire: Box<dyn Wire>,
+    focus: FocusHandle,
+    look: Type,
+    cursor_text: Option<Color>,
+    padding: Point<Pixels>,
+    /// Size last asked for. The daemon tells when the terminal has it.
+    wanted: Option<GridSize>,
+    cell: CellSize,
+    rows: Vec<Shaped>,
+    /// Text the input method is still composing.
+    composing: String,
+    began: Instant,
+    is_selecting: bool,
+    /// Button that a program which follows the mouse believes to be held.
+    held: Option<mouse::Button>,
+    /// Part of a line that the wheel has turned.
+    turned: f32,
+    /// Upper left corner of the first cell, as it was last drawn.
+    origin: Point<Pixels>,
+}
+
+impl EventEmitter<TerminalSignal> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Failures of the library mean that it is out of memory or was used wrongly. The terminal stays as it is then.
+fn or_nothing<T: Default>(result: Result<T, libghostty_vt::Error>) -> T {
+    result.unwrap_or_default()
+}
+
+impl TerminalView {
+    pub fn new(emulator: Emulator, settings: &Settings, wire: impl Wire, cx: &mut Context<Self>) -> Self {
+        Self {
+            emulator,
+            wire: Box::new(wire),
+            focus: cx.focus_handle(),
+            look: Type::new(settings, cx),
+            cursor_text: settings.cursor_text,
+            padding: point(px(settings.padding_x.unwrap_or(6.0)), px(settings.padding_y.unwrap_or(4.0))),
+            wanted: None,
+            cell: CellSize { width: 8.0, height: 16.0 },
+            rows: Vec::new(),
+            composing: String::new(),
+            began: Instant::now(),
+            is_selecting: false,
+            held: None,
+            turned: 0.0,
+            origin: Point::default(),
+        }
+    }
+
+    pub fn emulator(&mut self) -> &mut Emulator {
+        &mut self.emulator
+    }
+
+    pub fn feed(&mut self, output: &[u8], cx: &mut Context<Self>) {
+        self.emulator.feed(output);
+        cx.notify();
+    }
+
+    /// The daemon has changed the size of the terminal.
+    pub fn resized(&mut self, size: GridSize, cx: &mut Context<Self>) {
+        or_nothing(self.emulator.resize(size));
+        cx.notify();
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.wire.send(bytes);
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let is_alt = self.emulator.is_alt(keys::mods(event.keystroke.modifiers));
+        // The input method may be in the middle of a word, and then needs also Enter and the arrows.
+        if !self.composing.is_empty() || keys::is_text(&event.keystroke, is_alt) && !self.emulator.wants_all_keys() {
+            return;
+        }
+        // Shortcuts of the window have been looked at already. Others with Command do nothing in a terminal.
+        if event.keystroke.modifiers.platform && !self.emulator.wants_all_keys() {
+            return;
+        }
+        let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
+        self.send(bytes);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        match or_nothing(self.emulator.selected_text()) {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
+        }
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        or_nothing(self.emulator.select_all());
+        cx.notify();
+    }
+
+    fn paste_clipboard(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste(&text, false, cx);
+        }
+    }
+
+    /// Types text somebody copied. Unless they have confirmed it, not when it could run commands.
+    pub fn paste(&mut self, text: &str, is_confirmed: bool, cx: &mut Context<Self>) {
+        match self.emulator.paste(text, is_confirmed) {
+            Ok(Ok(bytes)) => self.send(bytes),
+            Ok(Err(UnsafePaste)) => cx.emit(TerminalSignal::UnsafePaste(text.to_owned())),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
+    fn spot(&self, position: Point<Pixels>) -> Spot {
+        let inside = position - self.origin;
+        Spot { x: inside.x.into(), y: inside.y.into() }
+    }
+
+    fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let spot = self.spot(event.position);
+        // Shift selects also while the program follows the mouse.
+        if self.emulator.follows_mouse() && !event.modifiers.shift {
+            let button = button(event.button);
+            self.held = button;
+            let bytes = self.emulator.mouse(mouse::Action::Press, button, keys::mods(event.modifiers), spot);
+            self.send(or_nothing(bytes));
+        } else if event.button == MouseButton::Left {
+            self.is_selecting = true;
+            or_nothing(self.emulator.select_from(spot, self.began.elapsed()));
+        }
+        cx.notify();
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, is_over: bool, cx: &mut Context<Self>) {
+        let spot = self.spot(event.position);
+        if self.is_selecting {
+            or_nothing(self.emulator.select_to(spot, event.modifiers.alt));
+            cx.notify();
+        } else if (is_over || self.held.is_some()) && self.emulator.follows_mouse() {
+            let bytes = self.emulator.mouse(mouse::Action::Motion, self.held, keys::mods(event.modifiers), spot);
+            self.send(or_nothing(bytes));
+        }
+    }
+
+    fn released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.is_selecting && event.button == MouseButton::Left {
+            self.is_selecting = false;
+            or_nothing(self.emulator.end_selecting());
+            cx.notify();
+        } else if self.held.is_some() && self.held == button(event.button) {
+            let spot = self.spot(event.position);
+            let bytes = self.emulator.mouse(mouse::Action::Release, self.held, keys::mods(event.modifiers), spot);
+            self.held = None;
+            self.send(or_nothing(bytes));
+        }
+    }
+
+    fn turned(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.turned -= match event.delta {
+            ScrollDelta::Pixels(moved) => f32::from(moved.y) / self.cell.height,
+            ScrollDelta::Lines(moved) => moved.y,
+        };
+        // Whole lines are used up, the rest waits for more.
+        #[expect(clippy::cast_possible_truncation)]
+        let lines = self.turned.trunc() as i32;
+        self.turned = self.turned.fract();
+        if lines != 0 {
+            let spot = self.spot(event.position);
+            let bytes = self.emulator.wheel(lines, keys::mods(event.modifiers), spot);
+            self.send(or_nothing(bytes));
+            cx.notify();
+        }
+    }
+
+    /// Asks for the size that fits, and reads and shapes what changed.
+    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<Frame> {
+        let cell = self.look.cell(window);
+        if cell != self.cell {
+            self.cell = cell;
+            self.rows.clear();
+        }
+        or_nothing(self.emulator.set_cell(cell));
+        self.origin = bounds.origin + self.padding;
+        // Truncation leaves out the last cell when only a part of it fits.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = |space: Pixels, size: f32| (f32::from(space) / size) as u16;
+        let columns = count(bounds.size.width - self.padding.x * 2.0, cell.width);
+        let rows = count(bounds.size.height - self.padding.y * 2.0, cell.height);
+        let fits = GridSize { cols: columns, rows };
+        if columns > 0 && rows > 0 && self.wanted.replace(fits) != Some(fits) {
+            self.wire.resize(fits);
+        }
+        let frame = self.emulator.frame().ok()?.clone();
+        self.rows.truncate(frame.rows.len());
+        for (index, row) in frame.rows.iter().enumerate() {
+            if self.rows.get(index).is_some_and(|(known, _)| Arc::ptr_eq(known, row)) {
+                continue;
+            }
+            let shaped = row.runs.iter().map(|run| (run.column, self.look.shape(run, cell, window))).collect();
+            let shaped = (row.clone(), shaped);
+            match self.rows.get_mut(index) {
+                Some(slot) => *slot = shaped,
+                None => self.rows.push(shaped),
+            }
+        }
+        Some(frame)
+    }
+
+    fn cell_bounds(&self, column: u16, row: u16, width: u16) -> Bounds<Pixels> {
+        let at = point(px(self.cell.width * f32::from(column)), px(self.cell.height * f32::from(row)));
+        Bounds::new(self.origin + at, size(px(self.cell.width * f32::from(width)), px(self.cell.height)))
+    }
+
+    fn draw(&self, frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        window.paint_quad(fill(bounds, hsla(frame.background)));
+        let height = px(self.cell.height);
+        for (index, (row, _)) in self.rows.iter().enumerate() {
+            let index = u16::try_from(index).unwrap_or(u16::MAX);
+            for (columns, color) in &row.fills {
+                let place = self.cell_bounds(columns.start, index, columns.end - columns.start);
+                window.paint_quad(fill(place, hsla(*color)));
+            }
+        }
+        for (index, (_, runs)) in self.rows.iter().enumerate() {
+            let index = u16::try_from(index).unwrap_or(u16::MAX);
+            for (column, line) in runs {
+                let place = self.cell_bounds(*column, index, 1);
+                // A glyph that cannot be drawn leaves its cell empty.
+                let _ = line.paint(place.origin, height, TextAlign::Left, None, window, cx);
+            }
+        }
+        if let Some(cursor) = &frame.cursor {
+            self.draw_cursor(cursor, frame, window, cx);
+        }
+    }
+
+    fn draw_cursor(&self, cursor: &Cursor, frame: &Frame, window: &mut Window, cx: &mut App) {
+        let place = self.cell_bounds(cursor.column, cursor.row, cursor.width);
+        let color = hsla(cursor.color);
+        if !self.composing.is_empty() {
+            let ink = Ink {
+                color: frame.foreground,
+                is_bold: false,
+                is_italic: false,
+                is_faint: false,
+                underline: Some((Underline::Single, frame.foreground)),
+                is_struck: false,
+            };
+            let run = self.look.run(&self.composing, &ink);
+            let text: SharedString = self.composing.clone().into();
+            let line = window.text_system().shape_line(text, self.look.size, &[run], None);
+            let below = Bounds::new(place.origin, size(line.width().max(place.size.width), place.size.height));
+            window.paint_quad(fill(below, hsla(frame.background)));
+            let _ = line.paint(place.origin, place.size.height, TextAlign::Left, None, window, cx);
+            return;
+        }
+        let line = px(f32::from(self.look.size / 7.0).max(1.0).round());
+        match cursor.shape {
+            // Without the keyboard it is only an outline, whatever its shape.
+            _ if !self.focus.is_focused(window) || !window.is_window_active() => {
+                window.paint_quad(outline(place, color, gpui::BorderStyle::Solid));
+            }
+            CursorShape::Hollow => window.paint_quad(outline(place, color, gpui::BorderStyle::Solid)),
+            CursorShape::Bar => {
+                window.paint_quad(fill(Bounds::new(place.origin, size(line, place.size.height)), color));
+            }
+            CursorShape::Underline => {
+                let below = place.origin + point(px(0.0), place.size.height - line);
+                window.paint_quad(fill(Bounds::new(below, size(place.size.width, line)), color));
+            }
+            CursorShape::Block => {
+                window.paint_quad(fill(place, color));
+                let row = frame.rows.get(usize::from(cursor.row));
+                if let Some(mut run) = row.and_then(|row| character_at(row, cursor.column)) {
+                    run.ink.color = self.cursor_text.unwrap_or(frame.background);
+                    let line = self.look.shape(&run, self.cell, window);
+                    let _ = line.paint(place.origin, place.size.height, TextAlign::Left, None, window, cx);
+                }
+            }
+        }
+    }
+}
+
+/// The character in a column, looking as it does there.
+fn character_at(row: &Row, column: u16) -> Option<Run> {
+    let run = row.runs.iter().rev().find(|run| run.column <= column)?;
+    let index = (column - run.column) / run.width;
+    let text = match run.cells {
+        1 if index == 0 => run.text.clone(),
+        _ => run.text.chars().nth(index.into())?.to_string(),
+    };
+    Some(Run { column, text, cells: 1, ..run.clone() })
+}
+
+fn button(button: MouseButton) -> Option<mouse::Button> {
+    match button {
+        MouseButton::Left => Some(mouse::Button::Left),
+        MouseButton::Right => Some(mouse::Button::Right),
+        MouseButton::Middle => Some(mouse::Button::Middle),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+/// Text that is typed goes straight to the program, so there is never any to edit but what is being composed.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let units: Vec<u16> = self.composing.encode_utf16().collect();
+        let range = range.start.min(units.len())..range.end.min(units.len());
+        let text = String::from_utf16_lossy(units.get(range.clone())?);
+        *adjusted = Some(range);
+        Some(text)
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let end = self.composing.encode_utf16().count();
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.composing.is_empty()).then(|| 0..self.composing.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let text = std::mem::take(&mut self.composing);
+        let bytes = or_nothing(self.emulator.text(&text));
+        self.send(bytes);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing.clear();
+        let bytes = or_nothing(self.emulator.text(text));
+        self.send(bytes);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        text.clone_into(&mut self.composing);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor = self.emulator.frame().ok()?.cursor?;
+        Some(self.cell_bounds(cursor.column, cursor.row, cursor.width))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste_clipboard))
+            .on_action(cx.listener(Self::select_all))
+            .on_key_down(cx.listener(|view, event, _, cx| view.key(event, cx)))
+            .child(TerminalElement(cx.entity()))
+    }
+}
+
+struct TerminalElement(Entity<TerminalView>);
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = (Option<Frame>, Hitbox);
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style { size: size(relative(1.0).into(), relative(1.0).into()), ..Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let frame = self.0.update(cx, |view, _| view.prepare(bounds, window));
+        (frame, window.insert_hitbox(bounds, HitboxBehavior::Normal))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        (frame, hitbox): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let view = self.0.clone();
+        window.handle_input(&view.read(cx).focus.clone(), ElementInputHandler::new(bounds, view.clone()), cx);
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        if let Some(frame) = frame {
+            // Drawing needs the application, which holds the view.
+            view.update(cx, |view, cx| view.draw(frame, bounds, window, cx));
+        }
+        let (over, target) = (hitbox.clone(), view.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && over.is_hovered(window) {
+                target.update(cx, |view, cx| view.pressed(event, window, cx));
+            }
+        });
+        let (over, target) = (hitbox.clone(), view.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                target.update(cx, |view, cx| view.moved(event, over.is_hovered(window), cx));
+            }
+        });
+        let target = view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                target.update(cx, |view, cx| view.released(event, cx));
+            }
+        });
+        let over = hitbox.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && over.should_handle_scroll(window) {
+                view.update(cx, |view, cx| view.turned(event, cx));
+            }
+        });
+    }
+}
