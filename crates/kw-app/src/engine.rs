@@ -60,6 +60,7 @@ impl From<WorkspaceError> for Failure {
             }
             WorkspaceError::NamesExhausted(_)
             | WorkspaceError::Replaced(_)
+            | WorkspaceError::Moved { .. }
             | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
             WorkspaceError::Blocked(_) => FailureKind::Blocked,
             WorkspaceError::Store(_) | WorkspaceError::Git(_) | WorkspaceError::Corrupt(_) => FailureKind::Unavailable,
@@ -443,7 +444,7 @@ impl Engine {
                 let plan = self.workspaces().plan_removal(&workspace, mode)?;
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
-            Request::RemoveWorktree { workspace, mode, confirmed } => {
+            Request::RemoveWorktree { workspace, path, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
@@ -452,7 +453,7 @@ impl Engine {
                 let mut unclear = 0;
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
-                    let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
+                    let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
                     checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                     let target = self.workspace(&workspace)?;
                     if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
@@ -468,7 +469,7 @@ impl Engine {
                 }
                 // The agents of the terminals that were ended would still count.
                 self.find_agents();
-                let removed = self.change(|w| w.remove_with(&workspace, mode, &confirmed, unclear));
+                let removed = self.change(|w| w.remove_with(&workspace, &path, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
                     archive: removed.archive,

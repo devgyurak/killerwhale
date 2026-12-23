@@ -1690,6 +1690,31 @@ fn given_target_folder_with_an_empty_cache_tag_when_archiving_then_its_files_are
     assert_eq!(read(&path.join("target/results.json")), "mine");
 }
 
+/// The user means the folder they have seen, and something else may be there by now.
+#[rstest]
+#[case::archive(RemovalMode::Archive)]
+#[case::delete(RemovalMode::Delete)]
+fn given_worktree_that_was_moved_since_the_user_saw_it_when_removing_then_nothing_is_touched(
+    #[case] mode: RemovalMode,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("work.txt"), "mine");
+    let moved = path.with_file_name("moved");
+    git(&s.repo, &["worktree", "move", path.to_str().unwrap(), moved.to_str().unwrap()]);
+    git(&s.repo, &["worktree", "add", "-q", "-b", "other", path.to_str().unwrap()]);
+
+    // When
+    let result = s.service.remove_with(&id, &path, mode, &[Blocker::Uncommitted], 0);
+
+    // Then
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains(&format!("was moved to {}", moved.display())), "{message}");
+    assert_eq!(read(&moved.join("work.txt")), "mine");
+    assert!(path.join("packages").exists());
+}
+
 /// The user confirmed the end of the terminals that were there, and those have ended.
 #[test]
 fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refused() {
@@ -1699,7 +1724,7 @@ fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refu
     s.world.set_sessions(Known::Yes(1));
 
     // When
-    let result = s.service.remove_with(&id, RemovalMode::Archive, &[Blocker::LiveSessions], 0);
+    let result = s.service.remove_with(&id, &path, RemovalMode::Archive, &[Blocker::LiveSessions], 0);
 
     // Then
     assert_eq!(blocked(result), [Blocker::LiveSessions]);

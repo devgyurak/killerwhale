@@ -341,6 +341,11 @@ impl App {
             Some(path) => absolute(path.into())?,
             None => std::env::current_dir()?,
         };
+        if wanted.is_some()
+            && let Some(missing) = select::missing_at(&self.state()?, &dir)
+        {
+            return Ok(missing.clone());
+        }
         match self.ask(&Request::Resolve { dir: dir.clone() })? {
             Reply::Owner(Some(workspace)) => Ok(workspace),
             _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
@@ -411,10 +416,14 @@ impl App {
                 self.perform(&Request::CreateWorktree { project, name, base, exact })
             }
             WorktreeCommand::Rm { worktree, delete, lose } => {
-                let workspace = self.workspace(Some(&worktree))?.id;
+                // Somebody may have moved worktrees, or switched branches, since the last look.
+                let project = self.workspace(Some(&worktree))?.project;
+                self.ask(&Request::RefreshProject { project })?;
+                let Workspace { id: workspace, path, .. } = self.workspace(Some(&worktree))?;
+                let path = path.as_path().to_path_buf();
                 let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
                 let confirmed = lose.into_iter().map(Blocker::from).collect();
-                let result = self.perform(&Request::RemoveWorktree { workspace, mode, confirmed });
+                let result = self.perform(&Request::RemoveWorktree { workspace, path, mode, confirmed });
                 result.map_err(|error| match error.downcast_ref() {
                     Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
                         format!("{failure}{}", how_to_confirm(&failure.blockers)).into()

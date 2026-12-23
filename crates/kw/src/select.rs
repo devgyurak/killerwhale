@@ -1,9 +1,13 @@
 //! Finds what a user means by a short name.
 
+use std::path::Path;
+
 use kw_app::api::State;
+use kw_app::ports::Files;
 use kw_core::agent::Agent;
 use kw_core::project::{Project, Workspace};
 use kw_core::session::Session;
+use kw_host::SystemFiles;
 
 /// Characters needed after `ws_` and the like.
 const SHORTEST_ID: usize = 4;
@@ -42,6 +46,21 @@ pub fn workspace<'a>(state: &'a State, wanted: &str) -> Result<&'a Workspace, St
         w.branch.iter().cloned().chain(folder).chain([w.path.to_string()]).collect()
     };
     pick("worktree", wanted, &state.workspaces, |w| w.id.as_str(), names)
+}
+
+/// The listed worktree at a path, or around it, whose own folder is gone. The folder around that one is another worktree.
+pub fn missing_at<'a>(state: &'a State, dir: &Path) -> Option<&'a Workspace> {
+    let is_there = dir.exists();
+    let dir = SystemFiles.canonicalize_lossy(dir).ok()?;
+    // What is there now is no part of a worktree that is gone.
+    let is_meant = |w: &&Workspace| match w.present {
+        true => w.path.contains(&dir),
+        false if is_there => w.path.may_have_been(&dir, w.ignores_case),
+        false => w.path.may_have_contained(&dir, w.ignores_case),
+    };
+    let around = state.workspaces.iter().filter(is_meant);
+    let nearest = around.max_by_key(|w| (w.path.as_path().components().count(), w.present))?;
+    (!nearest.present).then_some(nearest)
 }
 
 pub fn session<'a>(state: &'a State, wanted: &str) -> Result<&'a Session, String> {
