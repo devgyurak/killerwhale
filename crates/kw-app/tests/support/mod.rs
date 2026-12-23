@@ -3,15 +3,17 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kw_app::ports::{
-    Attachment, Change, Clock, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError, Terminal,
-    TerminalError, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Files, HeldFolder, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError,
+    Terminal, TerminalError, TerminalSpec, TerminalUse, Terminals,
 };
 use kw_core::id::SessionId;
+use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
 
@@ -57,11 +59,19 @@ impl Screens for MemoryScreens {
 
 /// Time as the test sets it.
 #[derive(Default)]
-pub struct SetClock(pub AtomicU64);
+pub struct SetClock(pub AtomicU64, pub Mutex<Option<Hook>>);
 
 impl Clock for SetClock {
     fn now(&self) -> Millis {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Something can happen meanwhile, which it does once.
+    fn wait(&self, _: Duration) {
+        let hook = self.1.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
@@ -88,7 +98,7 @@ struct Made {
 
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
-pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64, AtomicU64);
+pub struct FakeProcesses(Mutex<Option<Vec<Made>>>, AtomicU64, AtomicU64, Mutex<HashMap<u32, TerminalUse>>);
 
 impl FakeProcesses {
     pub fn clear(&self) {
@@ -142,6 +152,12 @@ impl FakeProcesses {
         self.2.load(Ordering::SeqCst)
     }
 
+    /// What the terminal of a shell tells. Without this it waits at its prompt.
+    pub fn use_terminal(&self, pid: u32, foreground: u32) {
+        let now = TerminalUse { foreground, is_own: pid == foreground, reads_keys: false };
+        self.3.lock().unwrap().insert(pid, now);
+    }
+
     pub fn end(&self, pid: u32) {
         self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|made| made.process.pid != pid));
     }
@@ -178,6 +194,11 @@ impl Processes for FakeProcesses {
     fn started(&self, pid: u32) -> Option<u64> {
         self.find(pid, |made| made.started)
     }
+
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
+        let waiting = TerminalUse { foreground: pid, is_own: true, reads_keys: true };
+        Some(self.3.lock().unwrap().get(&pid).copied().unwrap_or(waiting))
+    }
 }
 
 pub type Hook = Box<dyn FnOnce() + Send>;
@@ -199,15 +220,12 @@ pub struct FakeTerminals {
     pub typed: Arc<Mutex<Vec<u8>>>,
     /// Process group in front of every terminal.
     pub front: Arc<AtomicU32>,
-    /// Runs after something was typed, while nobody else can type.
-    pub after_typing: Arc<Mutex<Option<Hook>>>,
     /// Runs the next time somebody asks which program is in front.
     pub while_looking: Arc<Mutex<Option<Hook>>>,
 }
 
 struct FakeTerminal {
     front: Arc<AtomicU32>,
-    after_typing: Arc<Mutex<Option<Hook>>>,
     while_looking: Arc<Mutex<Option<Hook>>>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
@@ -228,7 +246,6 @@ impl Terminals for FakeTerminals {
             refuse_input: self.refuse_input.clone(),
             typed: self.typed.clone(),
             front: self.front.clone(),
-            after_typing: self.after_typing.clone(),
             while_looking: self.while_looking.clone(),
         }))
     }
@@ -250,9 +267,6 @@ impl Terminal for FakeTerminal {
             return Err(TerminalError::InputFull);
         }
         self.typed.lock().unwrap().extend_from_slice(bytes);
-        if let Some(hook) = self.after_typing.lock().unwrap().take() {
-            hook();
-        }
         Ok(())
     }
 
@@ -298,5 +312,41 @@ pub fn eventually(mut happened: impl FnMut() -> bool) {
     while !happened() {
         assert!(std::time::Instant::now() < until, "it never happened");
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Folders that are elsewhere by now. Nothing else of the file system is used.
+#[derive(Default)]
+pub struct MovedFolders(pub Arc<Mutex<HashMap<PathBuf, PathBuf>>>);
+
+struct Moved(Arc<Mutex<HashMap<PathBuf, PathBuf>>>, PathBuf);
+
+impl HeldFolder for Moved {
+    fn path(&self) -> Option<PathBuf> {
+        Some(self.0.lock().unwrap().get(&self.1).unwrap_or(&self.1).clone())
+    }
+}
+
+impl Files for MovedFolders {
+    fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+        Ok(CanonicalPath::new(path).unwrap())
+    }
+    fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+        self.canonicalize(path)
+    }
+    fn ignores_case(&self, _: &Path) -> bool {
+        false
+    }
+    fn is_dir(&self, _: &Path) -> bool {
+        true
+    }
+    fn may_exist(&self, _: &Path) -> bool {
+        true
+    }
+    fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn hold(&self, path: &Path) -> std::io::Result<Box<dyn HeldFolder>> {
+        Ok(Box::new(Moved(self.0.clone(), path.to_path_buf())))
     }
 }

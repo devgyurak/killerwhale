@@ -73,3 +73,22 @@ fn given_folder_that_is_gone_when_asking_about_letter_case_then_the_volume_is_as
     // Then
     assert_eq!(ignores_case, dir.path().join("NAME").exists());
 }
+
+#[test]
+fn given_folder_that_is_held_when_it_is_moved_or_deleted_then_its_place_now_is_known() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("dev/app/web")).unwrap();
+    let held = SystemFiles.hold(&root.join("dev/app/web")).unwrap();
+
+    // When
+    std::fs::rename(root.join("dev"), root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("moved"), root.join("dev")).unwrap();
+    let moved = held.path();
+    std::fs::remove_dir(root.join("moved/app/web")).unwrap();
+    std::fs::create_dir(root.join("moved/app/web")).unwrap();
+
+    // Then
+    assert_eq!((moved, held.path()), (Some(root.join("moved/app/web")), None));
+}

@@ -1,5 +1,6 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,6 +16,7 @@ use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session};
 
+use crate::agents::Owner;
 use crate::api::{
     Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
@@ -158,9 +160,18 @@ impl Engine {
     }
 
     fn assign(&self) {
-        let owner = |dir: &Path| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id));
-        self.sessions.assign(owner);
-        self.sessions.agents().assign(owner);
+        let view = self.view();
+        // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
+        let started = |dir: &Path| {
+            let dir = CanonicalPath::new(dir).ok()?;
+            // Somebody may have changed the letter case of a name on the way, which leaves it the same folder.
+            let ignores_case = self.files.ignores_case(dir.as_path());
+            let now = self.files.canonicalize_lossy(dir.as_path()).ok();
+            let dir = now.filter(|now| now.may_have_been(&dir, ignores_case)).unwrap_or(dir);
+            Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
+        };
+        self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        self.sessions.agents().assign(started);
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -178,7 +189,11 @@ impl Engine {
     /// Waits until no worktree is being created or removed, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
-        while matches!(self.workspaces.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        let is_busy = || match self.workspaces.try_lock() {
+            Ok(workspaces) => workspaces.is_creating(),
+            Err(e) => matches!(e, TryLockError::WouldBlock),
+        };
+        while is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -215,13 +230,21 @@ impl Engine {
         Ok(project::owner(&real, &self.view().workspaces).cloned())
     }
 
-    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
+    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that. When
+    /// git fails, the last known one has to do.
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
+    }
+
+    /// None when git fails, which tells nothing about the folder.
+    fn sure_owner_of(&self, dir: &Path) -> Result<Option<Option<Workspace>>, Failure> {
         let known = self.owner_of(dir)?;
-        let place = self.files.canonicalize_lossy(dir).ok().and_then(|real| self.git.locate(&real).ok());
-        let Some((top, place)) = place.and_then(|place| Some((place.toplevel.clone()?, place))) else {
-            return Ok(known);
+        let place = match self.git.locate(&self.canonical(dir)?) {
+            Ok(place) => place,
+            Err(GitError::NotARepository(_)) => return self.owner_without_git(dir, known).map(Some),
+            Err(_) => return Ok(None),
         };
+        let Some(top) = place.toplevel.clone() else { return Ok(Some(known)) };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found = project_of(&*self.git, &view.projects, &place);
@@ -236,7 +259,7 @@ impl Engine {
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
         if stale.is_empty() && unlisted.is_none() {
-            return Ok(known);
+            return Ok(Some(known));
         }
         for project in stale.iter().map(|w| &w.project).collect::<BTreeSet<_>>() {
             // Its repository may be on a disk that is not there. That must not keep others from having the folder.
@@ -246,6 +269,16 @@ impl Engine {
             }
         }
         unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
+        self.owner_of(dir).map(Some)
+    }
+
+    /// For a folder outside of every repository. It may still be listed as a worktree that was deleted in the meantime.
+    fn owner_without_git(&self, dir: &Path, known: Option<Workspace>) -> Result<Option<Workspace>, Failure> {
+        let is_git = |id: &ProjectId| self.view().projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let Some(stale) = known.as_ref().filter(|w| w.present && is_git(&w.project)) else { return Ok(known) };
+        if !self.files.is_dir(dir) || self.change(|w| w.refresh(&stale.project)).is_err() {
+            return Ok(known);
+        }
         self.owner_of(dir)
     }
 
@@ -446,15 +479,23 @@ impl Engine {
         wanted.map(drop)
     }
 
-    /// Owner for a list of agents. Without git the last known one must do.
-    fn owner_id(&self, dir: &Path) -> Option<Option<WorkspaceId>> {
-        let owner = self.current_owner_of(dir).or_else(|_| self.owner_of(dir));
-        owner.ok().map(|owner| owner.map(|w| w.id))
+    /// Runs something that asks for the owners of agents. One it was not told is asked for again the next time, and has
+    /// the last known one until then.
+    fn with_owners(&self, run: impl FnOnce(Owner<'_>)) {
+        let is_unsure = Cell::new(false);
+        run(&|dir| {
+            let owner = self.sure_owner_of(dir).ok().flatten();
+            is_unsure.set(is_unsure.get() || owner.is_none());
+            owner.map(|owner| owner.map(|w| w.id))
+        });
+        if is_unsure.get() {
+            self.assign();
+        }
     }
 
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
-        self.sessions.agents().scan(&|| self.sessions.places(), &|dir| self.owner_id(dir));
+        self.with_owners(|owner| self.sessions.agents().scan(&|| self.sessions.places(), owner));
         self.teams.observe(&self.sessions);
     }
 
@@ -521,11 +562,12 @@ impl Engine {
             }
             Request::CreateWorktree { project, name, base, exact } => {
                 let request = CreateWorktree { name, base, exact };
-                let create = |w: &mut Workspaces| {
-                    let id = w.create_worktree(&project, &request)?;
+                let place = self.change(|w| w.reserve(&project, &request))?;
+                let made = self.git.add_worktree(&place.new_worktree());
+                Reply::Workspace(self.change(|w| {
+                    let id = w.finish(place, made)?;
                     w.workspace(&id).cloned()
-                };
-                Reply::Workspace(self.change(create)?)
+                })?)
             }
             Request::PlanRemoval { workspace, mode } => {
                 self.assign();
@@ -593,12 +635,10 @@ impl Engine {
             }
             Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
             Request::WriteSession { session, text, submit } => {
-                // Both go to the same run of the terminal, also when somebody restarts it in between.
-                let input = self.sessions.input(&session)?;
-                input.write_all(text.as_bytes(), || false)?;
-                if submit {
-                    input.write_all(b"\r", || false)?;
-                }
+                // In one piece: who is told that it failed can send it again without anything arriving twice.
+                let mut text = text.into_bytes();
+                text.extend(submit.then_some(b'\r'));
+                self.sessions.input(&session)?.write_whole(&text)?;
                 Reply::Done
             }
             Request::ReadSession { session } => Reply::Text(self.sessions.text(&session)?),
@@ -630,7 +670,7 @@ impl Engine {
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();
-                self.sessions.agents().report(kind, pid, &event, &places, &|dir| self.owner_id(dir));
+                self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
                 Reply::Done
             }
             Request::ReportStatusLine { status } => {
@@ -642,7 +682,8 @@ impl Engine {
                 Reply::Done
             }
             Request::CreateRun { objective } => {
-                let workspace = caller.cwd.as_ref().and_then(|dir| self.owner_id(dir)).flatten();
+                let workspace =
+                    caller.cwd.as_ref().and_then(|dir| self.current_owner_of(dir).ok().flatten()).map(|w| w.id);
                 let id = self.teams.change(|b, now| b.create_run(objective, caller.session.clone(), workspace, now))?;
                 Reply::Run(self.teams.board().run(&id)?.clone())
             }

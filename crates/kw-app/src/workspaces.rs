@@ -109,6 +109,24 @@ pub struct Workspaces {
     projects: Vec<Project>,
     workspaces: Vec<Workspace>,
     archives: Vec<Archive>,
+    /// Places of worktrees that git is making right now.
+    reserved: Vec<PathBuf>,
+}
+
+/// A worktree that git still has to make.
+pub struct Reserved {
+    project: ProjectId,
+    repo: CanonicalPath,
+    path: PathBuf,
+    name: String,
+    branch: String,
+    base: String,
+}
+
+impl Reserved {
+    pub fn new_worktree(&self) -> NewWorktree<'_> {
+        NewWorktree { repo: &self.repo, path: &self.path, branch: &self.branch, base: &self.base }
+    }
 }
 
 fn load<T: DeserializeOwned>(store: &dyn Store, kind: &str) -> Result<Vec<T>, WorkspaceError> {
@@ -140,7 +158,7 @@ impl Workspaces {
         let real = ports.files.canonicalize_lossy(&worktrees_dir);
         let real = real.map_err(|source| WorkspaceError::Path { path: worktrees_dir, source })?;
         let worktrees_dir = real.as_path().to_path_buf();
-        Ok(Self { projects, workspaces, archives, ports, worktrees_dir })
+        Ok(Self { projects, workspaces, archives, ports, worktrees_dir, reserved: Vec::new() })
     }
 
     pub fn projects(&self) -> &[Project] {
@@ -311,12 +329,19 @@ impl Workspaces {
         };
         let mut seen = Vec::new();
         for (index, item) in listed.into_iter().enumerate() {
-            let path = self.ports.files.canonicalize_lossy(&item.path);
-            let path = path.map_err(|source| WorkspaceError::Path { path: item.path.clone(), source })?;
             // git does not look for the folder of a locked worktree. The folder may have been made again without the
             // file that makes it a worktree.
             let is_gone = item.locked && !self.ports.files.may_exist(&item.path.join(".git"));
             let listed = kw_core::git::ListedWorktree { prunable: item.prunable || is_gone, ..item };
+            // A link in the place of a folder that is gone leads to something else.
+            let path = match (listed.path.parent(), listed.path.file_name()) {
+                (Some(parent), Some(name)) if listed.prunable => {
+                    let parent = self.ports.files.canonicalize_lossy(parent);
+                    parent.and_then(|dir| CanonicalPath::new(dir.as_path().join(name)).map_err(std::io::Error::other))
+                }
+                _ => self.ports.files.canonicalize_lossy(&listed.path),
+            };
+            let path = path.map_err(|source| WorkspaceError::Path { path: listed.path.clone(), source })?;
             let ignores_case = self.ports.files.ignores_case(path.as_path());
             seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case });
         }
@@ -338,6 +363,19 @@ impl Workspaces {
         project: &ProjectId,
         request: &CreateWorktree,
     ) -> Result<WorkspaceId, WorkspaceError> {
+        let place = self.reserve(project, request)?;
+        let made = self.ports.git.add_worktree(&place.new_worktree());
+        self.finish(place, made)
+    }
+
+    /// Is git making a worktree right now?
+    pub fn is_creating(&self) -> bool {
+        !self.reserved.is_empty()
+    }
+
+    /// Chooses the place of a new worktree. git makes it without `Workspaces` being locked: the hook it runs then may ask
+    /// us something, or start a terminal in the new worktree. `finish` has to follow.
+    pub fn reserve(&mut self, project: &ProjectId, request: &CreateWorktree) -> Result<Reserved, WorkspaceError> {
         let project = self.project(project)?.clone();
         if project.kind == ProjectKind::Folder {
             return Err(WorkspaceError::FolderProject);
@@ -365,30 +403,24 @@ impl Workspaces {
             name::check_branch(&branch)?;
             let path = parent.join(&candidate);
             // Archived locations stay reserved: restoring to the same path keeps the agents' history attached.
-            let reserved = self.archives.iter().any(|a| a.workspace.path.as_path() == path);
+            let reserved =
+                self.archives.iter().any(|a| a.workspace.path.as_path() == path) || self.reserved.contains(&path);
             if reserved || self.ports.files.may_exist(&path) || self.ports.git.branch_exists(&project.root, &branch)? {
                 continue;
             }
-            self.ports.git.add_worktree(&NewWorktree {
-                repo: &project.root,
-                path: &path,
-                branch: &branch,
-                base: &base,
-            })?;
-            return self.register_created(&project, &path, &candidate, base);
+            self.reserved.push(path.clone());
+            return Ok(Reserved { project: project.id, repo: project.root, path, name: candidate, branch, base });
         }
         Err(WorkspaceError::NamesExhausted(name))
     }
 
-    fn register_created(
-        &mut self,
-        project: &Project,
-        path: &Path,
-        name: &str,
-        base: String,
-    ) -> Result<WorkspaceId, WorkspaceError> {
-        let path = self.canonical(path)?;
-        self.refresh(&project.id)?;
+    /// Registers a worktree that git has made.
+    pub fn finish(&mut self, place: Reserved, made: Result<(), GitError>) -> Result<WorkspaceId, WorkspaceError> {
+        self.reserved.retain(|path| *path != place.path);
+        made?;
+        let Reserved { project, path, name, base, .. } = place;
+        let path = self.canonical(&path)?;
+        self.refresh(&project)?;
         let used: Vec<u16> = self
             .workspaces
             .iter()
@@ -398,7 +430,7 @@ impl Workspaces {
         let at = self.workspaces.iter().position(|w| w.path == path);
         let at = at.ok_or_else(|| WorkspaceError::NotFound(path.to_string()))?;
         let updated = Workspace {
-            name: name.to_owned(),
+            name,
             created_by_us: true,
             base_ref: Some(base),
             port_base: project::free_port_block(used),
@@ -418,6 +450,12 @@ impl Workspaces {
         let workspace = self.workspace(id)?;
         let project = self.project(&workspace.project)?;
         let missing = self.is_gone(workspace);
+        let left_submodules = || match project.kind {
+            ProjectKind::Git => {
+                self.ports.git.has_left_submodules(&project.root, &workspace.path, workspace.ignores_case)
+            }
+            ProjectKind::Folder => Known::Yes(false),
+        };
         let seen = if missing {
             WorktreeInspection {
                 uncommitted: Known::Unknown,
@@ -426,7 +464,7 @@ impl Workspaces {
                 unpushed_commits: Known::Unknown,
                 ignored_files: Known::Unknown,
                 operation_in_progress: Known::Unknown,
-                submodules: Known::Unknown,
+                submodules: left_submodules(),
                 hidden_changes: Known::Unknown,
                 digest: None,
             }
@@ -515,10 +553,22 @@ impl Workspaces {
         let project = self.workspace(id)?.project.clone();
         let workspace = self.workspace(id)?.clone();
         let root = self.project(&project)?.root.clone();
+        let sessions = self.ports.sessions.clone();
+        let expected = match plan.facts.live_sessions {
+            Known::Yes(running) => running.min(terminals),
+            Known::Unknown => 0,
+        };
+        let there = Workspace { present: true, ..workspace.clone() };
+        let is_free = move |place: &CanonicalPath| {
+            let now = sessions.count_in(&Workspace { path: place.clone(), ..there.clone() });
+            matches!(now, Known::Yes(now) if now.outside == 0 && now.terminals <= expected)
+        };
+        let may_hide = plan.seen.hidden_changes == Known::Yes(true);
         let removed = match mode {
-            RemovalMode::Archive => self.archive(&root, workspace, plan.seen.hidden_changes == Known::Yes(true))?,
+            RemovalMode::Archive => self.archive(&root, workspace, may_hide, &is_free)?,
             RemovalMode::Delete => {
-                let retired = self.ports.git.remove(&root, &workspace.path, &plan.seen)?;
+                let (path, ignores_case) = (&workspace.path, workspace.ignores_case);
+                let retired = self.ports.git.remove(&root, path, ignores_case, &plan.seen, &is_free)?;
                 let Retired { leftover, branch, preserved, .. } = retired;
                 Removed { leftover, branch, preserved, ..Removed::default() }
             }
@@ -534,6 +584,7 @@ impl Workspaces {
         root: &CanonicalPath,
         workspace: Workspace,
         may_hide: bool,
+        is_free: &dyn Fn(&CanonicalPath) -> bool,
     ) -> Result<Removed, WorkspaceError> {
         let id = ArchiveId::new(format!("{}_{}", ArchiveId::PREFIX, self.ports.ids.fresh()));
         let ref_name = Archive::ref_name(&id);
@@ -548,7 +599,8 @@ impl Workspaces {
         };
         // Record first: if saving failed after the removal, there would be no way back.
         self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;
-        match self.ports.git.remove_snapshotted(root, &archive.workspace.path, &archive.snapshot, may_hide) {
+        let path = &archive.workspace.path;
+        match self.ports.git.remove_snapshotted(root, path, &archive.snapshot, may_hide, is_free) {
             Ok(Retired { leftover, kept, dropped, .. }) => {
                 archive.kept = kept;
                 self.ports.store.commit(&[put(ARCHIVE, id.as_str(), &archive)?])?;

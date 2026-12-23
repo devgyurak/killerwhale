@@ -1,7 +1,9 @@
 //! Our entries in the user's own agent configuration. Changed only when the user runs `kw hooks install` or `remove`.
 //! Everything else in those files stays as it is.
 
+use std::fs::File;
 use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -169,6 +171,21 @@ fn take_away(path: &Path, expected: &[u8]) -> Result<(), HookError> {
     Err(HookError::Changed(path.to_path_buf()))
 }
 
+/// The path without links, also when the end of it does not exist yet.
+fn resolved(path: &Path) -> PathBuf {
+    let found = path.ancestors().find_map(|place| Some((place, std::fs::canonicalize(place).ok()?)));
+    found
+        // Collected, because joining nothing would add a slash to the end.
+        .and_then(|(place, real)| Some(real.components().chain(path.strip_prefix(place).ok()?.components()).collect()))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// A short name for a path, the same in every version of killerwhale (FNV-1a).
+fn short_name(path: &Path) -> String {
+    let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    format!("{:016x}", path.as_os_str().as_bytes().iter().fold(0xcbf2_9ce4_8422_2325, step))
+}
+
 /// None when there is certainly no such file.
 fn read(path: &Path) -> Result<Option<Vec<u8>>, HookError> {
     match std::fs::read(path) {
@@ -317,20 +334,30 @@ impl Hooks {
         Ok(if is_same(true)? { HookState::Installed } else { HookState::Outdated })
     }
 
-    /// What the file was before we first changed it.
-    fn backup(&self, kind: AgentKind) -> PathBuf {
-        self.backups.join(format!("{}-hooks", kind.id()))
+    /// What the file was before we first changed it. An agent can have several folders, as with `CLAUDE_CONFIG_DIR`.
+    fn backup(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
+        Ok(self.backups.join(format!("{}-hooks-{}", kind.id(), short_name(&resolved(&self.file(kind)?)))))
     }
 
     /// What we wrote last, after a line that says whether there was a file before.
-    fn note(&self, kind: AgentKind) -> PathBuf {
-        self.backups.join(format!("{}-hooks.installed", kind.id()))
+    fn note(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
+        Ok(self.backup(kind)?.with_extension("installed"))
+    }
+
+    /// Held while files change, so that two of us do not take each other's result for that of the user.
+    fn lock(&self) -> Result<File, HookError> {
+        let failed = |e| HookError::Io(self.backups.clone(), e);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.backups).map_err(failed)?;
+        let path = self.backups.join("hooks.lock");
+        let lock = File::options().create(true).append(true).mode(0o600).open(path).map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        Ok(lock)
     }
 
     /// Whether the file is new, and what we wrote.
     fn noted(&self, kind: AgentKind) -> Option<(bool, Vec<u8>)> {
         // Without the note the entries are taken out one by one.
-        let note = read(&self.note(kind)).ok()??;
+        let note = read(&self.note(kind).ok()?).ok()??;
         let end = note.iter().position(|b| *b == b'\n')?;
         Some((note.starts_with(b"new"), note.get(end + 1..)?.to_vec()))
     }
@@ -338,6 +365,7 @@ impl Hooks {
     /// Adds or removes our entries and returns the file. Nothing is written when it is already as it should be.
     pub fn set(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
         let path = self.file(kind)?;
+        let _lock = self.lock()?;
         let before = read(&path)?;
         let after = self.edited(kind, before.as_deref(), installed)?;
         if after == before {
@@ -353,15 +381,15 @@ impl Hooks {
                 let original = self.edited(kind, before.as_deref(), false)?;
                 is_new = original.is_none();
                 if let Some(original) = original {
-                    write_file(&self.backup(kind), &original, None)?;
+                    write_file(&self.backup(kind)?, &original, None)?;
                 }
             }
             let note = [if is_new { &b"new\n"[..] } else { b"changed\n" }, after].concat();
-            write_file(&self.note(kind), &note, None)?;
+            write_file(&self.note(kind)?, &note, None)?;
             write_file(&path, after, Some(before.as_deref()))?;
             return Ok(path);
         }
-        let original = if is_untouched && !is_new { read(&self.backup(kind))? } else { None };
+        let original = if is_untouched && !is_new { read(&self.backup(kind)?)? } else { None };
         let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         match (original.or(after), &before) {
             (Some(after), _) => write_file(&path, &after, Some(before.as_deref()))?,
@@ -370,7 +398,7 @@ impl Hooks {
             (None, _) => write_file(&path, &empty(kind), Some(before.as_deref()))?,
         }
         // It only saves work.
-        let _ = std::fs::remove_file(self.note(kind));
+        let _ = std::fs::remove_file(self.note(kind)?);
         Ok(path)
     }
 }

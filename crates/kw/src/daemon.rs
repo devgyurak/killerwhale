@@ -35,6 +35,8 @@ const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 /// How soon a resting agent hears about its mail.
 const MAIL_INTERVAL: Duration = Duration::from_secs(1);
 const LIMITS_INTERVAL: Duration = Duration::from_secs(300);
+/// A new daemon looks at all worktrees before it answers. One that fails is noticed at once.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 /// Longer than the grace period of a terminal, so that killed programs are recorded too.
 const END_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,6 +68,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
         processes: Arc::new(SystemProcesses),
+        files: Arc::new(SystemFiles),
     };
     let agents = AgentPorts {
         store: store.clone(),
@@ -211,7 +214,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .stdout(output.try_clone()?)
         .stderr(output)
         .spawn()?;
-    let until = Instant::now() + START_TIMEOUT;
+    let until = Instant::now() + ANSWER_TIMEOUT;
     loop {
         match Client::connect(endpoint, caller.clone()) {
             Err(ClientError::NotRunning) if Instant::now() < until => {}
@@ -221,7 +224,11 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
                 // Another client may have been faster. Our daemon then gives way at once; without waiting for that it
                 // could still take over after the other one was stopped. If the other one stops now, ours does take over.
                 match client.request(&Request::Ping) {
-                    Ok(Reply::Pong { pid, .. }) if pid == child.id() => return Ok(client),
+                    Ok(Reply::Pong { pid, .. }) if pid == child.id() => {
+                        // Otherwise it would stay as a zombie when it ends before us.
+                        std::thread::spawn(move || child.wait());
+                        return Ok(client);
+                    }
                     Ok(_) if is_late || child.try_wait()?.is_some() => return Ok(client),
                     Err(e) if is_late => return Err(e.into()),
                     _ => {}

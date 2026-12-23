@@ -14,8 +14,6 @@ use kw_core::session::{Draft, paste};
 use crate::api::{Failure, FailureKind};
 use crate::sessions::{Sessions, TerminalInput};
 
-/// The paste and the Enter after it.
-const OWN_WRITES: u64 = 2;
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
@@ -137,28 +135,27 @@ impl Prompts {
 
     /// Types a prompt and submits it.
     pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
-        let untouched = |failure| Unsent { failure, typed: false };
-        let _turn = self.turn(free(sessions, id, manner).map_err(untouched)?.1.session()).map_err(untouched)?;
-        let (_, input) = free(sessions, id, manner).map_err(untouched)?;
-        let before = input.typing_count();
+        let not_typed = |failure| Unsent { failure, typed: false };
+        let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
+        let untouched = input.typing_count() + 1;
         let pasted = paste(text);
         let mut own = Draft::default();
         own.type_in(&pasted);
-        input.write(&pasted).map_err(untouched)?;
-        std::thread::sleep(PASTE_PAUSE);
+        // A queue that is full means that the program does not read, so there is no waiting for it.
+        input.write_whole(&pasted).map_err(not_typed)?;
+        sessions.wait(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
         let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
         let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
         if !now.is_same_run(&input) {
             return Err(conflict("the terminal was restarted"));
         }
-        if manner == Manner::Resting {
-            // The line was empty before, so anything more on it is somebody else's.
-            if !input.submit(own.len().unwrap_or_default()).map_err(typed)? {
-                return Err(conflict("somebody is typing there, too"));
-            }
-        } else {
-            input.write(b"\r").map_err(typed)?;
+        // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
+        // anything more on it is somebody else's, too.
+        let is_ours = |line: &Draft| manner != Manner::Resting || line.len() == own.len();
+        if !input.submit_untouched(untouched, is_ours).map_err(typed)? {
+            return Err(conflict("somebody is typing there, too"));
         }
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
@@ -169,9 +166,9 @@ impl Prompts {
         while is_silent() && Instant::now() < until {
             std::thread::sleep(LOOK_AGAIN);
         }
-        // On an empty input line another Enter does nothing. What somebody has typed since then is not ours to submit.
+        // On an empty input line another Enter does nothing.
         if is_silent() && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input)) {
-            input.submit_untouched(before + OWN_WRITES).map_err(typed)?;
+            input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(typed)?;
         }
         Ok(())
     }

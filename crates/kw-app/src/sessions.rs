@@ -9,14 +9,14 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt};
+use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Ids, LiveSessions, Processes, Screens, Store, StoreError, Terminal, TerminalError,
-    TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError,
+    Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -29,6 +29,7 @@ pub struct SessionPorts {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
     pub processes: Arc<dyn Processes>,
+    pub files: Arc<dyn Files>,
 }
 
 struct Live {
@@ -37,6 +38,8 @@ struct Live {
     saved_at: u64,
     /// How often somebody has typed something.
     typed: u64,
+    /// The folder it was started in. None when it could not be opened.
+    folder: Option<Box<dyn HeldFolder>>,
 }
 
 #[derive(Default)]
@@ -276,6 +279,7 @@ impl Sessions {
         // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
         // and its folder may get another owner.
         let before = self.reserve(session.clone())?;
+        let folder = self.ports.files.hold(&session.start_dir).ok();
         let started = self.spawn(&session, workspace, previous, first);
         let mut table = self.table();
         table.starting.remove(&id);
@@ -287,7 +291,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0 });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder });
                 }
                 Ok(session)
             }
@@ -439,37 +443,36 @@ impl Sessions {
     }
 
     pub fn write(self: &Arc<Self>, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        self.input(id)?.write(bytes)
+        self.input(id)?.write_whole(bytes)
     }
 
-    /// Before it is typed, so that nobody takes the line for untouched in between.
-    fn count_typing(&self, id: &SessionId) {
-        if let Some(live) = self.table().live.get_mut(id) {
-            live.typed += 1;
-        }
+    pub(crate) fn wait(&self, time: std::time::Duration) {
+        self.ports.clock.wait(time);
     }
 
     /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
-    /// decides on something that is about to change. False when `only_if` says no and nothing was typed.
+    /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
+    /// condition it is our own Enter, which does not count as typing.
     fn type_in(
         &self,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         bytes: &[u8],
-        only_if: impl Fn(&Live, &Draft) -> bool,
+        only_if: Option<LineCheck<'_>>,
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft.
         let is_answer = self.agents.is_asking(id);
         let mut table = self.table();
+        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         // The terminal may have been restarted, and the line of the new one is another.
-        let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+        let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
-        if !only_if(live, &draft) {
+        if only_if.is_some_and(|allows| !allows(live, &draft)) {
             return Ok(false);
         }
         terminal.write(bytes)?;
+        live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
         if was_empty && is_answer {
@@ -602,6 +605,16 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
+        // At its prompt, or it waits for the `kw` that asks us.
+        let waits = |pid: u32| {
+            processes.terminal_of(pid).is_some_and(|now| {
+                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
+            })
+        };
+        let is_harmless = |process: &Process, parent: Option<&[String]>| {
+            is_bystander(&process.arguments, process.interactive, parent)
+                && (is_ours(&process.arguments) || waits(process.pid))
+        };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
         for process in &running {
@@ -615,8 +628,8 @@ impl Sessions {
                     inside.unclear.insert(terminal.clone());
                 }
                 (None, here)
-                    if !is_bystander(&process.arguments, process.interactive, parent)
-                        && here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true) =>
+                    if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
+                        && !is_harmless(process, parent) =>
                 {
                     inside.others.push(process.pid);
                 }
@@ -633,18 +646,35 @@ impl Sessions {
         outside(self.inside(workspace).unwrap_or_default().others, &agents)
     }
 
-    /// Applies the current owner of each session's start folder. `owner` returns None when it cannot tell.
-    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
+    /// and `current` for the one it reports. They return None when they cannot tell. A folder that was moved to another
+    /// workspace, or along with its own, takes its terminals with it.
+    pub fn assign(
+        &self,
+        started: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+        current: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+    ) {
         let mut table = self.table();
         let mut updates = Vec::new();
-        let Table { records, standing, .. } = &mut *table;
+        let Table { records, standing, live, .. } = &mut *table;
         for session in records.values_mut() {
-            match owner(&session.cwd) {
+            let folder = live.get(&session.id).and_then(|live| live.folder.as_ref());
+            let moved = folder.and_then(|folder| folder.path()).filter(|path| *path != session.start_dir);
+            if let Some(path) = moved
+                && matches!(started(&path), Some(Some(_)))
+            {
+                if session.cwd == session.start_dir {
+                    session.cwd.clone_from(&path);
+                }
+                session.start_dir = path;
+                updates.extend(record(session).ok());
+            }
+            match current(&session.cwd) {
                 Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
                 Some(None) => drop(standing.remove(&session.id)),
                 None => {}
             }
-            let Some(workspace) = owner(&session.start_dir) else { continue };
+            let Some(workspace) = started(&session.start_dir) else { continue };
             if session.workspace != workspace {
                 session.workspace = workspace;
                 updates.extend(record(session).ok());
@@ -731,6 +761,9 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
     programs.into_iter().chain(agents).collect()
 }
 
+/// Decides by the terminal and what is on its input line.
+type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -739,13 +772,17 @@ pub struct TerminalInput {
 }
 
 impl TerminalInput {
+    /// All of it, or nothing when the program has not read what it got before and there is no room for it.
+    pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
+        self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
+    }
+
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
     /// Gives up when `wanted` says so.
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
-        self.sessions.count_typing(&self.id);
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
-                match self.sessions.type_in(&self.id, &self.terminal, piece, |_, _| true) {
+                match self.sessions.type_in(&self.id, &self.terminal, piece, None) {
                     Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
                     other => break other.map(drop).map_err(terminal_failure)?,
                 }
@@ -772,24 +809,11 @@ impl TerminalInput {
         self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
     }
 
-    /// All of it or, when the program does not read and the queue is full, nothing.
-    pub fn write(&self, bytes: &[u8]) -> Result<(), Failure> {
-        self.sessions.count_typing(&self.id);
-        self.sessions.type_in(&self.id, &self.terminal, bytes, |_, _| true).map(drop).map_err(terminal_failure)
-    }
-
-    /// Presses Enter, unless anything but these characters is on the input line. False when it was not pressed.
-    pub fn submit(&self, typed: usize) -> Result<bool, Failure> {
-        self.sessions.count_typing(&self.id);
-        self.sessions
-            .type_in(&self.id, &self.terminal, b"\r", |_, draft| draft.len() == Some(typed))
-            .map_err(terminal_failure)
-    }
-
-    /// Presses Enter, unless somebody has typed something since that count or has left text on the line.
-    pub fn submit_untouched(&self, count: u64) -> Result<bool, Failure> {
-        let is_untouched = |live: &Live, draft: &Draft| live.typed == count && draft.len() == Some(0);
-        self.sessions.type_in(&self.id, &self.terminal, b"\r", is_untouched).map_err(terminal_failure)
+    /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
+    /// `line` allows. Tells whether it did. It does not count as typing.
+    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, Failure> {
+        let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched)).map_err(terminal_failure)
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

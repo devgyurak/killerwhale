@@ -336,7 +336,10 @@ impl App {
 
 fn folder(variable: Option<&str>, home: &Path, default: &str) -> PathBuf {
     let set = variable.and_then(std::env::var_os).filter(|dir| !dir.is_empty());
-    set.map_or_else(|| home.join(default), PathBuf::from)
+    let set = set.map(PathBuf::from);
+    // Pi resolves this itself, for a variable no shell has looked at.
+    let set = set.map(|dir| dir.strip_prefix("~").map_or(dir.clone(), |rest| home.join(rest)));
+    set.unwrap_or_else(|| home.join(default))
 }
 
 /// Runs without the daemon: the settings belong to the user who types this.
@@ -348,7 +351,7 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         codex: folder(Some("CODEX_HOME"), &home, ".codex"),
         grok: folder(Some("GROK_HOME"), &home, ".grok"),
         gemini: folder(None, &home, ".gemini"),
-        pi: folder(None, &home, ".pi/agent"),
+        pi: folder(Some("PI_CODING_AGENT_DIR"), &home, ".pi/agent"),
         cli: cli.clone(),
         backups: data.join("backups"),
     };

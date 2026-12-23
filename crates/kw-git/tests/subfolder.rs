@@ -106,6 +106,34 @@ fn given_different_letter_case_when_resolving_then_it_is_the_same_workspace() {
     assert_eq!(owner, repo);
 }
 
+/// git keeps a locked worktree on its list, also when a link to another one is in its place.
+#[test]
+fn given_link_to_a_worktree_in_the_place_of_a_locked_one_when_resolving_then_the_real_one_keeps_its_folders() {
+    // Given
+    let world = World::new();
+    let repo = world.monorepo("app");
+    let (old, live) = (world.path("old"), world.path("live"));
+    git(&repo, &["worktree", "add", "-q", "-b", "old", old.to_str().unwrap()]);
+    git(&repo, &["worktree", "add", "-q", "-b", "live", live.to_str().unwrap()]);
+    git(&repo, &["worktree", "lock", old.to_str().unwrap()]);
+    let mut service = world.service();
+    let project = service.add_project(&repo, false).unwrap();
+    let id = |service: &kw_app::workspaces::Workspaces| {
+        let own: Vec<_> = service.all().iter().filter(|w| w.path.as_path() == live).map(|w| w.id.clone()).collect();
+        (own, service.owner_of(&live.join("packages/web")).unwrap())
+    };
+    let before = id(&service);
+    std::fs::remove_dir_all(&old).unwrap();
+    std::os::unix::fs::symlink(&live, &old).unwrap();
+
+    // When
+    service.refresh(&project).unwrap();
+
+    // Then
+    assert_eq!(before.0.len(), 1);
+    assert_eq!(id(&service), before);
+}
+
 #[test]
 fn given_registered_submodule_when_resolving_then_it_owns_its_folders() {
     // Given

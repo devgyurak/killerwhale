@@ -49,6 +49,12 @@ impl World {
         self.dir.path().canonicalize().unwrap().join(relative)
     }
 
+    pub fn git(&self, dir: &str, args: &[&str]) {
+        let mut git = Command::new("git");
+        isolated(&mut git, &self.path(""));
+        assert!(git.current_dir(self.path(dir)).args(args).status().unwrap().success());
+    }
+
     pub fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
         isolated(&mut command, &self.path(""));
@@ -79,7 +85,7 @@ impl World {
     }
 
     pub fn until_shown(&self, terminal: &str, text: &str) {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(60);
         while !self.kw("", &["terminal", "read", terminal]).contains(text) {
             assert!(Instant::now() < until, "{terminal} never showed {text}");
             std::thread::sleep(Duration::from_millis(30));
