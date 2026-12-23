@@ -198,8 +198,8 @@ def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str |
             for start in range(0, len(there), 500):  # as many as fit on a command line
                 # not a file that git knows by another spelling, or a folder of such files
                 own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500])
-                if own:
-                    return own.split("\0")[0]
+                if own is None or own:  # what cannot be checked may be lost
+                    return (own or there[start]).split("\0")[0]
     return None
 
 

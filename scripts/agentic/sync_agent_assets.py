@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -334,6 +335,10 @@ def _ours(path: Path, content: bytes, recorded: dict[str, list[str]]) -> bool:
     return out.returncode == 0 and out.stdout == content
 
 
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _respell(path: Path) -> str | None:
     """Gives the file and its folders the letter case the source has. Returns how it was called when that was different.
 
@@ -344,7 +349,8 @@ def _respell(path: Path) -> str | None:
     place, before = ROOT, ROOT
     for name in path.relative_to(ROOT).parts:
         names = os.listdir(place)
-        found = name if name in names else next((n for n in names if (place / n).samefile(place / name)), name)
+        # by its name: a link beside it can lead to the same file
+        found = name if name in names else next((n for n in names if _folded(n) == _folded(name)), name)
         if found != name:
             os.rename(place / found, place / name)
         place, before = place / name, before / found

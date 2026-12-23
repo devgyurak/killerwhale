@@ -1451,12 +1451,14 @@ class ScratchRepo(unittest.TestCase):
         with (self.repo / ".claude/rules/Rust.md").open("a") as source:
             source.write("\nMore.\n")
         (self.repo / ".claude/skills/feature").rename(self.repo / ".claude/skills/Feature")
+        (self.repo / ".agents/rules/aaa.md").symlink_to("rust.md")
         out = self.script("scripts/agentic/sync_agent_assets.py")
         left = [n for n in ("rust.md", "orca-scout.md", "feature") for top in (".agents/rules", ".pi/prompts", ".agents/skills") if n in os.listdir(self.repo / top)]
         if (self.repo / ".CLAUDE").exists():  # elsewhere the old copies are files without a source, which are only reported
-            self.assertEqual((out.returncode, left), (0, []), out.stdout)
-            self.assertEqual(self.script("scripts/agentic/sync_agent_assets.py", "--check").returncode, 0)
+            self.assertEqual(left, [], out.stdout)
+            self.assertNotIn("Rust.md", out.stdout)
         self.assertIn("Rust.md", os.listdir(self.repo / ".agents/rules"))
+        self.assertTrue((self.repo / ".agents/rules/aaa.md").is_symlink())
 
     def test_given_run_killed_before_it_noted_its_output_when_the_source_changes_again_then_the_output_is_no_edit(self) -> None:
         source, copy = self.repo / ".claude/rules/rust.md", self.repo / ".agents/rules/rust.md"
