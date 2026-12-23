@@ -337,6 +337,9 @@ impl Files for MovedFolders {
     fn ignores_case(&self, _: &Path) -> bool {
         false
     }
+    fn identity(&self, _: &Path) -> Option<String> {
+        None
+    }
     fn is_dir(&self, _: &Path) -> bool {
         true
     }

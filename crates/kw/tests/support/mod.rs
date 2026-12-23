@@ -84,6 +84,19 @@ impl World {
         self.kw(dir, args).split_whitespace().next().unwrap().to_owned()
     }
 
+    pub fn until_ended(&self, terminal: &str) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let is_running = || {
+            let state: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "status"])).unwrap();
+            let mut sessions = state["sessions"].as_array().unwrap().iter();
+            sessions.find(|session| session["id"] == terminal).unwrap()["state"].to_string().contains("running")
+        };
+        while is_running() {
+            assert!(Instant::now() < until, "{terminal} never ended");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
     pub fn until_shown(&self, terminal: &str, text: &str) {
         let until = Instant::now() + Duration::from_secs(60);
         while !self.kw("", &["terminal", "read", terminal]).contains(text) {

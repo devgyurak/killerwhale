@@ -655,6 +655,47 @@ fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
+/// Another worktree is where the agent was started, and removing that one must not end the agent.
+#[test]
+fn given_agent_in_a_moved_worktree_when_another_takes_the_old_place_then_the_agent_stays_with_its_own() {
+    // Given
+    let world = World::with_agent();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("trees/fix/packages/web");
+    world.git("app", &["worktree", "move", "trees/fix", "trees/moved"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "new", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let placed = world.until_placed(&terminal);
+    let other = world.id("app/trees/fix", &["worktree", "current"]);
+
+    // When
+    world.kw("", &["worktree", "rm", &other, "--lose", "running"]);
+
+    // Then
+    assert_eq!(Some(&*placed), world.kw("app/trees/moved", &["worktree", "current"]).split_whitespace().next());
+    world.until_listed("trees/moved/packages/web");
+}
+
+#[test]
+fn given_agent_in_a_worktree_when_removing_it_with_what_runs_there_then_one_command_is_enough() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let web = world.path("kw/worktrees/app/fix/packages/web");
+    let terminal = world.id(web.to_str().unwrap(), &["agent", "start", "claude"]);
+    world.until_placed(&terminal);
+
+    // When
+    world.kw("", &["worktree", "rm", "fix", "--lose", "running"]);
+
+    // Then
+    assert!(!web.exists());
+}
+
 /// Codex has no hooks unless the user installs them.
 #[test]
 fn given_agent_that_never_told_its_conversation_when_restarting_its_terminal_then_it_starts_again() {
@@ -990,6 +1031,40 @@ fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along(
     world.kw("", &["project", "refresh", &project]);
 
     // Then
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+/// Something else may be in the old place by then, and the daemon may have been away.
+#[rstest]
+#[case::old_place_is_empty(false, false)]
+#[case::ordinary_folder_in_the_old_place(true, false)]
+#[case::moved_while_no_daemon_ran(false, true)]
+#[case::moved_while_no_daemon_ran_and_made_again(true, true)]
+fn given_ended_terminal_when_git_moves_its_worktree_then_it_goes_along_and_starts_again_there(
+    #[case] made_again: bool,
+    #[case] is_away: bool,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let script = "printf '\\033]7;file://%s\\007' \"${PWD%/web}\"; echo \"at ${PWD##*/app/}.\"";
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", script]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+    world.until_ended(&terminal);
+    let before = place_of(&world, &terminal);
+
+    // When
+    is_away.then(|| world.kw("", &["daemon", "stop"]));
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    made_again.then(|| std::fs::create_dir_all(world.path(web)).unwrap());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+    assert_eq!(before, world.path("app/trees/fix"));
     assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
 }
 
