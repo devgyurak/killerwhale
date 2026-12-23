@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{ErrorKind, Read, Result};
+use std::io::{ErrorKind, Read, Result, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -28,6 +28,7 @@ pub struct Invocation<'a> {
     pub dir: Option<&'a Path>,
     pub args: Vec<OsString>,
     pub env: Vec<(&'static str, OsString)>,
+    pub input: Option<Vec<u8>>,
     pub writes: bool,
 }
 
@@ -43,6 +44,24 @@ impl<'a> Invocation<'a> {
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.args.push(arg.as_ref().to_owned());
         self
+    }
+
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.args.extend(args.iter().map(OsString::from));
+        self
+    }
+
+    /// The command, without the options of git itself.
+    pub fn name(&self) -> String {
+        let mut args = self.args.iter().map(|arg| arg.to_string_lossy());
+        while let Some(arg) = args.next() {
+            if arg == "-c" {
+                args.next();
+            } else if !arg.starts_with('-') {
+                return arg.into_owned();
+            }
+        }
+        String::new()
     }
 
     pub fn env(mut self, key: &'static str, value: impl AsRef<OsStr>) -> Self {
@@ -63,7 +82,7 @@ pub fn run(
     write_limit: Duration,
     call: Invocation<'_>,
 ) -> std::result::Result<Output, GitError> {
-    let name = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = call.name();
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
         let text = key.to_string_lossy();
@@ -81,8 +100,14 @@ pub fn run(
     if let Some(dir) = call.dir {
         command.current_dir(dir);
     }
-    command.args(&call.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let input = if call.input.is_some() { Stdio::piped() } else { Stdio::null() };
+    command.args(&call.args).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = command.spawn().map_err(|e| GitError::Unavailable(e.to_string()))?;
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), call.input) {
+        // On its own thread, because git may write before it has read everything. It ends with git, which holds the other
+        // end, and a failure to write shows in what git does.
+        thread::spawn(move || pipe.write_all(&input));
+    }
 
     let limit = if call.writes { write_limit } else { READ_TIMEOUT };
     let Some((status, stdout, stderr)) =

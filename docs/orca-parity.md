@@ -15,7 +15,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
-| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | planned | |
+| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | in progress | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
 | Ghostty settings import | `src/main/ghostty` | candidate | |
@@ -61,6 +61,10 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A worker that is missing after a restart of the daemon does not count as a loss of its task | The daemon ended it, not the task |
 | Workers may not settle, stop, or answer for work that is not below their own; Orca leaves that to the brief | One confused worker would undo the work of others |
 | No groups by kind of agent or worktree, message types, priorities, or receipts of repeated requests | Not needed by a coordinator so far; `all` reaches every worker of the run |
+| Discarding refuses the whole selection when one file has changed since it was listed, or something else is in the place of a deleted file; Orca checks only for paths that lead outside | Rule 2 in `AGENTS.md`: an agent may still be writing |
+| Files with conflicts are marked as solved by an action of their own, also through the daemon | Staging them by mistake ends the conflict for git |
+| Clean filters and text conversions of git are not applied in comparisons, and pointers of Git LFS are shown as text | They run programs of the repository while somebody only looks |
+| No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition

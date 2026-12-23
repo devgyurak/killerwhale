@@ -11,6 +11,7 @@ use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
+use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,6 +103,65 @@ pub enum Recipient {
     Workers,
 }
 
+/// A file, from the root of its worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FileName(#[serde(with = "any_path")] pub PathBuf);
+
+/// What to see of the source control of a worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "see", rename_all = "snake_case")]
+pub enum Look {
+    /// What is not committed.
+    Changes,
+    /// A file before and after.
+    Versions {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        /// Its name before, if that was another.
+        #[serde(default, with = "any_path::option")]
+        original: Option<PathBuf>,
+        comparison: Comparison,
+    },
+    /// Everything since the branch left another one. None means the one the worktree was made from.
+    Since {
+        base: Option<String>,
+    },
+    /// What a commit changed.
+    Commit {
+        id: String,
+    },
+    Log {
+        most: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
+pub enum Edit {
+    Stage {
+        files: Vec<FileName>,
+    },
+    Unstage {
+        files: Vec<FileName>,
+    },
+    /// Takes files that had conflicts as they are now for the solution.
+    Resolve {
+        files: Vec<FileName>,
+    },
+    /// Cannot be undone.
+    Discard {
+        files: Vec<Discard>,
+    },
+    /// Commits what is staged.
+    Commit {
+        message: String,
+    },
+    Exchange {
+        exchange: Exchange,
+    },
+}
+
 /// Everything about a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunDetails {
@@ -156,6 +216,16 @@ pub enum Request {
     },
     DiscardArchive {
         archive: ArchiveId,
+    },
+    /// Shows changes and history. Changes nothing.
+    Look {
+        workspace: WorkspaceId,
+        look: Look,
+    },
+    /// Works with the changes. Answered when it is done.
+    Edit {
+        workspace: WorkspaceId,
+        edit: Edit,
     },
     CreateSession(NewSession),
     /// Runs an ended session again in its last folder, below its old output.
@@ -382,6 +452,10 @@ pub enum Reply {
         #[serde(default)]
         preserved: Option<String>,
     },
+    WorkingTree(Box<WorkingTree>),
+    Versions(Box<Versions>),
+    ChangeSet(Box<ChangeSet>),
+    Log(Vec<Commit>),
     Text(String),
     Run(Run),
     Runs(Vec<Run>),

@@ -2,6 +2,7 @@
 
 mod agents;
 mod attach;
+mod changes;
 mod daemon;
 mod hook;
 mod select;
@@ -51,6 +52,14 @@ enum Command {
     /// Terminals kept by the daemon.
     #[command(subcommand)]
     Terminal(TerminalCommand),
+    /// Show what has changed in a worktree.
+    Changes {
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        worktree: Option<String>,
+        /// Also what is committed since the branch left this one. Defaults to the one it was made from.
+        #[arg(long, value_name = "BRANCH")]
+        since: Option<Option<String>>,
+    },
     /// Coding agents.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
@@ -654,6 +663,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Limits { refresh } => app.limits(refresh)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
+        Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {
             if !app.wait(&terminal, Duration::from_secs(timeout))? {

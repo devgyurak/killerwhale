@@ -13,6 +13,7 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::{Millis, Workspace};
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
+use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -152,6 +153,33 @@ pub trait Git: Send + Sync {
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError>;
     /// Deletes the files kept for an archive.
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
+}
+
+/// Work with the changes of one working tree. Paths are relative to its root and always meant literally.
+pub trait SourceControl: Send + Sync {
+    fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError>;
+    /// Both versions of a file. `original` is its name in the first one, if that was another.
+    fn versions(
+        &self,
+        worktree: &CanonicalPath,
+        path: &Path,
+        original: Option<&Path>,
+        comparison: &Comparison,
+    ) -> Result<Versions, GitError>;
+    /// Refuses files with conflicts: git would take them for solved.
+    fn stage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn unstage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Takes the files as they are now for the solution.
+    fn resolve(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Throws away what is not staged. Nothing happens when one of the files is not as the user saw it.
+    fn discard(&self, worktree: &CanonicalPath, files: &[Discard]) -> Result<(), GitError>;
+    fn commit(&self, worktree: &CanonicalPath, message: &str) -> Result<(), GitError>;
+    fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError>;
+    /// Everything that was done since the branch left `base`, committed or not.
+    fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
+    fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
+    /// The newest first.
+    fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError>;
 }
 
 pub trait Files: Send + Sync {

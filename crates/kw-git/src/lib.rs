@@ -4,6 +4,7 @@ mod converted;
 mod ignored;
 mod run;
 mod snapshot;
+mod source_control;
 
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -91,7 +92,7 @@ impl SystemGit {
     }
 
     fn ok(&self, call: Invocation<'_>) -> Result<Vec<u8>, GitError> {
-        let command = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        let command = call.name();
         let output = self.call(call)?;
         if output.success { Ok(output.stdout) } else { Err(GitError::Failed { command, message: output.stderr }) }
     }

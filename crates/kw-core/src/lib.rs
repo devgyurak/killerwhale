@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod diff;
 pub mod environment;
 pub mod git;
 pub mod graph;
@@ -14,4 +15,5 @@ pub mod path;
 pub mod project;
 pub mod removal;
 pub mod session;
+pub mod source_control;
 pub mod ui;

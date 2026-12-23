@@ -1,0 +1,504 @@
+//! Changes of real working trees: nothing may be shown wrongly, and nothing may be lost that the user did not choose.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use kw_app::ports::SourceControl;
+use kw_core::git::{ChangeKind, Side};
+use kw_core::path::CanonicalPath;
+use kw_core::source_control::{
+    Area, ChangedFile, Comparison, Content, Discard, Exchange, LineCount, Operation, Versions,
+};
+use kw_git::SystemGit;
+use rstest::rstest;
+use support::{World, git, git_adapter, read, write};
+
+const FILE: &str = "packages/web/src/main.ts";
+
+struct Repo {
+    world: World,
+    root: PathBuf,
+    git: SystemGit,
+}
+
+fn repo() -> Repo {
+    let world = World::new();
+    let root = world.monorepo("app");
+    Repo { world, root, git: git_adapter() }
+}
+
+fn paths(paths: &[&str]) -> Vec<PathBuf> {
+    paths.iter().map(PathBuf::from).collect()
+}
+
+fn text(content: &str) -> Content {
+    Content::Text(content.into())
+}
+
+impl Repo {
+    fn dir(&self) -> CanonicalPath {
+        CanonicalPath::new(&self.root).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.root, args)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        write(&self.root.join(path), content);
+    }
+
+    fn commit_all(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    /// `C path` for conflicts, `M path` for changes, `S path` for what is staged.
+    fn list(&self) -> Vec<String> {
+        let area = |file: &ChangedFile| match file.area {
+            Area::Conflicts => "C",
+            Area::Changes => "M",
+            Area::Staged => "S",
+        };
+        let tree = self.git.working_tree(&self.dir()).unwrap();
+        tree.files.iter().map(|file| format!("{} {}", area(file), file.path.display())).collect()
+    }
+
+    fn versions(&self, path: &str, comparison: Comparison) -> Versions {
+        self.git.versions(&self.dir(), Path::new(path), None, &comparison).unwrap()
+    }
+
+    fn discard(&self, files: &[(&str, ChangeKind)]) -> Result<(), String> {
+        let files: Vec<_> = files.iter().map(|(path, kind)| Discard { path: path.into(), kind: *kind }).collect();
+        self.git.discard(&self.dir(), &files).map_err(|e| e.to_string())
+    }
+
+    /// `main` and `topic` have both changed the file.
+    fn conflict(&self) {
+        self.git(&["switch", "-qc", "topic"]);
+        self.write(FILE, "topic\n");
+        self.commit_all("topic");
+        self.git(&["switch", "-q", "main"]);
+        self.write(FILE, "main\n");
+        self.commit_all("main");
+        let merge = ["-c", "merge.conflictStyle=merge", "merge", "-q", "topic"];
+        let merged = std::process::Command::new("git").current_dir(&self.root).args(merge).output().unwrap();
+        assert!(!merged.status.success());
+    }
+
+    /// Another repository that this one pushes to and pulls from.
+    fn remote(&self) -> PathBuf {
+        let remote = self.world.path("remote.git");
+        git(&self.world.path(""), &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        self.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        remote
+    }
+}
+
+#[test]
+fn given_changes_of_every_kind_when_listing_then_each_side_is_shown_with_its_own_lines() {
+    // Given
+    let repo = repo();
+    repo.write("old.txt", "1\n2\n3\n4\n5\n6\n");
+    repo.commit_all("more");
+    repo.write(FILE, "one\ntwo\n");
+    repo.git(&["add", FILE]);
+    repo.write(FILE, "one\n");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    repo.write("caf\u{e9} \"x\".txt", "a\nb\n");
+
+    // When
+    let tree = repo.git.working_tree(&repo.dir()).unwrap();
+
+    // Then
+    let lines = |added, removed| Some(LineCount { added, removed });
+    let seen: Vec<_> = tree.files.iter().map(|file| (file.area, file.path.to_str().unwrap(), file.lines)).collect();
+    let expected = [
+        (Area::Changes, "caf\u{e9} \"x\".txt", lines(2, 0)),
+        (Area::Changes, FILE, lines(0, 1)),
+        (Area::Staged, "new.txt", lines(0, 0)),
+        (Area::Staged, FILE, lines(1, 0)),
+    ];
+    assert_eq!(seen, expected);
+    assert_eq!(tree.files[2].original, Some("old.txt".into()));
+}
+
+#[test]
+fn given_staged_and_newer_content_when_comparing_then_each_comparison_has_its_own_versions() {
+    // Given
+    let repo = repo();
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.write(FILE, "staged\n");
+    repo.git(&["add", FILE]);
+    repo.write(FILE, "newest\n");
+
+    // When
+    let kinds = [Comparison::Unstaged, Comparison::Staged, Comparison::Since(first.clone())];
+    let seen = kinds.map(|kind| repo.versions(FILE, kind));
+    let between = repo.versions(FILE, Comparison::Between(None, first));
+
+    // Then
+    let versions = |before: &str, after: &str| Versions { before: text(before), after: text(after) };
+    assert_eq!(seen, [versions("staged\n", "newest\n"), versions("one\n", "staged\n"), versions("one\n", "newest\n")]);
+    assert_eq!(between, Versions { before: Content::Missing, after: text("one\n") });
+}
+
+#[rstest]
+#[case::new_file("new.txt", Content::Missing, text("new\n"))]
+#[case::deleted_file(FILE, text("one\n"), Content::Missing)]
+#[case::binary_file("logo.png", Content::Missing, Content::Binary)]
+#[case::utf16_file("wide.txt", Content::Missing, text("hi\n"))]
+#[case::huge_file("huge.txt", Content::Missing, Content::TooLarge)]
+#[case::link("link", Content::Missing, text("/etc/passwd"))]
+#[case::file_behind_a_link("folder/passwd", Content::Missing, Content::Missing)]
+#[case::name_with_wildcards("*.t?t", Content::Missing, text("star\n"))]
+fn given_unusual_file_when_comparing_then_its_content_is_shown_as_what_it_is(
+    #[case] path: &str,
+    #[case] before: Content,
+    #[case] after: Content,
+) {
+    // Given
+    let repo = repo();
+    repo.write("new.txt", "new\n");
+    repo.write("*.t?t", "star\n");
+    std::fs::remove_file(repo.root.join(FILE)).unwrap();
+    std::fs::write(repo.root.join("logo.png"), b"\x89PNG\0\0").unwrap();
+    std::fs::write(repo.root.join("wide.txt"), b"\xff\xfeh\0i\0\n\0").unwrap();
+    std::fs::File::create(repo.root.join("huge.txt")).unwrap().set_len(11 * 1024 * 1024).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", repo.root.join("link")).unwrap();
+    std::os::unix::fs::symlink("/etc", repo.root.join("folder")).unwrap();
+
+    // When
+    let versions = repo.versions(path, Comparison::Unstaged);
+
+    // Then
+    assert_eq!(versions, Versions { before, after });
+}
+
+#[rstest]
+#[case::above("../secret")]
+#[case::absolute("/etc/passwd")]
+#[case::data_of_git(".git/config")]
+#[case::nothing("")]
+fn given_path_outside_the_working_tree_when_asking_for_anything_then_it_is_refused(#[case] path: &str) {
+    // Given
+    let repo = repo();
+    write(&repo.world.path("secret"), "secret");
+    let (dir, path) = (repo.dir(), PathBuf::from(path));
+
+    // When
+    let read = repo.git.versions(&dir, &path, None, &Comparison::Unstaged);
+    let staged = repo.git.stage(&dir, std::slice::from_ref(&path));
+    let discarded = repo.git.discard(&dir, &[Discard { path, kind: ChangeKind::Untracked }]);
+
+    // Then
+    assert!(read.is_err() && staged.is_err() && discarded.is_err());
+    assert_eq!(read_secret(&repo), "secret");
+}
+
+fn read_secret(repo: &Repo) -> String {
+    read(&repo.world.path("secret"))
+}
+
+#[test]
+fn given_commit_that_does_not_exist_when_comparing_then_it_is_an_error_and_no_empty_version() {
+    // Given
+    let repo = repo();
+    let missing = "0123456789012345678901234567890123456789";
+
+    // When
+    let versions = repo.git.versions(&repo.dir(), Path::new(FILE), None, &Comparison::Since(missing.into()));
+
+    // Then
+    assert!(versions.unwrap_err().to_string().contains(missing));
+}
+
+#[test]
+fn given_names_that_look_like_patterns_when_staging_and_unstaging_then_only_those_files_change() {
+    // Given
+    let repo = repo();
+    ["*.txt", "a.txt", "-n", ":(top)x"].iter().for_each(|name| repo.write(name, "x\n"));
+    let dir = repo.dir();
+
+    // When
+    repo.git.stage(&dir, &paths(&["*.txt", "-n", ":(top)x"])).unwrap();
+    let staged = repo.list();
+    repo.git.unstage(&dir, &paths(&["*.txt"])).unwrap();
+
+    // Then
+    assert_eq!(staged, ["M a.txt", "S *.txt", "S -n", "S :(top)x"]);
+    assert_eq!(repo.list(), ["M *.txt", "M a.txt", "S -n", "S :(top)x"]);
+}
+
+#[test]
+fn given_repository_without_commits_when_working_with_it_then_the_first_commit_can_be_made() {
+    // Given
+    let world = World::new();
+    let root = world.path("empty");
+    write(&root.join("a.txt"), "a\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let repo = Repo { world, root, git: git_adapter() };
+    let dir = repo.dir();
+
+    // When
+    repo.git.stage(&dir, &paths(&["a.txt"])).unwrap();
+    repo.git.unstage(&dir, &paths(&["a.txt"])).unwrap();
+    let unstaged = repo.list();
+    repo.git.stage(&dir, &paths(&["a.txt"])).unwrap();
+    let versions = repo.versions("a.txt", Comparison::Staged);
+    let log = repo.git.log(&dir, 10).unwrap();
+    repo.git.commit(&dir, "first\n\n# not a comment").unwrap();
+
+    // Then
+    assert_eq!(unstaged, ["M a.txt"]);
+    assert_eq!(versions, Versions { before: Content::Missing, after: text("a\n") });
+    assert_eq!((log.len(), repo.list().len()), (0, 0));
+    assert_eq!(repo.git(&["log", "--format=%B"]), "first\n\n# not a comment");
+}
+
+#[test]
+fn given_file_with_staged_and_newer_changes_when_discarding_then_what_is_staged_stays() {
+    // Given
+    let repo = repo();
+    repo.write(FILE, "staged\n");
+    repo.git(&["add", FILE]);
+    repo.write(FILE, "newer\n");
+
+    // When
+    repo.discard(&[(FILE, ChangeKind::Modified)]).unwrap();
+
+    // Then
+    assert_eq!(read(&repo.root.join(FILE)), "staged\n");
+    assert_eq!(repo.list(), [format!("S {FILE}")]);
+}
+
+#[test]
+fn given_new_and_deleted_files_when_discarding_then_only_the_chosen_ones_change() {
+    // Given
+    let repo = repo();
+    repo.write("notes/deep/a.txt", "a\n");
+    repo.write("notes/b.txt", "b\n");
+    repo.write("named.txt", "n\n");
+    repo.git(&["add", "-N", "named.txt"]);
+    std::fs::remove_file(repo.root.join(FILE)).unwrap();
+
+    // When
+    let files =
+        [("notes/deep/a.txt", ChangeKind::Untracked), ("named.txt", ChangeKind::Added), (FILE, ChangeKind::Deleted)];
+    repo.discard(&files).unwrap();
+
+    // Then
+    assert_eq!(repo.list(), ["M notes/b.txt"]);
+    assert_eq!(read(&repo.root.join(FILE)), "one\n");
+    assert!(!repo.root.join("notes/deep").exists() && !repo.root.join("named.txt").exists());
+}
+
+#[test]
+fn given_file_that_is_not_as_the_user_saw_it_when_discarding_then_nothing_is_thrown_away() {
+    // Given
+    let repo = repo();
+    repo.write("a.txt", "a\n");
+    repo.write(FILE, "changed\n");
+    repo.git(&["add", "a.txt"]);
+
+    // When
+    let refused = repo.discard(&[(FILE, ChangeKind::Modified), ("a.txt", ChangeKind::Untracked)]).unwrap_err();
+
+    // Then
+    assert!(refused.contains("a.txt has changed since"), "{refused}");
+    assert_eq!((read(&repo.root.join(FILE)), read(&repo.root.join("a.txt"))), ("changed\n".into(), "a\n".into()));
+}
+
+#[rstest]
+#[case::file_in_place_of_a_folder("packages/web", None)]
+#[case::folder_in_place_of_the_file(FILE, Some("inside.txt"))]
+fn given_something_else_in_the_place_of_a_deleted_file_when_discarding_the_deletion_then_it_stays(
+    #[case] place: &str,
+    #[case] inside: Option<&str>,
+) {
+    // Given
+    let repo = repo();
+    std::fs::rename(repo.root.join("packages"), repo.world.path("old")).unwrap();
+    let place = inside.map_or(PathBuf::from(place), |name| Path::new(place).join(name));
+    repo.write(place.to_str().unwrap(), "precious\n");
+
+    // When
+    let refused = repo.discard(&[(FILE, ChangeKind::Deleted)]).unwrap_err();
+
+    // Then
+    assert!(refused.contains("something else is in the place"), "{refused}");
+    assert_eq!(read(&repo.root.join(place)), "precious\n");
+}
+
+#[test]
+fn given_repository_inside_when_discarding_it_then_it_is_not_deleted() {
+    // Given
+    let repo = repo();
+    repo.write("inner/a.txt", "a\n");
+    git(&repo.root.join("inner"), &["init", "-q"]);
+    git(&repo.root.join("inner"), &["add", "-A"]);
+    git(&repo.root.join("inner"), &["commit", "-qm", "inner"]);
+    let listed = repo.list();
+
+    // When
+    let result = repo.discard(&[("inner/", ChangeKind::Untracked)]);
+
+    // Then
+    assert_eq!(listed, ["M inner/"]);
+    assert!(result.is_err());
+    assert_eq!(read(&repo.root.join("inner/a.txt")), "a\n");
+}
+
+#[test]
+fn given_merge_with_a_conflict_when_working_with_it_then_it_is_only_solved_by_saying_so() {
+    // Given
+    let repo = repo();
+    repo.conflict();
+    let dir = repo.dir();
+
+    // When
+    let tree = repo.git.working_tree(&dir).unwrap();
+    let staged = repo.git.stage(&dir, &paths(&[FILE]));
+    let still = repo.list();
+    let ours = repo.versions(FILE, Comparison::Unstaged).before;
+    let since = repo.git.changes_since(&dir, "main").unwrap();
+    repo.write(FILE, "both\n");
+    repo.git.resolve(&dir, &paths(&[FILE])).unwrap();
+    let pulled = repo.git.exchange(&dir, Exchange::Pull);
+    repo.git.commit(&dir, "merge both").unwrap();
+
+    // Then
+    let sides = tree.files[0].conflict.map(|conflict| (conflict.ours, conflict.theirs));
+    assert_eq!((tree.operation, sides), (Some(Operation::Merge), Some((Side::Changed, Side::Changed))));
+    assert!(staged.unwrap_err().to_string().contains("resolve it first"));
+    assert_eq!((still, ours), (vec![format!("C {FILE}")], text("main\n")));
+    assert_eq!(since.files.len(), 1, "{since:?}");
+    assert!(pulled.unwrap_err().to_string().contains("finish or abort the merge first"));
+    assert_eq!(repo.git(&["log", "-1", "--format=%s %p"]).split(' ').count(), 4);
+}
+
+#[test]
+fn given_branch_with_commits_and_other_changes_when_comparing_with_its_base_then_all_of_them_are_listed() {
+    // Given
+    let repo = repo();
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.write("committed.txt", "a\nb\n");
+    repo.commit_all("topic");
+    repo.write(FILE, "changed\n");
+    repo.write("new.txt", "n\n");
+    repo.git(&["switch", "-q", "-c", "other", "main", "--merge"]);
+    repo.write("other.txt", "o\n");
+    repo.git(&["add", "other.txt"]);
+    repo.git(&["commit", "-qm", "other"]);
+    repo.git(&["branch", "-f", "main", "other"]);
+    repo.git(&["switch", "-q", "topic"]);
+
+    // When
+    let set = repo.git.changes_since(&repo.dir(), "main").unwrap();
+
+    // Then
+    let files: Vec<_> = set.files.iter().map(|file| (file.path.to_str().unwrap(), file.kind)).collect();
+    let expected =
+        [("committed.txt", ChangeKind::Added), ("new.txt", ChangeKind::Untracked), (FILE, ChangeKind::Modified)];
+    assert_eq!((set.comparison, files), (Comparison::Since(first), expected.to_vec()));
+    assert_eq!(set.files[0].lines, Some(LineCount { added: 2, removed: 0 }));
+}
+
+#[test]
+fn given_commits_when_asking_what_they_changed_then_the_first_one_has_everything_as_new() {
+    // Given
+    let repo = repo();
+    repo.git(&["mv", FILE, "moved.ts"]);
+    repo.commit_all("move it");
+
+    // When
+    let log = repo.git.log(&repo.dir(), 10).unwrap();
+    let sets: Vec<_> = log.iter().map(|commit| repo.git.changes_in(&repo.dir(), &commit.id).unwrap()).collect();
+
+    // Then
+    assert_eq!(log.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["move it", "init"]);
+    assert_eq!(sets[0].comparison, Comparison::Between(Some(log[1].id.clone()), log[0].id.clone()));
+    assert_eq!((sets[0].files.len(), &sets[0].files[0].original), (1, &Some(FILE.into())));
+    let kinds: Vec<_> = sets[1].files.iter().map(|file| file.kind).collect();
+    assert_eq!(
+        (&sets[1].comparison, kinds),
+        (&Comparison::Between(None, log[1].id.clone()), vec![ChangeKind::Added; 2])
+    );
+}
+
+#[test]
+fn given_new_branch_when_pushing_and_pulling_then_it_follows_the_remote_one() {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    let dir = repo.dir();
+
+    // When
+    repo.git.exchange(&dir, Exchange::Push).unwrap();
+    let upstream = repo.git.working_tree(&dir).unwrap().upstream;
+    git(&repo.world.path(""), &["clone", "-q", remote.to_str().unwrap(), "other"]);
+    let other = repo.world.path("other");
+    write(&other.join("theirs.txt"), "t\n");
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "theirs"]);
+    git(&other, &["push", "-q"]);
+    repo.write("ours.txt", "o\n");
+    repo.commit_all("ours");
+    repo.git.exchange(&dir, Exchange::Fetch).unwrap();
+    let apart = repo.git.working_tree(&dir).unwrap();
+    repo.git.exchange(&dir, Exchange::Pull).unwrap();
+    repo.git.exchange(&dir, Exchange::Push).unwrap();
+
+    // Then
+    assert_eq!((upstream.as_deref(), apart.ahead, apart.behind), (Some("origin/main"), 1, 1));
+    assert!(repo.root.join("theirs.txt").exists());
+    assert_eq!(git(&remote, &["rev-parse", "main"]), repo.git(&["rev-parse", "HEAD"]));
+}
+
+/// As another git does while it works.
+fn hold_index(repo: &Repo) -> std::thread::JoinHandle<()> {
+    let lock = repo.root.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::remove_file(lock).unwrap();
+    })
+}
+
+#[test]
+fn given_index_another_git_holds_for_a_moment_when_staging_then_it_waits() {
+    // Given
+    let repo = repo();
+    repo.write("a.txt", "a\n");
+    let release = hold_index(&repo);
+
+    // When
+    let staged = repo.git.stage(&repo.dir(), &paths(&["a.txt"]));
+
+    // Then
+    release.join().unwrap();
+    staged.unwrap();
+    assert_eq!(repo.list(), ["S a.txt"]);
+}
+
+#[test]
+fn given_linked_worktree_when_staging_a_file_in_a_subfolder_then_the_main_one_is_untouched() {
+    // Given
+    let repo = repo();
+    let linked = repo.world.path("fix");
+    repo.git(&["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
+    write(&linked.join(FILE), "fixed\n");
+    let dir = CanonicalPath::new(&linked).unwrap();
+
+    // When
+    repo.git.stage(&dir, &paths(&[FILE])).unwrap();
+    let tree = repo.git.working_tree(&dir).unwrap();
+
+    // Then
+    assert_eq!((tree.branch.as_deref(), tree.files[0].area), (Some("fix"), Area::Staged));
+    assert_eq!(repo.list(), Vec::<String>::new());
+}

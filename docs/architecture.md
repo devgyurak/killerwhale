@@ -19,7 +19,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | --- | --- | --- |
 | `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, what is known about agents (command lines, events, titles, limits, subagents), the board of agents that work together, and what the window looks like |
 | `kw-app` | app | `Workspaces`, `Sessions`, `Agents` and `Teams` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
-| `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots |
+| `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots, source control |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
 | `kw-host` | adapter | File system, running processes, saved screens, clock, random ids |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
@@ -96,6 +96,20 @@ A coordinator splits an objective into tasks, and workers do them and report. Bo
 `kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the GUI will draw it (planned).
 
 Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> No event names the parent of a subagent, so it is matched with the tool call of the same kind that came before it. When more than one of them could have made that call, the parent is shown as unknown instead of guessed. A subagent that was stopped is known only when the next list of its main agent no longer has it. Agents that an agent starts as programs are found by their processes; one of the same kind counts as a program of its own when it leads another process group. Such a program belongs to the workspace of its own folder, which can be another project. The subagents are kept in memory only: they end with the daemon.
+
+## Source control
+
+`Look` requests show the changes of one worktree and change nothing; `Edit` requests work with them. <!-- sync: crates/kw-app/src/working_trees.rs::WorkingTrees -->
+
+- **Reading.** Every look asks git again, nothing is cached in the daemon. Reading never writes the index, so it does not get in the way of an agent that uses git at the same time. A version that could not be read is an error and never shown as an empty file.
+- **What is compared.** Staged with the last commit, the working tree with what is staged, or both with a commit. `Since` compares with the commit where the branch left its base, and includes what is not committed. Submodules appear as the commit they are at, links as where they lead. Clean filters and text conversions of git are not applied to the file on disk.
+- **Limits.** 1000 files per area, files up to 10 MiB, and comparisons up to 6,000,000 bytes and 120,000 lines per side. What is left out is counted or named. <!-- sync: crates/kw-core/src/source_control.rs::MOST_FILES --> <!-- sync: crates/kw-core/src/diff.rs::compare -->
+- **One change at a time.** Changes to the same worktree wait for each other. Fetch and push do not, because they touch neither files nor index. A worktree is not removed while one runs, and a daemon that ends waits for them. While another program holds the index we try again for three seconds.
+- **Discarding.** Checked for all files before the first one is touched: each must be as the user saw it, no link may lead out of the worktree, nothing else may be in the place of a deleted file, and repositories inside are never deleted. What is staged stays. <!-- sync: crates/kw-git/src/source_control.rs::SystemGit::check_discard -->
+- **Conflicts.** git takes a staged file for a solved one, so staging refuses files with conflicts, and marking them as solved is a request of its own.
+- **Commit, pull, push.** With the user's hooks and settings, and without a terminal: git cannot ask for a password there. Pull merges when the user has not chosen another way, because a merge changes no commit. The first push makes the branch follow the remote one. Nothing here rewrites commits or pushes by force.
+
+A plain folder has no source control here, also when it lies in a repository.
 
 ## Window
 
@@ -196,4 +210,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Clipboard | A program in an attached terminal may write the clipboard (OSC 52), as in Ghostty, but not read it |
+| Discarded changes | Gone after a confirmation, as in Orca. A copy would have to be kept and cleaned up somewhere |
+| Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
+| Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |

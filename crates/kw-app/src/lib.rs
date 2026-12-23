@@ -9,4 +9,5 @@ pub mod prompts;
 pub mod sessions;
 pub mod teams;
 pub mod ui;
+pub mod working_trees;
 pub mod workspaces;

@@ -29,6 +29,8 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders",
 gpui_platform_apple = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Compares lines, with the heuristics of git. Fast also where a simple comparison takes quadratic time.
+imara-diff = { version = "0.2", default-features = false }
 indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.

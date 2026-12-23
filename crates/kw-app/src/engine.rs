@@ -14,9 +14,10 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session};
+use kw_core::source_control::Exchange;
 
 use crate::api::{
-    Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
+    Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
 use crate::changes::Changes;
@@ -25,6 +26,7 @@ use crate::prompts::{Manner, Prompts};
 use crate::sessions::{NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
+use crate::working_trees::{self, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -49,6 +51,7 @@ pub struct Parts {
     pub window: Window,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
+    pub working_trees: WorkingTrees,
     pub programs: Arc<dyn AgentPrograms>,
     pub changes: Arc<Changes>,
     pub version: String,
@@ -64,6 +67,7 @@ pub struct Engine {
     window: Window,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
+    working_trees: WorkingTrees,
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
     ticks: AtomicU32,
@@ -99,7 +103,8 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, window, files, git, programs, changes, version } = parts;
+        let Parts { workspaces, sessions, teams, window, files, git, working_trees, programs, changes, version } =
+            parts;
         let engine = Self {
             workspaces: Mutex::new(workspaces),
             view: RwLock::default(),
@@ -109,6 +114,7 @@ impl Engine {
             window,
             files,
             git,
+            working_trees,
             programs,
             changes,
             ticks: AtomicU32::new(0),
@@ -179,10 +185,12 @@ impl Engine {
         &self.changes
     }
 
-    /// Waits until no worktree is being created or removed, but not forever.
+    /// Waits until no worktree is being created, removed or committed from, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
-        while matches!(self.workspaces.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        let is_busy =
+            || matches!(self.workspaces.try_lock(), Err(TryLockError::WouldBlock)) || self.working_trees.is_busy();
+        while is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -266,6 +274,21 @@ impl Engine {
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
         let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
+    }
+
+    /// Root of the working tree of a workspace.
+    fn working_tree(&self, id: &WorkspaceId) -> Result<(Workspace, Project), Failure> {
+        let workspace = self.workspace(id)?;
+        let project = self.view().projects.iter().find(|project| project.id == workspace.project).cloned();
+        // A plain folder may be a part of a repository whose other files are none of our business.
+        let project = project.filter(|project| project.kind == ProjectKind::Git).ok_or_else(|| {
+            Failure::new(FailureKind::Invalid, format!("{} is a folder without source control", workspace.name))
+        })?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        Ok((workspace, project))
     }
 
     /// Folder a terminal starts in when only the workspace is known.
@@ -538,6 +561,9 @@ impl Engine {
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
             Request::RemoveWorktree { workspace, mode, confirmed } => {
+                // Before any terminal is ended for it.
+                let lock = self.working_trees.lock_of(&workspace);
+                let _held = working_trees::hold(&lock)?;
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
@@ -579,6 +605,25 @@ impl Engine {
             }
             Request::DiscardArchive { archive } => {
                 self.change(|w| w.discard_archive(&archive))?;
+                Reply::Done
+            }
+            Request::Look { workspace, look } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let base = || match workspace.base_ref {
+                    Some(base) => Ok(base),
+                    None => Ok(self.git.default_base(&project.root)?),
+                };
+                self.working_trees.look(&workspace.path, look, base)?
+            }
+            Request::Edit { workspace, edit } => {
+                let moves_branch = matches!(edit, Edit::Commit { .. } | Edit::Exchange { exchange: Exchange::Pull });
+                let place = || self.working_tree(&workspace).map(|(workspace, _)| workspace.path);
+                let result = self.working_trees.edit(&workspace, place, edit);
+                if moves_branch && let Ok((_, project)) = self.working_tree(&workspace) {
+                    // Only what is shown about the branch. It is read again anyway.
+                    let _ = self.change(|w| w.refresh(&project.id));
+                }
+                result?;
                 Reply::Done
             }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),

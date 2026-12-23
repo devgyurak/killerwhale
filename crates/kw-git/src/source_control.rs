@@ -1,0 +1,514 @@
+//! Lists, compares, stages, and discards the changes of a working tree.
+
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use kw_app::ports::{GitError, SourceControl};
+use kw_core::git::ChangeKind;
+use kw_core::path::CanonicalPath;
+use kw_core::source_control::{
+    Area, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Discard, Exchange, Operation, Versions,
+    WorkingTree, parse_line_counts, parse_log, parse_raw_diff,
+};
+
+use crate::run::Invocation;
+use crate::{SystemGit, output_path, text};
+
+/// Larger files are not read. Source: Orca src/main/git/git-show-max-bytes.ts
+const MAX_FILE: u64 = 10 * 1024 * 1024;
+/// A zero byte this early makes a file binary, as in git.
+const BINARY_PROBE: usize = 8192;
+/// Paths in one command line, far below every limit of a system.
+const MOST_ARGUMENTS: usize = 200;
+/// Another git may be at work, for example of an agent.
+const LOCK_TRIES: u32 = 15;
+const LOCK_PAUSE: Duration = Duration::from_millis(200);
+/// Configuration that would run programs of the user or write the index while we only look.
+const PLAIN_DIFF: &[&str] = &["-c", "diff.autoRefreshIndex=false", "--literal-pathspecs", "diff", "--no-ext-diff"];
+
+fn refused<T>(message: impl Into<String>) -> Result<T, GitError> {
+    Err(GitError::Refused(message.into()))
+}
+
+fn failed(command: &str, message: impl Into<String>) -> GitError {
+    GitError::Failed { command: command.into(), message: message.into() }
+}
+
+/// The place of a file, if its path cannot lead out of the working tree or into the data of git.
+fn place(worktree: &CanonicalPath, path: &Path) -> Result<PathBuf, GitError> {
+    let mut parts = path.components();
+    let is_git = |part: &Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
+    let is_inside = parts.all(|part| matches!(part, Component::Normal(_)) && !is_git(&part));
+    if path.as_os_str().is_empty() || !is_inside {
+        return refused(format!("not a file of this worktree: {}", path.display()));
+    }
+    Ok(worktree.as_path().join(path))
+}
+
+/// Does the way to a file lead through a link or a file? git looks at what it tracks as gone then, and what is there
+/// belongs to somebody else.
+fn is_led_away(worktree: &CanonicalPath, path: &Path) -> Result<bool, GitError> {
+    let parents = path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty());
+    for parent in parents {
+        match worktree.as_path().join(parent).symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return Ok(true),
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Err(failed("status", format!("{}: {e}", parent.display())));
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn decoded(bytes: Vec<u8>) -> Content {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<_> = bytes.as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
+        Content::Text(String::from_utf16_lossy(&units))
+    };
+    match bytes.as_slice() {
+        [0xff, 0xfe, rest @ ..] => return utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => return utf16(rest, u16::from_be_bytes),
+        _ => {}
+    }
+    if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+        return Content::Binary;
+    }
+    Content::Text(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// How git describes a submodule in a diff.
+fn submodule_text(commit: &str) -> Content {
+    Content::Text(format!("Subproject commit {commit}\n"))
+}
+
+fn separated_by_zero<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    paths.flat_map(|path| [path.as_os_str().as_bytes(), b"\0"].concat()).collect()
+}
+
+impl SystemGit {
+    /// Tries again for a moment while another git holds the index.
+    fn change(&self, call: impl Fn() -> Invocation<'static>, worktree: &Path) -> Result<Vec<u8>, GitError> {
+        let mut tries = 0;
+        loop {
+            let call = call();
+            let result = self.ok(Invocation { dir: Some(worktree), ..call });
+            tries += 1;
+            match &result {
+                Err(GitError::Failed { message, .. }) if message.contains("index.lock") && tries < LOCK_TRIES => {
+                    std::thread::sleep(LOCK_PAUSE);
+                }
+                _ => return result,
+            }
+        }
+    }
+
+    /// Runs a command that takes its files from a list. An empty list would mean all files, so nothing is run then.
+    fn change_files(&self, worktree: &CanonicalPath, args: &[&str], paths: &[PathBuf]) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        paths.iter().try_for_each(|path| place(worktree, path).map(drop))?;
+        let args: Vec<_> = ["--literal-pathspecs"].iter().chain(args).copied().collect();
+        let args = [&args[..], &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat();
+        let call = || Invocation {
+            args: args.iter().map(Into::into).collect(),
+            input: Some(separated_by_zero(paths.iter())),
+            writes: true,
+            ..Invocation::default()
+        };
+        self.change(call, worktree.as_path()).map(drop)
+    }
+
+    fn operation(&self, worktree: &Path) -> Result<Option<Operation>, GitError> {
+        let dir = self.git_dir(worktree)?;
+        let has = |name: &str| dir.join(name).symlink_metadata().is_ok();
+        let todo = || std::fs::read_to_string(dir.join("sequencer/todo")).unwrap_or_default();
+        Ok(match () {
+            () if has("rebase-merge") => Some(Operation::Rebase),
+            () if has("rebase-apply/applying") => Some(Operation::Patches),
+            () if has("rebase-apply") => Some(Operation::Rebase),
+            () if has("MERGE_HEAD") => Some(Operation::Merge),
+            () if has("CHERRY_PICK_HEAD") => Some(Operation::CherryPick),
+            () if has("REVERT_HEAD") => Some(Operation::Revert),
+            // Between two commits of a series only the list of what is left is there.
+            () if has("sequencer") && todo().starts_with("revert") => Some(Operation::Revert),
+            () if has("sequencer") => Some(Operation::CherryPick),
+            () if has("BISECT_LOG") => Some(Operation::Bisect),
+            () => None,
+        })
+    }
+
+    fn diff(&self, worktree: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        self.ok(Invocation::read(worktree, PLAIN_DIFF).args(args).arg("--"))
+    }
+
+    /// Lines of files git does not know. They are read, which is only worth it for a few small ones.
+    fn count_new_lines(&self, worktree: &CanonicalPath, files: &mut [ChangedFile]) {
+        const MOST_BYTES: u64 = 2 * 1024 * 1024;
+        let mut left = 16 * MOST_BYTES;
+        for file in files.iter_mut().filter(|file| file.kind == ChangeKind::Untracked && file.lines.is_none()) {
+            let size = worktree.as_path().join(&file.path).symlink_metadata().map_or(u64::MAX, |meta| meta.len());
+            if size > MOST_BYTES.min(left) {
+                continue;
+            }
+            left -= size;
+            if let Ok(Content::Text(content)) = self.on_disk(worktree, &file.path) {
+                let added = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
+                file.lines = Some(kw_core::source_control::LineCount { added, removed: 0 });
+            }
+        }
+    }
+
+    /// The file as it is now.
+    fn on_disk(&self, worktree: &CanonicalPath, path: &Path) -> Result<Content, GitError> {
+        let file = place(worktree, path)?;
+        let unreadable = |e: std::io::Error| failed("diff", format!("cannot read {}: {e}", path.display()));
+        if is_led_away(worktree, path)? {
+            return Ok(Content::Missing);
+        }
+        let meta = match file.symlink_metadata() {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(Content::Missing);
+            }
+            meta => meta.map_err(unreadable)?,
+        };
+        if meta.is_symlink() {
+            // git stores where it leads.
+            return Ok(Content::Text(std::fs::read_link(&file).map_err(unreadable)?.to_string_lossy().into_owned()));
+        }
+        if meta.is_dir() {
+            // A folder that is no repository has replaced the file.
+            let has_git = file.join(".git").symlink_metadata().is_ok();
+            let head = if has_git { self.commit_of(&file, "HEAD")? } else { None };
+            return Ok(head.map_or(Content::Missing, |head| submodule_text(&head)));
+        }
+        if !meta.is_file() {
+            return Ok(Content::Missing);
+        }
+        if meta.len() > MAX_FILE {
+            return Ok(Content::TooLarge);
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        // It may still be growing.
+        std::fs::File::open(&file)
+            .map_err(unreadable)?
+            .take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if bytes.len() as u64 > MAX_FILE { Ok(Content::TooLarge) } else { Ok(decoded(bytes)) }
+    }
+
+    /// The file in a commit, or as it is staged.
+    fn stored(&self, worktree: &CanonicalPath, commit: Option<&str>, path: &Path) -> Result<Content, GitError> {
+        place(worktree, path)?;
+        let dir = worktree.as_path();
+        let args: &[&str] = match commit {
+            // The index can have several versions of a file with a conflict. Ours is the one to compare with.
+            None => &["--literal-pathspecs", "ls-files", "--stage", "-z", "--full-name", "--"],
+            Some(commit) => &["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--"],
+        };
+        let output = self.ok(Invocation::read(dir, args).arg(path))?;
+        let entry = |record: &[u8]| {
+            let (head, name) = record.split_at(record.iter().position(|byte| *byte == b'\t')?);
+            let head = String::from_utf8_lossy(head).into_owned();
+            let fields: Vec<_> = head.split(' ').map(str::to_owned).collect();
+            let [mode, second, third] = <[String; 3]>::try_from(fields).ok()?;
+            let is_same = crate::record_path(&name[1..]) == path;
+            // `mode id stage` of the index, `mode kind id` of a commit.
+            let (id, stage) = if commit.is_some() { (third, "0".to_owned()) } else { (second, third) };
+            is_same.then_some((stage, mode, id))
+        };
+        let entries: Vec<_> = output.split(|byte| *byte == 0).filter_map(entry).collect();
+        let found = ["0", "2", "1", "3"].iter().find_map(|stage| entries.iter().find(|entry| entry.0 == *stage));
+        let Some((_, mode, id)) = found else { return Ok(Content::Missing) };
+        match mode.as_str() {
+            "160000" => return Ok(submodule_text(id)),
+            // A folder is there now.
+            "040000" => return Ok(Content::Missing),
+            _ => {}
+        }
+        let size = text(&self.ok(Invocation::read(dir, &["cat-file", "-s", id]))?);
+        let size: u64 = size.parse().map_err(|_| failed("cat-file", format!("no size for {id}")))?;
+        if size > MAX_FILE {
+            return Ok(Content::TooLarge);
+        }
+        self.ok(Invocation::read(dir, &["cat-file", "blob", id])).map(decoded)
+    }
+
+    /// The state of these files as of now, without the search for renames.
+    fn state_of(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<Vec<ChangedFile>, GitError> {
+        let args = ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+        let mut files = Vec::new();
+        for some in paths.chunks(MOST_ARGUMENTS) {
+            let call = Invocation::read(worktree.as_path(), &args).args(&["--no-renames", "--ignore-submodules=none"]);
+            let status = self.parse(self.ok(some.iter().fold(call.arg("--"), |call, path| call.arg(path)))?)?;
+            files.extend(WorkingTree::new(status, None, &Counts::default()).files);
+        }
+        Ok(files)
+    }
+
+    fn refuse_conflicts(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError> {
+        let state = self.state_of(worktree, paths)?;
+        match state.iter().find(|file| file.area == Area::Conflicts) {
+            Some(file) => refused(format!("{} has a conflict; resolve it first", file.path.display())),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks everything before anything is thrown away.
+    fn check_discard(&self, worktree: &CanonicalPath, files: &[Discard]) -> Result<(), GitError> {
+        let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+        paths.iter().try_for_each(|path| place(worktree, path).map(drop))?;
+        let state = self.state_of(worktree, &paths)?;
+        for file in files {
+            let name = file.path.display();
+            let now = state.iter().find(|now| now.path == file.path && now.area == Area::Changes);
+            let Some(now) = now.filter(|now| now.kind == file.kind) else {
+                return refused(format!("{name} has changed since the list was loaded; nothing was discarded"));
+            };
+            if !now.can_discard() {
+                return refused(format!("{name} is a submodule; discard its changes in there"));
+            }
+            // What is there instead of a deleted file is not in the list the user has seen.
+            let is_occupied = worktree.as_path().join(&file.path).symlink_metadata().is_ok();
+            if is_led_away(worktree, &file.path)? || (now.kind == ChangeKind::Deleted && is_occupied) {
+                return refused(format!("something else is in the place of {name}; move it, then try again"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Where to push the current branch: remote, name there, and whether it is configured already.
+    fn push_target(&self, worktree: &Path, branch: &str) -> Result<(String, String, bool), GitError> {
+        let format = "--format=%(push:remotename)%09%(push:remoteref)%09%(upstream:remotename)%09%(upstream:remoteref)";
+        let query = format!("refs/heads/{branch}");
+        let output = text(&self.ok(Invocation::read(worktree, &["for-each-ref", format, &query]))?);
+        // A pattern also finds the branches below it.
+        let line = output.lines().next().unwrap_or_default();
+        let fields: Vec<_> = line.split('\t').collect();
+        if let [push, there, upstream, followed] = fields[..] {
+            for (remote, name) in [(push, there), (upstream, followed)] {
+                if !remote.is_empty() && !name.is_empty() {
+                    return Ok((remote.to_owned(), name.to_owned(), !upstream.is_empty()));
+                }
+            }
+        }
+        let remotes = text(&self.ok(Invocation::read(worktree, &["remote"]))?);
+        let remotes: Vec<_> = remotes.lines().collect();
+        let remote = match remotes[..] {
+            [] => return refused("the repository has no remote to push to"),
+            [only] => only,
+            _ if remotes.contains(&"origin") => "origin",
+            _ => return refused("there are several remotes; push once with git to choose one"),
+        };
+        Ok((remote.to_owned(), query, false))
+    }
+
+    fn is_set(&self, worktree: &Path, name: &str) -> Result<bool, GitError> {
+        Ok(self.call(Invocation::read(worktree, &["config", "--get", name]))?.success)
+    }
+
+    /// The commit of a name somebody typed, or an error that says which one is missing.
+    fn existing_commit(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError> {
+        let commit = self.commit_of(worktree.as_path(), name)?;
+        commit.ok_or_else(|| GitError::Refused(format!("there is no commit {name}")))
+    }
+}
+
+impl SourceControl for SystemGit {
+    fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError> {
+        let dir = worktree.as_path();
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
+        let status = self.parse(self.ok(Invocation::read(dir, &args))?)?;
+        let has = |side: fn(&kw_core::git::FileChange) -> Option<ChangeKind>| {
+            status.changes.iter().filter_map(side).any(|kind| kind != ChangeKind::Untracked)
+        };
+        let count = |wanted: bool, args: &[&str]| {
+            // A list without numbers is better than none.
+            let output = if wanted { self.diff(dir, args).unwrap_or_default() } else { Vec::new() };
+            parse_line_counts(&output)
+        };
+        let counts = Counts {
+            changes: count(has(|change| change.unstaged), &["-z", "--numstat", "--no-renames"]),
+            staged: count(has(|change| change.staged), &["-z", "--numstat", "-M", "--cached"]),
+        };
+        let mut tree = WorkingTree::new(status, self.operation(dir)?, &counts);
+        self.count_new_lines(worktree, &mut tree.files);
+        Ok(tree)
+    }
+
+    fn versions(
+        &self,
+        worktree: &CanonicalPath,
+        path: &Path,
+        original: Option<&Path>,
+        comparison: &Comparison,
+    ) -> Result<Versions, GitError> {
+        let old = original.unwrap_or(path);
+        let in_commit = |name: &str, path: &Path| {
+            let commit = self.existing_commit(worktree, name)?;
+            self.stored(worktree, Some(&commit), path)
+        };
+        let (before, after) = match comparison {
+            Comparison::Unstaged => (self.stored(worktree, None, old)?, self.on_disk(worktree, path)?),
+            Comparison::Staged => {
+                let head = self.commit_of(worktree.as_path(), "HEAD")?;
+                // Before the first commit everything is new.
+                let before = head.map_or(Ok(Content::Missing), |head| self.stored(worktree, Some(&head), old))?;
+                (before, self.stored(worktree, None, path)?)
+            }
+            Comparison::Since(from) => (in_commit(from, old)?, self.on_disk(worktree, path)?),
+            Comparison::Between(from, to) => {
+                let before = from.as_ref().map_or(Ok(Content::Missing), |from| in_commit(from, old))?;
+                (before, in_commit(to, path)?)
+            }
+        };
+        Ok(Versions { before, after })
+    }
+
+    fn stage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.refuse_conflicts(worktree, paths)?;
+        self.change_files(worktree, &["add"], paths)
+    }
+
+    fn unstage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.refuse_conflicts(worktree, paths)?;
+        self.change_files(worktree, &["reset", "--quiet"], paths)
+    }
+
+    fn resolve(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.change_files(worktree, &["add"], paths)
+    }
+
+    fn discard(&self, worktree: &CanonicalPath, files: &[Discard]) -> Result<(), GitError> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        self.check_discard(worktree, files)?;
+        let of = |kinds: &[ChangeKind]| -> Vec<_> {
+            files.iter().filter(|file| kinds.contains(&file.kind)).map(|file| file.path.clone()).collect()
+        };
+        let restored = of(&[ChangeKind::Modified, ChangeKind::Deleted, ChangeKind::TypeChanged]);
+        self.change_files(worktree, &["restore", "--worktree"], &restored)?;
+        // Only the name of such a file is in the index (`git add -N`).
+        self.change_files(worktree, &["reset", "--quiet"], &of(&[ChangeKind::Added]))?;
+        for path in of(&[ChangeKind::Added, ChangeKind::Untracked]) {
+            let file = place(worktree, &path)?;
+            // A folder here is a repository of its own, which this refuses to delete.
+            std::fs::remove_file(&file)
+                .map_err(|e| failed("clean", format!("cannot delete {}: {e}", path.display())))?;
+            // git does not show empty folders, so nobody would find them.
+            let parents = path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty());
+            let _ = parents.map(|parent| std::fs::remove_dir(worktree.as_path().join(parent))).find(Result::is_err);
+        }
+        Ok(())
+    }
+
+    fn commit(&self, worktree: &CanonicalPath, message: &str) -> Result<(), GitError> {
+        if message.trim().is_empty() {
+            return refused("the commit message is empty");
+        }
+        if self.operation(worktree.as_path())? == Some(Operation::Patches) {
+            return refused("finish or abort git am first");
+        }
+        let call = || Invocation {
+            args: ["commit", "--quiet", "--file=-"].iter().map(Into::into).collect(),
+            input: Some(message.as_bytes().to_vec()),
+            writes: true,
+            ..Invocation::default()
+        };
+        self.change(call, worktree.as_path()).map(drop)
+    }
+
+    fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError> {
+        let dir = worktree.as_path();
+        if exchange == Exchange::Fetch {
+            return self.ok(Invocation::write(dir, &["fetch", "--prune", "--quiet"])).map(drop);
+        }
+        if let Some(operation) = self.operation(dir)? {
+            return refused(format!("finish or abort the {} first", operation.label()));
+        }
+        let Some(branch) = self.symbolic_ref(dir, "HEAD")? else {
+            return refused("no branch is checked out");
+        };
+        let branch = branch.trim_start_matches("refs/heads/");
+        if exchange == Exchange::Pull {
+            let is_decided = self.is_set(dir, "pull.rebase")?
+                || self.is_set(dir, "pull.ff")?
+                || self.is_set(dir, &format!("branch.{branch}.rebase"))?;
+            // Without a decision of the user git refuses when both sides have commits. A merge changes no commit.
+            let how: &[&str] = if is_decided { &[] } else { &["--no-rebase"] };
+            return self.ok(Invocation::write(dir, &["pull", "--quiet", "--no-edit"]).args(how)).map(drop);
+        }
+        let (remote, there, is_followed) = self.push_target(dir, branch)?;
+        let follow: &[&str] = if is_followed { &[] } else { &["--set-upstream"] };
+        let call = Invocation::write(dir, &["push", "--quiet"]).args(follow);
+        self.ok(call.args(&["--end-of-options", &remote, &format!("refs/heads/{branch}:{there}")])).map(drop)
+    }
+
+    fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
+        let dir = worktree.as_path();
+        let base_commit = self.existing_commit(worktree, base)?;
+        let head = self.existing_commit(worktree, "HEAD")?;
+        let common = self.call(Invocation::read(dir, &["merge-base", &base_commit, &head]))?;
+        if !common.success {
+            return refused(format!("this branch and {base} have no commit in common"));
+        }
+        let from = text(&common.stdout);
+        let counts = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
+        let raw = self.diff(dir, &["-z", "--raw", "--no-abbrev", "-M", &from])?;
+        let files = parse_raw_diff(&raw, &counts).ok_or_else(|| failed("diff", "its list cannot be read"))?;
+        let status = self.status_of_new(worktree)?;
+        let mut files: Vec<_> = files.into_iter().chain(status).collect();
+        self.count_new_lines(worktree, &mut files);
+        Ok(ChangeSet::new(Comparison::Since(from), files))
+    }
+
+    fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError> {
+        let dir = worktree.as_path();
+        let commit = self.existing_commit(worktree, commit)?;
+        let parent = self.commit_of(dir, &format!("{commit}^"))?;
+        let list = |kind: &str| {
+            let tree = ["-c", "core.quotePath=false", "diff-tree", "-z", "-r", "-M", "--no-commit-id", "--root", kind];
+            let ends: Vec<_> = parent.iter().chain([&commit]).map(String::as_str).collect();
+            self.ok(Invocation::read(dir, &tree).args(&["--no-ext-diff", "--no-abbrev"]).args(&ends).arg("--"))
+        };
+        let counts = parse_line_counts(&list("--numstat")?);
+        let files = parse_raw_diff(&list("--raw")?, &counts);
+        let files = files.ok_or_else(|| failed("diff-tree", "its list cannot be read"))?;
+        Ok(ChangeSet::new(Comparison::Between(parent, commit), files))
+    }
+
+    fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError> {
+        let dir = worktree.as_path();
+        if self.commit_of(dir, "HEAD")?.is_none() {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%s";
+        let args =
+            ["log", "-z", "--topo-order", "--no-show-signature", format, &format!("--max-count={most}"), "HEAD", "--"];
+        self.ok(Invocation::read(dir, &args)).map(|output| parse_log(&output))
+    }
+}
+
+impl SystemGit {
+    fn status_of_new(&self, worktree: &CanonicalPath) -> Result<Vec<ChangedFile>, GitError> {
+        let output = self.ok(Invocation::read(
+            worktree.as_path(),
+            &["ls-files", "-z", "--others", "--exclude-standard", "--full-name"],
+        ))?;
+        let new = output.split(|byte| *byte == 0).filter(|record| !record.is_empty()).map(|record| ChangedFile {
+            path: output_path(record),
+            original: None,
+            area: Area::Changes,
+            kind: ChangeKind::Untracked,
+            conflict: None,
+            submodule: None,
+            lines: None,
+        });
+        Ok(new.collect())
+    }
+}
