@@ -334,6 +334,7 @@ class GuardCommands(unittest.TestCase):
             "git checkout $(git merge-base HEAD develop)",
             'git checkout "$(git rev-parse origin/develop)"',
             "git branch -d merged",
+            "git switch -c alias.cleanup",
             'grep -n ".env" scripts/a.py',
             "cp ~/.config/ghostty/config fixtures/config",
             "cat ~/.ssh/id_ed25519.pub",
@@ -946,6 +947,7 @@ class ScratchRepo(unittest.TestCase):
 
     def test_given_linked_worktree_subfolder_when_stopping_then_that_worktree_is_checked(self) -> None:
         worktree = self.base / "linked"
+        self.git("branch", "develop")
         self.git("worktree", "add", "-q", str(worktree))
         (worktree / "docs/architecture.md").write_text("[x](missing.md)\n", encoding="utf-8")
         self.assertIn("missing.md", self.stop(worktree / "scripts/agentic", "a")["reason"])
@@ -1017,7 +1019,7 @@ class ScratchRepo(unittest.TestCase):
         self.git("worktree", "add", "-q", str(used))
         program = subprocess.Popen(["sleep", "60"], cwd=used / "docs")
         self.addCleanup(lambda: (program.kill(), program.wait()))
-        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"))
+        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"git worktree remove {alone.name}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"))
         for command, expected in cases:
             with self.subTest(command):
                 out = self.script("scripts/agent-hooks/guard.py", payload={"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": command}}).stdout
@@ -1116,6 +1118,18 @@ class ScratchRepo(unittest.TestCase):
         with (self.repo / "docs/agentic-workflow.md").open("a") as doc:
             doc.write("\nMore.\n")
         self.assertEqual(self.stop(self.repo, "a"), {})
+
+    def test_given_develop_only_on_the_remote_when_stopping_then_commits_are_checked_all_the_same(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        self.git("branch", "-D", "develop") if self.git("branch", "--list", "develop") else None
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as script:
+            script.write("# x\n")
+        self.commit("no docs")
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
+
+    def test_given_no_develop_anywhere_when_stopping_then_it_says_what_was_not_checked(self) -> None:
+        self.assertIn("neither develop nor origin/develop", self.stop(self.repo, "a").get("systemMessage", ""))
 
     def test_given_root_build_script_when_it_changes_then_rust_counts_as_changed(self) -> None:
         before = stop_gate.rust_fingerprint(self.repo)
@@ -1411,6 +1425,46 @@ class ScratchRepo(unittest.TestCase):
                     self.assertEqual(sync_agent_assets._replace(path, b"new", {}), ours)
                 self.assertEqual(path.read_text(encoding="utf-8"), expected)
 
+    def test_given_source_renamed_in_letter_case_only_when_generating_then_the_copy_follows(self) -> None:
+        for source in (self.repo / ".claude/rules/rust.md", self.repo / ".claude/agents/orca-scout.md"):
+            source.rename(source.with_name(source.name.capitalize()))
+        with (self.repo / ".claude/rules/Rust.md").open("a") as source:
+            source.write("\nMore.\n")
+        (self.repo / ".claude/skills/feature").rename(self.repo / ".claude/skills/Feature")
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        left = [n for n in ("rust.md", "orca-scout.md", "feature") for top in (".agents/rules", ".pi/prompts", ".agents/skills") if n in os.listdir(self.repo / top)]
+        if (self.repo / ".CLAUDE").exists():  # elsewhere the old copies are files without a source, which are only reported
+            self.assertEqual((out.returncode, left), (0, []), out.stdout)
+            self.assertEqual(self.script("scripts/agentic/sync_agent_assets.py", "--check").returncode, 0)
+        self.assertIn("Rust.md", os.listdir(self.repo / ".agents/rules"))
+
+    def test_given_edit_that_shortened_a_file_when_a_run_was_killed_before_its_turn_then_the_edit_stays(self) -> None:
+        path = self.repo / ".agents/rules/rust.md"
+        whole = path.read_bytes()
+        folder = path.parent / f"{sync_agent_assets.UNJUDGED}x"
+        folder.mkdir()
+        (folder / sync_agent_assets.MARK).write_text(path.name, encoding="utf-8")
+        (folder / sync_agent_assets.STAGED).write_bytes(whole + b"more\n")
+        path.write_bytes(whole[:40])
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual((path.read_bytes(), folder.exists()), (whole[:40], False))
+        self.assertIn(".agents/rules/rust.md", out.stdout + out.stderr)
+
+    def test_given_no_links_when_a_copy_is_cut_off_then_the_note_names_it_and_a_whole_one_leaves_none(self) -> None:
+        folder = self.base / "folder"
+        folder.mkdir()
+        (folder / "a.md").write_text("whole", encoding="utf-8")
+        seen = []
+        real = Path.read_bytes
+
+        def look(file: Path) -> bytes:
+            seen.append((folder / sync_agent_assets.BEGUN).read_text(encoding="utf-8") == str((self.base / "a.md").stat().st_ino))
+            return real(file)
+
+        with patch.object(os, "link", side_effect=OSError(95, "")), patch.object(Path, "read_bytes", look):
+            sync_agent_assets._place(folder / "a.md", self.base / "a.md")
+        self.assertEqual((seen, sorted(os.listdir(folder))), ([True], ["a.md"]))
+
     def test_given_run_killed_while_copying_when_syncing_then_the_part_is_replaced_and_other_files_stay(self) -> None:
         path, empty = self.repo / ".agents/rules/rust.md", self.repo / ".agents/rules/empty.md"
         whole = path.read_bytes()
@@ -1419,10 +1473,18 @@ class ScratchRepo(unittest.TestCase):
         (folder / sync_agent_assets.MARK).write_text(path.name, encoding="utf-8")
         (folder / sync_agent_assets.STAGED).write_bytes(whole)
         path.write_bytes(whole[:40])
+        (folder / sync_agent_assets.BEGUN).write_text(str(path.stat().st_ino), encoding="utf-8")
         empty.touch()
         with patch.object(sync_agent_assets, "ROOT", self.repo):
             sync_agent_assets._recover({})
         self.assertEqual((path.exists(), empty.exists(), folder.exists()), (False, True, False))
+
+    def test_given_git_folder_elsewhere_when_a_file_without_source_was_deleted_then_the_next_run_leaves_it_deleted(self) -> None:
+        (self.repo / ".git/agentic").mkdir(exist_ok=True)
+        (self.repo / ".git/agentic/replaced").touch()  # so that nothing can be moved there
+        (self.repo / ".claude/agents/orca-scout.md").unlink()
+        codes = [self.script("scripts/agentic/sync_agent_assets.py").returncode for _ in range(2)]
+        self.assertEqual((codes, (self.repo / ".pi/prompts/orca-scout.md").exists()), ([0, 0], False))
 
     def test_given_full_disk_when_putting_an_edit_back_then_its_only_copy_is_not_deleted(self) -> None:
         path = self.base / "a.md"

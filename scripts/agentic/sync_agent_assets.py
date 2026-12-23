@@ -81,6 +81,7 @@ def _source(path: Path) -> Path:
 KEPT_BESIDE = ".replaced-"
 UNJUDGED = ".replacing-"  # what is in it may be the only copy of an edit, so age never deletes it
 MARK = ".by-sync-agent-assets"  # in every folder we make. Others may have folders of the same name
+BEGUN = f"{MARK}.copying"  # which file a copy goes to, while it is being made
 STAGED = f"{MARK}.new"  # what we are about to put in place. A name no source has, so it is never taken for an edit
 
 
@@ -158,13 +159,17 @@ def _place(file: Path, place: Path) -> bool:
     except FileExistsError:
         raise
     except OSError:  # no hard links on this file system
+        begun = file.with_name(BEGUN)
         with place.open("xb") as copy:
             try:
+                begun.write_text(str(os.fstat(copy.fileno()).st_ino), encoding="utf-8")  # before any content
                 copy.write(file.read_bytes())
                 copy.flush()
             except BaseException:  # a part of the file would look like all of it
                 place.unlink()
                 raise
+            finally:
+                begun.unlink(missing_ok=True)
         return False
 
 
@@ -217,6 +222,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
     (folder / MARK).write_text(path.name, encoding="utf-8")
     old, new = folder / path.name, folder / STAGED
     disposable = True  # the folder, once nothing in it is the only copy
+    needed = True  # the old file
     try:
         if content is not None:
             new.write_bytes(content)
@@ -232,6 +238,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
                     disposable = _put_back(old, path)
             if keep:
                 return False
+            needed = False
             disposable = _keep(old, path)
         if content is None:
             return True
@@ -245,7 +252,7 @@ def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> boo
         if disposable:
             shutil.rmtree(folder, ignore_errors=True)
         else:
-            if path.exists():  # its content is there, or was not needed: only a program that has the old file open matters
+            if path.exists() or not needed:  # its content is there, or was not needed: only a program that has the old file open matters
                 folder = _let_age(folder)
             print(f"The previous content of {path} is in {folder / path.name}", file=sys.stderr)
 
@@ -256,15 +263,21 @@ def _let_age(folder: Path) -> Path:
 
 def _drop(folder: Path, *files: Path) -> None:
     """Deletes these files and the folder, unless somebody has put something else into it."""
-    for file in (*files, folder / MARK):
+    for file in (*files, folder / BEGUN, folder / MARK):
         file.unlink(missing_ok=True)
     with suppress(OSError):
         folder.rmdir()
 
 
 def _is_begun_copy(path: Path, whole: Path) -> bool:
-    """Is this what a killed run had copied of the file? Nothing is lost with it: the other file has all of it."""
-    if not path.is_file() or not whole.is_file():
+    """Is this what a killed run had copied of the file? Nothing is lost with it: the other file has all of it.
+
+    The note tells it from a file that somebody has shortened.
+    """
+    begun = whole.with_name(BEGUN)
+    if not path.is_file() or not whole.is_file() or not begun.is_file():
+        return False
+    if begun.read_text(encoding="utf-8") != str(path.stat().st_ino):
         return False
     content, everything = path.read_bytes(), whole.read_bytes()
     return len(content) < len(everything) and everything.startswith(content)
@@ -282,7 +295,7 @@ def _recover(recorded: dict[str, str]) -> None:
             if any(_is_begun_copy(place, whole) for whole in (staged, folder / place.name)):
                 place.unlink()
             staged.unlink(missing_ok=True)  # maybe only half of it
-            files = sorted(f for f in folder.iterdir() if f.name != MARK)
+            files = sorted(f for f in folder.iterdir() if f.name not in (MARK, BEGUN))
             if not files:
                 _drop(folder)
                 continue
@@ -321,6 +334,23 @@ def _ours(path: Path, content: bytes, recorded: dict[str, str]) -> bool:
     return out.returncode == 0 and out.stdout == content
 
 
+def _respell(path: Path) -> str | None:
+    """Gives the file and its folders the letter case the source has. Returns how it was called when that was different.
+
+    A file system that ignores letter case finds the old file under the new name.
+    """
+    if not path.exists():
+        return None
+    place, before = ROOT, ROOT
+    for name in path.relative_to(ROOT).parts:
+        names = os.listdir(place)
+        found = name if name in names else next((n for n in names if (place / n).samefile(place / name)), name)
+        if found != name:
+            os.rename(place / found, place / name)
+        place, before = place / name, before / found
+    return None if before == path else _rel(before)
+
+
 @dataclass
 class SyncResult:
     written: list[str]
@@ -352,15 +382,18 @@ def _sync(is_alone: bool) -> SyncResult:
     recorded = recorded if isinstance(recorded, dict) else {}
     if is_alone:
         _recover(recorded)
-    result = SyncResult([], [], [_rel(p) for p in _orphan_copies(expected)])
+    result = SyncResult([], [], [])
     for path, content in expected.items():
         if _linked(path):
             result.conflicts.append(_rel(path))
             continue
+        if (old := _respell(path)) and path.is_file() and _ours(ROOT / old, path.read_bytes(), recorded):
+            recorded[_rel(path)] = _digest(path.read_bytes())  # it was recorded and committed under the old name
         if path.is_file() and path.read_bytes() == content:
             continue
         done = (path.is_file() or not path.exists()) and _replace(path, content, recorded)
         (result.written if done else result.conflicts).append(_rel(path))
+    result.orphans = [_rel(p) for p in _orphan_copies(expected)]
     for path in _stale_marked(expected):
         done = not _linked(path) and _replace(path, None, recorded)
         (result.written if done else result.conflicts).append(_rel(path))

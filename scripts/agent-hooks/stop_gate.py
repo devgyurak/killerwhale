@@ -197,9 +197,20 @@ def last_change(root: Path) -> list[tuple[str, int]]:
     return sorted((name, (root / name).stat().st_ctime_ns) for name in files)
 
 
+def develop_ref(root: Path) -> str | None:
+    """The branch the work starts from. A fresh clone has it only as a branch of the remote."""
+    for ref in ("refs/heads/develop", "refs/remotes/origin/develop"):
+        cmd = ["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]
+        if subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0:
+            return ref
+    return None
+
+
 def is_merged(root: Path) -> bool:
     """Is everything committed here already in develop, where both reviews have passed?"""
-    cmd = ["git", "merge-base", "--is-ancestor", "HEAD", "develop"]
+    if not (develop := develop_ref(root)):
+        return False
+    cmd = ["git", "merge-base", "--is-ancestor", "HEAD", develop]
     return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
 
 
@@ -249,9 +260,8 @@ def identity(problem: str) -> str:
 
 def doc_problems(root: Path) -> list[str]:
     reports = [doc_sync.working_report()]
-    has_develop = subprocess.run(["git", "rev-parse", "-q", "--verify", "develop"], cwd=root, capture_output=True, check=False)
-    if has_develop.returncode == 0:
-        reports.append(doc_sync.branch_report("develop"))
+    if develop := develop_ref(root):
+        reports.append(doc_sync.branch_report(develop))
     return list(dict.fromkeys(report.render() for report in reports if not report.ok))
 
 
@@ -307,6 +317,8 @@ def main() -> None:
             state_file.unlink(missing_ok=True)
         except OSError as exc:
             notice(f"All checks passed. The count of earlier failures could not be removed: {exc}")
+        if not develop_ref(root):
+            notice("All checks passed, but docs of committed changes were not checked: there is neither develop nor origin/develop")
         allow()
     if problems == [STILL_FAILING]:
         notice(STILL_FAILING)

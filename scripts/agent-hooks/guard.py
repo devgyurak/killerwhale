@@ -87,7 +87,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"\b(?:pkill|killall)\b{_SEG}\b(?:ghostty|orca|orcad|claude|codex|grok|pi|tmux|zsh)\b", re.IGNORECASE),
         "Killing processes by name also kills the user's terminals and agents — terminate only PIDs you started",
     ),
-    (re.compile(rf"\bgit\b{_SEG}\s-c\s*[\"']?alias\.", re.IGNORECASE), "An alias hides which git command runs — write the command itself"),
+    (re.compile(rf"\bgit(?:\s+-\S+(?:\s+(?!-){_ARG})?)*?\s+-c\s*[\"']?(?i:alias)\."), "An alias hides which git command runs — write the command itself"),
     (re.compile(r"\btmux\s+kill-server\b"), "All of the user's tmux sessions would be lost"),
     (re.compile(r"\bcargo\s+publish\b(?![^;&|\n]*--dry-run)"), "Publishing to crates.io cannot be undone — a person does it"),
     (
@@ -243,15 +243,24 @@ def _folders_in_use() -> list[Path] | None:
     return [Path(os.fsdecode(line[1:])) for line in listed.split(b"\n") if line.startswith(b"n")] or None
 
 
+def _trees_called(name: str, place: Path) -> list[Path]:
+    """git takes the path of a worktree, or as much of its end as tells it from the others."""
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=place, capture_output=True, check=False)
+    roots = [Path(os.fsdecode(line[9:])) for line in listed.stdout.split(b"\0") if line.startswith(b"worktree ")]
+    end = Path(name).parts
+    return [place / name, *(root for root in roots if end and root.parts[-len(end) :] == end)]
+
+
 def _loses_tree(command: str, cwd: Path) -> str | None:
     """git itself refuses to remove a worktree with changes, but not one whose commits nothing else holds, or that is in use."""
+    command = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), command)
     for match in _REMOVED_TREE_RE.finditer(command):
         names = [word for word in _words(match["rest"].split("#")[0]) or [] if not word.startswith("-")]
         options = _words(match["options"]) or []
         if not names or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
             continue
-        for place in _places(command, match.start(), cwd):
-            tree = place / _where(options)[0] / names[0]
+        folders = [place / _where(options)[0] for place in _places(command, match.start(), cwd)]
+        for tree in [tree for folder in folders if folder.is_dir() for tree in _trees_called(names[0], folder)]:
             if not (tree / ".git").is_file():  # git removes only linked worktrees
                 continue
             head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=tree, capture_output=True, check=False)
