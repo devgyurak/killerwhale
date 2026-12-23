@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,7 +19,7 @@ LITERAL = "\ue000"
 # commands in commands. Nobody writes more, and Python's own stack ends at some point
 _DEEPEST = 20
 # folders the shell may be in at the same time
-_MOST_PLACES = 4
+_MOST_PLACES = 16
 _KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "fi", "done"}
 # wrappers, and their options that take the next word
 _WRAPPERS = {
@@ -350,17 +350,23 @@ def deletions(text: str, cwd: Path, depth: int = 0) -> Iterator[tuple[str, Path 
             else:
                 entered = [_entered(place, where, command.then, made) for place in places]
                 is_sure = is_sure and all(is_there for _, is_there in entered)
-                places = list(dict.fromkeys(folder for folder, _ in entered))[:_MOST_PLACES]
+                places = _few(folder for folder, _ in entered)
             if program == "pushd":
                 pushed.append(left)
             before = left
             doubts += [] if is_sure else left
         if command.then not in ("&&", "||", "|"):
-            places, doubts = list(dict.fromkeys([*places, *doubts]))[:_MOST_PLACES], []
+            places, doubts = _few([*places, *doubts]), []
         if command.then == "(":
             outside.append((places, before, [*pushed]))
         elif command.then == ")" and outside:
             places, before, pushed = outside.pop()
+
+
+def _few(places: Iterable[Path | None]) -> list[Path | None]:
+    """Each folder once. When there are too many to follow, some other folder stands for the rest."""
+    found = list(dict.fromkeys(places))
+    return found if len(found) <= _MOST_PLACES else [*found[: _MOST_PLACES - 1], None]
 
 
 def _entered(place: Path | None, where: str, then: str, made: set[Path]) -> tuple[Path | None, bool]:

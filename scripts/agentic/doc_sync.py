@@ -440,7 +440,7 @@ def cmd_ack(doc: str, reason: str) -> int:
     with store.with_name(f"{store.name}.lock").open("w") as lock:  # another session may ack another doc right now
         fcntl.flock(lock, fcntl.LOCK_EX)
         fresh = store.with_name(f"{store.name}.new")
-        fresh.write_text(json.dumps(load_acks() | {doc: ack}, ensure_ascii=False, indent=2), encoding="utf-8")
+        fresh.write_text(json.dumps(load_acks() | {doc: ack}, indent=2), encoding="utf-8")
         fresh.replace(store)
     print(f"Recorded ack: {doc} ({len(codes)} files). It becomes invalid if that code changes again.")
     return 0

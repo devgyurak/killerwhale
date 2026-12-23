@@ -100,7 +100,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
         "Printing or copying secret file contents is forbidden",
     ),
     (
-        re.compile(rf">\s*[\"']?{_USER_CONFIG}|\b(?:rm|mv|tee|truncate|sed\s+-i\S*)\s{_SEG}[\"']?{_USER_CONFIG}|\b(?:cp|ln)\s{_SEG}\s[\"']?{_USER_CONFIG}\S*\s*(?:$|[;&|])"),
+        re.compile(rf">\|?\s*[\"']?{_USER_CONFIG}|\b(?:rm|mv|tee|truncate|sed\s+-i\S*)\s{_SEG}[\"']?{_USER_CONFIG}|\b(?:cp|ln)\s{_SEG}\s[\"']?{_USER_CONFIG}\S*\s*(?:$|[;&|])"),
         _REAL_SETTINGS,
     ),
 )
