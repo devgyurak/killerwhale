@@ -67,6 +67,9 @@ class GuardCommands(unittest.TestCase):
             "git push -f",
             "git push origin +main",
             "git worktree remove --force ../wt",
+            "git checkout --merge other",
+            "git switch -m other",
+            "git checkout --conflict=diff3 other",
             "git clean -fdx",
             "git rm -f AGENTS.md",
             "git rm -r --force crates",
@@ -419,6 +422,7 @@ class GuardCommands(unittest.TestCase):
             git("add", "-A")
             git("commit", "-qm", "file")
             git("update-ref", "refs/remotes/origin/new", "theirs")
+            git("update-ref", "refs/remotes/upstream/topic/a", "theirs")
             git("switch", "-q", "main")
             (repo / "local.toml").unlink()
             git("switch", "-q", "theirs")
@@ -430,6 +434,7 @@ class GuardCommands(unittest.TestCase):
                 ("switch -c new", False),
                 ("checkout --orphan new", False),
                 ("switch new", True),
+                ("switch topic/a", True),
                 ("checkout theirs", True),
                 ("switch theirs", True),
                 ("checkout -b new theirs", True),
@@ -703,6 +708,21 @@ class StopGateRunner(unittest.TestCase):
         with patch.object(stop_gate.subprocess, "Popen", side_effect=told_to_end), self.assertRaises(SystemExit):
             stop_gate.run(["sleep", "60"], ROOT, timeout=60)
         self.assertIsNotNone(started[0].returncode)
+
+    def test_given_order_to_end_once_a_check_is_done_when_its_helpers_are_ended_then_they_end_first(self) -> None:
+        before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        ended = []
+
+        def told_to_end(process: subprocess.Popen[bytes]) -> int:
+            os.kill(os.getpid(), signal.SIGTERM)
+            ended.append(end_rest(process))
+            return ended[0]
+
+        end_rest = stop_gate.end_rest
+        with patch.object(stop_gate, "end_rest", side_effect=told_to_end), self.assertRaises(SystemExit):
+            stop_gate.run(["true"], ROOT, timeout=60)
+        self.assertEqual((ended, signal.pthread_sigmask(signal.SIG_BLOCK, ())), ([0], set()))
 
     def test_given_check_that_asks_which_signals_wait_when_running_then_none_does(self) -> None:
         code = "import signal, sys; sys.exit(bool(signal.pthread_sigmask(signal.SIG_BLOCK, ())))"
@@ -1437,6 +1457,17 @@ class ScratchRepo(unittest.TestCase):
             self.assertEqual((out.returncode, left), (0, []), out.stdout)
             self.assertEqual(self.script("scripts/agentic/sync_agent_assets.py", "--check").returncode, 0)
         self.assertIn("Rust.md", os.listdir(self.repo / ".agents/rules"))
+
+    def test_given_run_killed_before_it_noted_its_output_when_the_source_changes_again_then_the_output_is_no_edit(self) -> None:
+        source, copy = self.repo / ".claude/rules/rust.md", self.repo / ".agents/rules/rust.md"
+        source.write_text("# one\n", encoding="utf-8")
+        script = self.repo / "scripts/agentic/sync_agent_assets.py"
+        killed = "import os, runpy, sys; place = os.link\ndef link(a, b):\n place(a, b)\n os._exit(9) if str(b).endswith('rules/rust.md') else None\nos.link = link; runpy.run_path(sys.argv[1], run_name='__main__')"
+        code = subprocess.run([sys.executable, "-B", "-c", killed, str(script)], cwd=self.repo, capture_output=True, check=False).returncode
+        self.assertEqual((code, copy.read_text(encoding="utf-8")), (9, "# one\n"))
+        source.write_text("# two\n", encoding="utf-8")
+        out = self.script("scripts/agentic/sync_agent_assets.py")
+        self.assertEqual((out.returncode, copy.read_text(encoding="utf-8")), (0, "# two\n"), out.stdout)
 
     def test_given_edit_that_shortened_a_file_when_a_run_was_killed_before_its_turn_then_the_edit_stays(self) -> None:
         path = self.repo / ".agents/rules/rust.md"

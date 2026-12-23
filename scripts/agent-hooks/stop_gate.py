@@ -24,6 +24,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
@@ -129,13 +130,19 @@ def run(cmd: list[str], root: Path, timeout: int) -> str | None:
         try:
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
             in_time = ends_in_time(process, timeout)
+            signal.pthread_sigmask(signal.SIG_BLOCK, ENDING)  # an order to end waits until nothing is left running
         except BaseException:  # the user interrupted the agent, or its own time limit ended this hook
+            signal.pthread_sigmask(signal.SIG_BLOCK, ENDING)
             end_group(process)
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
             raise
-        if not in_time:
+        if in_time:
+            code = end_rest(process)
+        else:
             end_group(process)
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        if not in_time:
             return f"Timed out ({timeout}s): {' '.join(cmd)}"
-        code = end_rest(process)
         # a failing test can print more than fits in memory
         log.seek(max(0, log.seek(0, os.SEEK_END) - 4 * TAIL))
         return (log.read(4 * TAIL).decode(errors="replace").strip()[-TAIL:] or f"Exit code {code} without output") if code else None
@@ -288,6 +295,13 @@ def collect_problems(root: Path, changed: list[str], released: str | None = None
     return problems + attempt(lambda: rust_checks(root, changed, released, failed))
 
 
+def end(number: int, _: object) -> NoReturn:
+    """An exception, so that `run` ends cargo first. A second order must not interrupt that."""
+    for ending in ENDING:
+        signal.signal(ending, signal.SIG_IGN)
+    sys.exit(128 + number)
+
+
 def main() -> None:
     payload = read_payload()
     # Cross reviewer sessions (cross_review.sh) are read-only. Grok also calls Stop when the session closes (reason ≠ end_turn).
@@ -342,5 +356,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     for ending in ENDING:
-        signal.signal(ending, lambda number, _: sys.exit(128 + number))  # an exception, so that `run` ends cargo first
+        signal.signal(ending, end)
     main()

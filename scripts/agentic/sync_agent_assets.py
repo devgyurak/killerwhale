@@ -212,7 +212,7 @@ def _forget_old(entries: Iterable[Path]) -> None:
             shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
 
 
-def _replace(path: Path, content: bytes | None, recorded: dict[str, str]) -> bool:
+def _replace(path: Path, content: bytes | None, recorded: dict[str, list[str]]) -> bool:
     """Writes the file, or deletes it for None. False, with the file as it was, if somebody else's work would be lost.
 
     The old file is moved aside before it is judged, so an edit saved in between is judged too and not overwritten.
@@ -283,7 +283,7 @@ def _is_begun_copy(path: Path, whole: Path) -> bool:
     return len(content) < len(everything) and everything.startswith(content)
 
 
-def _recover(recorded: dict[str, str]) -> None:
+def _recover(recorded: dict[str, list[str]]) -> None:
     """Puts back what a run that was killed had moved aside. Only while no other run is going on."""
     for top in (".agents", ".codex", ".pi"):
         for folder in sorted((ROOT / top).rglob(f"{UNJUDGED}*")):
@@ -326,9 +326,9 @@ def _alone() -> Iterator[bool]:
         yield True
 
 
-def _ours(path: Path, content: bytes, recorded: dict[str, str]) -> bool:
+def _ours(path: Path, content: bytes, recorded: dict[str, list[str]]) -> bool:
     """Is nothing lost without this content? It is what we last wrote, or what was committed."""
-    if recorded.get(_rel(path)) == _digest(content):
+    if _digest(content) in recorded.get(_rel(path), []):
         return True
     out = subprocess.run(["git", "cat-file", "blob", f"HEAD:{_rel(path)}"], cwd=ROOT, capture_output=True, check=False)
     return out.returncode == 0 and out.stdout == content
@@ -367,6 +367,12 @@ class SyncResult:
         return "\n".join(parts)
 
 
+def _write_record(file: Path, hashes: dict[str, list[str]]) -> None:
+    half = file.with_name(f"{file.name}.half")
+    half.write_text(json.dumps(hashes, indent=1), encoding="utf-8")
+    half.replace(file)
+
+
 def sync() -> SyncResult:
     with _alone() as is_alone:
         return _sync(is_alone)
@@ -379,16 +385,20 @@ def _sync(is_alone: bool) -> SyncResult:
         recorded = json.loads(record_file.read_text(encoding="utf-8")) if record_file else {}
     except (OSError, json.JSONDecodeError):
         recorded = {}
-    recorded = recorded if isinstance(recorded, dict) else {}
+    recorded = {k: [v] if isinstance(v, str) else v for k, v in recorded.items()} if isinstance(recorded, dict) else {}
     if is_alone:
         _recover(recorded)
+    if is_alone and record_file and any(not p.is_file() or p.read_bytes() != c for p, c in expected.items()):
+        # before the first file changes, or a run that is killed leaves files that look like edits
+        with suppress(OSError):
+            _write_record(record_file, {**recorded, **{_rel(p): sorted({*recorded.get(_rel(p), []), _digest(c)}) for p, c in expected.items()}})
     result = SyncResult([], [], [])
     for path, content in expected.items():
         if _linked(path):
             result.conflicts.append(_rel(path))
             continue
         if (old := _respell(path)) and path.is_file() and _ours(ROOT / old, path.read_bytes(), recorded):
-            recorded[_rel(path)] = _digest(path.read_bytes())  # it was recorded and committed under the old name
+            recorded[_rel(path)] = [_digest(path.read_bytes())]  # it was recorded and committed under the old name
         if path.is_file() and path.read_bytes() == content:
             continue
         done = (path.is_file() or not path.exists()) and _replace(path, content, recorded)
@@ -398,13 +408,11 @@ def _sync(is_alone: bool) -> SyncResult:
         done = not _linked(path) and _replace(path, None, recorded)
         (result.written if done else result.conflicts).append(_rel(path))
     if record_file:
-        kept = {_rel(p): _digest(c) for p, c in expected.items() if _rel(p) not in result.conflicts}
+        kept = {_rel(p): [_digest(c)] for p, c in expected.items() if _rel(p) not in result.conflicts}
         try:
             if not is_alone:
                 raise PermissionError
-            half = record_file.with_name(f"{record_file.name}.half")
-            half.write_text(json.dumps(kept, indent=1), encoding="utf-8")
-            half.replace(record_file)
+            _write_record(record_file, kept)
         except OSError:
             print(f"{record_file.parent} cannot be written, so the next run takes what is generated now for edits, unless it is committed", file=sys.stderr)
     return result

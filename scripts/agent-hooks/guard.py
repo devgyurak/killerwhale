@@ -69,7 +69,7 @@ COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"{_GIT}worktree\s+remove\b{_SEG}\s(?:--force\b|-f\b)|{_GIT}clean\b(?!{_SEG}\s(?:--dry-run\b|-[a-zA-Z]*n)){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
-            rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b)|"
+            rf"{_GIT}reset\b{_SEG}\s--(?:hard|merge)\b|{_GIT}(?:checkout|switch)\b{_SEG}\s(?:--force\b|--discard-changes\b|-f\b|--merge\b|--conflict\b|-m\b)|"  # a merge loses what is staged
             rf"{_GIT}checkout\b{_SEG}\s(?:--|\.|--ours|--theirs|-[2-3])(?:\s|$)|{_GIT}restore\b(?!(?={_SEG}\s(?:--staged|-S)\b)(?!{_SEG}\s(?:--worktree|-\w*W))){_SEG}|"
             rf"{_GIT}checkout\b(?!{_SEG}\s-(?:b|B|t|-orphan|-track)\b)(?:[ \t]+-\S+)*[ \t]+(?!\"[$`])[^\s;&|<>$`#-][^\s;&|<>]*[ \t]+(?:--[ \t]+)?[^\s;&|<>\d#-]|"  # a branch and a file
             rf"{_GIT}checkout\b{_SEG}\s--pathspec-from-file\b|{_GIT}rm\b(?!{_SEG}\s--cached\b){_SEG}\s(?:--force\b|-[a-zA-Z]*f)|"
@@ -188,7 +188,10 @@ def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str |
         return done.stdout if done.returncode == 0 else None
 
     top = (output("rev-parse", "--show-toplevel") or "").removesuffix("\n")
-    for ref in (name, *([] if makes_one else [f"refs/remotes/origin/{name}"])):  # git makes a branch from the second one
+    refs = [name]
+    if not makes_one and output("rev-parse", "-q", "--verify", f"{name}^{{commit}}") is None:  # git makes it from the branch of any remote
+        refs = (output("for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}") or "").split()
+    for ref in refs:
         added = output("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--") if top else None
         if added is not None:
             there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))]
@@ -197,7 +200,6 @@ def _collision(git: list[str], place: Path, name: str, makes_one: bool) -> str |
                 own = output("-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500])
                 if own:
                     return own.split("\0")[0]
-            return None
     return None
 
 
