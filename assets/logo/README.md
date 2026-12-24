@@ -29,13 +29,12 @@ The colors are those of the window. <!-- sync: crates/kw-gui/src/theme.rs::Palet
 | Paper | `#F2EEE5` | 242 238 229 | 0 2 5 5 | Tile of the app icon |
 | Graphite | `#171614` | 23 22 20 | 0 4 13 91 | Dark backgrounds |
 | Cream | `#EAE5DB` | 234 229 219 | 0 2 6 8 | The logo on dark backgrounds |
-| Signal | `#D95300` | 217 83 0 | 0 62 100 15 | The cursor on paper, only when an agent needs the user |
 
 CMYK is converted by formula and needs a proof before printing. No Pantone color has been matched.
 
 ## Rules
 
-- **Orange is a state, not a decoration.** `app/app-icon-needs-you.svg` is for the moment an agent waits for the user. The logo is otherwise one color. The app does not switch its icon yet (planned).
+- **One color.** The whale and the cursor always have the same color: dark on light, light on dark.
 - **Prefer the paper tile on dark backgrounds.** Reversed, the black and white of the animal are swapped and it looks less like a killer whale. Use `-reversed` where a tile does not fit.
 - **Clear space:** the width of the cursor square on every side.
 - **Smallest size:** symbol 16 px with the small drawing, horizontal 120 px wide, stacked 80 px wide.
