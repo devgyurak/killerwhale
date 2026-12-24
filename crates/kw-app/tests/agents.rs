@@ -194,6 +194,38 @@ fn given_agent_whose_folder_is_gone_when_assigning_then_its_process_tells_where_
     assert_eq!(s.only().cwd.to_str(), Some(expected));
 }
 
+/// git may take long to say where the agent is, and the agent does not wait for that.
+#[test]
+fn given_first_event_that_takes_long_when_the_next_one_comes_then_they_count_in_their_order() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let (first, next) = (json!({"hook_event_name": "SessionStart"}), json!({"hook_event_name": "UserPromptSubmit"}));
+    let (done, is_done) = std::sync::mpsc::channel();
+    let is_done = std::sync::Mutex::new(is_done);
+
+    // When
+    std::thread::scope(|scope| {
+        let send_next = std::sync::Once::new();
+        let slow = |dir: &Path| {
+            send_next.call_once(|| {
+                let (s, next, done) = (&s, &next, done.clone());
+                scope.spawn(move || {
+                    s.report(200, next);
+                    done.send(()).unwrap();
+                });
+                // Without an order it is done by then.
+                let _ = is_done.lock().unwrap().recv_timeout(std::time::Duration::from_millis(500));
+            });
+            owner(dir)
+        };
+        s.agents.report(AgentKind::Claude, 200, &first, &places, &slow);
+    });
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Working);
+}
+
 #[test]
 fn given_run_that_only_prints_an_answer_when_it_reports_then_it_is_no_agent() {
     // Given

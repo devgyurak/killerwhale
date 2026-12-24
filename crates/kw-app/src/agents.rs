@@ -4,10 +4,10 @@
 //! workspace it is in from the folder it was started in. Neither comes from an environment variable or from a comparison
 //! with the root of a workspace, so an agent started in any subfolder, by any shell, is recognized.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
     Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, read_hook, read_title, recognize, runs_once,
@@ -144,6 +144,48 @@ pub struct Agents {
     scanning: Mutex<()>,
     /// How many looks have begun.
     scans: AtomicU64,
+    arrivals: Arrivals,
+}
+
+/// Lets the events of one process through in the order they came. The first one may wait for git, and would otherwise be
+/// applied after what the agent did next.
+#[derive(Default)]
+struct Arrivals {
+    count: AtomicU64,
+    /// By process, the events that are not applied yet.
+    waiting: Mutex<HashMap<u32, VecDeque<u64>>>,
+    changed: Condvar,
+}
+
+struct Turn<'a> {
+    arrivals: &'a Arrivals,
+    pid: u32,
+}
+
+impl Arrivals {
+    fn turn(&self, pid: u32) -> Turn<'_> {
+        let mut waiting = lock(&self.waiting);
+        let own = self.count.fetch_add(1, Ordering::Relaxed);
+        waiting.entry(pid).or_default().push_back(own);
+        let is_later = |waiting: &mut HashMap<u32, VecDeque<u64>>| {
+            waiting.get(&pid).and_then(VecDeque::front).is_some_and(|first| *first != own)
+        };
+        drop(self.changed.wait_while(waiting, is_later).unwrap_or_else(PoisonError::into_inner));
+        Turn { arrivals: self, pid }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut waiting = lock(&self.arrivals.waiting);
+        if let Some(events) = waiting.get_mut(&self.pid) {
+            events.pop_front();
+            if events.is_empty() {
+                waiting.remove(&self.pid);
+            }
+        }
+        self.arrivals.changed.notify_all();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -234,7 +276,14 @@ impl Agents {
             }
         }
         ports.store.commit(&updates).map_err(failed)?;
-        Ok(Self { ports, changes, table: Mutex::new(table), scanning: Mutex::new(()), scans: AtomicU64::new(0) })
+        Ok(Self {
+            ports,
+            changes,
+            table: Mutex::new(table),
+            scanning: Mutex::new(()),
+            scans: AtomicU64::new(0),
+            arrivals: Arrivals::default(),
+        })
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -262,6 +311,7 @@ impl Agents {
 
     /// An event from a hook of the agent whose process is `pid`.
     pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
+        let _turn = self.arrivals.turn(pid);
         self.forget_reused(pid);
         if !self.is_known(pid) && !self.look_up(kind, pid, event, places, owner) {
             return;

@@ -153,23 +153,23 @@ pub struct Draft {
     pasting: bool,
     /// The last key was a backslash, after which Enter only begins a new line.
     escaped: bool,
-    /// An earlier input was called up, and nobody knows how long it is.
-    recalled: bool,
+    /// How many inputs back it is. Nobody knows how long an earlier one is.
+    back: usize,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.blanks.is_empty() && !self.recalled
+        self.blanks.is_empty() && self.back == 0
     }
 
     /// None when that is not known.
     pub fn len(&self) -> Option<usize> {
-        (!self.recalled).then_some(self.blanks.len())
+        (self.back == 0).then_some(self.blanks.len())
     }
 
     pub fn forget_text(&mut self) {
         self.blanks.clear();
-        self.recalled = false;
+        self.back = 0;
     }
 
     fn add(&mut self, is_blank: bool) {
@@ -206,8 +206,8 @@ impl Draft {
                         // Alt and Backspace.
                         Some(b"\x1b\x7f") => self.erase_word(),
                         // Up and down.
-                        Some(b"\x1b[A" | b"\x1bOA") => self.recalled = true,
-                        Some(b"\x1b[B" | b"\x1bOB") => self.recalled = false,
+                        Some(b"\x1b[A" | b"\x1bOA") => self.back = self.back.saturating_add(1),
+                        Some(b"\x1b[B" | b"\x1bOB") => self.back = self.back.saturating_sub(1),
                         _ => {}
                     }
                 }
@@ -216,8 +216,8 @@ impl Draft {
                 // Enter, Ctrl-C and Ctrl-U.
                 b'\r' | 0x03 | 0x15 => self.forget_text(),
                 // Ctrl-P and Ctrl-N, as up and down.
-                0x10 => self.recalled = true,
-                0x0e => self.recalled = false,
+                0x10 => self.back = self.back.saturating_add(1),
+                0x0e => self.back = self.back.saturating_sub(1),
                 0x7f | 0x08 => drop(self.blanks.pop()),
                 0x17 => self.erase_word(),
                 b' ' => self.add(true),
@@ -362,6 +362,8 @@ mod tests {
     #[case::paste("\x1b[200~fix\rit\r\x1b[201~", true)]
     #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
     #[case::up_and_down("\x1b[A\x1bOB", false)]
+    #[case::twice_up_and_once_down("\x1b[A|\x1b[A|\x1b[B", true)]
+    #[case::twice_back_and_once_on("\x10\x10\x0e", true)]
     #[case::earlier_input("\x1b[A", true)]
     #[case::earlier_input_changed("\x1bOA|\x7f", true)]
     #[case::earlier_input_submitted("\x10|\r", false)]
