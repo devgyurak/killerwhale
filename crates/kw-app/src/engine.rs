@@ -521,7 +521,13 @@ impl Engine {
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
-                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
+                let mut dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
+                // Where the shell was last may be a link to somewhere else by now.
+                if self.unmoved(&dir).is_none()
+                    && self.current_owner_of(&self.real(&dir)?)?.map(|w| w.id) != last.workspace
+                {
+                    dir.clone_from(&last.start_dir);
+                }
                 // A folder that had no links on its way, and whose it was.
                 let mut known = (last.start_dir, last.workspace);
                 let (dir, first) = again.map_or((dir, None), |(agent, command)| {

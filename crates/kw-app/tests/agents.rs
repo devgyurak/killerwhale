@@ -306,6 +306,89 @@ fn given_script_that_starts_the_agent_in_another_worktree_when_looking_then_the_
     assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_fix")));
 }
 
+/// `claude` is a script of Node here, and starts another one for a question of its own.
+#[rstest]
+#[case::prints_an_answer("claude -p hi", false)]
+#[case::after_the_agent_spoke("claude", true)]
+fn given_agent_that_runs_as_a_script_when_it_starts_another_one_elsewhere_then_it_keeps_its_folder(
+    #[case] other: &str,
+    #[case] has_spoken: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
+    s.scan();
+    has_spoken.then(|| s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"})));
+
+    // When
+    s.processes.run(201, 200, LEADER, other, "/w/fix/packages/web");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.cwd.to_str()), (Some(200), Some("/w/app/packages")));
+    assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_app")));
+}
+
+#[test]
+fn given_agent_taken_for_the_one_a_script_started_when_the_script_speaks_itself_then_it_is_the_agent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.scan();
+    let before = s.only().workspace;
+
+    // When
+    s.processes.run(202, 200, LEADER, "/bin/sh -c kw hook claude", "/w/app/packages");
+    s.report(202, &json!({"hook_event_name": "Stop"}));
+    s.scan();
+
+    // Then
+    assert_eq!(before, Some(WorkspaceId::new("ws_fix")));
+    assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_app")));
+}
+
+#[test]
+fn given_script_whose_agent_ended_when_looking_then_it_is_where_the_script_is() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /opt/bin/codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "/opt/lib/codex", "/w/fix/packages/web");
+    s.scan();
+    let before = s.only().workspace;
+
+    // When
+    s.processes.end(201);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(before, Some(WorkspaceId::new("ws_fix")));
+    assert_eq!((agent.cwd.to_str(), agent.workspace), (Some("/w/app"), Some(WorkspaceId::new("ws_app"))));
+}
+
+/// `cd /w/fix/packages/web && exec codex`, after something that took a while.
+#[test]
+fn given_script_that_becomes_the_agent_in_another_folder_when_looking_then_the_agent_belongs_there() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /opt/bin/codex", "/w/app");
+    s.scan();
+
+    // When
+    s.processes.move_to(200, "/w/fix/packages/web");
+    s.processes.become_program(200, "/opt/lib/codex");
+    s.scan();
+    s.processes.move_to(200, "/w/app");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.cwd.to_str()), (Some(200), Some("/w/fix/packages/web")));
+    assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
 #[test]
 fn given_killerwhale_started_from_an_agent_when_looking_then_agents_in_its_terminals_count() {
     // Given

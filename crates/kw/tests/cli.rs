@@ -1398,6 +1398,30 @@ fn given_link_to_another_worktree_in_the_place_of_a_deleted_one_when_restarting_
     assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
 }
 
+/// The folder the shell went to is another one than the folder it started in.
+#[test]
+fn given_link_to_another_worktree_where_the_shell_was_last_when_restarting_then_it_starts_where_it_began() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = world.path("app/trees/fix/packages/web");
+    let script = format!("printf '\\033]7;file://localhost{}\\007'; echo \"at ${{PWD##*/app/}}.\"", web.display());
+    let terminal = world.id("app/trees/fix", &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_ended(&terminal);
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/fix.");
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/fix"));
+}
+
 #[test]
 fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
     // Given
