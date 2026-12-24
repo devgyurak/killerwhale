@@ -219,7 +219,11 @@ def _words_of_git(root: Path, *args: str) -> list[str]:
 
 def base_of_direct(root: Path) -> str | None:
     """The last merge, or the first commit, when something was committed right on develop after it and not merged."""
-    if _words_of_git(root, "symbolic-ref", "-q", "HEAD") != [develop_ref(root)] or len(_words_of_git(root, "rev-list", "--parents", "-1", "HEAD")) != 2:
+    develop = develop_ref(root)
+    branch = _words_of_git(root, "symbolic-ref", "-q", "HEAD")
+    # without a branch the same commit is still the one develop is at
+    is_there = branch == [develop] or not branch and develop and _words_of_git(root, "rev-parse", "HEAD") == _words_of_git(root, "rev-parse", f"{develop}^{{commit}}")
+    if not is_there or len(_words_of_git(root, "rev-list", "--parents", "-1", "HEAD")) != 2:
         return None
     line = ("rev-list", "--first-parent", "HEAD")
     return [*_words_of_git(root, *line, "--merges", "-1"), *_words_of_git(root, *line, "--max-parents=0")][0]

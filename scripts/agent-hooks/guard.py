@@ -364,6 +364,48 @@ def _unless_ours(match: re.Match[str]) -> str:
     return "" if not is_dir(folder) or is_separate(folder) else match.group()
 
 
+# Settings and credentials, or folders with them, that people keep somewhere else and link to
+_OFTEN_LINKED = (
+    ".claude", ".claude/settings.json", ".claude/settings.local.json", ".claude/.credentials.json", ".claude.json",
+    ".codex", ".codex/auth.json", ".codex/config.toml", ".codex/hooks.json",
+    ".grok", ".grok/auth.json", ".grok/config.toml", ".grok/hooks",
+    ".pi", ".pi/agent", ".pi/agent/auth.json", ".pi/agent/settings.json", ".pi/agent/extensions",
+    ".config", ".config/ghostty", ".config/ghostty/config", "Library/Application Support/com.mitchellh.ghostty",
+    ".ssh", ".gitconfig",
+)
+
+
+def _linked() -> list[tuple[Path, str]]:
+    """Where links of the user lead, and what is expected in their place. The innermost first."""
+    home = Path.home()
+    found = []
+    for name in _OFTEN_LINKED:
+        try:
+            real = (home / name).resolve()
+        except (OSError, RuntimeError):  # a link to itself leads nowhere
+            continue
+        if real != home.resolve() / name and not home.resolve().is_relative_to(real):
+            found.append((real, name))
+    return sorted(found, key=lambda link: len(link[0].parts), reverse=True)
+
+
+def _usual(path: Path) -> Path | None:
+    """The usual name of a file that a link in the home folder leads to."""
+    return next((Path.home() / name / path.relative_to(real) for real, name in _linked() if path.is_relative_to(real)), None)
+
+
+def _with_usual_names(command: str) -> str:
+    """The same for paths in a command."""
+    homes = {str(Path.home()), str(Path.home().resolve())}
+    for real, name in _linked():
+        spelled = [re.escape(str(real))]
+        if real.is_relative_to(Path.home().resolve()):
+            inside = re.escape(real.relative_to(Path.home().resolve()).as_posix())
+            spelled += [rf"(?:~|\$HOME|\$\{{HOME\}}|{'|'.join(map(re.escape, homes))})/{inside}"]
+        command = re.sub(rf"(?:{'|'.join(spelled)})(?=[/\s\"';&|)]|$)", lambda _, name=name: f"/home/user/{name}", command, flags=re.IGNORECASE)
+    return command
+
+
 def _plain(command: str) -> str:
     """Quotes around a plain word change nothing."""
     return re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
@@ -377,7 +419,9 @@ def main() -> None:
         payload["cwd"] = str(Path(str(payload.get("cwd") or ".")) / os.path.expanduser(given))
     write = not is_read(payload)
     homes = (Path.home(), Path.home().resolve())
-    for root, target in targets(payload, by_name=True):
+    named = targets(payload, by_name=True)
+    named += [(None, usual) for root, target in named if root is None and (usual := _usual(target)) is not None]
+    for root, target in named:
         path = target.as_posix()
         if SECRET_PATH_RE.search(path):
             deny(f"Blocked access to a secret file: {path}")
@@ -398,8 +442,9 @@ def main() -> None:
     cwd = cwd if is_dir(cwd) else Path(".")
     if os.environ.get("KILLERWHALE_REVIEW") == "1" and _REVIEW_WRITES_RE.search(command):
         deny("Reviewers do not write files")
+    linked = _with_usual_names(command)
     for pattern, reason in COMMANDS:
-        text = command
+        text = linked
         if reason == _LOSES_WORK:
             text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         elif reason == _REAL_SETTINGS and _HOME_REPLACED_RE.search(text):

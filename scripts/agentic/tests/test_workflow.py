@@ -618,6 +618,33 @@ class GuardPaths(unittest.TestCase):
                 denied = [bool(guard_reason("Write", {"file_path": str(home / name)})) for name in (".config/ghostty/config", "dotfiles/notes.md")]
         self.assertEqual(denied, [True, False])
 
+    def test_given_link_to_dotfiles_when_naming_the_file_it_leads_to_then_it_is_as_protected_as_the_link(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "home"
+            for name in ("codex", "ghostty", "claude"):
+                (home / "dotfiles" / name).mkdir(parents=True)
+            (home / ".config").mkdir()
+            (home / ".claude").mkdir()
+            (home / ".codex").symlink_to(home / "dotfiles/codex")
+            (home / ".config/ghostty").symlink_to(home / "dotfiles/ghostty")
+            (home / ".claude/settings.json").symlink_to(home / "dotfiles/claude/mine.json")
+            dotfiles = home / "dotfiles"
+            requests = [
+                ("Read", {"file_path": str(dotfiles / "codex/auth.json")}, True),
+                ("Write", {"file_path": str(dotfiles / "ghostty/config")}, True),
+                ("Write", {"file_path": str(dotfiles / "claude/mine.json")}, True),
+                ("Bash", {"command": f"cat {dotfiles}/codex/auth.json"}, True),
+                ("Bash", {"command": f"cat {dotfiles.resolve()}/codex/auth.json"}, True),
+                ("Bash", {"command": 'cat "$HOME/dotfiles/codex/auth.json"'}, True),
+                ("Bash", {"command": "echo x > ~/dotfiles/ghostty/config"}, True),
+                ("Read", {"file_path": str(dotfiles / "ghostty/config")}, False),
+                ("Write", {"file_path": str(dotfiles / "claude/other.json")}, False),
+                ("Bash", {"command": "cat ~/dotfiles/codex/notes.md"}, False),
+            ]
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                denied = [bool(guard_reason(tool, data)) for tool, data, _ in requests]
+        self.assertEqual(denied, [expected for *_, expected in requests])
+
     def test_given_path_in_other_letter_case_when_guarding_then_it_is_still_judged(self) -> None:
         other = Path(str(ROOT).swapcase())
         if other.exists():  # only where the file system ignores case
@@ -1232,6 +1259,9 @@ class ScratchRepo(unittest.TestCase):
         self.commit("no docs")
         self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "another")
         self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
+        self.git("switch", "-q", "--detach")
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "b")["reason"])
+        self.assertFalse(stop_gate.is_merged(self.repo))
 
     def test_given_develop_only_on_the_remote_when_stopping_then_commits_are_checked_all_the_same(self) -> None:
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
