@@ -2020,3 +2020,23 @@ fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the
     assert!(is_done);
     world.until("our program runs", || world.path("held").exists());
 }
+
+/// A computer that shuts down ends all programs at once, and agents can be faster than the daemon.
+#[test]
+fn given_agent_when_it_gets_the_signal_together_with_the_daemon_then_it_was_cut_off_and_goes_on() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let agent = find(&agents, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-TERM", &world.daemon_pid().to_string(), &agent]).status().unwrap();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "--resume talk-1");
+}
