@@ -119,15 +119,10 @@ enum Seen {
 fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
     let session = &worker.session;
     // Agents that ended before belong to an earlier use of the terminal.
-    let own: Vec<_> = agents
-        .iter()
-        .filter(|agent| {
-            agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= worker.started_at)
-        })
-        .collect();
-    // One of another kind may be a helper that has outlived the worker.
-    let has_its_kind = own.iter().any(|agent| agent.kind == worker.kind);
-    let own = own.into_iter().filter(|agent| !has_its_kind || agent.kind == worker.kind);
+    let own = agents.iter().filter(|agent| {
+        agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= worker.started_at)
+    });
+    let (own, others): (Vec<_>, Vec<_>) = own.partition(|agent| agent.kind == worker.kind);
     match sessions.get(session) {
         Ok(session) if session.is_running() => {}
         Ok(_) => return Seen::Gone,
@@ -135,7 +130,7 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
         Err(_) if worker.own_terminal && worker.opened_at.is_none() => return Seen::Nothing,
         Err(_) => return Seen::Removed,
     }
-    match own.max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
+    match own.into_iter().max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
         Some(agent) if !agent.is_alive() => Seen::Gone,
         Some(agent) => match agent.status.activity {
             Activity::Working => Seen::Works,
@@ -143,6 +138,8 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
             Activity::Idle => Seen::Rests { since: agent.status.since, done: false },
             Activity::NeedsYou(_) | Activity::Unknown => Seen::Alive,
         },
+        // A helper it had started has outlived it, and took its place in the terminal.
+        None if worker.state == WorkerState::Working && others.iter().any(|agent| agent.is_alive()) => Seen::Gone,
         None => Seen::Nothing,
     }
 }

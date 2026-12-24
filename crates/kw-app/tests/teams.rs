@@ -224,7 +224,7 @@ fn given_agent_that_ends_without_a_report_when_its_helper_still_runs_then_the_ta
     // Given
     let s = setup();
     s.says("UserPromptSubmit");
-    s.processes.run(AGENT + 1, AGENT, AGENT + 1, "codex", "/w/app");
+    s.processes.run(AGENT + 1, AGENT, LEADER, "codex", "/w/app");
     s.scan();
     s.teams.observe(&s.sessions);
 
