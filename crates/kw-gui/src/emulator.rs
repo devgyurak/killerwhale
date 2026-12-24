@@ -222,6 +222,13 @@ pub struct CellSize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnsafePaste;
 
+/// A search that found too many, when the output had this many rows.
+#[derive(Clone, Copy)]
+struct GivenUp {
+    rows: u64,
+    lines_since: u64,
+}
+
 pub struct Emulator {
     terminal: Terminal<'static>,
     size: GridSize,
@@ -239,8 +246,7 @@ pub struct Emulator {
     /// While somebody looks for text.
     search: Option<Search<'static>>,
     needle: String,
-    /// There were so many matches that the search was given up, when the output had this many rows.
-    given_up: Option<u64>,
+    given_up: Option<GivenUp>,
     found: MatchBuffer,
     /// Where the chosen match begins.
     chosen: Option<TrackedGridRef<'static>>,
@@ -484,6 +490,9 @@ impl Emulator {
     }
 
     pub fn feed(&mut self, output: &[u8]) -> Deeds {
+        if let Some(given_up) = &mut self.given_up {
+            given_up.lines_since += output.iter().filter(|byte| **byte == b'\n').count() as u64;
+        }
         self.terminal.vt_write(output);
         self.terminal
             .effect_handler_mut::<Witness>()
@@ -745,9 +754,9 @@ impl Emulator {
     /// Goes on looking, also through what came since the last call, for about this long. True when it is through, or has
     /// found too many.
     pub fn look(&mut self, time: Duration) -> Result<bool, Error> {
-        if let Some(rows) = self.given_up {
-            // With more output there are not fewer of them.
-            if self.position()?.total >= rows {
+        if let Some(GivenUp { rows, lines_since }) = self.given_up {
+            // With more output there are not fewer of them, until the lines that had them are gone from a full history.
+            if self.position()?.total >= rows && lines_since < rows {
                 return Ok(true);
             }
             self.seek(&self.needle.clone())?;
@@ -759,7 +768,7 @@ impl Emulator {
             let status = search.tick()?;
             if search.total_matches()? >= MOST_MATCHES {
                 self.stop_seeking();
-                self.given_up = Some(self.position()?.total);
+                self.given_up = Some(GivenUp { rows: self.position()?.total, lines_since: 0 });
                 return Ok(true);
             }
             match status {

@@ -4,7 +4,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 /// Schemes that a browser or a mail program opens. A program decides what a link says, so nothing else is handed over.
-const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+const MAIL: &str = "mailto:";
+const SCHEMES: [&str; 3] = ["https://", "http://", MAIL];
 /// They end a sentence more often than an address.
 const TRAILING: [char; 7] = ['.', ',', ';', ':', '!', '?', '\''];
 const LONGEST_ENDING: usize = 8;
@@ -40,18 +41,22 @@ impl Target {
         // Letters of other alphabets can look like those of a well-known host, and so can a name of a user before the
         // host. The real name of a host has neither.
         let is_in_host = |letter: char| letter.is_ascii_alphanumeric() || "-._:[]".contains(letter);
-        let is_host = |host: &str| host.len() <= LONGEST_HOST && host.chars().all(is_in_host);
-        let host = address.split_once("://").map(|(_, rest)| &rest[..end_of_host(rest)]);
         let is_clear = !address.contains(|letter: char| letter.is_whitespace() || is_hidden(letter));
-        (is_known && is_clear && host.is_none_or(is_host)).then(|| Self::Web(address.to_owned()))
+        if !is_known || !is_clear {
+            return None;
+        }
+        let whom = &address[whom(address)];
+        // Browsers look for the host behind further slashes when there is none.
+        let is_host = !whom.is_empty() && whom.chars().all(is_in_host);
+        let is_shown = whom.len() <= LONGEST_HOST && (is_host || lower.starts_with(MAIL));
+        is_shown.then(|| Self::Web(address.to_owned()))
     }
 
     /// For the user, before they follow it: always with the whole host, and with the end of a path.
     pub fn describe(&self) -> String {
         match self {
             Self::Web(address) => {
-                let host = address.find("://").map_or(0, |at| at + 3 + end_of_host(&address[at + 3..]));
-                let (host, path) = address.split_at(host);
+                let (host, path) = address.split_at(whom(address).end);
                 let cut = path.char_indices().nth(LONGEST_SHOWN);
                 cut.map_or_else(|| address.clone(), |(at, _)| format!("{host}{}\u{2026}", &path[..at]))
             }
@@ -65,9 +70,12 @@ impl Target {
     }
 }
 
-/// Where the path begins, in an address without its scheme.
-fn end_of_host(rest: &str) -> usize {
-    rest.find(['/', '?', '#']).unwrap_or(rest.len())
+/// The host in an address of the web, or who gets the mail.
+fn whom(address: &str) -> Range<usize> {
+    let is_mail = address.get(..MAIL.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(MAIL));
+    let (begin, ends): (_, &[char]) =
+        if is_mail { (MAIL.len(), &['?']) } else { (address.find("://").map_or(0, |at| at + 3), &['/', '?', '#']) };
+    begin..address[begin..].find(ends).map_or(address.len(), |end| begin + end)
 }
 
 /// Does not show, or changes how the letters around it do, so that a target reads as another one.
@@ -316,6 +324,8 @@ mod tests {
         // Given
         let host = format!("https://good.example.{}.evil.example", "a".repeat(200));
         let too_long = format!("https://{}.example/", "a".repeat(300));
+        let no_host = format!("https:///good.example.{}.evil.example/", "a".repeat(200));
+        let mail = format!("mailto:a/{}@good.example,b@evil.example", "a".repeat(200));
 
         // When
         let web = Target::read(&format!("{host}/{}", "b".repeat(300))).unwrap().describe();
@@ -324,7 +334,9 @@ mod tests {
         // Then
         assert_eq!(web, format!("{host}/{}\u{2026}", "b".repeat(159)));
         assert!(file.starts_with("\u{2026}ccc") && file.ends_with("/end.rs:7") && file.len() < 180, "{file}");
-        assert_eq!(Target::read(&too_long), None);
+        assert_eq!((Target::read(&too_long), Target::read(&no_host)), (None, None));
+        assert_eq!(Target::read(&mail).unwrap().describe(), mail);
+        assert_eq!(Target::read(&mail.replace(',', &",c".repeat(50))), None);
     }
 
     #[rstest]
