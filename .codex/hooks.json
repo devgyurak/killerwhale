@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); d=$(pwd -P); while [ \"$d\" != \"${d%/*}\" ] && [ ! -f \"$d/scripts/agent-hooks/session_start.py\" ]; do d=${d%/*}; done; f=\"$d/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "statusMessage": "Checking conventions and doc debt",
             "timeout": 15
           }
@@ -14,11 +14,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|apply_patch|Edit|Write",
+        "matcher": "Bash|shell|local_shell|shell_command|exec_command|apply_patch|Edit|Write",
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); d=$(pwd -P); while [ \"$d\" != \"${d%/*}\" ] && [ ! -f \"$d/scripts/agent-hooks/guard.py\" ]; do d=${d%/*}; done; f=\"$d/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "statusMessage": "Checking for dangerous commands and protected files",
             "timeout": 10
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); d=$(pwd -P); while [ \"$d\" != \"${d%/*}\" ] && [ ! -f \"$d/scripts/agent-hooks/post_edit.py\" ]; do d=${d%/*}; done; f=\"$d/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "statusMessage": "Checking test rules and related docs",
             "timeout": 60
           }
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); d=$(pwd -P); while [ \"$d\" != \"${d%/*}\" ] && [ ! -f \"$d/scripts/agent-hooks/stop_gate.py\" ]; do d=${d%/*}; done; f=\"$d/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "statusMessage": "Stop gate: docs, layers, clippy, tests",
             "timeout": 900
           }

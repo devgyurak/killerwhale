@@ -1,5 +1,6 @@
 # Read-only profile used by `scripts/agentic/cross_review.sh grok`. Only temp folders and ~/.grok are writable.
 # On macOS restrict_network does not stop child processes, so other tools' credentials are unreadable too.
+# ~/.grok/auth.json stays readable: the profile holds for Grok itself, which cannot sign in without it.
 # The glob has no negation, so it blocks up to ".env.e[!x]*" and leaves .env.example open.
 [profiles.killerwhale-review]
 extends = "read-only"
