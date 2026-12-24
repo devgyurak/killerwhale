@@ -90,6 +90,27 @@ fn given_terminal_that_keeps_running_when_waiting_runs_out_then_exit_code_says_s
 }
 
 #[test]
+fn given_terminal_when_closing_it_then_an_idle_shell_goes_at_once_and_work_only_when_forced() {
+    // Given
+    let world = World::new();
+    let idle = world.id("app", &["terminal", "create", "--", "bash", "--norc", "--noprofile", "-i"]);
+    let working = world.id("app", &["terminal", "create", "--", "sleep", "600"]);
+    world.kw("", &["terminal", "send", &idle, "--enter", "echo rea''dy"]);
+    world.until_shown(&idle, "ready");
+
+    // When
+    let refused = world.refusal("", &["terminal", "close", &working]);
+    // It may still be on its way back to the prompt.
+    world.until("the end of the idle one", || world.run("", &["terminal", "close", &idle]).status.success());
+    world.kw("", &["terminal", "close", "--force", &working]);
+
+    // Then
+    assert!(refused.contains("something runs in terminal"), "{refused}");
+    let left = world.kw("", &["--json", "status"]);
+    assert!(!left.contains(&idle) && !left.contains(&working), "{left}");
+}
+
+#[test]
 fn given_worktree_with_a_terminal_when_removing_then_it_waits_for_the_terminal_and_can_be_restored() {
     // Given
     let world = World::new();

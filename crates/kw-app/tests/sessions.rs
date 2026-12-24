@@ -128,6 +128,49 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
     assert_eq!(s.sessions.count_in(&place(&id, "/w/app")), working(1, 0));
 }
 
+#[rstest]
+#[case::agent_in_front("claude", 101, LEADER)]
+#[case::server_in_the_background("node server.js", 102, 102)]
+fn given_program_in_a_terminal_when_closing_it_then_it_is_refused_and_nothing_ends(
+    #[case] command: &str,
+    #[case] pid: u32,
+    #[case] group: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(pid, LEADER, LEADER, command, "/w/app");
+    s.processes.join(pid, group);
+    let session = s.sessions.create(terminal()).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+#[rstest]
+#[case::editor("vim", LEADER)]
+#[case::shell_that_works("-zsh", 0)]
+fn given_leader_that_does_not_wait_at_a_prompt_when_closing_then_it_is_refused(
+    #[case] command: &str,
+    #[case] foreground: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, command, "/w/app");
+    let _ = (foreground != LEADER).then(|| s.processes.use_terminal(LEADER, foreground));
+    let session = s.sessions.create(terminal()).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+}
+
 /// Any program can print where it is, so only what the system tells counts.
 #[rstest]
 #[case::really_there("/w/fix/packages", working(1, 0))]

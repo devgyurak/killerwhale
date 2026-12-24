@@ -241,6 +241,13 @@ enum TerminalCommand {
         terminal: String,
         name: String,
     },
+    /// End the terminal and drop its record. Refused while something runs in it.
+    Close {
+        terminal: String,
+        /// End what runs in it too.
+        #[arg(long)]
+        force: bool,
+    },
     /// Drop the record of an ended terminal.
     Forget {
         terminal: String,
@@ -540,6 +547,9 @@ impl App {
             }
             TerminalCommand::Rename { terminal, name } => {
                 Request::RenameSession { session: self.session(&terminal)?.id, name: Some(name) }
+            }
+            TerminalCommand::Close { terminal, force } => {
+                Request::CloseSession { session: self.session(&terminal)?.id, force }
             }
             TerminalCommand::Forget { terminal } => Request::ForgetSession { session: self.session(&terminal)?.id },
             TerminalCommand::Wait { .. } | TerminalCommand::Attach { .. } => return Err("handled elsewhere".into()),

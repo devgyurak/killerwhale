@@ -74,6 +74,11 @@ impl Session {
         self.state == SessionState::Running
     }
 
+    /// It ran when the daemon went away.
+    pub fn is_cut_off(&self) -> bool {
+        self.state == SessionState::Interrupted
+    }
+
     /// Records left as running by a daemon that is gone. Their programs lost their terminal with it.
     pub fn interrupt(&mut self) -> bool {
         let was_running = self.is_running();

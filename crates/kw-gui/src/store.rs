@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{App, AppContext, Context, EventEmitter, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::agent::{Activity, Agent, Outcome};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
 use kw_core::project::{Millis, Workspace};
+use kw_core::session::Session;
 use kw_core::ui::Ui;
 
 use crate::link::{Shared, off_thread};
@@ -253,23 +254,40 @@ impl Store {
         self.ask_then(request, cx, |_, _, _| {});
     }
 
+    /// Asks the daemon. Whoever asks deals with a failure.
+    pub fn request(&self, request: Request, cx: &App) -> Task<Result<Reply, Failure>> {
+        let backend = self.backend.clone();
+        let reply = off_thread(move || backend.request(request));
+        cx.background_spawn(async move {
+            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            reply.recv().await.unwrap_or_else(|_| gone())
+        })
+    }
+
     pub fn ask_then(
         &self,
         request: Request,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
     ) {
-        let backend = self.backend.clone();
-        let reply = off_thread(move || backend.request(request));
+        let reply = self.request(request, cx);
         cx.spawn(async move |store, cx| {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
-            let reply = reply.recv().await.unwrap_or_else(|_| gone());
+            let reply = reply.await;
             store.update(cx, |store, cx| match reply {
                 Ok(reply) => then(store, reply, cx),
                 Err(failure) => cx.emit(Trouble(failure)),
             })
         })
         .detach();
+    }
+
+    /// Was this terminal cut off, and can it go on without running a command of the user again? A shell can, and an agent
+    /// that has told which conversation it had.
+    pub fn can_go_on(&self, session: &Session) -> bool {
+        let goes_on = |agent: &Agent| {
+            agent.session.as_ref() == Some(&session.id) && agent.cut_off && agent.conversation.is_some()
+        };
+        session.is_cut_off() && (session.command.is_empty() || self.state.agents.iter().any(goes_on))
     }
 
     /// Living agents of a workspace, oldest first.

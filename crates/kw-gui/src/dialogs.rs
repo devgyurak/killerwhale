@@ -383,10 +383,7 @@ impl Shell {
             Some(Modal::Stop(session)) => {
                 let session = session.clone();
                 self.dismiss(window, cx);
-                self.store.update(cx, |store, cx| {
-                    let forget = Request::ForgetSession { session: session.clone() };
-                    store.ask_then(Request::StopSession { session }, cx, |store, _, cx| store.ask(forget, cx));
-                });
+                self.ask(Request::CloseSession { session, force: true }, cx);
             }
             Some(Modal::Paste { session, text }) => {
                 let (session, text) = (session.clone(), text.clone());

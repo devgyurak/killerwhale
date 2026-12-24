@@ -9,7 +9,7 @@ use std::sync::{Arc, mpsc};
 
 use gpui::{AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use gpui_component::Root;
-use kw_app::api::{Failure, Reply, Request, State, StreamEvent};
+use kw_app::api::{Failure, FailureKind, Reply, Request, State, StreamEvent};
 use kw_core::layout::{Content, Tab};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
@@ -19,6 +19,7 @@ use kw_gui::ghostty::{Color, Settings};
 use kw_gui::link::Output;
 use kw_gui::shell::{Shell, bindings};
 use kw_gui::store::{Connection, Store, now};
+use rstest::rstest;
 use serde_json::{Value, json};
 use support::{FakeDaemon, application, shot, wait_for};
 
@@ -214,6 +215,31 @@ fn sees(request: &Request, wanted: &str) -> bool {
 
 fn forgets(request: &Request, wanted: &str) -> bool {
     matches!(request, Request::ForgetSession { session } if session.as_str() == wanted)
+}
+
+fn closes(request: &Request, wanted: &str, by_force: bool) -> bool {
+    matches!(request, Request::CloseSession { session, force } if session.as_str() == wanted && *force == by_force)
+}
+
+fn restarts(request: &Request, wanted: &str) -> bool {
+    matches!(request, Request::RestartSession { session, .. } if session.as_str() == wanted)
+}
+
+/// Something runs in every terminal.
+fn is_busy(request: &Request) -> Option<Result<Reply, Failure>> {
+    let is_careful = matches!(request, Request::CloseSession { force: false, .. });
+    is_careful.then(|| Err(Failure::new(FailureKind::Conflict, "something runs in terminal")))
+}
+
+/// The daemon went away while this terminal ran `command`, with an agent in it that had this conversation.
+fn cut_off(command: Value, conversation: Value) -> Value {
+    let mut value = busy();
+    value["sessions"][0]["state"] = "interrupted".into();
+    value["sessions"][0]["command"] = command;
+    value["agents"][0]["ended_at"] = now().into();
+    value["agents"][0]["cut_off"] = true.into();
+    value["agents"][0]["conversation"] = conversation;
+    value
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -427,6 +453,85 @@ fn given_program_that_failed_when_it_is_restarted_then_the_new_run_is_shown() {
     // Then
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "opens it again", |_| daemon.times_opened("se_1") == 2);
+}
+
+#[test]
+fn given_idle_shell_when_closing_its_tab_then_nobody_is_asked() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.asked("closes the terminal", |request| closes(request, "se_1", false));
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(!desk.daemon.asked(|request| closes(request, "se_1", true)));
+    assert_eq!(desk.daemon.typed("se_1"), "\r");
+}
+
+#[test]
+fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_question() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.answers(is_busy);
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.asked("tries to close", |request| closes(request, "se_1", false));
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "close-terminal");
+    let ended_early = desk.daemon.asked(|request| closes(request, "se_1", true));
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("ends it", |request| closes(request, "se_1", true));
+    assert!(!ended_early);
+}
+
+#[rstest]
+#[case::shell(json!([]), json!(null))]
+#[case::agent_with_a_conversation(json!(["claude"]), json!("c-1"))]
+fn given_terminal_that_was_cut_off_when_it_is_shown_then_it_goes_on_by_itself_but_tries_only_once(
+    #[case] command: Value,
+    #[case] conversation: Value,
+) {
+    // Given
+    let value = cut_off(command, conversation);
+
+    // When
+    let mut desk = desk(selected("ws_2"), value.clone());
+    desk.asked("starts it again", |request| restarts(request, "se_1"));
+    desk.states.send(state(value)).unwrap();
+    desk.settle();
+
+    // Then
+    let times = desk.daemon.requests.lock().unwrap().iter().filter(|request| restarts(request, "se_1")).count();
+    assert_eq!(times, 1);
+}
+
+/// Running a command twice may do harm, and an agent without its conversation would start anew.
+#[rstest]
+#[case::command_of_the_user("ws_2", json!(["make", "deploy"]), json!(null))]
+#[case::nobody_sees_it("ws_4", json!([]), json!(null))]
+fn given_terminal_that_was_cut_off_when_it_should_not_go_on_by_itself_then_it_waits(
+    #[case] shown: &str,
+    #[case] command: Value,
+    #[case] conversation: Value,
+) {
+    // Given
+    let value = cut_off(command, conversation);
+
+    // When
+    let mut desk = desk(selected(shown), value);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), &format!("cut-off-{shown}"));
+
+    // Then
+    assert!(!desk.daemon.asked(|request| restarts(request, "se_1")));
 }
 
 #[test]

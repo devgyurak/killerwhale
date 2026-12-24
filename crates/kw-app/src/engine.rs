@@ -729,6 +729,10 @@ impl Engine {
                 self.sessions.stop(&session)?;
                 Reply::Done
             }
+            Request::CloseSession { session, force } => {
+                self.sessions.close_terminal(&session, force)?;
+                Reply::Done
+            }
             Request::ForgetSession { session } => {
                 self.sessions.forget(&session)?;
                 Reply::Done

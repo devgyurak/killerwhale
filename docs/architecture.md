@@ -107,7 +107,8 @@ Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/k
 - **Terminals** get the snapshot and then the bytes, and keep their own libghostty state for drawing. Only the terminals in front and the eight seen last have one; the others are opened again when somebody looks. <!-- sync: crates/kw-gui/src/shell.rs::MOST_HIDDEN=8 --> Output is taken in portions, so a flood does not keep the window from answering keys. Lines that did not change are not shaped again.
 - **Colors and fonts** of terminals come from the user's Ghostty settings, which are only read. Everything around them is ours: warm graphite or paper, hairlines, and one orange that means "this needs you" and nothing else. Every state has its own shape, too. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
 - **Agents tab.** Trees of who works for whom in the project, with subagents below who started them. A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
-- **Ending.** A shell the user leaves with success closes its tab. Everything else stays with its last screen, to be restarted or closed. Closing a tab in which something runs asks first.
+- **Ending.** A shell the user leaves with success closes its tab. Everything else stays with its last screen, to be restarted or closed. Closing the tab of a shell that waits at its prompt with nothing in the background ends it at once. When something runs, or the system does not tell, the user is asked first. <!-- sync: crates/kw-app/src/sessions.rs::close_terminal --> `kw terminal close` does the same and wants `--force` instead.
+- **After the daemon was cut off,** by a crash or a restart of the computer, tabs, folders, and the old output are still there. A shell, and an agent that has told its conversation, starts again below its old output as soon as its tab is shown. It is tried once; after that, and for every other command, there is a button. <!-- sync: crates/kw-gui/src/shell.rs::bring_back -->
 - **Tests** draw into a picture without a screen, so they never open a window. With `KW_GUI_SHOTS=<folder>` they leave the pictures there.
 
 ## Workspace settings
@@ -196,6 +197,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |
 | Who may decide | Workers only about what is below their own task, and nobody in a run answers a question for the user. Names of terminals are believed, because programs of the same user can do everything the user can |
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
+| Terminals that were cut off | Shells and agents with a conversation start again when their tab is shown, as Orca does for its panes. Not all at once, because many agents would start that nobody needs now. Commands such as `make deploy` wait for the user, because running them twice may do harm |
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Clipboard | A program in an attached terminal may write the clipboard (OSC 52), as in Ghostty, but not read it |
 | Look of the window | An instrument panel: warm graphite or paper white, thin rules, no cards, and one orange that only means "needs you". The layout follows Orca, so that its users find their way |

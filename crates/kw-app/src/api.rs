@@ -183,6 +183,12 @@ pub enum Request {
     StopSession {
         session: SessionId,
     },
+    /// Ends a session, waits for that, and drops its record.
+    CloseSession {
+        session: SessionId,
+        /// Also when something runs in it. Refused otherwise.
+        force: bool,
+    },
     /// Drops the record and screen of an ended session.
     ForgetSession {
         session: SessionId,
