@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
-use kw_app::ports::{LiveSessions, TerminalNotice};
+use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
 use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -516,8 +516,7 @@ fn given_terminal_that_ends_during_the_look_when_ending_all_of_a_workspace_then_
     let left = s.sessions.end_all_in(&place, std::time::Duration::from_secs(20));
 
     // Then
-    assert_eq!(left, Ok(0));
-    assert_eq!(s.sessions.count_in(&place), Known::Yes(Working { terminals: 0, outside: 0 }));
+    assert_eq!((left, s.processes.cwd(200)), (Ok(0), None));
 }
 
 /// It counts for its own workspace, so confirming that one's end has to include it.
