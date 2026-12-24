@@ -62,9 +62,14 @@ fn is_same_name(one: Component<'_>, other: Component<'_>, ignores_case: bool) ->
         return true;
     }
     let (Some(one), Some(other)) = (one.as_os_str().to_str(), other.as_os_str().to_str()) else { return false };
-    let folded = |name: &str| {
-        let name: String = name.nfc().collect();
-        if ignores_case { name.to_lowercase().nfc().collect() } else { name }
+    // As APFS does: `\u{df}` is `ss` there. The large letter of one that stands for two shows the two. Letter by letter,
+    // because a whole word gets another small sigma at its end. Only the dotless i is a letter of its own.
+    let small = |letter: char| match letter {
+        '\u{131}' => vec![letter],
+        _ => letter.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect(),
+    };
+    let folded = |name: &str| -> String {
+        if ignores_case { name.nfc().flat_map(small).nfc().collect() } else { name.nfc().collect() }
     };
     folded(one) == folded(other)
 }
@@ -186,6 +191,10 @@ mod tests {
     #[case::other_case_where_it_matters("/w/app", "/w/App/docs", false, false)]
     #[case::other_unicode_form("/w/caf\u{e9}", "/w/cafe\u{301}/docs", false, true)]
     #[case::other_unicode_form_and_case("/w/CAF\u{c9}", "/w/cafe\u{301}/docs", true, true)]
+    #[case::letter_that_stands_for_two("/w/stra\u{df}e", "/w/STRASSE/docs", true, true)]
+    #[case::its_large_form("/w/STRA\u{1e9e}E", "/w/strasse/docs", true, true)]
+    #[case::sigma_at_the_end("/w/\u{3bf}\u{3c2}", "/w/\u{39f}\u{3a3}/docs", true, true)]
+    #[case::i_without_a_dot("/w/\u{131}", "/w/i/docs", true, false)]
     #[case::unlike_letters("/w/cafe", "/w/caf\u{e9}", true, false)]
     fn given_two_names_when_the_folder_is_gone_then_only_spellings_of_it_match(
         #[case] folder: &str,

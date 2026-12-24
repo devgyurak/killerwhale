@@ -1144,6 +1144,36 @@ fn given_worktree_inside_another_whose_folder_is_gone_when_removing_it_by_its_pa
     assert!(refusal.contains("--lose missing-folder"), "{refusal}");
 }
 
+/// Only the project of the folder has looked since then, so the other one still has the old name in its paths.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_of_another_project_inside_when_a_renamed_one_is_removed_then_it_is_still_in_the_way() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.args(["clone", "-q"]).arg(world.path("app")).arg(world.path("library")).status().unwrap();
+    world.git("library", &["worktree", "add", "-q", "-b", "fix", "../trees/Fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "inner", "../trees/Fix/vendor/inner"]);
+    let library = world.id("library", &["project", "add", "."]);
+    world.kw("app/packages/web", &["worktree", "current"]);
+    world.kw("app", &["project", "add", "."]);
+    std::fs::rename(world.path("trees/Fix"), world.path("trees/fix")).unwrap();
+    world.kw("", &["project", "refresh", &library]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let paths: Vec<_> = state["workspaces"].as_array().unwrap().iter().map(|w| w["path"].as_str().unwrap()).collect();
+    let ends = |end: &str| paths.iter().any(|path| path.ends_with(end));
+    assert!(ends("trees/fix") && ends("trees/Fix/vendor/inner"), "{paths:?}");
+    let outer = find(&state["workspaces"], |w| w["path"].as_str().unwrap().ends_with("trees/fix"));
+
+    // When
+    let refusal = world.refusal("", &["worktree", "rm", outer["id"].as_str().unwrap()]);
+
+    // Then
+    assert!(refusal.contains("ContainsOtherWorktree"), "{refusal}");
+}
+
 #[test]
 fn given_terminal_in_a_subfolder_when_a_folder_above_becomes_a_link_to_its_new_place_then_it_goes_along() {
     // Given
