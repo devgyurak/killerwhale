@@ -496,6 +496,30 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }
 
+/// The first program of a terminal ends before the others in it, and the terminal with it.
+#[test]
+fn given_terminal_that_ends_during_the_look_when_ending_all_of_a_workspace_then_its_last_program_is_waited_for() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    let (sinks, processes, others) = (s.terminals.sinks.clone(), s.processes.clone(), s.processes.clone());
+    s.processes.after_listing(move || {
+        processes.end(LEADER);
+        sinks.lock().unwrap()[0](exit(""));
+    });
+    s.processes.after_listing(move || others.end(200));
+
+    // When
+    let place = place(&WorkspaceId::new("ws_1"), "/w/app");
+    let left = s.sessions.end_all_in(&place, std::time::Duration::from_secs(20));
+
+    // Then
+    assert_eq!(left, Ok(0));
+    assert_eq!(s.sessions.count_in(&place), Known::Yes(Working { terminals: 0, outside: 0 }));
+}
+
 /// It counts for its own workspace, so confirming that one's end has to include it.
 #[test]
 fn given_agent_that_works_in_another_folder_for_now_when_ending_all_of_its_workspace_then_its_terminal_ends() {
