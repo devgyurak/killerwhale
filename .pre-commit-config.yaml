@@ -1,0 +1,48 @@
+# Apply the same checks as the agent hooks to commits by people and other tools (docs/agentic-workflow.md#hooks).
+# Install: pre-commit install
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: agent-assets
+        name: Codex and Pi assets match .claude sources
+        entry: python3 scripts/agentic/sync_agent_assets.py --check
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: workflow-tests
+        name: Hook and gate self-tests
+        entry: python3 -m unittest discover -s scripts/agentic/tests
+        language: system
+        pass_filenames: false
+        files: ^(scripts/|\.claude/|docs/)
+      - id: lint-tests
+        name: Test rules (GWT, control flow, sleep, ignore)
+        entry: python3 scripts/agentic/lint_tests.py
+        language: system
+        files: ^crates/.*\.rs$
+      - id: lint-crates
+        name: Crate layers
+        entry: python3 scripts/agentic/lint_crates.py
+        language: system
+        pass_filenames: false
+        files: Cargo\.toml$
+      - id: lint-language
+        name: English comments and docs
+        entry: python3 scripts/agentic/lint_language.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all --check
+        language: system
+        pass_filenames: false
+        files: ^crates/.*\.rs$
+      - id: doc-sync
+        name: Doc sync (accepts Docs-Ack trailers)
+        entry: python3 scripts/agentic/doc_sync.py check --staged --commit-msg
+        language: system
+        stages: [commit-msg]
+        always_run: true

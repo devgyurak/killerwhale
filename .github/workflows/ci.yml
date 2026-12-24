@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      rust: ${{ steps.rust.outputs.present }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python3 -m unittest discover -s scripts/agentic/tests
+      - run: node --test scripts/agentic/tests/pi-workflow.test.mjs
+      - run: python3 scripts/agentic/sync_agent_assets.py --check
+      - run: python3 scripts/agentic/lint_tests.py
+      - run: python3 scripts/agentic/lint_crates.py
+      - run: python3 scripts/agentic/lint_language.py
+      - name: Doc sync
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 scripts/agentic/doc_sync.py verify
+          # After a force push the base commit may be gone; then check only the last commit. The first commit has no previous state
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE=$(git rev-parse --verify --quiet HEAD^ || true)
+          if [ -n "$BASE" ]; then
+            python3 scripts/agentic/doc_sync.py check --range "$BASE..HEAD"
+          fi
+      - id: rust
+        run: if compgen -G 'crates/*/Cargo.toml' > /dev/null; then echo present=true >> "$GITHUB_OUTPUT"; fi
+
+  rust:
+    needs: gates
+    if: needs.gates.outputs.rust == 'true'
+    runs-on: macos-latest # the platform where PTY and Ghostty code is developed. Linux is added with the first crate
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

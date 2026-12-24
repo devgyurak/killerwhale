@@ -1,0 +1,16 @@
+/target/
+/.upstream/
+.env
+.env.*
+!.env.example
+.DS_Store
+__pycache__/
+# generated files that were replaced while .git was on another file system, or while the generator was killed
+.replaced-*/
+.replacing-*/
+
+# Commit this repository's agent settings (the source) even if a global gitignore ignores .claude/
+!.claude/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md

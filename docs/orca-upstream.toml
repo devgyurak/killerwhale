@@ -1,0 +1,4 @@
+# Orca commit pinned as the porting baseline, read by scripts/agentic/orca_ref.sh. To move it: docs/orca-parity.md#moving-the-pinned-commit
+repo = "https://github.com/stablyai/orca.git"
+commit = "4ae7b321990ed29c18adb263ed4352249792b854"
+date = "2026-12-21"

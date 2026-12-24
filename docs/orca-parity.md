@@ -1,0 +1,71 @@
+# Orca porting status
+
+No feature has started porting yet. The baseline is commit `4ae7b321` of 2026-12-21, pinned in `docs/orca-upstream.toml`. Orca releases daily, so compare against this commit, not `main`.
+
+Status: `candidate` (scope not settled) → `planned` → `in progress` → `done`. `excluded` if decided not to port.
+
+## Features
+
+| Feature | Orca location | Status | Crate |
+| --- | --- | --- | --- |
+| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | candidate | |
+| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | candidate | |
+| Agent launch | `src/main/agent-launch` | candidate | |
+| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
+| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | candidate | |
+| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
+| CLI | `src/cli` | candidate | |
+| Ghostty settings import | `src/main/ghostty` | candidate | |
+| File watching | `native/orca-sidecar` (Rust) | candidate | |
+
+Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
+
+Orca's terminal view is xterm.js, and `src/main/ghostty` only imports settings. So there is no original to port for Ghostty integration; it must be designed new.
+
+## Intentional differences
+
+Subfolder recognition is the only case where the behavior of the same feature is deliberately different. If porting introduces another difference, record it here with the reason. Features Orca does not have go in [Added features](#added-features).
+
+### Subfolder recognition
+
+Orca fails to recognize an agent started in a subfolder of a git repository (such as `packages/app` in a monorepo) (user report, 2026-12-22). killerwhale must not have this problem. Which Orca code causes it has not been confirmed yet. Start by reproducing it when porting this path.
+
+| Situation | Result |
+| --- | --- |
+| An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
+| Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
+| The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
+| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same |
+| Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
+| Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
+| A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
+| Belongs to no workspace | Not discarded; shown as "unregistered" |
+
+Implementation constraints:
+
+- Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
+- Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
+- Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
+- A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
+
+We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).
+
+| Agent | Started at root | Started in subfolder |
+| --- | --- | --- |
+| Claude Code (`.claude/settings.json`) | reads | **does not read** |
+| Pi 0.85.1 (`.pi/extensions/`) | reads | **does not read** |
+| Grok 2.0.21 (`.claude/settings.json`) | reads | reads (per `grok inspect`) |
+| Codex (`.codex/hooks.json`) | not checked | not checked |
+
+## Added features
+
+| Feature | Reason | Status |
+| --- | --- | --- |
+| `libghostty` terminal | User decision | planned |
+| VSCode-style code editor and per-language linting | User decision | planned |
+
+## Moving the pinned commit
+
+1. Check the difference between the two commits in the original directories of ported features.
+2. Report to the user the changes to follow and not to follow.
+3. Change the date and commit in both `docs/orca-upstream.toml` and this document.

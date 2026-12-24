@@ -1,0 +1,47 @@
+# Code → doc mapping, read by scripts/agentic/doc_sync.py and the hooks (docs/agentic-workflow.md#doc-sync).
+# When a file matched by code changes, update every doc in docs or ack it in the same change.
+# A watched file that no rule covers is a violation. For a new crate, add the mapping here first.
+
+[settings]
+watched = [
+    "crates/**",
+    "Cargo.toml",
+    "clippy.toml",
+    "rust-toolchain.toml",
+    "docs/orca-upstream.toml",
+    "scripts/**",
+    ".claude/settings.json",
+    ".claude/agents/**",
+    ".claude/skills/**",
+    ".codex/config.toml",
+    ".codex/hooks.json",
+    ".grok/**",
+    ".github/**",
+    ".pre-commit-config.yaml",
+]
+ignored = ["**/__pycache__/**", "**/.DS_Store", "**/Cargo.lock"]
+
+[[rule]]
+why = "Workspace layout, lints, toolchain"
+code = ["Cargo.toml", "clippy.toml", "rust-toolchain.toml", "scripts/agentic/lint_crates.py"]
+docs = ["docs/architecture.md"]
+
+[[rule]]
+why = "Pinned porting commit"
+code = ["docs/orca-upstream.toml"]
+docs = ["docs/orca-parity.md"]
+
+[[rule]]
+why = "Hooks, gates, per-tool wiring, subagents, skills"
+code = [
+    "scripts/**",
+    ".claude/settings.json",
+    ".claude/agents/**",
+    ".claude/skills/**",
+    ".codex/config.toml",
+    ".codex/hooks.json",
+    ".grok/**",
+    ".github/**",
+    ".pre-commit-config.yaml",
+]
+docs = ["docs/agentic-workflow.md"]
