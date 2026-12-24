@@ -373,6 +373,7 @@ fn given_merge_with_a_conflict_when_working_with_it_then_it_is_only_solved_by_sa
     // Then
     let sides = tree.files[0].conflict.map(|conflict| (conflict.ours, conflict.theirs));
     assert_eq!((tree.operation, sides), (Some(Operation::Merge), Some((Side::Changed, Side::Changed))));
+    assert_eq!(tree.files[0].lines, None);
     assert!(staged.unwrap_err().to_string().contains("resolve it first"));
     assert_eq!((still, ours), (vec![format!("C {FILE}")], text("main\n")));
     assert_eq!(since.files.len(), 1, "{since:?}");
@@ -459,12 +460,29 @@ fn given_new_branch_when_pushing_and_pulling_then_it_follows_the_remote_one() {
     assert_eq!(git(&remote, &["rev-parse", "main"]), repo.git(&["rev-parse", "HEAD"]));
 }
 
-/// As another git does while it works.
-fn hold_index(repo: &Repo) -> std::thread::JoinHandle<()> {
+/// How often git was told to add something.
+fn tries(trace: &Path) -> usize {
+    std::fs::read_to_string(trace).unwrap_or_default().lines().filter(|line| line.contains("built-in: git add")).count()
+}
+
+/// Every command that git runs is written to `trace`.
+fn traced(repo: &mut Repo) -> PathBuf {
+    let trace = repo.world.path("trace");
+    let mut env = support::isolated();
+    env.push(("GIT_TRACE".to_owned(), trace.clone().into_os_string()));
+    repo.git = SystemGit::with_env(env);
+    trace
+}
+
+/// As another git does while it works. It is done when ours has begun for the second time.
+fn hold_index(repo: &Repo, trace: PathBuf) -> std::thread::JoinHandle<()> {
     let lock = repo.root.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while tries(&trace) < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         std::fs::remove_file(lock).unwrap();
     })
 }
@@ -472,9 +490,10 @@ fn hold_index(repo: &Repo) -> std::thread::JoinHandle<()> {
 #[test]
 fn given_index_another_git_holds_for_a_moment_when_staging_then_it_waits() {
     // Given
-    let repo = repo();
+    let mut repo = repo();
     repo.write("a.txt", "a\n");
-    let release = hold_index(&repo);
+    let trace = traced(&mut repo);
+    let release = hold_index(&repo, trace);
 
     // When
     let staged = repo.git.stage(&repo.dir(), &paths(&["a.txt"]));
@@ -483,6 +502,157 @@ fn given_index_another_git_holds_for_a_moment_when_staging_then_it_waits() {
     release.join().unwrap();
     staged.unwrap();
     assert_eq!(repo.list(), ["S a.txt"]);
+}
+
+#[test]
+fn given_file_that_does_not_exist_when_staging_then_it_fails_at_once() {
+    // Given
+    let mut repo = repo();
+    let trace = traced(&mut repo);
+
+    // When
+    let staged = repo.git.stage(&repo.dir(), &paths(&["nothing.txt"]));
+
+    // Then
+    assert!(staged.is_err());
+    assert_eq!(tries(&trace), 1);
+}
+
+/// Of a series of commits. Between two of them nothing else tells what goes on.
+#[rstest]
+#[case::reverting("revert 1234567 one\n", Operation::Revert)]
+#[case::picking("pick 1234567 one\n", Operation::CherryPick)]
+fn given_series_that_waits_between_two_commits_when_listing_then_its_kind_is_told(
+    #[case] todo: &str,
+    #[case] expected: Operation,
+) {
+    // Given
+    let repo = repo();
+    repo.write(".git/sequencer/todo", todo);
+
+    // When
+    let tree = repo.git.working_tree(&repo.dir()).unwrap();
+
+    // Then
+    assert_eq!(tree.operation, Some(expected));
+}
+
+/// Its lines are not worth the time to read all of it.
+#[test]
+fn given_large_new_file_when_listing_then_only_small_ones_are_counted() {
+    // Given
+    let repo = repo();
+    repo.write("large.txt", &"\n".repeat(2 * 1024 * 1024 + 1));
+    repo.write("small.txt", "a\nb\n");
+
+    // When
+    let tree = repo.git.working_tree(&repo.dir()).unwrap();
+
+    // Then
+    let lines: Vec<_> = tree.files.iter().map(|file| file.lines).collect();
+    assert_eq!(lines, [None, Some(LineCount { added: 2, removed: 0 })]);
+}
+
+/// `git switch -c fix origin/main` makes such a branch. git refuses to push it, too.
+#[test]
+fn given_branch_made_from_the_remote_main_one_when_pushing_then_it_gets_a_branch_of_its_own() {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    let main = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "-c", "fix", "--track", "origin/main"]);
+    repo.write("ours.txt", "o\n");
+    repo.commit_all("ours");
+
+    // When
+    repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
+
+    // Then
+    assert_eq!(git(&remote, &["rev-parse", "main"]), main);
+    assert_eq!(git(&remote, &["rev-parse", "fix"]), repo.git(&["rev-parse", "HEAD"]));
+    assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "fix@{upstream}"]), "origin/fix");
+}
+
+/// Nobody can tell which of the two the user means.
+#[rstest]
+#[case::one_that_is_not_the_main_one(&["push", "-q", "-u", "origin", "main:shared"], "shared")]
+#[case::one_of_the_same_name_is_there(&["push", "-q", "origin", "main:fix", "main:main"], "main")]
+fn given_branch_that_follows_one_with_another_name_when_pushing_then_nothing_is_pushed(
+    #[case] first: &[&str],
+    #[case] followed: &str,
+) {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    repo.git(first);
+    repo.git(&["switch", "-q", "-c", "fix", "--track", &format!("origin/{followed}")]);
+    repo.write("ours.txt", "o\n");
+    repo.commit_all("ours");
+    let before = git(&remote, &["for-each-ref"]);
+
+    // When
+    let pushed = repo.git.exchange(&repo.dir(), Exchange::Push);
+
+    // Then
+    let why = pushed.unwrap_err().to_string();
+    assert!(why.contains(&format!("fix follows origin/{followed}")), "{why}");
+    assert_eq!(git(&remote, &["for-each-ref"]), before);
+}
+
+/// `git push .` would write into the local branch.
+#[test]
+fn given_branch_that_follows_a_local_one_when_pushing_then_it_is_published() {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    let main = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "-c", "fix", "--track", "main"]);
+    repo.write("ours.txt", "o\n");
+    repo.commit_all("ours");
+
+    // When
+    repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
+
+    // Then
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    let branches = git(&remote, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    assert_eq!(branches, format!("refs/heads/fix {}", repo.git(&["rev-parse", "HEAD"])));
+}
+
+#[test]
+fn given_remote_with_names_of_its_own_when_pushing_then_the_branch_gets_that_name() {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    repo.git(&["config", "remote.origin.push", "refs/heads/main:refs/heads/me/main"]);
+
+    // When
+    repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
+
+    // Then
+    assert_eq!(git(&remote, &["for-each-ref", "--format=%(refname)"]), "refs/heads/me/main");
+}
+
+/// As with a fork: pulled from one repository, pushed to another one.
+#[test]
+fn given_branch_that_is_pushed_elsewhere_when_pushing_then_it_still_follows_the_first_one() {
+    // Given
+    let repo = repo();
+    repo.remote();
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    let fork = repo.world.path("fork.git");
+    git(&repo.world.path(""), &["init", "-q", "--bare", "-b", "main", "fork.git"]);
+    repo.git(&["remote", "add", "fork", fork.to_str().unwrap()]);
+    repo.git(&["config", "remote.pushDefault", "fork"]);
+    repo.git(&["config", "push.default", "current"]);
+
+    // When
+    repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
+
+    // Then
+    assert_eq!(git(&fork, &["rev-parse", "main"]), repo.git(&["rev-parse", "HEAD"]));
+    assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "main@{upstream}"]), "origin/main");
 }
 
 #[test]

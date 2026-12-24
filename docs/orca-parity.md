@@ -70,6 +70,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Discarding refuses the whole selection when one file has changed since it was listed, or something else is in the place of a deleted file; Orca checks only for paths that lead outside | Rule 2 in `AGENTS.md`: an agent may still be writing |
 | Files with conflicts are marked as solved by an action of their own, also through the daemon | Staging them by mistake ends the conflict for git |
 | Clean filters and text conversions of git are not applied in comparisons, and pointers of Git LFS are shown as text | They run programs of the repository while somebody only looks |
+| A push to a fork keeps the branch that is followed; Orca makes it follow the fork | The user has set up two places on purpose, one to pull from and one to push to |
+| A push never goes to a branch with another name, unless the refspec of the remote says so; Orca does that for remotes other than `origin` and `upstream` when it is not their main branch | Which branch is the main one has to be asked over the network there |
 | No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
 | Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |

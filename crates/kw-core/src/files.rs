@@ -311,6 +311,7 @@ mod tests {
         let mut entries = vec![
             entry("file10", EntryKind::File),
             entry("File2", EntryKind::File),
+            entry("filex", EntryKind::File),
             entry("zoo", EntryKind::Folder),
             entry(".github", EntryKind::Folder),
         ];
@@ -320,7 +321,7 @@ mod tests {
 
         // Then
         let names: Vec<_> = entries.iter().map(|entry| entry.name.to_str().unwrap()).collect();
-        assert_eq!(names, [".github", "zoo", "File2", "file10"]);
+        assert_eq!(names, [".github", "zoo", "File2", "file10", "filex"]);
     }
 
     #[rstest]
@@ -370,6 +371,7 @@ mod tests {
     #[case::still_typing("main.rs:", "main.rs", None, None)]
     #[case::no_name(":12", ":12", None, None)]
     #[case::no_number("a:b", "a:b", None, None)]
+    #[case::number_with_a_sign("a:+4", "a:+4", None, None)]
     fn given_typed_target_when_parsing_then_the_place_is_told_from_the_name(
         #[case] text: &str,
         #[case] name: &str,

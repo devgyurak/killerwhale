@@ -28,8 +28,12 @@ const ISOLATED: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
 ];
 
+pub fn isolated() -> Vec<(String, OsString)> {
+    ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect()
+}
+
 pub fn git_adapter() -> SystemGit {
-    SystemGit::with_env(ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect())
+    SystemGit::with_env(isolated())
 }
 
 /// Runs git and returns stdout. Panics on failure.
