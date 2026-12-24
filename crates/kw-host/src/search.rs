@@ -205,6 +205,21 @@ mod tests {
     }
 
     #[test]
+    fn given_links_when_naming_files_then_those_to_files_count_and_those_to_folders_do_not() {
+        // Given
+        let (_dir, root) = worktree();
+        std::os::unix::fs::symlink("a.ts", root.as_path().join("src/link.ts")).unwrap();
+        std::os::unix::fs::symlink("src", root.as_path().join("folder")).unwrap();
+
+        // When
+        let (names, _) = names(&root, &HashSet::new(), 100);
+
+        // Then
+        assert!(names.contains(&PathBuf::from("src/link.ts")), "{names:?}");
+        assert!(!names.contains(&PathBuf::from("folder")), "{names:?}");
+    }
+
+    #[test]
     fn given_more_files_than_wanted_when_naming_them_then_it_says_so() {
         // Given
         let (_dir, root) = worktree();

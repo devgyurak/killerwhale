@@ -631,6 +631,70 @@ mod tests {
         assert_eq!(drawn, [("new", Change::Added), ("base", Change::Same)]);
     }
 
+    #[rstest]
+    #[case::method(MemberKind::Method, Some(vec!["int".into()]), Some("Bill"), "pay(int): Bill")]
+    #[case::method_without_a_result(MemberKind::Method, Some(vec![]), Some(""), "pay()")]
+    #[case::field_without_a_type(MemberKind::Field, None, None, "pay")]
+    #[case::constant(MemberKind::Constant, None, None, "constant pay")]
+    #[case::constant_with_a_type(MemberKind::Constant, None, Some("int"), "pay: int")]
+    fn given_member_when_showing_it_then_it_reads_like_its_source(
+        #[case] kind: MemberKind,
+        #[case] parameters: Option<Vec<String>>,
+        #[case] of: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let member = Member { kind, parameters, of: of.map(Into::into), ..member("pay", "", 1) };
+
+        // When
+        let signature = member.signature();
+
+        // Then
+        assert_eq!(signature, expected);
+    }
+
+    #[test]
+    fn given_two_versions_of_a_method_when_they_change_places_then_nothing_has_changed() {
+        // Given
+        let (unix, windows) = (|| member("open", "File", 1), || member("open", "File", 2));
+        let before = map(vec![class("Shop", vec![unix(), windows()])], vec![]);
+        let after = map(vec![class("Shop", vec![windows(), unix()])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), []);
+    }
+
+    #[test]
+    fn given_class_that_is_now_an_interface_when_comparing_then_it_has_changed() {
+        // Given
+        let before = map(vec![class("Shop", vec![])], vec![]);
+        let after = map(vec![Class { kind: ClassKind::Interface, ..class("Shop", vec![]) }], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Shop", Change::Changed)]);
+        assert!(changes.classes[0].has_other_outline);
+    }
+
+    #[test]
+    fn given_doubts_when_joining_then_each_is_named_once() {
+        // Given
+        let doubt = |name: &str| Unresolved { class: "Shop".into(), name: name.into(), doubt: Doubt::Unexplained };
+        let mut changes = ClassChanges { unresolved: vec![doubt("Order")], ..ClassChanges::default() };
+        let other = ClassChanges { unresolved: vec![doubt("Order"), doubt("Line")], ..ClassChanges::default() };
+
+        // When
+        changes.join(&other);
+
+        // Then
+        assert_eq!(changes.unresolved, [doubt("Order"), doubt("Line")]);
+    }
+
     #[test]
     fn given_overloads_when_one_is_added_before_the_other_then_the_old_one_stays_the_same() {
         // Given
