@@ -49,6 +49,36 @@ fn given_rust_type_with_several_impls_when_reading_then_they_are_one_class() {
     assert_eq!(relations(&map), [(square.id.as_str(), RelationKind::Implements, class(&map, "Shape").id.as_str())]);
 }
 
+#[rstest]
+#[case::variant_of_rust(
+    "src/a.rs",
+    "enum Command {\n    Install {\n        /// Defaults to all.\n        #[arg(long)]\n        agent: Option<Kind>, // or none\n        force: bool,\n    },\n}\n",
+    "Install",
+    "{ agent: Option<Kind>, force: bool }"
+)]
+#[case::on_one_row("src/a.rs", "enum Command { Install { agent: Kind, } }\n", "Install", "{ agent: Kind, }")]
+#[case::field_of_typescript(
+    "src/a.ts",
+    "class Shop {\n  open: Map<\n    string, // the day\n    Hours\n  >;\n}\n",
+    "open",
+    "Map<string, Hours>"
+)]
+fn given_comments_and_attributes_within_a_type_when_reading_then_only_the_type_is_shown(
+    #[case] path: &str,
+    #[case] text: &str,
+    #[case] name: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let files = [(path, text)];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(member(&map.classes[0], name).of.as_deref(), Some(expected));
+}
+
 #[test]
 fn given_name_of_an_associated_type_when_a_class_has_it_too_then_it_is_not_meant() {
     // Given
