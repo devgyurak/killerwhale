@@ -219,6 +219,22 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
 - `assets/icon.py` draws the icon as SVG and as pixels from the same shapes.
 
+## Ideas from other tools
+
+The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.
+
+| Idea | From | Here |
+| --- | --- | --- |
+| Finished work that nobody has looked at is told apart from rest, and what is not known is said to be unknown | [herdr](https://herdr.dev/tui/docs/concepts/) | Status of agents |
+| One key goes to the agent that needs the user, another one back | [cmux](https://github.com/manaflow-ai/cmux) | Shortcuts of the window |
+| A removed worktree can be brought back, with its uncommitted work | [Zed](https://zed.dev/docs/ai/parallel-agents), Codex app | Archive |
+| Ports of its own for each worktree | [Conductor](https://www.conductor.build/docs) | Ten for each |
+| Agents that stand still are reported | [Gas Town](https://github.com/gastownhall/gastown) | Workers of a run |
+| Terminals look as in the user's Ghostty | cmux | Colors, fonts, and keys |
+| Strong color only for what needs the user | A rule of our own, drawn from comparing all of them | One orange, and a shape for every state |
+
+Not taken over so far: the changes since the last prompt (Conductor), one worktree shown in the main checkout for testing (Conductor), and one task given to several agents whose results are compared in a table (Cursor). Runs with several workers cover a part of the last one.
+
 ## Workspace settings
 
 Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.
