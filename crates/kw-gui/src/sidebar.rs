@@ -14,7 +14,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId};
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 
-use crate::assets::{FOLDER, icon, icon_of};
+use crate::assets::{CLOSED, FOLDER, OPEN, icon, icon_of};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
 use crate::panes::Ghost;
@@ -44,10 +44,9 @@ pub fn ago(since: Millis, now: Millis) -> String {
     }
 }
 
-/// Whether what stands below a row is shown.
+/// Shows that a click on the row hides what stands below it, or shows it again.
 fn arrow(is_open: bool, palette: Palette) -> impl IntoElement {
-    let sign = if is_open { "\u{25be}" } else { "\u{25b8}" };
-    div().w(px(9.0)).flex_none().text_size(px(9.0)).text_color(palette.faint).child(sign)
+    icon(if is_open { OPEN } else { CLOSED }, px(13.0), palette.dim)
 }
 
 /// The states of several agents in one: whatever needs the user first.
@@ -265,7 +264,8 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .px(px(12.0))
+            .pl(px(8.0))
+            .pr(px(12.0))
             .pt(px(14.0))
             .pb(px(2.0))
             .text_size(px(11.0))
@@ -382,7 +382,8 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .px(px(12.0))
+            .pl(px(8.0))
+            .pr(px(12.0))
             .pt(px(12.0))
             .pb(px(4.0))
             .cursor_pointer()

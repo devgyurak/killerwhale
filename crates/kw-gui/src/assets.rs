@@ -20,6 +20,9 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
 }
 
 pub const FOLDER: &str = "folder.svg";
+/// What stands below a row is shown, or hidden.
+pub const OPEN: &str = "open.svg";
+pub const CLOSED: &str = "closed.svg";
 
 /// Shapes in the color of the text around them. The colors of the brands would drown the one that means "needs you".
 pub fn icon(path: &'static str, side: Pixels, color: Hsla) -> impl IntoElement + use<> {
@@ -39,6 +42,8 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/cursor.svg" => include_bytes!("../assets/agents/cursor.svg"),
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),
+        OPEN => include_bytes!("../assets/open.svg"),
+        CLOSED => include_bytes!("../assets/closed.svg"),
         _ => return None,
     })
 }
