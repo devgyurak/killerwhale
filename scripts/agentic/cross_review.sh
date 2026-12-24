@@ -17,6 +17,8 @@ case "$reviewer" in
   *) echo "usage: $0 codex|claude|grok|pi [BASE]" >&2; exit 2 ;;
 esac
 
+# an inherited GIT_DIR and the like would point every git command below at another repository
+unset $(git rev-parse --local-env-vars)
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 out_dir="$(git rev-parse --path-format=absolute --git-path agentic)/reviews"
@@ -45,6 +47,7 @@ head_ref="$(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)
 {
   awk 'f>=2{print; next} /^---$/{f++}' .claude/agents/adversarial-reviewer.md
   printf '\nReview scope: %s\nRepository root: %s\nCopy of the change list and diff: %s\n' "$scope" "$root" "$tmp/changes.diff"
+  printf 'Wait for every command you start, and write the report once, at the very end.\n'
   printf 'Do not modify files. Answer in English, exactly in the report format of the instructions.\n'
 } > "$tmp/prompt.md"
 
@@ -64,22 +67,24 @@ run_reviewer() { # <name> <result file>. ${a[@]+...} handles empty arrays with s
     grok)
       # the .grok/sandbox.toml profile blocks writes and secret reads in the kernel, so check commands run without approval
       grok --prompt-file "$tmp/prompt.md" --cwd "$root" --sandbox killerwhale-review --always-approve \
-        --disable-web-search --no-memory --no-subagents --output-format plain ${model_args[@]+"${model_args[@]}"} \
+        --disable-web-search --no-memory --no-subagents --no-wait-for-background --output-format plain ${model_args[@]+"${model_args[@]}"} \
         > "$2" 2> "$tmp/log" ;;
     claude)
-      # no sandbox blocks writes, so commands that execute the changed code (cargo, python) are not allowed. The project
-      # settings allow some, so take only their denials and the guard
-      python3 - > "$tmp/settings.json" <<'EOF'
-import json
+      # the user's and the project's settings may allow commands that write, so neither is loaded: only the denials and the
+      # guard of the project are taken. The sandbox blocks writes in the kernel
+      python3 - "$root" "$(git rev-parse --path-format=absolute --git-common-dir)" "$HOME" > "$tmp/settings.json" <<'EOF'
+import json, sys
 project = json.load(open(".claude/settings.json"))
-print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git diff --output:*)"]},
-                  "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]}}))
+print(json.dumps({"permissions": {"deny": project["permissions"]["deny"] + ["Bash(git * --out*)"]},
+                  "hooks": {"PreToolUse": project["hooks"]["PreToolUse"]},
+                  "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                              "autoAllowBashIfSandboxed": True, "filesystem": {"denyWrite": sys.argv[1:]}}}))
 EOF
-      claude -p --no-session-persistence --setting-sources user --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
+      claude -p --no-session-persistence --restricted --strict-mcp-config --settings "$tmp/settings.json" --tools "Read,Grep,Glob,Bash" ${model_args[@]+"${model_args[@]}"} \
         --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
         < "$tmp/prompt.md" > "$2" 2> "$tmp/log" ;;
     pi)
-      pi -p --no-session --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
+      pi -p --no-session --no-extensions --tools read,grep,find,ls ${model_args[@]+"${model_args[@]}"} "@$tmp/prompt.md" \
         "Review as the attached instructions say." < /dev/null > "$2" 2> "$tmp/log" ;;
   esac
 }

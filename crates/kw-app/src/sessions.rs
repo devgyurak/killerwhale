@@ -9,7 +9,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
+use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours, is_shell};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -131,6 +131,8 @@ fn stored(e: StoreError) -> Failure {
 
 /// Small enough to fit into the queue of a terminal once the program reads again.
 const INPUT_PIECE: usize = 64 * 1024;
+/// Programs get three seconds before they are killed.
+const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
 const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 fn terminal_failure(e: TerminalError) -> Failure {
@@ -557,6 +559,35 @@ impl Sessions {
     pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
         self.live(id)?.terminate();
         Ok(())
+    }
+
+    /// Ends a terminal and drops its record. Without `force` only when nothing would be lost.
+    pub fn close_terminal(&self, id: &SessionId, force: bool) -> Result<(), Failure> {
+        let live = self.table().live.get(id).map(|live| live.terminal.clone());
+        if let Some(terminal) = live {
+            if !force && !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+                return Err(Failure::new(FailureKind::Conflict, format!("something runs in terminal {id}")));
+            }
+            terminal.terminate();
+            let until = std::time::Instant::now() + LONGEST_END;
+            while self.table().live.contains_key(id) && std::time::Instant::now() < until {
+                std::thread::sleep(INPUT_RETRY);
+            }
+        }
+        self.forget(id)
+    }
+
+    /// Does this shell wait at its prompt, with nothing in the background? No when the system does not tell.
+    fn is_idle(&self, leader: u32) -> bool {
+        let processes = &self.ports.processes;
+        let waits = processes.terminal_of(leader).is_some_and(|now| now.is_own && now.reads_keys);
+        let is_alone = |running: Vec<Process>| {
+            running.iter().all(|process| match process.pid == leader {
+                true => is_shell(&process.arguments),
+                false => processes.session_of(process.pid) != Some(leader),
+            })
+        };
+        waits && processes.list().is_ok_and(is_alone)
     }
 
     /// Ends the terminals of a workspace, those with a program in its folder, and those that are just starting, and waits

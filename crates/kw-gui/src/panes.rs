@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AppContext, ClickEvent, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
-use kw_app::api::Request;
+use kw_app::api::{FailureKind, Request};
 use kw_core::graph::NodeState;
 use kw_core::id::SessionId;
 use kw_core::layout::{Axis, Content, Group, GroupId, Layout, Node, Tab, TabId};
@@ -338,9 +338,11 @@ impl Shell {
     /// Below a terminal whose program has ended.
     fn ending(&self, session: &SessionId, link: &Link, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let palette = Palette::get(cx);
+        let is_cut_off = self.store.read(cx).state.sessions.iter().any(|s| s.id == *session && s.is_cut_off());
         let (text, can_restart) = match link {
+            Link::Ended(_) if is_cut_off => ("Cut off when the daemon ended".to_owned(), true),
             Link::Ended(Some(code)) => (format!("Ended with code {code}"), true),
-            Link::Ended(None) => ("Ended by a signal, or with the daemon".to_owned(), true),
+            Link::Ended(None) => ("Ended by a signal".to_owned(), true),
             Link::Broken(why) => (why.clone(), false),
             Link::Connecting | Link::Live => return None,
         };
@@ -374,7 +376,21 @@ impl Shell {
             None => return,
         };
         if store.state.sessions.iter().any(|s| s.id == session && s.is_running()) {
-            self.ask_stop(session, window, cx);
+            // The daemon knows whether something would be lost. Only then the user is asked.
+            let close = store.request(Request::CloseSession { session: session.clone(), force: false }, cx);
+            cx.spawn_in(window, async move |shell, cx| {
+                let answer = close.await;
+                // The window may be gone.
+                let _ = shell.update_in(cx, |shell, window, cx| match answer {
+                    Ok(_) => {}
+                    Err(failure) if failure.kind == FailureKind::Conflict => shell.ask_stop(session, window, cx),
+                    Err(failure) => {
+                        shell.trouble = Some(failure.message.into());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         } else {
             self.ask(Request::ForgetSession { session }, cx);
         }

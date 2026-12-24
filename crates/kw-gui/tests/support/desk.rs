@@ -193,6 +193,15 @@ impl Desk {
         });
     }
 
+    /// The daemon tells its new state, and the window has it.
+    pub fn learns(&mut self, value: Value) {
+        let new = state(value);
+        self.states.send(new.clone()).unwrap();
+        let store = self.store.clone();
+        wait_for(&mut self.cx, "the new state", |cx| store.read_with(cx, |store, _| store.state == new));
+        self.cx.run_until_parked();
+    }
+
     /// Lets other threads hand over what they have.
     pub fn settle(&mut self) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);

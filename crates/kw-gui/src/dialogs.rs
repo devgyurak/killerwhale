@@ -25,6 +25,7 @@ use crate::editor::{Goal, title};
 use crate::link::off_thread;
 use crate::open_files::Away;
 use crate::palette::search;
+use crate::questions::Question;
 use crate::shell::{self, Shell};
 use crate::store::state_of;
 use crate::theme::Palette;
@@ -33,7 +34,7 @@ const MOST_FOUND: usize = 12;
 
 /// A line of text, and what happens when something is typed into it.
 pub(crate) struct Field {
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     _events: Subscription,
 }
 
@@ -71,6 +72,7 @@ pub(crate) enum Modal {
         at: usize,
     },
     Archives,
+    Decision(Question),
     /// Ends a terminal in which something may run.
     Stop(SessionId),
     Paste {
@@ -204,13 +206,14 @@ fn commands() -> Vec<Entry> {
         command("Next agent that needs you", || Box::new(shell::NextWaiting)),
         command("Back to where you were", || Box::new(shell::GoBack)),
         command("Toggle sidebar", || Box::new(shell::ToggleSidebar)),
+        command("Answer the next question of a run", || Box::new(shell::NextDecision)),
         command("Archived worktrees", || Box::new(shell::ShowArchives)),
         command("Add project\u{2026}", || Box::new(shell::AddProject)),
     ]
 }
 
 impl Shell {
-    fn field(
+    pub(crate) fn field(
         &self,
         placeholder: &'static str,
         window: &mut Window,
@@ -509,10 +512,7 @@ impl Shell {
             Some(Modal::Stop(session)) => {
                 let session = session.clone();
                 self.dismiss(window, cx);
-                self.store.update(cx, |store, cx| {
-                    let forget = Request::ForgetSession { session: session.clone() };
-                    store.ask_then(Request::StopSession { session }, cx, |store, _, cx| store.ask(forget, cx));
-                });
+                self.ask(Request::CloseSession { session, force: true }, cx);
             }
             Some(Modal::Paste { session, text }) => {
                 let (session, text) = (session.clone(), text.clone());
@@ -539,12 +539,13 @@ impl Shell {
                 self.modal = None;
                 self.open_file(path, true, goal, window, cx);
             }
+            Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Archives) | None => {}
         }
     }
 
     /// Runs a request of the question that is open. When it fails, the question stays and says why.
-    fn run_modal(
+    pub(crate) fn run_modal(
         &mut self,
         request: Request,
         window: &Window,
@@ -568,6 +569,10 @@ impl Shell {
                             // What was agreed to may not be what there is now.
                             confirmed.clear();
                             Some(workspace.clone())
+                        }
+                        Some(Modal::Decision(open)) => {
+                            (open.is_busy, open.error) = (false, Some(failure.message));
+                            None
                         }
                         _ => {
                             shell.trouble = Some(failure.message.into());
@@ -601,6 +606,12 @@ impl Shell {
             "up" => -1,
             _ => return,
         };
+        if let Some(Modal::Decision(open)) = &mut self.modal {
+            open.step(step);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let (at, count) = match &mut self.modal {
             Some(Modal::Palette { at, found, .. }) => (at, found.len().min(MOST_FOUND)),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
@@ -662,6 +673,7 @@ impl Shell {
                 let text = "Some files have unsaved text. The daemon keeps it, but there is no connection to it now, so the text would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)
             }
+            Modal::Decision(open) => self.decision_question(open, cx),
             Modal::Stop(session) => {
                 let agent = self
                     .store
@@ -719,12 +731,12 @@ impl Shell {
         )
     }
 
-    fn sheet(title: impl Into<SharedString>) -> Div {
+    pub(crate) fn sheet(title: impl Into<SharedString>) -> Div {
         let title: SharedString = title.into();
         div().flex().flex_col().gap(px(12.0)).child(div().text_size(px(15.0)).child(title))
     }
 
-    fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
+    pub(crate) fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
         let cancel = self.button("cancel", "Cancel", false, cx);
         let accept = self.button("accept", main, true, cx).when(!is_ready, |button| button.opacity(0.4));
         div()
@@ -748,7 +760,7 @@ impl Shell {
         Self::sheet(title).child(text).child(self.buttons(accept, true, cx)).into_any_element()
     }
 
-    fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {
+    pub(crate) fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let input = div().border_1().border_color(palette.line).bg(palette.ground);
         let input = input.child(Input::new(&field.input).appearance(false).bordered(false));
@@ -756,7 +768,7 @@ impl Shell {
         div().flex().flex_col().gap(px(4.0)).child(label).child(input)
     }
 
-    fn problem(error: Option<&str>, palette: Palette) -> Option<Div> {
+    pub(crate) fn problem(error: Option<&str>, palette: Palette) -> Option<Div> {
         let error = error?.to_owned();
         let row = div().flex().items_start().gap(px(8.0));
         Some(row.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(error)))

@@ -39,8 +39,12 @@ impl CanonicalPath {
     /// The same for folders that do not exist any more. macOS takes names in any Unicode form, and on most volumes in any
     /// letter case, and tells how one is really written only while it is there.
     pub fn may_have_contained(&self, other: &CanonicalPath, ignores_case: bool) -> bool {
-        let folded = |path: &Path| folded(path, ignores_case);
-        self.contains(other) || (cfg!(target_os = "macos") && folded(&other.0).starts_with(folded(&self.0)))
+        if !cfg!(target_os = "macos") {
+            return self.contains(other);
+        }
+        // Name by name: this is asked for every terminal and workspace, and most paths differ early.
+        let mut names = other.0.components();
+        self.0.components().all(|own| names.next().is_some_and(|name| is_same_name(own, name, ignores_case)))
     }
 
     /// Can both be names of the same folder that does not exist any more?
@@ -53,10 +57,21 @@ impl CanonicalPath {
     }
 }
 
-fn folded(path: &Path, ignores_case: bool) -> PathBuf {
-    let Some(text) = path.to_str() else { return path.to_path_buf() };
-    let text: String = text.nfc().collect();
-    if ignores_case { text.to_lowercase().nfc().collect::<String>().into() } else { text.into() }
+fn is_same_name(one: Component<'_>, other: Component<'_>, ignores_case: bool) -> bool {
+    if one == other {
+        return true;
+    }
+    let (Some(one), Some(other)) = (one.as_os_str().to_str(), other.as_os_str().to_str()) else { return false };
+    // As APFS does: `\u{df}` is `ss` there. The large letter of one that stands for two shows the two. Letter by letter,
+    // because a whole word gets another small sigma at its end. Only the dotless i is a letter of its own.
+    let small = |letter: char| match letter {
+        '\u{131}' => vec![letter],
+        _ => letter.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect(),
+    };
+    let folded = |name: &str| -> String {
+        if ignores_case { name.nfc().flat_map(small).nfc().collect() } else { name.nfc().collect() }
+    };
+    folded(one) == folded(other)
 }
 
 impl TryFrom<any_path::Path> for CanonicalPath {
@@ -176,5 +191,58 @@ mod tests {
 
         // Then
         assert_eq!(built, path("/w/app"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[rstest]
+    #[case::inside("/w/app", "/w/app/docs", true, true)]
+    #[case::longer_name("/w/app", "/w/app-old", true, false)]
+    #[case::longer_name_in_another_case("/w/app", "/w/App-old/docs", true, false)]
+    #[case::folder_above("/w/app/docs", "/w/app", true, false)]
+    #[case::other_case_where_it_does_not_matter("/w/app", "/W/App/docs", true, true)]
+    #[case::other_case_where_it_matters("/w/app", "/w/App/docs", false, false)]
+    #[case::other_unicode_form("/w/caf\u{e9}", "/w/cafe\u{301}/docs", false, true)]
+    #[case::other_unicode_form_and_case("/w/CAF\u{c9}", "/w/cafe\u{301}/docs", true, true)]
+    #[case::letter_that_stands_for_two("/w/stra\u{df}e", "/w/STRASSE/docs", true, true)]
+    #[case::its_large_form("/w/STRA\u{1e9e}E", "/w/strasse/docs", true, true)]
+    #[case::sigma_at_the_end("/w/\u{3bf}\u{3c2}", "/w/\u{39f}\u{3a3}/docs", true, true)]
+    #[case::i_without_a_dot("/w/\u{131}", "/w/i/docs", true, false)]
+    #[case::unlike_letters("/w/cafe", "/w/caf\u{e9}", true, false)]
+    fn given_two_names_when_the_folder_is_gone_then_only_spellings_of_it_match(
+        #[case] folder: &str,
+        #[case] other: &str,
+        #[case] ignores_case: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let (folder, other) = (path(folder), path(other));
+
+        // When
+        let found = folder.may_have_contained(&other, ignores_case);
+
+        // Then
+        assert_eq!(found, expected);
+        assert!(!folder.may_have_been(&other, ignores_case));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn given_name_that_is_not_text_when_the_folder_is_gone_then_the_names_around_it_still_count() {
+        // Given
+        let raw = |bytes: &[u8]| {
+            CanonicalPath::new(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)))
+                .unwrap()
+        };
+        let inside = raw(b"/w/App/\xff");
+
+        // When
+        let found = [
+            path("/w/app").may_have_contained(&inside, true),
+            raw(b"/w/app/\xff").may_have_been(&inside, true),
+            raw(b"/w/app/\xfe").may_have_been(&inside, true),
+        ];
+
+        // Then
+        assert_eq!(found, [true, true, false]);
     }
 }

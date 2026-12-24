@@ -23,7 +23,7 @@ use kw_app::ports::{
     Attachment, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 use kw_core::session::GridSize;
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 pub use queries::WithoutQueries;
@@ -46,6 +46,8 @@ const NEXT_OUTPUT: Duration = Duration::from_millis(20);
 const KERNEL_OUTPUT: usize = 8;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_GRACE: Duration = Duration::from_secs(3);
+/// How long the system is asked for the programs of a terminal when it does not tell.
+const LONGEST_UNKNOWN: Duration = Duration::from_secs(30);
 
 /// Terminations that have not finished.
 static ENDING: AtomicUsize = AtomicUsize::new(0);
@@ -103,6 +105,10 @@ struct Shared {
     child: Mutex<Option<Pid>>,
     ended: AtomicBool,
     output: AtomicU64,
+    /// Somebody takes output from the kernel. Otherwise it stays there, and nobody waits for it.
+    has_reader: AtomicBool,
+    /// The reader has taken output from the kernel and not put it into the queue yet.
+    reading: AtomicBool,
     terminating: AtomicBool,
     /// Closing the other end wakes the reader and writer.
     wake: Mutex<Option<UnixStream>>,
@@ -113,12 +119,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Groups of programs in a terminal session.
-fn groups_in(session: Pid) -> Vec<Pid> {
+/// Groups of programs in a terminal session. None when the system does not tell.
+fn groups_in(session: Pid) -> Option<Vec<Pid>> {
     let is_member = |pid: &Pid| rustix::process::getsid(Some(*pid)).is_ok_and(|own| own == session);
-    let members = processes::all().into_iter().filter(is_member);
+    let members = processes::all()?.into_iter().filter(is_member);
     let groups: HashSet<_> = members.filter_map(|pid| rustix::process::getpgid(Some(pid)).ok()).collect();
-    groups.into_iter().collect()
+    Some(groups.into_iter().collect())
 }
 
 fn send_hangup(group: Pid) {
@@ -128,25 +134,63 @@ fn send_hangup(group: Pid) {
 }
 
 impl Shared {
+    fn new(
+        master: OwnedFd,
+        child: Option<Pid>,
+        requests: SyncSender<Request>,
+        size: GridSize,
+    ) -> (Self, Receiver<Vec<u8>>) {
+        let (queue, input) = mpsc::channel();
+        let shared = Self {
+            master,
+            requests,
+            waiting: Arc::default(),
+            size: Mutex::new(size),
+            input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
+            child: Mutex::new(child),
+            ended: AtomicBool::new(false),
+            output: AtomicU64::new(0),
+            has_reader: AtomicBool::new(true),
+            reading: AtomicBool::new(false),
+            terminating: AtomicBool::new(false),
+            wake: Mutex::new(None),
+        };
+        (shared, input)
+    }
+
     /// Every group of programs in the terminal session: the program, its foreground job, and jobs in the background, such
-    /// as a server an agent started. Hangs them up.
-    fn hang_up(&self) -> Option<(Pid, Vec<Pid>)> {
+    /// as a server an agent started. Hangs them up. False when those in the background are not known.
+    fn hang_up(&self) -> Option<(Pid, Vec<Pid>, bool)> {
         let child = lock(&self.child);
         let pid = (*child)?;
         let foreground = rustix::termios::tcgetpgrp(&self.master).ok().filter(|group| *group != pid);
         let mut groups: Vec<_> = foreground.into_iter().chain([pid]).collect();
         // While the program is not reaped, its number cannot belong to another session.
         let others = groups_in(pid);
-        groups.extend(others.into_iter().filter(|group| Some(*group) != foreground && *group != pid));
+        let is_known = others.is_some();
+        let others = others.unwrap_or_default().into_iter();
+        groups.extend(others.filter(|group| Some(*group) != foreground && *group != pid));
         groups.iter().for_each(|group| send_hangup(*group));
-        Some((pid, groups))
+        Some((pid, groups, is_known))
     }
 
-    /// Groups that are left in the session, also those that were started while it was ending.
-    fn left_in(&self, session: Pid) -> Vec<Pid> {
-        // Once ours is reaped, a program with that number belongs to somebody else, and so does its session.
+    /// Groups that are left in the session, also those that were started while it was ending. None when the system does
+    /// not tell.
+    fn left_in(&self, session: Pid) -> Option<Vec<Pid>> {
+        // Once ours is reaped, a program with that number belongs to somebody else, and so does its session. Nothing of
+        // ours is left then: both systems give a number away only when no session and no group has it any more.
         let is_reaped = lock(&self.child).is_none();
-        if is_reaped && rustix::process::getsid(Some(session)).is_ok() { Vec::new() } else { groups_in(session) }
+        if is_reaped && rustix::process::getsid(Some(session)).is_ok() { Some(Vec::new()) } else { groups_in(session) }
+    }
+
+    /// Is there output that has not reached the queue? Look into the queue again after a no.
+    fn has_output(&self) -> bool {
+        if !self.has_reader.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut fds = [PollFd::new(&self.master, PollFlags::IN)];
+        let is_waiting = poll(&mut fds, Some(&Timespec::default())).is_ok_and(|ready| ready > 0);
+        is_waiting || self.reading.load(Ordering::SeqCst)
     }
 
     /// Never waits. When the queue is full, the request takes its turn among the output.
@@ -198,6 +242,7 @@ fn wait_ready(shared: &Shared, woken: &UnixStream, interest: PollFlags) -> bool 
 fn read_output(shared: &Shared, woken: &UnixStream) {
     let mut buffer = vec![0; READ_CHUNK];
     while wait_ready(shared, woken, PollFlags::IN) {
+        shared.reading.store(true, Ordering::SeqCst);
         match rustix::io::read(&shared.master, &mut buffer) {
             Ok(0) => break,
             Ok(size) => {
@@ -209,8 +254,10 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
             // Linux reports EIO once every process has closed the terminal.
             Err(_) => break,
         }
+        shared.reading.store(false, Ordering::SeqCst);
     }
     let _ = shared.requests.send(Request::OutputEnded);
+    shared.has_reader.store(false, Ordering::SeqCst);
 }
 
 fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Vec<u8>>) {
@@ -242,6 +289,25 @@ fn wait_child(shared: &Shared, mut child: Child) {
     let status = child.wait();
     drop(current);
     let _ = shared.requests.send(Request::ChildExited(status.ok().and_then(|status| status.code())));
+}
+
+/// The next request after the program has ended. None when nothing more comes. On a busy computer the reader may be late,
+/// so an empty queue alone does not mean that.
+fn next_request(requests: &Receiver<Request>, until: Instant, has_output: impl Fn() -> bool) -> Option<Request> {
+    loop {
+        match requests.recv_timeout(until.saturating_duration_since(Instant::now()).max(NEXT_OUTPUT)) {
+            Ok(request) => return Some(request),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let is_late = has_output();
+        if let Ok(request) = requests.try_recv() {
+            return Some(request);
+        }
+        if !is_late {
+            return None;
+        }
+    }
 }
 
 struct ScreenLoop {
@@ -300,26 +366,24 @@ impl ScreenLoop {
         let mut unread = PENDING_OUTPUT + KERNEL_OUTPUT;
         loop {
             let request = match exited {
-                None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some((_, until)) => {
-                    requests.recv_timeout(until.saturating_duration_since(Instant::now()).max(NEXT_OUTPUT))
-                }
+                None => requests.recv().ok(),
+                Some((_, until)) => next_request(requests, until, || self.shared.has_output()),
             };
+            let Some(request) = request else { break };
             match request {
-                Ok(Request::Output(bytes)) => {
+                Request::Output(bytes) => {
                     unread -= usize::from(exited.is_some() && unread > 0);
                     self.output(&bytes);
                 }
-                Ok(Request::Resize) => {
+                Request::Resize => {
                     let size = *lock(&self.shared.size);
                     self.resize(size);
                 }
-                Ok(Request::Attach(reply)) => drop(reply.send(self.attach())),
-                Ok(Request::Text(reply)) => drop(reply.send(self.screen.text())),
-                Ok(Request::Snapshot(reply)) => drop(reply.send(self.screen.snapshot())),
-                Ok(Request::ChildExited(code)) => exited = Some((code, Instant::now() + DRAIN)),
-                Ok(Request::OutputEnded) => drained = true,
-                Err(_) => break,
+                Request::Attach(reply) => drop(reply.send(self.attach())),
+                Request::Text(reply) => drop(reply.send(self.screen.text())),
+                Request::Snapshot(reply) => drop(reply.send(self.screen.snapshot())),
+                Request::ChildExited(code) => exited = Some((code, Instant::now() + DRAIN)),
+                Request::OutputEnded => drained = true,
             }
             // A background job may keep the terminal open and print forever.
             if exited.is_some_and(|(_, until)| drained || (unread == 0 && Instant::now() >= until)) {
@@ -381,33 +445,76 @@ impl Terminal for PtyTerminal {
         if self.0.terminating.swap(true, Ordering::AcqRel) {
             return;
         }
-        let Some((session, mut groups)) = self.0.hang_up() else { return };
+        let Some((session, groups, is_known)) = self.0.hang_up() else { return };
         ENDING.fetch_add(1, Ordering::AcqRel);
         let shared = self.0.clone();
         std::thread::spawn(move || {
-            let until = Instant::now() + KILL_GRACE;
-            // The shell often ends before the agent in its foreground, so each group is watched by itself. The kernel
-            // gives no new process the number of a group that still has members.
-            loop {
-                groups.retain(|group| rustix::process::test_kill_process_group(*group).is_ok());
-                if groups.is_empty() {
-                    // A shell may have started something while it was ending.
-                    groups = shared.left_in(session);
-                    groups.iter().for_each(|group| send_hangup(*group));
-                }
-                if groups.is_empty() {
-                    break;
-                }
-                if Instant::now() >= until {
-                    for group in shared.left_in(session) {
-                        let _ = rustix::process::kill_process_group(group, Signal::KILL);
-                    }
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            end_all(&Ending { shared, session }, groups, is_known, [KILL_GRACE, LONGEST_UNKNOWN]);
             ENDING.fetch_sub(1, Ordering::AcqRel);
         });
+    }
+}
+
+/// The programs of a session that ends.
+trait Programs {
+    /// The groups that are left. None when the system does not tell.
+    fn left(&self) -> Option<Vec<Pid>>;
+    fn is_alive(&self, group: Pid) -> bool;
+    fn hang_up(&self, group: Pid);
+    fn kill(&self, group: Pid);
+}
+
+struct Ending {
+    shared: Arc<Shared>,
+    session: Pid,
+}
+
+impl Programs for Ending {
+    fn left(&self) -> Option<Vec<Pid>> {
+        self.shared.left_in(self.session)
+    }
+
+    fn is_alive(&self, group: Pid) -> bool {
+        rustix::process::test_kill_process_group(group).is_ok()
+    }
+
+    fn hang_up(&self, group: Pid) {
+        send_hangup(group);
+    }
+
+    fn kill(&self, group: Pid) {
+        let _ = rustix::process::kill_process_group(group, Signal::KILL);
+    }
+}
+
+/// Watches programs that were hung up, and kills those that stay longer than `grace`. As long as the system does not tell
+/// which ones there are, it is asked again, at most for `longest`.
+fn end_all(programs: &impl Programs, mut groups: Vec<Pid>, mut is_known: bool, [grace, longest]: [Duration; 2]) {
+    let started = Instant::now();
+    // The shell often ends before the agent in its foreground, so each group is watched by itself. The kernel gives no new
+    // process the number of a group that still has members.
+    loop {
+        groups.retain(|group| programs.is_alive(*group));
+        if started.elapsed() >= grace {
+            let left = programs.left();
+            is_known = left.is_some();
+            left.as_ref().unwrap_or(&groups).iter().for_each(|group| programs.kill(*group));
+            if is_known || started.elapsed() >= longest {
+                break;
+            }
+        } else if (groups.is_empty() || !is_known)
+            && let Some(left) = programs.left()
+        {
+            // A shell may have started something while it was ending.
+            is_known = true;
+            if left.is_empty() && groups.is_empty() {
+                break;
+            }
+            let new: Vec<_> = left.into_iter().filter(|group| !groups.contains(group)).collect();
+            new.iter().for_each(|group| programs.hang_up(*group));
+            groups.extend(new);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -442,19 +549,9 @@ impl Terminals for PtyTerminals {
         })?;
         let pty = pty::start(&spec)?;
         let (requests, inbox) = mpsc::sync_channel(PENDING_OUTPUT);
-        let (queue, input) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            master: pty.master,
-            requests,
-            waiting: Arc::default(),
-            size: Mutex::new(spec.size),
-            input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
-            child: Mutex::new(Some(Pid::from_child(&pty.child))),
-            ended: AtomicBool::new(false),
-            output: AtomicU64::new(0),
-            terminating: AtomicBool::new(false),
-            wake: Mutex::new(Some(wake)),
-        });
+        let (shared, input) = Shared::new(pty.master, Some(Pid::from_child(&pty.child)), requests, spec.size);
+        *lock(&shared.wake) = Some(wake);
+        let shared = Arc::new(shared);
         // From here on, dropping the handle ends the program, so an early return leaves nothing behind.
         let handle = Arc::new(PtyTerminal(shared.clone()));
         // It waits for exactly this.
@@ -470,8 +567,175 @@ impl Terminals for PtyTerminals {
         })?;
         started.recv().map_err(|_| TerminalError::Ended)??;
         let reader = shared.clone();
-        thread("reader", move || read_output(&reader, &woken))?;
+        let read = thread("reader", move || read_output(&reader, &woken));
+        shared.has_reader.fetch_and(read.is_ok(), Ordering::SeqCst);
+        read?;
         thread("writer", move || write_input(&shared, &woken_writer, &input))?;
         Ok(handle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use rstest::rstest;
+
+    use super::*;
+
+    fn output_of(request: Option<Request>) -> Option<Vec<u8>> {
+        match request {
+            Some(Request::Output(bytes)) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn given_reader_that_is_late_when_the_queue_is_empty_then_its_output_is_still_waited_for() {
+        // Given
+        let (sender, requests) = mpsc::sync_channel(1);
+        let looks = Cell::new(0);
+        let is_late = || {
+            looks.set(looks.get() + 1);
+            // It arrives right after the look that found nothing more in the kernel.
+            (looks.get() == 3).then(|| sender.send(Request::Output(b"last words".to_vec())).unwrap());
+            looks.get() < 3
+        };
+
+        // When
+        let next = next_request(&requests, Instant::now(), is_late);
+
+        // Then
+        assert_eq!(output_of(next).as_deref(), Some(b"last words".as_slice()));
+    }
+
+    #[test]
+    fn given_terminal_that_a_job_keeps_open_when_nothing_more_comes_then_the_end_is_not_waited_for() {
+        // Given
+        let (_sender, requests) = mpsc::sync_channel(1);
+
+        // When
+        let next = next_request(&requests, Instant::now(), || false);
+
+        // Then
+        assert!(next.is_none());
+    }
+
+    /// Answers of the system, the last one again and again, and what it was told to do.
+    struct Listed {
+        answers: RefCell<Vec<Option<Vec<i32>>>>,
+        done: RefCell<Vec<(&'static str, i32)>>,
+        ends_when: &'static str,
+    }
+
+    impl Programs for Listed {
+        fn left(&self) -> Option<Vec<Pid>> {
+            let mut answers = self.answers.borrow_mut();
+            let answer = if answers.len() > 1 { answers.remove(0) } else { answers[0].clone() };
+            let is_alive = |group: &Pid| self.is_alive(*group);
+            answer.map(|groups| groups.into_iter().filter_map(Pid::from_raw).filter(is_alive).collect())
+        }
+
+        fn is_alive(&self, group: Pid) -> bool {
+            !self.done.borrow().contains(&(self.ends_when, group.as_raw_nonzero().get()))
+        }
+
+        fn hang_up(&self, group: Pid) {
+            self.done.borrow_mut().push(("hang up", group.as_raw_nonzero().get()));
+        }
+
+        fn kill(&self, group: Pid) {
+            self.done.borrow_mut().push(("kill", group.as_raw_nonzero().get()));
+        }
+    }
+
+    #[rstest]
+    #[case::known_soon(vec![None, None, Some(vec![7])], "hang up", 60_000, &[("hang up", 7)])]
+    #[case::known_after_the_grace(vec![None, None, None, None, None, None, None, None, Some(vec![7])], "kill", 60, &[("kill", 7)])]
+    #[case::nothing_there(vec![None, Some(vec![])], "kill", 60_000, &[])]
+    fn given_system_that_does_not_list_programs_when_a_terminal_ends_then_it_is_asked_until_it_does(
+        #[case] answers: Vec<Option<Vec<i32>>>,
+        #[case] ends_when: &'static str,
+        #[case] grace: u64,
+        #[case] expected: &[(&str, i32)],
+    ) {
+        // Given
+        let programs = Listed { answers: RefCell::new(answers), done: RefCell::default(), ends_when };
+
+        // When
+        end_all(&programs, Vec::new(), false, [Duration::from_millis(grace), Duration::from_secs(60)]);
+
+        // Then
+        assert_eq!(programs.done.into_inner(), expected);
+    }
+
+    #[rstest]
+    #[case::listed_later(vec![None, Some(vec![7, 8])], &[("hang up", 8), ("kill", 7), ("kill", 8)])]
+    #[case::never_listed(vec![None], &[("kill", 7)])]
+    fn given_program_that_stays_when_the_system_does_not_list_the_others_then_none_is_forgotten(
+        #[case] answers: Vec<Option<Vec<i32>>>,
+        #[case] expected: &[(&str, i32)],
+    ) {
+        // Given
+        let programs = Listed { answers: RefCell::new(answers), done: RefCell::default(), ends_when: "kill" };
+        let known = vec![Pid::from_raw(7).unwrap()];
+
+        // When
+        end_all(&programs, known, false, [Duration::from_millis(100); 2]);
+
+        // Then
+        assert_eq!(programs.done.into_inner(), expected);
+    }
+
+    /// A terminal of a program that waits, which only `write` puts output into.
+    fn unread(write: &str) -> (Shared, Child) {
+        let command = ["sh", "-c", "printf %s \"$0\"; exec sleep 60", write].map(str::to_owned).to_vec();
+        let size = GridSize { cols: 80, rows: 24 };
+        let spec = TerminalSpec { command, cwd: "/".into(), env: Vec::new(), size, previous: None };
+        let pty = pty::start(&spec).unwrap();
+        (Shared::new(pty.master, None, mpsc::sync_channel(1).0, size).0, pty.child)
+    }
+
+    /// macOS keeps a program until somebody has read its output or closed the terminal.
+    fn end(shared: Shared, child: &mut Child) {
+        drop(shared);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[rstest]
+    #[case::with_a_reader(true, true)]
+    #[case::nobody_takes_it(false, false)]
+    fn given_output_in_the_kernel_when_asked_then_it_is_waited_for_only_with_a_reader(
+        #[case] has_reader: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let (shared, mut child) = unread("hello");
+        poll(&mut [PollFd::new(&shared.master, PollFlags::IN)], None).unwrap();
+        shared.has_reader.store(has_reader, Ordering::SeqCst);
+
+        // When
+        let has_output = shared.has_output();
+
+        // Then
+        end(shared, &mut child);
+        assert_eq!(has_output, expected);
+    }
+
+    #[rstest]
+    #[case::in_its_hands(true)]
+    #[case::none_at_all(false)]
+    fn given_no_output_in_the_kernel_when_asked_then_only_what_the_reader_holds_is_waited_for(#[case] reading: bool) {
+        // Given
+        let (shared, mut child) = unread("");
+        shared.reading.store(reading, Ordering::SeqCst);
+
+        // When
+        let has_output = shared.has_output();
+
+        // Then
+        end(shared, &mut child);
+        assert_eq!(has_output, reading);
     }
 }

@@ -4,16 +4,22 @@
 
 mod support;
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::mpsc;
 
-use kw_app::api::{Failure, Reply, Request, StreamEvent};
+use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
 use kw_gui::link::Output;
+use kw_gui::news::{Herald, Notice};
+use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
-use support::desk::{busy, desk, selected, session, state};
+use rstest::rstest;
+use serde_json::{Value, json};
+use support::desk::{Desk, busy, desk, selected, session, state};
 use support::{shot, wait_for};
 
 fn facts() -> RemovalFacts {
@@ -48,6 +54,90 @@ fn sees(request: &Request, wanted: &str) -> bool {
 
 fn forgets(request: &Request, wanted: &str) -> bool {
     matches!(request, Request::ForgetSession { session } if session.as_str() == wanted)
+}
+
+fn closes(request: &Request, wanted: &str, by_force: bool) -> bool {
+    matches!(request, Request::CloseSession { session, force } if session.as_str() == wanted && *force == by_force)
+}
+
+fn restarts(request: &Request, wanted: &str) -> bool {
+    matches!(request, Request::RestartSession { session, .. } if session.as_str() == wanted)
+}
+
+/// Something runs in every terminal.
+fn is_busy(request: &Request) -> Option<Result<Reply, Failure>> {
+    let is_careful = matches!(request, Request::CloseSession { force: false, .. });
+    is_careful.then(|| Err(Failure::new(FailureKind::Conflict, "something runs in terminal")))
+}
+
+/// The daemon went away while this terminal ran `command`, with an agent in it that had this conversation.
+fn cut_off(command: Value, conversation: Value) -> Value {
+    let mut value = busy();
+    value["sessions"][0]["state"] = "interrupted".into();
+    value["sessions"][0]["command"] = command;
+    value["agents"][0]["ended_at"] = now().into();
+    value["agents"][0]["cut_off"] = true.into();
+    value["agents"][0]["conversation"] = conversation;
+    value
+}
+
+fn decides(request: &Request, wanted: &str) -> bool {
+    matches!(request, Request::Decide { decision, answer } if decision.as_str() == "dec_1" && answer == wanted)
+}
+
+/// Agents of a run want to know something from the user.
+fn asking(mut value: Value) -> Value {
+    let decision = json!({
+        "id": "dec_1", "run": "run_1", "task": "task_1", "question": "Which database should the tests use\u{2026}",
+        "options": ["SQLite in a temporary folder", "The Postgres of the compose file"], "answer": null,
+        "asked_at": now(), "answered_at": null,
+    });
+    value["teams"] = json!({"runs": [], "tasks": [], "workers": [], "decisions": [decision], "unread": []});
+    value
+}
+
+/// The state has only the beginning of a long question.
+fn whole_question(request: &Request) -> Option<Result<Reply, Failure>> {
+    let Request::ShowRun { .. } = request else { return None };
+    let mut decision = asking(busy())["teams"]["decisions"][0].clone();
+    decision["question"] = "Which database should the tests use? The temporary one is faster.".into();
+    let run = json!({
+        "id": "run_1", "objective": "Tests", "coordinator": null, "workspace": null, "created_at": now(),
+        "closed_at": null,
+    });
+    let details = json!({"run": run, "tasks": [], "workers": [], "decisions": [decision], "mail": []});
+    Some(Ok(Reply::RunDetails(serde_json::from_value(details).unwrap())))
+}
+
+/// What the system was told, instead of the real one.
+fn listen(desk: &mut Desk) -> Rc<RefCell<Vec<Notice>>> {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let ear = heard.clone();
+    desk.cx.update(|cx| cx.set_global(Herald(Rc::new(move |notice, _| ear.borrow_mut().push(notice)))));
+    heard
+}
+
+fn shown(notice: &Notice) -> Option<[String; 3]> {
+    match notice {
+        Notice::Show(n) => Some([&n.tag, &n.title, &n.body].map(ToString::to_string)),
+        Notice::TakeBack(_) => None,
+    }
+}
+
+fn worker(session: &str) -> Value {
+    json!({
+        "id": "wrk_1", "run": "run_1", "task": "task_1", "kind": "codex", "session": session, "workspace": "ws_3",
+        "own_terminal": true, "depth": 1, "state": "succeeded", "note": null, "outcome": null, "started_at": now(),
+        "ended_at": null,
+    })
+}
+
+/// Is something orange on the right of the status bar?
+fn warns(picture: &image::RgbaImage) -> bool {
+    let (width, height) = picture.dimensions();
+    picture
+        .enumerate_pixels()
+        .any(|(x, y, color)| x > width / 2 && y > height - 48 && color[0] > 180 && color[1] < 130 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -180,8 +270,7 @@ fn given_worktree_that_moves_after_the_question_when_removing_then_the_place_the
     desk.settle();
     let mut moved = busy();
     moved["workspaces"][2]["path"] = "/code/moved".into();
-    desk.states.send(state(moved)).unwrap();
-    desk.settle();
+    desk.learns(moved);
 
     // When
     desk.press("enter", "enter");
@@ -257,6 +346,240 @@ fn given_program_that_failed_when_it_is_restarted_then_the_new_run_is_shown() {
     // Then
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "opens it again", |_| daemon.times_opened("se_1") == 2);
+}
+
+#[test]
+fn given_idle_shell_when_closing_its_tab_then_nobody_is_asked() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.asked("closes the terminal", |request| closes(request, "se_1", false));
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(!desk.daemon.asked(|request| closes(request, "se_1", true)));
+    assert_eq!(desk.daemon.typed("se_1"), "\r");
+}
+
+#[test]
+fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_question() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.answers(is_busy);
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.asked("tries to close", |request| closes(request, "se_1", false));
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "close-terminal");
+    let ended_early = desk.daemon.asked(|request| closes(request, "se_1", true));
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("ends it", |request| closes(request, "se_1", true));
+    assert!(!ended_early);
+}
+
+#[rstest]
+#[case::shell(json!([]), json!(null))]
+#[case::agent_with_a_conversation(json!(["claude"]), json!("c-1"))]
+fn given_terminal_that_was_cut_off_when_it_is_shown_then_it_goes_on_by_itself_but_tries_only_once(
+    #[case] command: Value,
+    #[case] conversation: Value,
+) {
+    // Given
+    let value = cut_off(command, conversation);
+
+    // When
+    let mut desk = desk(selected("ws_2"), value.clone());
+    desk.asked("starts it again", |request| restarts(request, "se_1"));
+    desk.learns(value);
+
+    // Then
+    let times = desk.daemon.requests.lock().unwrap().iter().filter(|request| restarts(request, "se_1")).count();
+    assert_eq!(times, 1);
+}
+
+/// Running a command twice may do harm, and an agent without its conversation would start anew.
+#[rstest]
+#[case::command_of_the_user("ws_2", json!(["make", "deploy"]), json!(null))]
+#[case::nobody_sees_it("ws_4", json!([]), json!(null))]
+fn given_terminal_that_was_cut_off_when_it_should_not_go_on_by_itself_then_it_waits(
+    #[case] shown: &str,
+    #[case] command: Value,
+    #[case] conversation: Value,
+) {
+    // Given
+    let value = cut_off(command, conversation);
+
+    // When
+    let mut desk = desk(selected(shown), value);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), &format!("cut-off-{shown}"));
+
+    // Then
+    assert!(!desk.daemon.asked(|request| restarts(request, "se_1")));
+}
+
+#[rstest]
+#[case::second_option(&["down", "down"], "", "The Postgres of the compose file")]
+#[case::own_words(&["down"], "none", "none")]
+fn given_question_of_a_run_when_the_user_answers_then_the_run_gets_what_they_said(
+    #[case] keys: &[&'static str],
+    #[case] own: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = desk(selected("ws_1"), asking(busy()));
+    desk.answers(whole_question);
+    desk.does(NextDecision);
+    desk.asked("the whole question", |request| matches!(request, Request::ShowRun { .. }));
+    desk.settle();
+
+    // When
+    desk.press("enter", "enter");
+    let too_early = desk.daemon.asked(|request| matches!(request, Request::Decide { .. }));
+    keys.iter().for_each(|key| desk.press(key, key));
+    desk.write(own);
+    shot(&mut desk.cx, desk.window.into(), "decision");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the answer", |request| decides(request, expected));
+    assert!(!too_early);
+}
+
+#[test]
+fn given_question_answered_elsewhere_when_it_is_open_then_it_closes() {
+    // Given
+    let before = busy();
+    let mut desk = desk(selected("ws_2"), asking(before.clone()));
+    desk.opened("se_1");
+    desk.answers(whole_question);
+    desk.does(NextDecision);
+    desk.asked("the whole question", |request| matches!(request, Request::ShowRun { .. }));
+    desk.settle();
+
+    // When
+    desk.learns(before);
+    desk.write("ls");
+
+    // Then
+    assert_eq!(desk.daemon.typed("se_1"), "ls");
+}
+
+#[test]
+fn given_window_in_the_background_when_something_new_waits_then_the_system_tells_without_the_task() {
+    // Given
+    let mut before = busy();
+    before["agents"][1]["status"]["activity"] = json!("working");
+    let mut later = asking(before.clone());
+    later["agents"][1]["status"]["activity"] = json!({"needs_you": "permission"});
+    later["agents"][1]["status"]["since"] = now().into();
+    let mut desk = desk(selected("ws_2"), before);
+    desk.opened("se_1");
+    let heard = listen(&mut desk);
+
+    // When
+    desk.learns(later);
+    let at_once = heard.borrow().len();
+    desk.pass(2_000);
+
+    // Then
+    let mut told: Vec<_> = heard.borrow().iter().filter_map(shown).collect();
+    told.sort();
+    let expected =
+        [["ag_2", "Codex asks for permission", "shop / checkout"], ["dec_1", "Your agents need a decision", ""]];
+    assert_eq!((at_once, told), (0, expected.map(|news| news.map(str::to_owned)).to_vec()));
+}
+
+#[test]
+fn given_question_that_was_told_when_it_is_answered_then_the_notification_goes_away() {
+    // Given
+    let before = busy();
+    let mut desk = desk(selected("ws_2"), before.clone());
+    let heard = listen(&mut desk);
+    desk.learns(asking(before.clone()));
+    desk.pass(2_000);
+
+    // When
+    desk.learns(before);
+
+    // Then
+    assert_eq!(heard.borrow().last(), Some(&Notice::TakeBack("dec_1".into())));
+}
+
+#[rstest]
+#[case::goes_on_by_itself(json!("working"), json!([]))]
+#[case::worker_reports_to_its_coordinator(json!({"done": "completed"}), json!([worker("se_3")]))]
+fn given_window_in_the_background_when_nobody_needs_the_user_then_the_system_is_not_told(
+    #[case] after: Value,
+    #[case] workers: Value,
+) {
+    // Given
+    let mut before = busy();
+    before["agents"][1]["status"]["activity"] = json!("working");
+    let mut later = before.clone();
+    later["agents"][1]["status"]["activity"] = json!({"needs_you": "permission"});
+    let mut last = before.clone();
+    let mut desk = desk(selected("ws_2"), before);
+    let heard = listen(&mut desk);
+    last["agents"][1]["status"]["activity"] = after;
+    last["teams"] = json!({"runs": [], "tasks": [], "workers": workers, "decisions": [], "unread": []});
+
+    // When
+    desk.learns(later);
+    desk.learns(last);
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(heard.borrow().as_slice(), []);
+}
+
+#[test]
+fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let shell = desk.shell().clone();
+
+    // When
+    desk.cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.answer_news("ag_3", window, cx));
+        })
+        .unwrap();
+
+    // Then
+    desk.opened("se_4");
+    assert_eq!(desk.selected(), "ws_4");
+}
+
+#[test]
+fn given_plan_limits_when_looking_then_they_are_in_the_status_bar() {
+    // Given
+    let mut value = busy();
+    let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now()});
+    value["limits"] = json!([
+        {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
+        {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
+    ]);
+
+    // When
+    let mut desk = desk(selected("ws_2"), value.clone());
+    desk.opened("se_1");
+    let with = shot(&mut desk.cx, desk.window.into(), "limits");
+    value["limits"] = json!([]);
+    desk.learns(value);
+    let without = shot(&mut desk.cx, desk.window.into(), "no-limits");
+
+    // Then
+    assert_eq!((warns(&with), warns(&without)), (true, false));
 }
 
 #[test]

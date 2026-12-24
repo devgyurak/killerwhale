@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::agent::AgentKind;
-use kw_core::id::SessionId;
-use kw_core::id::WorkspaceId;
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
@@ -268,6 +267,13 @@ enum TerminalCommand {
         terminal: String,
         name: String,
     },
+    /// End the terminal and drop its record. Refused while something runs in it.
+    Close {
+        terminal: String,
+        /// End what runs in it too.
+        #[arg(long)]
+        force: bool,
+    },
     /// Drop the record of an ended terminal.
     Forget {
         terminal: String,
@@ -353,6 +359,11 @@ fn show_for_sure<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> Str
     Ok(out.flush()?)
 }
 
+/// Names of projects are names of folders, so they have no slash.
+fn is_folder(wanted: &str) -> bool {
+    wanted.contains('/') || wanted.starts_with('.')
+}
+
 impl App {
     fn ask(&mut self, request: &Request) -> Result<Reply> {
         Ok(self.client.request(request)?)
@@ -433,6 +444,36 @@ impl App {
         Ok((dir, workspace.map(|workspace| workspace.id)))
     }
 
+    /// The project a user names, by its name, its id, or its own folder.
+    fn project_itself(&mut self, wanted: &str) -> Result<ProjectId> {
+        let state = self.state()?;
+        let found = select::project(&state, wanted).map(|project| project.id.clone());
+        match found {
+            Err(why) if why.starts_with("no ") && is_folder(wanted) => {
+                let project = select::project_at(&state, &absolute(wanted.into())?);
+                Ok(project.map(|project| project.id.clone()).ok_or(why)?)
+            }
+            found => Ok(found?),
+        }
+    }
+
+    /// The same, or the one a folder belongs to.
+    pub(crate) fn project_named(&mut self, wanted: &str) -> Result<ProjectId> {
+        let found = self.project_itself(wanted);
+        let is_unknown = found.as_ref().is_err_and(|why| why.to_string().starts_with("no "));
+        if !is_unknown || !is_folder(wanted) {
+            return found;
+        }
+        let dir = absolute(wanted.into())?;
+        // A mistyped folder does not exist, and is no reason to do something with the project around it.
+        if dir.is_dir()
+            && let Reply::Owner(Some(workspace)) = self.ask(&Request::Resolve { dir })?
+        {
+            return Ok(workspace.project);
+        }
+        found
+    }
+
     fn session(&mut self, wanted: &str) -> Result<Session> {
         Ok(select::session(&self.state()?, wanted)?.clone())
     }
@@ -469,11 +510,12 @@ impl App {
                 self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
             }
             ProjectCommand::Rm { project } => {
-                let project = select::project(&self.state()?, &project)?.id.clone();
+                // Somebody who names a folder in it may not expect that all of it goes.
+                let project = self.project_itself(&project)?;
                 self.perform(&Request::ForgetProject { project })
             }
             ProjectCommand::Refresh { project } => {
-                let project = select::project(&self.state()?, &project)?.id.clone();
+                let project = self.project_named(&project)?;
                 self.perform(&Request::RefreshProject { project })
             }
         }
@@ -491,7 +533,7 @@ impl App {
             }
             WorktreeCommand::Create { name, project, base, exact } => {
                 let project = match project {
-                    Some(name) => select::project(&self.state()?, &name)?.id.clone(),
+                    Some(name) => self.project_named(&name)?,
                     None => self.workspace(None)?.project,
                 };
                 self.perform(&Request::CreateWorktree { project, name, base, exact })
@@ -567,6 +609,9 @@ impl App {
             }
             TerminalCommand::Rename { terminal, name } => {
                 Request::RenameSession { session: self.session(&terminal)?.id, name: Some(name) }
+            }
+            TerminalCommand::Close { terminal, force } => {
+                Request::CloseSession { session: self.session(&terminal)?.id, force }
             }
             TerminalCommand::Forget { terminal } => Request::ForgetSession { session: self.session(&terminal)?.id },
             TerminalCommand::Wait { .. } | TerminalCommand::Attach { .. } => return Err("handled elsewhere".into()),

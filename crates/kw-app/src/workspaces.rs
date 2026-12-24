@@ -529,8 +529,11 @@ impl Workspaces {
             }
             self.ports.git.inspect(&workspace.path)
         };
-        let contains_other = self.workspaces.iter().any(|w| w.id != *id && workspace.path.contains(&w.path))
-            || self.projects.iter().any(|p| p.root != workspace.path && workspace.path.contains(&p.root));
+        // Another project may still know its folder by the name it had before it was renamed in letter case only.
+        let holds = |other: &CanonicalPath| workspace.path.may_have_contained(other, workspace.ignores_case);
+        let is_itself = |other: &CanonicalPath| workspace.path.may_have_been(other, workspace.ignores_case);
+        let contains_other = self.workspaces.iter().any(|w| w.id != *id && holds(&w.path))
+            || self.projects.iter().any(|p| !is_itself(&p.root) && holds(&p.root));
         let now = Workspace { present: !missing, ..workspace.clone() };
         let (live_sessions, outside_programs) = match self.ports.sessions.count_in(&now) {
             Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),

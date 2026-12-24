@@ -141,6 +141,21 @@ fn given_folder_with_a_worktree_in_it_when_moving_or_deleting_it_then_it_is_refu
 }
 
 #[test]
+fn given_folder_with_a_worktree_in_it_when_deleting_it_in_other_letters_then_the_worktree_stays() {
+    // Given
+    let desk = desk();
+
+    // When
+    let results = [
+        desk.ask(FileAsk::Delete { path: ".WORKTREES".into() }),
+        desk.ask(FileAsk::Delete { path: ".Worktrees/FIX".into() }),
+    ];
+
+    // Then
+    assert!(desk.world.path("app/.worktrees/fix/packages/web/main.ts").exists(), "{results:?}");
+}
+
+#[test]
 fn given_folder_without_git_when_working_with_its_files_then_everything_but_the_grey_works() {
     // Given
     let desk = desk();

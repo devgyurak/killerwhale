@@ -19,6 +19,7 @@ use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Layout, Step};
 use kw_core::notes::{Note, describe};
+use kw_core::project::Millis;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, Side};
 
@@ -31,6 +32,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::Settings;
 use crate::languages::{Languages, Starter, touched};
+use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{self, Review, ReviewSignal};
@@ -87,6 +89,7 @@ actions!(
         ToggleSaveAlone,
         ToggleServers,
         RestartServers,
+        NextDecision,
         Quit,
     ]
 );
@@ -233,6 +236,9 @@ pub struct Shell {
     was_live: bool,
     focus: FocusHandle,
     pub(crate) modal_focus: FocusHandle,
+    /// Terminals that were cut off and started again, with the run that was cut off.
+    brought_back: HashSet<(SessionId, Millis)>,
+    pub(crate) told: Told,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
     _subscriptions: Vec<Subscription>,
@@ -295,6 +301,9 @@ impl Shell {
                 let is_active = window.is_window_active();
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
+                if is_active {
+                    shell.take_back(|_, _| true, cx);
+                }
                 shell.notice(window, cx);
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
@@ -335,6 +344,8 @@ impl Shell {
             was_live: false,
             focus,
             modal_focus: cx.focus_handle(),
+            brought_back: HashSet::new(),
+            told: Told::default(),
             discarding: None,
             _subscriptions: subscriptions,
         }
@@ -384,8 +395,33 @@ impl Shell {
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
         }
+        self.bring_back(cx);
+        self.drop_answered(window, cx);
+        self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
+    }
+
+    /// Terminals that the end of the daemon has cut off go on as soon as somebody sees them, below their old output. All of
+    /// them at once would start many agents that nobody needs now.
+    fn bring_back(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        if store.connection != Connection::Live {
+            return;
+        }
+        let shown =
+            store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
+                Content::Terminal(session) => Some(session),
+                Content::Agents | Content::Review(_) | Content::File(_) => None,
+            });
+        let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
+        let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
+        let cut_off: Vec<_> = cut_off.map(|session| (session.id.clone(), session.started_at)).collect();
+        for run in cut_off {
+            if self.brought_back.insert(run.clone()) {
+                self.ask(Request::RestartSession { session: run.0, size: None }, cx);
+            }
+        }
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
@@ -636,7 +672,11 @@ impl Shell {
     fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.terminal_shown(cx);
         let store = self.store.read(cx);
-        let Some(agent) = store.next_waiting(shown.as_ref()).map(|agent: &Agent| agent.id.clone()) else { return };
+        let Some(agent) = store.next_waiting(shown.as_ref()).map(|agent: &Agent| agent.id.clone()) else {
+            // They come last, because one the user cannot answer yet would keep them from everything after it.
+            self.next_decision(window, cx);
+            return;
+        };
         if self.back.is_none() {
             self.back = shown;
         }
@@ -903,6 +943,7 @@ impl Shell {
             (NodeState::Working, "working"),
         ];
         let counts: Vec<_> = counts.into_iter().map(|(state, name)| (state, count(state), name)).collect();
+        let questions = store.state.teams.decisions.len();
         let limits = store.state.limits.iter().map(|limits| {
             let windows = limits.windows.iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
@@ -917,6 +958,11 @@ impl Shell {
                     .child(window.label())
                     .child(gauge)
                     .child(div().text_color(color).child(format!("{}%", window.used_percent)))
+                    .children(window.used_percent.ge(&90).then_some(window.resets_at).flatten().map(|at| {
+                        let left = at.saturating_sub(crate::store::now()) / 60_000;
+                        let left = if left < 120 { format!("{left}m") } else { format!("{}h", left / 60) };
+                        div().text_color(palette.faint).child(format!("resets in {left}"))
+                    }))
             });
             div().flex().items_center().gap(px(8.0)).child(limits.kind.label()).children(windows)
         });
@@ -948,6 +994,13 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, window, cx| shell.next_waiting(window, cx)))
                     .child(palette.mark(state))
                     .child(format!("{count} {name}"))
+            }))
+            .children((questions > 0).then(|| {
+                let text = if questions == 1 { "1 question".to_owned() } else { format!("{questions} questions") };
+                let item = div().id("questions").flex().items_center().gap(px(6.0)).cursor_pointer();
+                item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
+                    .child(palette.mark(NodeState::NeedsYou))
+                    .child(text)
             }))
             .child(div().flex_1())
             .children(limits)
@@ -1068,6 +1121,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
             .on_action(cx.listener(|shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
+            .on_action(cx.listener(|shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);

@@ -232,6 +232,21 @@ fn is_due(tries: &mut u32) -> bool {
     *tries <= EAGER_TRIES || (*tries).is_multiple_of(EAGER_TRIES)
 }
 
+/// What only an agent that runs can change.
+#[derive(Debug, PartialEq, Eq)]
+struct Sign {
+    conversation: Option<String>,
+    hooked: bool,
+}
+
+impl Sign {
+    fn of(agent: &Agent) -> Self {
+        Self { conversation: agent.conversation.clone(), hooked: agent.status.hooked }
+    }
+}
+
+type Signs = HashMap<AgentId, Sign>;
+
 /// What a process has to do with agents.
 #[derive(Debug, PartialEq, Eq)]
 enum Family {
@@ -257,6 +272,26 @@ fn is_one_program(host: &dyn Processes, pid: u32, parent: u32) -> bool {
     host.group_of(pid).zip(host.group_of(parent)).is_none_or(|(own, above)| own == above)
 }
 
+/// Takes out the programs we do not know through which a shell script started its agent, like `caffeinate -i claude`. No
+/// agent is written for a shell. What the agent itself starts for a task has a process group of its own.
+fn drop_wrappers(host: &dyn Processes, processes: &HashMap<u32, &Process>, chain: &mut Vec<(u32, Option<AgentKind>)>) {
+    let mut at = 1;
+    while at < chain.len() {
+        let length = chain[at..].iter().take_while(|(_, kind)| kind.is_none()).count();
+        if length > 0
+            && let ((own, Some(kind)), Some((above, kind_above))) = (chain[at - 1], chain.get(at + length).copied())
+        {
+            let is_shell_script = processes.get(&above).is_some_and(|script| is_shell(&script.arguments));
+            // One that only prints an answer may have been started for the agent as well.
+            let prints = processes.get(&own).is_some_and(|own| runs_once(kind, &own.arguments));
+            if kind_above == Some(kind) && is_shell_script && !prints && is_one_program(host, own, above) {
+                chain.drain(at..at + length);
+            }
+        }
+        at += 1;
+    }
+}
+
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
 /// whoever started killerwhale, which may be an agent too.
 fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
@@ -271,6 +306,7 @@ fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &Ha
     let is_same = |(pid, kind): &(u32, Option<AgentKind>), (above, kind_above): &(u32, Option<AgentKind>)| {
         kind == kind_above && (kind.is_none() || is_one_program(host, *pid, *above))
     };
+    drop_wrappers(host, processes, &mut chain);
     let same = chain.chunk_by(is_same);
     let agents: Vec<_> = same.filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
     match agents.as_slice() {
@@ -292,10 +328,23 @@ fn speaking<'a>(processes: &HashMap<u32, &'a Process>, root: u32, pid: u32, kind
     let mut line: Vec<_> = line.copied().collect();
     line.truncate(line.iter().position(|process| process.pid == root)? + 1);
     // A shell of the agent may run the hook.
+    let nearest = line.iter().find(|process| !is_shell(&process.arguments)).copied();
     line.retain(|process| process.pid == root || recognize(&process.arguments) == Some(kind));
+    if line.len() == 1 && nearest.is_some() && is_shell(&line[0].arguments) {
+        // The agent runs under a name that we do not know. Shells have no hooks.
+        return nearest;
+    }
     let is_agent = |process: &&&Process| !runs_once(kind, &process.arguments);
     let program = line.iter().rev().filter(is_agent).find(|process| !is_script(&process.arguments));
     program.or_else(|| line.first().filter(is_agent)).copied()
+}
+
+/// Does a hook of `pid` speak for a program that the agent has started to print one answer? Its conversation and the end
+/// of its turn are not those of the agent.
+fn is_run_of(processes: &HashMap<u32, &Process>, agent: &Process, pid: u32, kind: AgentKind) -> bool {
+    let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
+    let speaks = line.into_iter().find(|process| recognize(&process.arguments) == Some(kind));
+    speaks.is_some_and(|run| runs_once(kind, &run.arguments) && is_below(processes, run.pid, agent.pid))
 }
 
 /// Is one of these processes somewhere below the other one?
@@ -312,14 +361,23 @@ fn itself<'a>(
     kind: AgentKind,
 ) -> &'a Process {
     let mut process = root;
+    // Whether `other` comes next below it. A shell script may start it through programs we do not know.
+    let is_started_by = |other: &Process, process: &Process| {
+        if !is_shell(&process.arguments) {
+            return other.parent == process.pid;
+        }
+        let line = std::iter::successors(processes.get(&other.parent), |above| processes.get(&above.parent));
+        let next = line.take(ANCESTORS).find(|above| recognize(&above.arguments).is_some());
+        next.is_some_and(|next| next.pid == process.pid)
+    };
     for _ in 0..ANCESTORS {
         if !is_script(&process.arguments) {
             break;
         }
         let is_next = |other: &&&Process| {
-            other.parent == process.pid
-                && other.interactive
+            other.interactive
                 && recognize(&other.arguments) == Some(kind)
+                && is_started_by(other, process)
                 && is_one_program(host, other.pid, process.pid)
                 // An agent that runs as a script asks others something this way.
                 && !runs_once(kind, &other.arguments)
@@ -330,6 +388,18 @@ fn itself<'a>(
         process = only;
     }
     process
+}
+
+/// Does this script of a shell only have an answer printed right now? No agent is written for a shell, so there is nobody to
+/// talk to until it starts one. Of a script for another interpreter this is not known: it may be the agent.
+fn prints_only(processes: &HashMap<u32, &Process>, root: &Process, kind: AgentKind) -> bool {
+    let is_started = |process: &&Process| {
+        recognize(&process.arguments) == Some(kind)
+            && !is_shell(&process.arguments)
+            && is_below(processes, process.pid, root.pid)
+    };
+    let mut started = processes.values().copied().filter(is_started).peekable();
+    is_shell(&root.arguments) && started.peek().is_some() && started.all(|process| runs_once(kind, &process.arguments))
 }
 
 impl Agents {
@@ -451,6 +521,7 @@ impl Agents {
             return false;
         }
         let started = self.ports.processes.started(pid);
+        let before = self.signs();
         let Ok(processes) = self.ports.processes.list() else { return false };
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
@@ -467,8 +538,16 @@ impl Agents {
             }
         };
         let Some(process) = by_pid.get(&root) else { return false };
-        let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let speaker = speaking(&by_pid, root, pid, kind);
+        let is_under_script = speaker.is_some_and(|speaker| speaker.pid != root);
+        if !is_under_script && self.left_to_print(&by_pid, process, kind, &before) {
+            if by_pid.get(&pid).is_some_and(|process| runs_once(kind, &process.arguments)) {
+                // It will report more.
+                self.remember(pid, started, Met::No, root);
+            }
+            return false;
+        }
+        let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
         let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
         let known = self.table().itself.get(&root).copied();
@@ -476,6 +555,11 @@ impl Agents {
         let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
         if speaker.is_some() && known.is_some_and(is_news) {
             self.take_folder(root, known, Body { is_settled: true, ..self.body(process, own) }, owner);
+        }
+        // It has shown that there is an agent, and has nothing else to say about it.
+        if speaker.is_some_and(|agent| is_run_of(&by_pid, agent, pid, kind)) {
+            self.table().seen.insert(pid, Seen { started, root: None });
+            return false;
         }
         self.remember(pid, started, met, root);
         met == Met::Yes
@@ -536,10 +620,56 @@ impl Agents {
         }
     }
 
+    /// What each agent has told of itself so far.
+    fn signs(&self) -> Signs {
+        self.table().alive().map(|agent| (agent.id.clone(), Sign::of(agent))).collect()
+    }
+
+    /// A script that only prints an answer now is no agent, also when it was taken for one before. `before` was taken
+    /// before the processes were listed: an agent that has spoken since then runs, whatever that list says.
+    fn left_to_print(
+        &self,
+        processes: &HashMap<u32, &Process>,
+        root: &Process,
+        kind: AgentKind,
+        before: &Signs,
+    ) -> bool {
+        if !prints_only(processes, root, kind) {
+            return false;
+        }
+        let mut table = self.table();
+        // The agent that has spoken still runs, under whatever name.
+        let body = table.itself.get(&root.pid).copied();
+        if body
+            .is_some_and(|body| body.is_settled && body.pid != root.pid && body.is_there(self.ports.processes.as_ref()))
+        {
+            return false;
+        }
+        if table.by_pid(root.pid).is_some_and(|agent| before.get(&agent.id) != Some(&Sign::of(agent))) {
+            return true;
+        }
+        table.seen.remove(&root.pid);
+        let known = table.by_pid(root.pid).map(|agent| (agent.id.clone(), agent.conversation.is_some()));
+        if let Some((id, false)) = &known {
+            // There never was an agent that could be resumed.
+            table.records.remove(id);
+        }
+        drop(table);
+        self.finish(known.map(|(id, _)| id).as_slice());
+        true
+    }
+
     /// The agent belongs to the folder this process is in. Without an answer it is asked again at the next look. `known` is
     /// what was known before. When something else has been found out since then, that counts.
     fn take_folder(&self, root: u32, known: Option<Body>, body: Body, owner: Owner<'_>) {
         let Some(cwd) = self.ports.processes.cwd(body.pid) else { return };
+        let mut table = self.table();
+        if table.itself.get(&root).copied() == known && table.by_pid(root).is_none_or(|agent| agent.cwd == cwd) {
+            // Nothing to ask git for, which may take a minute.
+            table.itself.insert(root, body);
+            return;
+        }
+        drop(table);
         let (mut table, workspace) = self.table_with_owner(&cwd, owner);
         if table.itself.get(&root).copied() != known {
             return;
@@ -675,6 +805,7 @@ impl Agents {
         self.scans.fetch_add(1, Ordering::SeqCst);
         // Taken first: an agent met after the list was made is not in it, and not gone either.
         let tracked: Vec<_> = self.table().alive().map(|agent| (agent.id.clone(), agent.pid, agent.kind)).collect();
+        let before = self.signs();
         let Ok(processes) = self.ports.processes.list() else {
             self.table().unverified = true;
             return;
@@ -695,7 +826,7 @@ impl Agents {
         self.place(owner);
 
         for (pid, kind) in self.known_scripts() {
-            if let Some(root) = by_pid.get(&pid) {
+            if let Some(root) = by_pid.get(&pid).filter(|root| !self.left_to_print(&by_pid, root, kind, &before)) {
                 self.went_on(root, itself(self.ports.processes.as_ref(), &by_pid, root, kind), owner);
             }
         }
@@ -718,6 +849,8 @@ impl Agents {
             let started = self.ports.processes.started(process.pid);
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
+                // It may start an agent afterwards.
+                Some((root, kind)) if prints_only(&by_pid, root, kind) => Met::Later,
                 Some((root, kind)) => self.meet(
                     root,
                     itself(self.ports.processes.as_ref(), &by_pid, root, kind),

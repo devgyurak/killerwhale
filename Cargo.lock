@@ -3709,6 +3709,7 @@ dependencies = [
  "kw-term",
  "libghostty-vt",
  "lsp-types",
+ "objc2 0.6.5",
  "rstest",
  "serde_json",
  "tempfile",
