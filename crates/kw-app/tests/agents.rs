@@ -412,6 +412,55 @@ fn given_agent_below_a_script_that_has_spoken_when_it_starts_another_one_elsewhe
     assert_eq!(s.only().cwd.to_str(), Some("/w/fix/packages"), "the script has started its agent again");
 }
 
+/// The agent has started another one, and the hook of that one comes first.
+#[rstest]
+#[case::agent_is_a_program(&["claude"], "claude", 201)]
+#[case::agent_is_a_program_and_the_other_prints(&["claude"], "claude -p check", 201)]
+#[case::script_started_the_agent(&["/bin/sh /home/me/bin/claude", "claude"], "claude", 202)]
+#[case::agent_is_a_script_and_the_other_prints(&["node /opt/bin/claude"], "claude -p check", 201)]
+fn given_agent_not_known_yet_when_one_it_has_started_speaks_first_then_the_agent_keeps_its_folder(
+    #[case] agent: &[&str],
+    #[case] other: &str,
+    #[case] speaker: u32,
+) {
+    // Given
+    let s = setup();
+    let of_agent = agent.iter().zip([(200, LEADER), (201, 200)]);
+    of_agent.for_each(|(program, (pid, parent))| s.processes.run(pid, parent, LEADER, program, "/w/app/packages"));
+    s.processes.run(speaker, speaker - 1, LEADER, other, "/w/fix/packages/web");
+
+    // When
+    s.report(speaker, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Check it"}));
+    let at_first = s.only();
+    s.scan();
+
+    // Then
+    assert_eq!((at_first.pid, at_first.cwd.to_str()), (Some(200), Some("/w/app/packages")));
+    assert_eq!(s.only().cwd.to_str(), Some("/w/app/packages"));
+}
+
+/// Nobody can tell a script from an agent that is one, until it speaks.
+#[test]
+fn given_agent_that_is_a_script_taken_for_the_one_it_started_when_it_speaks_itself_then_it_has_its_folder_back() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "node /opt/bin/claude", "/w/fix/packages/web");
+    let speaks = |pid| s.report(pid, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}));
+    speaks(201);
+    let before = s.only();
+
+    // When
+    speaks(200);
+    let after = s.only();
+    speaks(201);
+
+    // Then
+    assert_eq!(before.cwd.to_str(), Some("/w/fix/packages/web"));
+    assert_eq!(after.cwd.to_str(), Some("/w/app/packages"));
+    assert_eq!(s.only().cwd.to_str(), Some("/w/app/packages"));
+}
+
 /// `cd /w/fix/packages/web && exec …` in the script or in a subshell of it, where the agent is a script as well.
 #[rstest]
 #[case::script(200)]

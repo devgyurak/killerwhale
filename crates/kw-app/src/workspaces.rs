@@ -285,10 +285,14 @@ impl Workspaces {
     /// Folders added as projects of their own that turn out to be worktrees of this one. A folder has one owner, and that is
     /// its repository.
     fn taken_over(&self, by: &ProjectId, found: &[Workspace]) -> Vec<ProjectId> {
+        let is_at = |place: &CanonicalPath, root: &CanonicalPath| {
+            place == root
+                || place.may_have_been(root, true) && respelled(&*self.ports.files, root).as_ref() == Some(place)
+        };
         let is_taken = |project: &&Project| {
             project.id != *by
                 && project.kind == ProjectKind::Folder
-                && found.iter().any(|w| w.present && w.path == project.root)
+                && found.iter().any(|w| w.present && is_at(&w.path, &project.root))
         };
         self.projects.iter().filter(is_taken).map(|project| project.id.clone()).collect()
     }
@@ -673,11 +677,16 @@ impl Workspaces {
         let at = self.archives.iter().position(|a| a.id == *id);
         let at = at.ok_or_else(|| WorkspaceError::NotFound(id.to_string()))?;
         let archive = self.archives[at].clone();
-        let root = archive.repo.clone();
-        let owner = self.projects.iter().find(|p| p.root == root && p.kind == ProjectKind::Git);
+        let files = &*self.ports.files;
+        // Both may be written differently by now.
+        let root = respelled(files, &archive.repo).unwrap_or(archive.repo);
+        let known = self.projects.iter().filter(|project| project.kind == ProjectKind::Git);
+        let owner = project_at(files, known, &root);
         let owner = owner.ok_or_else(|| WorkspaceError::NotFound(format!("project {root}")))?;
-        let old = Workspace { project: owner.id.clone(), ..archive.workspace };
-        let exists = |path: &Path| self.ports.files.may_exist(path);
+        let mut old = Workspace { project: owner.id.clone(), ..archive.workspace };
+        let now = files.canonicalize_lossy(old.path.as_path()).ok();
+        old.path = now.filter(|now| now.may_have_been(&old.path, true)).unwrap_or(old.path);
+        let exists = |path: &Path| files.may_exist(path);
         let kept = Archive::aside(old.path.as_path(), &archive.snapshot).filter(|_| archive.kept);
         // Once the worktree is there, an earlier attempt may have emptied the folder.
         let missing = kept.filter(|kept| !exists(kept) && !exists(old.path.as_path()));

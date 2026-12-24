@@ -175,7 +175,7 @@ impl Engine {
         // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
         let started = |dir: &Path| {
             let dir = self.unmoved(dir).or_else(|| CanonicalPath::new(dir).ok())?;
-            Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
+            Some(self.owner_in(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
         // A worktree inside of the one we know. Its `.git` is a file, while that of a repository is a folder.
@@ -249,7 +249,19 @@ impl Engine {
 
     fn owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
         let real = self.canonical(dir)?;
-        Ok(project::owner(&real, &self.view().workspaces).cloned())
+        Ok(self.owner_in(&real, &self.view().workspaces).cloned())
+    }
+
+    /// Also when only the letter case of a name on the way was changed and nobody has looked again since then.
+    fn owner_in<'w>(&self, dir: &CanonicalPath, workspaces: &'w [Workspace]) -> Option<&'w Workspace> {
+        let is_respelled = |w: &&Workspace| {
+            w.present
+                && !w.path.contains(dir)
+                && w.path.may_have_contained(dir, w.ignores_case)
+                && self.files.canonicalize(w.path.as_path()).is_ok_and(|now| now.contains(dir))
+        };
+        let found = workspaces.iter().filter(is_respelled).chain(project::owner(dir, workspaces));
+        found.max_by_key(|w| (w.present, w.path.as_path().components().count()))
     }
 
     /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that. When
