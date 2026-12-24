@@ -3,7 +3,7 @@
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
 use libghostty_vt::key::{Key, Mods};
 
-use crate::emulator::Press;
+use crate::emulator::{Press, Scroll};
 
 pub fn mods(modifiers: Modifiers) -> Mods {
     let held = [
@@ -13,6 +13,51 @@ pub fn mods(modifiers: Modifiers) -> Mods {
         (modifiers.platform, Mods::SUPER),
     ];
     held.into_iter().filter(|(is_held, _)| *is_held).fold(Mods::empty(), |all, (_, one)| all | one)
+}
+
+/// What a key does that every terminal of the system has, whatever runs in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Keys that shells know, for those people know from text fields.
+    Send(&'static [u8]),
+    Scroll(Scroll),
+}
+
+/// The same as in Ghostty.
+pub fn shortcut(key: &Keystroke, is_mac: bool) -> Option<Shortcut> {
+    use Shortcut::{Scroll as To, Send};
+    let held = key.modifiers;
+    let only = |wanted: Modifiers| held == wanted;
+    let name = key.key.as_str();
+    let scroll = |name: &str| match name {
+        "home" => Some(To(Scroll::Top)),
+        "end" => Some(To(Scroll::Bottom)),
+        "pageup" => Some(To(Scroll::Pages(-1))),
+        "pagedown" => Some(To(Scroll::Pages(1))),
+        _ => None,
+    };
+    if is_mac {
+        let command = only(Modifiers { platform: true, ..Modifiers::default() });
+        let option = only(Modifiers { alt: true, ..Modifiers::default() });
+        return match name {
+            "left" if command => Some(Send(b"\x01")),
+            "right" if command => Some(Send(b"\x05")),
+            "backspace" if command => Some(Send(b"\x15")),
+            "up" if command => Some(To(Scroll::Prompts(-1))),
+            "down" if command => Some(To(Scroll::Prompts(1))),
+            "left" if option => Some(Send(b"\x1bb")),
+            "right" if option => Some(Send(b"\x1bf")),
+            name if command => scroll(name),
+            _ => None,
+        };
+    }
+    let is_jump = only(Modifiers { shift: true, control: true, ..Modifiers::default() });
+    match name {
+        "pageup" if is_jump => Some(To(Scroll::Prompts(-1))),
+        "pagedown" if is_jump => Some(To(Scroll::Prompts(1))),
+        name if only(Modifiers { shift: true, ..Modifiers::default() }) => scroll(name),
+        _ => None,
+    }
 }
 
 fn named(name: &str) -> Key {

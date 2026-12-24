@@ -15,12 +15,14 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::id::{ProjectId, SessionId};
+use kw_core::layout::{Content, Tab};
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
 use kw_core::ui::{FirstSteps, TerminalLook, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::link::Output;
+use kw_gui::links::Target;
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
@@ -1479,4 +1481,91 @@ fn given_user_who_knows_their_way_when_the_window_opens_then_nothing_is_asked(#[
 
     // Then
     assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_terminal_when_looking_for_text_then_a_bar_opens_and_escape_gives_the_keys_back() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-f", "ctrl-shift-f");
+    desk.write("redirect");
+    desk.press("enter", "enter");
+    let picture = shot(&mut desk.cx, desk.window.into(), "terminal-find");
+    desk.press("escape", "escape");
+    desk.write("ls");
+
+    // Then
+    // The match on the third line has the color of the one that is chosen.
+    let color = picture.get_pixel(880, 235).0;
+    assert!(color[0] > 140 && color[1] < 120 && color[2] < 60, "{color:?}");
+    assert_eq!(desk.daemon.typed("se_1"), "ls");
+}
+
+/// A workspace in a real folder, with a terminal in `packages/web` that names a file.
+fn desk_in(folder: &Path) -> Desk {
+    let path = folder.to_str().unwrap();
+    let mut value = busy();
+    value["workspaces"][1]["path"] = json!(path);
+    value["sessions"][0]["cwd"] = json!(format!("{path}/packages/web"));
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk
+}
+
+fn follows(desk: &mut Desk, path: &str, line: Option<u32>) {
+    let shell = desk.shell();
+    let target = Target::File { path: path.into(), line, column: None };
+    desk.cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_target(&SessionId::new("se_1"), &target, window, cx));
+        })
+        .unwrap();
+}
+
+#[rstest]
+#[case::from_the_folder_of_the_terminal("src/app.ts", "file packages/web/src/app.ts")]
+#[case::from_the_root("docs/a.md", "file docs/a.md")]
+#[case::of_a_diff("b/docs/a.md", "file docs/a.md")]
+fn given_file_named_in_a_terminal_when_following_it_then_it_opens_from_where_it_is(
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("packages/web/src")).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("packages/web/src/app.ts"), "a\nb\n").unwrap();
+    std::fs::write(root.join("docs/a.md"), "a\n").unwrap();
+    let mut desk = desk_in(&root);
+
+    // When
+    follows(&mut desk, path, Some(2));
+    let (store, wanted) = (desk.store.clone(), expected.to_owned());
+    let is_file = |tab: &Tab| matches!(tab.content, Content::File(_));
+    wait_for(&mut desk.cx, "the file", |cx| {
+        store.read_with(cx, |store, _| store.layout().unwrap().tabs().any(is_file))
+    });
+
+    // Then
+    assert!(desk.tabs().contains(&wanted), "{:?}", desk.tabs());
+}
+
+#[test]
+fn given_file_outside_of_the_workspace_when_following_it_then_it_is_told_and_not_opened() {
+    // Given
+    let (folder, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(other.path().join("secret"), "x").unwrap();
+    let mut desk = desk_in(&folder.path().canonicalize().unwrap());
+
+    // When
+    follows(&mut desk, other.path().join("secret").to_str().unwrap(), None);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "a message", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+
+    // Then
+    assert!(!desk.tabs().iter().any(|tab| tab.starts_with("file")), "{:?}", desk.tabs());
 }

@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod assets;
+pub mod boxes;
 pub mod changes;
 pub mod classes;
 pub mod dialogs;
@@ -19,6 +20,7 @@ mod hangul;
 pub mod keys;
 pub mod languages;
 pub mod link;
+pub mod links;
 pub mod look;
 pub mod news;
 pub mod notes;

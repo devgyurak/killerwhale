@@ -129,6 +129,9 @@ pub fn bindings() -> Vec<KeyBinding> {
     fn in_terminal(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
         KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::CONTEXT))
     }
+    fn finding(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
+        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::FINDING))
+    }
     let mut all = vec![
         bind("cmd-n", "ctrl-shift-n", NewWorktree),
         bind("cmd-shift-backspace", "ctrl-shift-backspace", RemoveWorktree),
@@ -183,6 +186,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
+        in_terminal("cmd-f", "ctrl-shift-f", terminal::Find),
+        finding("cmd-f", "ctrl-shift-f", terminal::Find),
+        finding("cmd-g", "f3", terminal::FindOlder),
+        finding("cmd-shift-g", "shift-f3", terminal::FindNewer),
         in_terminal("cmd-=", "ctrl-=", terminal::Larger),
         in_terminal("cmd-+", "ctrl-+", terminal::Larger),
         in_terminal("cmd--", "ctrl--", terminal::Smaller),
@@ -579,6 +586,7 @@ impl Shell {
         let id = session.clone();
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
             PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
+            PaneSignal::Open(target) => shell.open_target(&id, target, window, cx),
             PaneSignal::UnsafePaste(_) if shell.modal.is_some() => {}
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });

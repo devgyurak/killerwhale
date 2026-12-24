@@ -280,6 +280,7 @@ fn commands() -> Vec<Entry> {
         command("Back to where you were", || Box::new(shell::GoBack)),
         command("Toggle sidebar", || Box::new(shell::ToggleSidebar)),
         command("Answer the next question of a run", || Box::new(shell::NextDecision)),
+        command("Find in the terminal", || Box::new(crate::terminal::Find)),
         command("Terminal look: background, theme, text size\u{2026}", || Box::new(shell::ChangeLook)),
         command("Set up killerwhale: default agent, look, first project\u{2026}", || Box::new(shell::SetUp)),
         command("Archived worktrees", || Box::new(shell::ShowArchives)),

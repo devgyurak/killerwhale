@@ -13,6 +13,7 @@ use kw_core::id::SessionId;
 use crate::emulator::Emulator;
 use crate::ghostty::Settings;
 use crate::link::{Attached, Output, Shared, off_thread};
+use crate::links::Target;
 use crate::terminal::{TerminalSignal, TerminalView};
 use crate::theme::Palette;
 
@@ -28,6 +29,8 @@ pub enum PaneSignal {
         was_typed_into: bool,
     },
     UnsafePaste(String),
+    /// The user has followed a link.
+    Open(Target),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +134,7 @@ impl TerminalPane {
         }
         let signals = cx.subscribe(&view, |_, _, signal, cx| match signal {
             TerminalSignal::UnsafePaste(text) => cx.emit(PaneSignal::UnsafePaste(text.clone())),
+            TerminalSignal::Open(target) => cx.emit(PaneSignal::Open(target.clone())),
         });
         self.view = Some((view, signals));
     }
