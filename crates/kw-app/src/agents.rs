@@ -232,6 +232,21 @@ fn is_due(tries: &mut u32) -> bool {
     *tries <= EAGER_TRIES || (*tries).is_multiple_of(EAGER_TRIES)
 }
 
+/// What only an agent that runs can change.
+#[derive(Debug, PartialEq, Eq)]
+struct Sign {
+    conversation: Option<String>,
+    hooked: bool,
+}
+
+impl Sign {
+    fn of(agent: &Agent) -> Self {
+        Self { conversation: agent.conversation.clone(), hooked: agent.status.hooked }
+    }
+}
+
+type Signs = HashMap<AgentId, Sign>;
+
 /// What a process has to do with agents.
 #[derive(Debug, PartialEq, Eq)]
 enum Family {
@@ -330,6 +345,18 @@ fn itself<'a>(
         process = only;
     }
     process
+}
+
+/// Does this script of a shell only have an answer printed right now? No agent is written for a shell, so there is nobody to
+/// talk to until it starts one. Of a script for another interpreter this is not known: it may be the agent.
+fn prints_only(processes: &HashMap<u32, &Process>, root: &Process, kind: AgentKind) -> bool {
+    let is_started = |process: &&Process| {
+        recognize(&process.arguments) == Some(kind)
+            && !is_shell(&process.arguments)
+            && is_below(processes, process.pid, root.pid)
+    };
+    let mut started = processes.values().copied().filter(is_started).peekable();
+    is_shell(&root.arguments) && started.peek().is_some() && started.all(|process| runs_once(kind, &process.arguments))
 }
 
 impl Agents {
@@ -451,6 +478,7 @@ impl Agents {
             return false;
         }
         let started = self.ports.processes.started(pid);
+        let before = self.signs();
         let Ok(processes) = self.ports.processes.list() else { return false };
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
@@ -467,6 +495,13 @@ impl Agents {
             }
         };
         let Some(process) = by_pid.get(&root) else { return false };
+        if self.left_to_print(&by_pid, process, kind, &before) {
+            if by_pid.get(&pid).is_some_and(|process| runs_once(kind, &process.arguments)) {
+                // It will report more.
+                self.remember(pid, started, Met::No, root);
+            }
+            return false;
+        }
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let speaker = speaking(&by_pid, root, pid, kind);
         let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
@@ -534,6 +569,38 @@ impl Agents {
         if known != body && (!known.is_settled || is_over) {
             self.take_folder(root.pid, Some(known), body, owner);
         }
+    }
+
+    /// What each agent has told of itself so far.
+    fn signs(&self) -> Signs {
+        self.table().alive().map(|agent| (agent.id.clone(), Sign::of(agent))).collect()
+    }
+
+    /// A script that only prints an answer now is no agent, also when it was taken for one before. `before` was taken
+    /// before the processes were listed: an agent that has spoken since then runs, whatever that list says.
+    fn left_to_print(
+        &self,
+        processes: &HashMap<u32, &Process>,
+        root: &Process,
+        kind: AgentKind,
+        before: &Signs,
+    ) -> bool {
+        if !prints_only(processes, root, kind) {
+            return false;
+        }
+        let mut table = self.table();
+        if table.by_pid(root.pid).is_some_and(|agent| before.get(&agent.id) != Some(&Sign::of(agent))) {
+            return true;
+        }
+        table.seen.remove(&root.pid);
+        let known = table.by_pid(root.pid).map(|agent| (agent.id.clone(), agent.conversation.is_some()));
+        if let Some((id, false)) = &known {
+            // There never was an agent that could be resumed.
+            table.records.remove(id);
+        }
+        drop(table);
+        self.finish(known.map(|(id, _)| id).as_slice());
+        true
     }
 
     /// The agent belongs to the folder this process is in. Without an answer it is asked again at the next look. `known` is
@@ -675,6 +742,7 @@ impl Agents {
         self.scans.fetch_add(1, Ordering::SeqCst);
         // Taken first: an agent met after the list was made is not in it, and not gone either.
         let tracked: Vec<_> = self.table().alive().map(|agent| (agent.id.clone(), agent.pid, agent.kind)).collect();
+        let before = self.signs();
         let Ok(processes) = self.ports.processes.list() else {
             self.table().unverified = true;
             return;
@@ -695,7 +763,7 @@ impl Agents {
         self.place(owner);
 
         for (pid, kind) in self.known_scripts() {
-            if let Some(root) = by_pid.get(&pid) {
+            if let Some(root) = by_pid.get(&pid).filter(|root| !self.left_to_print(&by_pid, root, kind, &before)) {
                 self.went_on(root, itself(self.ports.processes.as_ref(), &by_pid, root, kind), owner);
             }
         }
@@ -718,6 +786,8 @@ impl Agents {
             let started = self.ports.processes.started(process.pid);
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
+                // It may start an agent afterwards.
+                Some((root, kind)) if prints_only(&by_pid, root, kind) => Met::Later,
                 Some((root, kind)) => self.meet(
                     root,
                     itself(self.ports.processes.as_ref(), &by_pid, root, kind),
