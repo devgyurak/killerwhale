@@ -116,6 +116,9 @@ pub struct Status {
     pub updated: Millis,
     /// The user has looked at the result.
     pub seen: bool,
+    /// It worked when it was heard last. Only while nobody knows what it does now.
+    #[serde(default)]
+    pub was_working: bool,
     /// The turn is over but background work goes on.
     #[serde(default)]
     pub background: bool,
@@ -146,6 +149,7 @@ impl Status {
             since: now,
             updated: now,
             seen: true,
+            was_working: false,
             background: false,
             pending: None,
             title_worked: false,
@@ -163,6 +167,7 @@ impl Status {
     fn enter(&mut self, activity: Activity, now: Millis) {
         if self.activity != activity {
             self.since = now;
+            self.was_working = activity == Activity::Unknown && self.activity == Activity::Working;
             self.seen = !matches!(activity, Activity::Done(_));
         }
         self.activity = activity;

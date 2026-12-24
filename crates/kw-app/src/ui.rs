@@ -1,0 +1,46 @@
+//! Keeps what the window looked like. Only the GUI knows what it means.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use kw_core::id::WorkspaceId;
+use kw_core::ui::Ui;
+
+use crate::api::{Failure, FailureKind};
+use crate::ports::{Change, Store};
+
+const KIND: &str = "ui";
+const ID: &str = "window";
+
+pub struct Window {
+    store: Arc<dyn Store>,
+    ui: Mutex<Ui>,
+}
+
+impl Window {
+    pub fn open(store: Arc<dyn Store>) -> Self {
+        let stored = store.load(KIND).unwrap_or_default();
+        let ui = stored.iter().find(|(id, _)| id == ID).map(|(_, json)| Ui::read(json)).unwrap_or_default();
+        Self { store, ui: Mutex::new(ui) }
+    }
+
+    pub fn ui(&self) -> Ui {
+        self.ui.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `known` are the workspaces that are there or can be restored.
+    pub fn save(&self, mut new: Ui, known: &BTreeSet<WorkspaceId>) -> Result<(), Failure> {
+        new.keep(known);
+        new.repair();
+        let failed = |e: String| Failure::new(FailureKind::Unavailable, format!("cannot save the window: {e}"));
+        let mut ui = self.ui.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ui == new {
+            return Ok(());
+        }
+        let json = serde_json::to_string(&new).map_err(|e| failed(e.to_string()))?;
+        let put = Change::Put { kind: KIND, id: ID.into(), json };
+        self.store.commit(&[put]).map_err(|e| failed(e.to_string()))?;
+        *ui = new;
+        Ok(())
+    }
+}

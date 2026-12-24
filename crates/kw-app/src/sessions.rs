@@ -9,7 +9,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
+use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours, is_shell};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -40,6 +40,8 @@ struct Live {
     typed: u64,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
+    /// Somebody has ended it before the daemon did.
+    is_stopped: bool,
 }
 
 #[derive(Default)]
@@ -131,6 +133,8 @@ fn stored(e: StoreError) -> Failure {
 
 /// Small enough to fit into the queue of a terminal once the program reads again.
 const INPUT_PIECE: usize = 64 * 1024;
+/// Programs get three seconds before they are killed.
+const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
 const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 fn terminal_failure(e: TerminalError) -> Failure {
@@ -311,7 +315,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder, is_stopped: false });
                 }
                 Ok(session)
             }
@@ -396,6 +400,7 @@ impl Sessions {
             // its last checkpoint.
             let _ = self.ports.screens.save(id, screen);
         }
+        let is_cut_off = table.shut && table.live.get(id).is_none_or(|live| !live.is_stopped);
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
@@ -411,7 +416,9 @@ impl Sessions {
             }
             TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
             TerminalNotice::Exited { code, .. } => {
-                session.state = SessionState::Exited { code, at: now };
+                // One that ends with the daemon can go on in the next one.
+                session.state =
+                    if is_cut_off { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
                 keep = true;
             }
         }
@@ -555,8 +562,46 @@ impl Sessions {
 
     /// Returns once the program was told to end. The record changes when it did.
     pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
-        self.live(id)?.terminate();
+        let terminal = self.live(id)?;
+        {
+            let mut table = self.table();
+            // The daemon ends them all when it does, and then the next one can go on with them.
+            let is_shut = table.shut;
+            if let Some(live) = table.live.get_mut(id) {
+                live.is_stopped |= !is_shut;
+            }
+        }
+        terminal.terminate();
         Ok(())
+    }
+
+    /// Ends a terminal and drops its record. Without `force` only when nothing would be lost.
+    pub fn close_terminal(&self, id: &SessionId, force: bool) -> Result<(), Failure> {
+        let live = self.table().live.get(id).map(|live| live.terminal.clone());
+        if let Some(terminal) = live {
+            if !force && !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+                return Err(Failure::new(FailureKind::Conflict, format!("something runs in terminal {id}")));
+            }
+            terminal.terminate();
+            let until = std::time::Instant::now() + LONGEST_END;
+            while self.table().live.contains_key(id) && std::time::Instant::now() < until {
+                std::thread::sleep(INPUT_RETRY);
+            }
+        }
+        self.forget(id)
+    }
+
+    /// Does this shell wait at its prompt, with nothing in the background? No when the system does not tell.
+    fn is_idle(&self, leader: u32) -> bool {
+        let processes = &self.ports.processes;
+        let waits = processes.terminal_of(leader).is_some_and(|now| now.is_own && now.reads_keys);
+        let is_alone = |running: Vec<Process>| {
+            running.iter().all(|process| match process.pid == leader {
+                true => is_shell(&process.arguments),
+                false => processes.session_of(process.pid) != Some(leader),
+            })
+        };
+        waits && processes.list().is_ok_and(is_alone)
     }
 
     /// Ends the terminals of a workspace, those with a program in its folder, and those that are just starting, and waits
@@ -793,6 +838,7 @@ impl Sessions {
             return Err(running);
         }
         table.shut = true;
+        self.agents.leave();
         Ok(())
     }
 

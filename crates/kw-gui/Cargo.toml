@@ -1,0 +1,49 @@
+[package]
+name = "kw-gui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[package.metadata.killerwhale]
+layer = "bin"
+
+[[bin]]
+name = "killerwhale"
+path = "src/main.rs"
+
+[lib]
+name = "kw_gui"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+kw-app.workspace = true
+kw-core.workspace = true
+kw-ipc.workspace = true
+kw-term.workspace = true
+libghostty-vt.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image.workspace = true
+rstest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+# Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple.workspace = true
+objc2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_renderer_wgpu.workspace = true

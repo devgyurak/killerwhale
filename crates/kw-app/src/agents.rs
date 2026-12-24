@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, is_script, read_hook, read_title, recognize,
-    runs_once,
+    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
+    recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
@@ -114,6 +114,8 @@ struct Table {
     limits: BTreeMap<AgentKind, Limits>,
     /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
+    /// The daemon is ending, and the agents in its terminals with it. The next one can continue them.
+    is_leaving: bool,
 }
 
 impl Table {
@@ -339,6 +341,14 @@ fn speaking<'a>(processes: &HashMap<u32, &'a Process>, root: u32, pid: u32, kind
     program.or_else(|| line.first().filter(is_agent)).copied()
 }
 
+/// Does a hook of `pid` speak for a program that the agent has started to print one answer? Its conversation and the end
+/// of its turn are not those of the agent.
+fn is_run_of(processes: &HashMap<u32, &Process>, agent: &Process, pid: u32, kind: AgentKind) -> bool {
+    let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
+    let speaks = line.into_iter().find(|process| recognize(&process.arguments) == Some(kind));
+    speaks.is_some_and(|run| runs_once(kind, &run.arguments) && is_below(processes, run.pid, agent.pid))
+}
+
 /// Is one of these processes somewhere below the other one?
 fn is_below(processes: &HashMap<u32, &Process>, pid: u32, other: u32) -> bool {
     let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
@@ -399,7 +409,7 @@ impl Agents {
     pub fn open(ports: AgentPorts, changes: Arc<Changes>, sessions: &HashSet<SessionId>) -> Result<Self, Failure> {
         let failed = |e: StoreError| Failure::new(FailureKind::Unavailable, e.to_string());
         let mut table = Table { unverified: true, ..Table::default() };
-        let mut updates = Vec::new();
+        let (mut updates, now) = (Vec::new(), ports.clock.now());
         for (id, json) in ports.store.load(AGENT).map_err(failed)? {
             // Losing one is better than not starting: it only serves to resume a conversation.
             let agent = serde_json::from_str::<Agent>(&json).ok();
@@ -408,7 +418,7 @@ impl Agents {
                 continue;
             };
             if agent.is_alive() {
-                (agent.ended_at, agent.cut_off) = (Some(ports.clock.now()), true);
+                (agent.ended_at, agent.cut_off) = (Some(now), true);
                 updates.extend(record(&agent));
             }
             table.records.insert(agent.id.clone(), agent);
@@ -547,6 +557,11 @@ impl Agents {
         let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
         if speaker.is_some() && known.is_some_and(is_news) {
             self.take_folder(root, known, Body { is_settled: true, ..self.body(process, own) }, owner);
+        }
+        // It has shown that there is an agent, and has nothing else to say about it.
+        if speaker.is_some_and(|agent| is_run_of(&by_pid, agent, pid, kind)) {
+            self.table().seen.insert(pid, Seen { started, root: None });
+            return false;
         }
         self.remember(pid, started, met, root);
         met == Met::Yes
@@ -920,12 +935,20 @@ impl Agents {
         (due.collect(), table.assigned)
     }
 
+    /// From now on agents end because the daemon does, so they stay recorded as running.
+    pub fn leave(&self) {
+        self.table().is_leaving = true;
+    }
+
     fn finish(&self, gone: &[AgentId]) {
         if gone.is_empty() {
             return;
         }
         let now = self.ports.clock.now();
         let mut table = self.table();
+        if table.is_leaving {
+            return;
+        }
         let mut changes = Vec::new();
         for id in gone {
             match table.records.get_mut(id) {
@@ -1107,8 +1130,7 @@ impl Agents {
     /// The agent that was running in a terminal when the daemon went away.
     pub fn cut_off_in(&self, session: &SessionId) -> Option<Agent> {
         let table = self.table();
-        let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
-        own.max_by_key(|agent| agent.started_at).cloned()
+        cut_off_in(table.records.values(), session).cloned()
     }
 
     /// Living agents of a workspace, wherever they are now.

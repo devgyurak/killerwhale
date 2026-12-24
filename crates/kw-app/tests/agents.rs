@@ -515,6 +515,29 @@ fn given_run_below_a_script_that_only_prints_when_it_reports_often_then_the_proc
     assert_eq!(s.processes.lists() - before, 1);
 }
 
+#[rstest]
+#[case::agent_alone("claude", 200)]
+#[case::below_a_script("/bin/sh /home/me/bin/claude", 201)]
+fn given_agent_that_has_an_answer_printed_when_that_run_reports_then_the_agent_keeps_its_conversation(
+    #[case] first: &str,
+    #[case] parent: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, first, "/w/app");
+    s.processes.run(201, 200, LEADER, "claude", "/w/app");
+    s.processes.run(202, parent, LEADER, "claude -p title", "/w/app");
+    [201, 202].into_iter().for_each(|pid| s.processes.join(pid, 200));
+    s.report(parent, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+
+    // When
+    s.report(202, &json!({"hook_event_name": "Stop", "session_id": "talk-2"}));
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.conversation.as_deref(), agent.status.activity), (Some("talk-1"), Activity::Working));
+}
+
 #[test]
 fn given_agent_below_a_script_when_it_has_an_answer_printed_then_it_stays() {
     // Given
@@ -904,6 +927,42 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
     // Then
     assert_eq!((agent.conversation.as_deref(), agent.cwd.to_str()), (Some("c1"), Some("/w/app/packages")));
     assert_eq!((agent.is_alive(), agent.task), (false, None));
+}
+
+/// The daemon ends its terminals first, and may look at the processes while they go.
+#[test]
+fn given_daemon_that_is_ending_when_its_agents_go_then_they_can_continue() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+
+    // When
+    s.agents.leave();
+    s.processes.end(200);
+    s.scan();
+    let agent = open(&s.ports).cut_off_in(&session());
+
+    // Then
+    assert_eq!(agent.and_then(|agent| agent.conversation).as_deref(), Some("c1"));
+}
+
+#[test]
+fn given_agent_in_the_background_when_the_daemon_died_then_the_one_started_last_goes_on() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+    s.clock.0.store(5, Ordering::SeqCst);
+    s.processes.run(300, LEADER, LEADER, "codex", "/w/app");
+    s.scan();
+    s.report(300, &json!({"hook_event_name": "SessionStart", "session_id": "c2"}));
+
+    // When
+    let agent = open(&s.ports).cut_off_in(&session()).unwrap();
+
+    // Then
+    assert_eq!(agent.conversation.as_deref(), Some("c2"));
 }
 
 /// None when nobody can tell.

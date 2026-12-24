@@ -1,0 +1,513 @@
+//! Tabs, and how they share the window.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+};
+use gpui_component::menu::ContextMenuExt;
+use kw_app::api::{FailureKind, Request};
+use kw_core::agent::Agent;
+use kw_core::graph::NodeState;
+use kw_core::id::SessionId;
+use kw_core::layout::{Axis, Content, Edge, Group, GroupId, Layout, Node, TabId};
+use kw_core::session::Session;
+
+use crate::assets::{icon, icon_of};
+use crate::pane::Link;
+use crate::shell::Shell;
+use crate::store::state_of;
+use crate::theme::Palette;
+
+/// The border after part `at` of the split that `path` leads to, while it is dragged.
+struct Border {
+    path: Vec<usize>,
+    at: usize,
+}
+
+/// A tab while it is dragged.
+struct MovedTab {
+    tab: TabId,
+    label: SharedString,
+}
+
+/// What the mouse carries while something is dragged.
+pub(crate) struct Ghost(pub SharedString);
+
+impl gpui::Render for Ghost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let ghost = div().px(px(10.0)).py(px(5.0)).bg(palette.selected).text_color(palette.text);
+        ghost.text_size(px(12.0)).border_1().border_color(palette.line).child(self.0.clone())
+    }
+}
+
+/// Where a tab goes that is dropped here: beside what is there, or, in the middle, to its tabs.
+pub fn edge_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<Edge> {
+    /// This much of the width and height belongs to each edge.
+    const PART: f32 = 0.3;
+    let inside = position - bounds.origin;
+    let (x, y) = (inside.x / bounds.size.width, inside.y / bounds.size.height);
+    let edges = [(Edge::Left, x), (Edge::Right, 1.0 - x), (Edge::Up, y), (Edge::Down, 1.0 - y)];
+    let (edge, distance) = edges.into_iter().min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+    (distance < PART).then_some(edge)
+}
+
+/// A window with a line through it, as the button that splits it.
+fn split_sign(edge: Edge, color: Hsla) -> impl IntoElement {
+    let half = div().flex_1().border_color(color);
+    let sign = div().flex().w(px(13.0)).h(px(11.0)).border_1().border_color(color).rounded(px(2.0));
+    if edge == Edge::Right {
+        sign.child(half).child(div().flex_1().border_l_1().border_color(color))
+    } else {
+        sign.flex_col().child(half).child(div().flex_1().border_t_1().border_color(color))
+    }
+}
+
+/// What a terminal is called: by the user, by its program, or by what it runs.
+pub fn title(session: &Session) -> String {
+    let program = session.command.first().and_then(|program| program.rsplit('/').next());
+    let own = session.name.as_deref().or(Some(session.title.trim())).filter(|name| !name.is_empty());
+    let folder = session.cwd.file_name().map(|name| name.to_string_lossy().into_owned());
+    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| "shell".to_owned())
+}
+
+impl Shell {
+    /// Everything right of the sidebar.
+    pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        if store.selected().is_none() {
+            return self.welcome(cx);
+        }
+        let layout = store.layout().cloned().unwrap_or_default();
+        let is_empty = layout.tabs().next().is_none();
+        if is_empty {
+            return self.no_tabs(cx);
+        }
+        let several = layout.groups().len() > 1;
+        match layout.focused().filter(|_| self.is_zoomed) {
+            Some(group) => self.group(group, true, several, window, cx),
+            None => self.node(&layout.root, &[], layout.focus, several, window, cx),
+        }
+    }
+
+    fn message(&self, title: &'static str, lines: Vec<AnyElement>, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let text = div().flex().flex_col().gap(px(10.0)).w(px(420.0));
+        let text = text.child(div().text_size(px(18.0)).child(title)).text_color(palette.dim).children(lines);
+        div().size_full().flex().items_center().justify_center().child(text).into_any_element()
+    }
+
+    fn welcome(&self, cx: &Context<Self>) -> AnyElement {
+        if !self.store.read(cx).is_ready() {
+            return div().into_any_element();
+        }
+        let add = self.button("welcome-add", "Add project\u{2026}", true, cx);
+        let add = add.on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)));
+        let line = "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it.";
+        self.message("No projects yet", vec![line.into_any_element(), div().flex().child(add).into_any_element()], cx)
+    }
+
+    fn no_tabs(&self, cx: &Context<Self>) -> AnyElement {
+        let terminal = self.button("empty-terminal", "New terminal", true, cx);
+        let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
+        let agent = self.button("empty-agent", "Start agent\u{2026}", false, cx);
+        let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(window, cx)));
+        let buttons = div().flex().gap(px(8.0)).child(terminal).child(agent).into_any_element();
+        self.message("Nothing runs here", vec![buttons], cx)
+    }
+
+    fn node(
+        &mut self,
+        node: &Node,
+        path: &[usize],
+        focus: GroupId,
+        several: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        let (axis, parts) = match node {
+            Node::Group(group) => return self.group(group, group.id == focus, several, window, cx),
+            Node::Split { axis, parts } => (*axis, parts),
+        };
+        let is_row = axis == Axis::Row;
+        #[expect(clippy::cast_precision_loss, reason = "shares are at most a few thousand")]
+        let shares: Vec<_> = parts.iter().map(|part| part.share as f32).collect();
+        let whole = shares.iter().sum::<f32>().max(1.0);
+        let mut children = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            let inner = [path, &[at]].concat();
+            let content = self.node(&part.node, &inner, focus, several, window, cx);
+            let share = relative(shares[at] / whole);
+            let border = (at + 1 < parts.len()).then(|| {
+                let handle = div().id(SharedString::from(format!("border-{path:?}-{at}"))).absolute();
+                let handle = if is_row {
+                    handle.top_0().right(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize()
+                } else {
+                    handle.left_0().bottom(px(-3.0)).h(px(6.0)).w_full().cursor_row_resize()
+                };
+                handle.on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
+            });
+            children.push(
+                div()
+                    .relative()
+                    .flex_none()
+                    .map(|part| if is_row { part.w(share).h_full() } else { part.h(share).w_full() })
+                    .when(at + 1 < parts.len(), |part| {
+                        let part = part.border_color(palette.line);
+                        if is_row { part.border_r_1() } else { part.border_b_1() }
+                    })
+                    .child(content)
+                    .children(border),
+            );
+        }
+        let own = path.to_vec();
+        let moved = cx.listener(move |shell, event: &DragMoveEvent<Border>, _, cx| {
+            let border = event.drag(cx);
+            if border.path != own {
+                return;
+            }
+            let at = border.at;
+            let (from, size, mouse) = if is_row {
+                (event.bounds.origin.x, event.bounds.size.width, event.event.position.x)
+            } else {
+                (event.bounds.origin.y, event.bounds.size.height, event.event.position.y)
+            };
+            let now = shares[..=at].iter().sum::<f32>() / whole;
+            #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
+            let by = (((mouse - from) / size - now) * 1000.0) as i32;
+            let path = own.clone();
+            shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(&path, at, by), cx));
+        });
+        let split = div().flex().size_full().on_drag_move(moved);
+        (if is_row { split } else { split.flex_col() }).children(children).into_any_element()
+    }
+
+    fn group(
+        &mut self,
+        group: &Group,
+        is_focused: bool,
+        several: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        let id = group.id;
+        let tabs: Vec<_> = group
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(at, tab)| self.tab(group, at, tab.id, &tab.content, is_focused, cx))
+            .collect();
+        let bar = div()
+            .id(SharedString::from(format!("tabs-{id:?}")))
+            .flex()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .on_drop(cx.listener(move |shell, moved: &MovedTab, window, cx| {
+                let tab = moved.tab;
+                shell.store.update(cx, |store, cx| {
+                    store.change_layout(|layout| layout.move_to(tab, id, usize::MAX), cx);
+                });
+                shell.focus_tab(window, cx);
+            }))
+            .children(tabs);
+        let bar = div()
+            .flex()
+            .flex_none()
+            .h(px(30.0))
+            .bg(palette.panel)
+            .border_b_1()
+            .border_color(palette.line)
+            .child(bar)
+            .child(self.tab_buttons(id, cx));
+        let visible = group.visible().map(|tab| tab.content.clone());
+        let is_terminal = matches!(visible, Some(Content::Terminal(_)));
+        let content = match visible {
+            Some(Content::Terminal(session)) => {
+                let pane = self.pane(&session, window, cx);
+                let ending = self.ending(&session, &pane.read(cx).link.clone(), cx);
+                div().size_full().flex().flex_col().child(div().flex_1().min_h_0().child(pane)).children(ending)
+            }
+            Some(Content::Agents) => div().size_full().child(self.agents(cx)),
+            None => div(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, _, cx| {
+                    if shell.store.read(cx).layout().is_some_and(|layout| layout.focus != id) {
+                        shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.focus(id), cx));
+                    }
+                }),
+            )
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // The part without the keyboard steps back a little, into its own color.
+                    .when(is_terminal, |part| part.bg(self.terminal_ground()))
+                    .relative()
+                    .child(
+                        div().size_full().when(several && !is_focused, |content| content.opacity(0.7)).child(content),
+                    )
+                    .children(cx.has_active_drag().then(|| self.drop_place(id, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Opens something new in this part of the window, or beside it.
+    fn tab_buttons(&self, group: GroupId, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let button = |name: &'static str, about: &'static str, edge: Option<Edge>, sign: AnyElement| {
+            div()
+                .id(SharedString::from(format!("{name}-{group:?}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(26.0))
+                .h_full()
+                .cursor_pointer()
+                .text_color(palette.dim)
+                .hover(|style| style.bg(palette.hover).text_color(palette.text))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.focus(group), cx));
+                    shell.new_terminal(edge, window, cx);
+                }))
+                .child(sign)
+        };
+        let sign = |edge| split_sign(edge, palette.dim).into_any_element();
+        div()
+            .flex()
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(palette.line)
+            .child(button("tab", "New terminal", None, "+".into_any_element()))
+            .child(button("right", "New terminal on the right", Some(Edge::Right), sign(Edge::Right)))
+            .child(button("down", "New terminal below", Some(Edge::Down), sign(Edge::Down)))
+    }
+
+    /// Lies over the content of a group while something is dragged, and shows where a tab would go.
+    fn drop_place(&self, group: GroupId, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // Terminals can be dark while the window is light, and the other way round.
+        let color = gpui::hsla(0.0, 0.0, 0.55, 0.35);
+        let shown = self.drop_at.filter(|(own, _)| *own == group).map(|(_, edge)| {
+            let place = div().absolute().bg(color);
+            match edge {
+                None => place.size_full(),
+                Some(Edge::Left) => place.left_0().top_0().h_full().w(relative(0.5)),
+                Some(Edge::Right) => place.right_0().top_0().h_full().w(relative(0.5)),
+                Some(Edge::Up) => place.left_0().top_0().w_full().h(relative(0.5)),
+                Some(Edge::Down) => place.left_0().bottom_0().w_full().h(relative(0.5)),
+            }
+        });
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(cx.listener(move |shell, event: &DragMoveEvent<MovedTab>, _, cx| {
+                let position = event.event.position;
+                let new = if event.bounds.contains(&position) {
+                    Some((group, edge_at(event.bounds, position)))
+                } else {
+                    // Another group may have said already that it is there.
+                    shell.drop_at.filter(|(own, _)| *own != group)
+                };
+                if new != shell.drop_at {
+                    shell.drop_at = new;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |shell, moved: &MovedTab, window, cx| {
+                let tab = moved.tab;
+                let edge = shell.drop_at.take().filter(|(own, _)| *own == group).and_then(|(_, edge)| edge);
+                let change = |layout: &mut Layout| match edge {
+                    Some(edge) => layout.move_beside(tab, group, edge),
+                    None => layout.move_to(tab, group, usize::MAX),
+                };
+                shell.store.update(cx, |store, cx| store.change_layout(change, cx));
+                shell.focus_tab(window, cx);
+            }))
+            .children(shown)
+    }
+
+    fn tab(
+        &self,
+        group: &Group,
+        at: usize,
+        id: TabId,
+        content: &Content,
+        is_focused: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let is_shown = at == group.active;
+        let mut kind = None;
+        let (label, state) = match content {
+            Content::Agents => ("Agents".to_owned(), None),
+            Content::Terminal(session) => {
+                let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
+                let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
+                let session = store.state.sessions.iter().find(|s| s.id == *session);
+                let name = session.map(title).unwrap_or_default();
+                let given = session.and_then(|session| session.name.clone()).filter(|name| !name.is_empty());
+                kind = agent.map(|agent| agent.kind);
+                let own = |agent: &Agent| agent.task.clone().unwrap_or_else(|| agent.kind.label().to_owned());
+                let label = given.unwrap_or_else(|| agent.map_or(name, own));
+                (label, agent.map(state_of))
+            }
+        };
+        let label: SharedString = label.into();
+        let group_id = group.id;
+        let shell = cx.weak_entity();
+        let renamed = match content {
+            Content::Terminal(session) => Some(session.clone()),
+            Content::Agents => None,
+        };
+        let close = div()
+            .id(SharedString::from(format!("close-{id:?}")))
+            .px(px(4.0))
+            .text_color(palette.faint)
+            .hover(|style| style.text_color(palette.text))
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                cx.stop_propagation();
+                shell.close_tab(id, window, cx);
+            }))
+            .child("\u{d7}");
+        div()
+            .id(SharedString::from(format!("tab-{id:?}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.0))
+            .max_w(px(260.0))
+            .h_full()
+            .pl(px(12.0))
+            .pr(px(6.0))
+            .text_size(px(12.0))
+            .border_r_1()
+            .border_color(palette.line)
+            .cursor_pointer()
+            .text_color(if is_shown { palette.text } else { palette.dim })
+            .when(is_shown, |tab| tab.bg(palette.ground))
+            .when(is_shown && is_focused, |tab| {
+                tab.child(div().absolute().top_0().left_0().w_full().h(px(2.0)).bg(palette.text))
+            })
+            .hover(|style| style.text_color(palette.text))
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.show(id), cx));
+                shell.focus_tab(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |shell, _, window, cx| shell.close_tab(id, window, cx)),
+            )
+            .on_drag(MovedTab { tab: id, label: label.clone() }, |moved, _, _, cx| {
+                cx.new(|_| Ghost(moved.label.clone()))
+            })
+            .on_drop(cx.listener(move |shell, moved: &MovedTab, window, cx| {
+                cx.stop_propagation();
+                let tab = moved.tab;
+                shell.store.update(cx, |store, cx| {
+                    store.change_layout(|layout| layout.move_to(tab, group_id, at), cx);
+                });
+                shell.focus_tab(window, cx);
+            }))
+            .children(state.map(|state| palette.mark(state)))
+            .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
+            .child(div().min_w_0().truncate().child(label))
+            .child(close)
+            .context_menu(move |menu, _, _| {
+                let split = |label, edge| {
+                    Self::does(&shell, label, move |shell, window, cx| {
+                        shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.focus(group_id), cx));
+                        shell.new_terminal(Some(edge), window, cx);
+                    })
+                };
+                let menu = match &renamed {
+                    Some(session) => Self::session_menu(&shell, session, menu).separator(),
+                    None => menu,
+                };
+                menu.item(split("Split right", Edge::Right)).item(split("Split down", Edge::Down))
+            })
+    }
+
+    /// Below a terminal whose program has ended.
+    fn ending(&self, session: &SessionId, link: &Link, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let palette = Palette::get(cx);
+        let is_cut_off = self.store.read(cx).state.sessions.iter().any(|s| s.id == *session && s.is_cut_off());
+        let (text, can_restart) = match link {
+            Link::Ended(_) if is_cut_off => ("Cut off when the daemon ended".to_owned(), true),
+            Link::Ended(Some(code)) => (format!("Ended with code {code}"), true),
+            Link::Ended(None) => ("Ended by a signal".to_owned(), true),
+            Link::Broken(why) => (why.clone(), false),
+            Link::Connecting | Link::Live => return None,
+        };
+        let (again, gone) = (session.clone(), session.clone());
+        let restart = self.button("restart", "Restart", true, cx).on_click(cx.listener(move |shell, _, _, cx| {
+            shell.ask(Request::RestartSession { session: again.clone(), size: None }, cx);
+        }));
+        let forget = self.button("forget", "Close", false, cx).on_click(cx.listener(move |shell, _, _, cx| {
+            shell.ask(Request::ForgetSession { session: gone.clone() }, cx);
+        }));
+        let bar = div().flex().flex_none().items_center().gap(px(8.0)).px(px(12.0)).py(px(6.0));
+        let bar = bar.bg(palette.panel).border_t_1().border_color(palette.line).text_size(px(12.0));
+        let failed = matches!(link, Link::Ended(Some(1..)) | Link::Broken(_));
+        let mark = palette.mark(if failed { NodeState::Failed } else { NodeState::Stopped });
+        let bar = bar.child(mark).child(div().flex_1().text_color(palette.dim).child(text));
+        Some(if can_restart { bar.child(restart).child(forget) } else { bar })
+    }
+
+    /// Ends what runs in the tab, after a question when that could lose something.
+    pub(crate) fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
+        let session = match content {
+            Some(Content::Terminal(session)) => session,
+            Some(Content::Agents) => {
+                self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
+                self.focus_tab(window, cx);
+                return;
+            }
+            None => return,
+        };
+        self.close_session(session, window, cx);
+    }
+
+    pub(crate) fn close_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        if store.state.sessions.iter().any(|s| s.id == session && s.is_running()) {
+            // The daemon knows whether something would be lost. Only then the user is asked.
+            let close = store.request(Request::CloseSession { session: session.clone(), force: false }, cx);
+            cx.spawn_in(window, async move |shell, cx| {
+                let answer = close.await;
+                // The window may be gone.
+                let _ = shell.update_in(cx, |shell, window, cx| match answer {
+                    Ok(_) => {}
+                    Err(failure) if failure.kind == FailureKind::Conflict && shell.modal.is_none() => {
+                        shell.ask_stop(session, window, cx);
+                    }
+                    Err(failure) => {
+                        shell.trouble = Some(failure.message.into());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.ask(Request::ForgetSession { session }, cx);
+        }
+    }
+}

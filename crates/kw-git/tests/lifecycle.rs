@@ -67,6 +67,62 @@ fn status(dir: &Path) -> String {
 }
 
 #[test]
+fn given_remote_with_a_short_name_for_its_address_when_refreshing_then_the_owner_is_known() {
+    // Given
+    let mut s = setup();
+    let before = s.service.project(&s.project).unwrap().forge.clone();
+    git(&s.repo, &["config", "url.https://github.com/.insteadOf", "gh:"]);
+    git(&s.repo, &["remote", "add", "origin", "gh:acme/shop.git"]);
+
+    // When
+    s.service.refresh(&s.project).unwrap();
+
+    // Then
+    let forge = s.service.project(&s.project).unwrap().forge.clone().unwrap();
+    assert_eq!(before, None);
+    assert_eq!((forge.host.as_str(), forge.owner.as_str()), ("github.com", "acme"));
+}
+
+#[test]
+fn given_project_in_a_group_when_refreshing_and_starting_again_then_it_is_still_there() {
+    // Given
+    let mut s = setup();
+
+    // When
+    s.service.group_project(&s.project, Some(" Work ")).unwrap();
+    s.service.refresh(&s.project).unwrap();
+    let again = s.world.service();
+    let kept = again.project(&s.project).unwrap().group.clone();
+    s.service.group_project(&s.project, None).unwrap();
+
+    // Then
+    assert_eq!(kept.as_deref(), Some("Work"));
+    assert_eq!(s.service.project(&s.project).unwrap().group, None);
+}
+
+#[rstest]
+#[case::other_name("Work", Some(" Paid  work "), Some("Paid work"))]
+#[case::none("Work", None, None)]
+#[case::another_group("Private", Some("Paid work"), Some("Work"))]
+fn given_project_in_a_group_when_renaming_a_group_then_only_its_projects_follow_also_after_a_restart(
+    #[case] from: &str,
+    #[case] to: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let mut s = setup();
+    s.service.group_project(&s.project, Some("Work")).unwrap();
+
+    // When
+    s.service.rename_group(from, to).unwrap();
+
+    // Then
+    let again = s.world.service();
+    let groups = [&s.service, &again].map(|service| service.project(&s.project).unwrap().group.clone());
+    assert_eq!(groups, [expected, expected].map(|group| group.map(str::to_owned)));
+}
+
+#[test]
 fn given_taken_name_when_creating_twice_then_number_is_added_and_ports_differ() {
     // Given
     let mut s = setup();

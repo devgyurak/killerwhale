@@ -18,7 +18,10 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | planned | |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
-| Ghostty settings import | `src/main/ghostty` | candidate | |
+| Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
+| Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | in progress | `kw-core`, `kw-app`, `kw-gui` |
+| Keeping the computer awake | `src/main/power` | in progress | `kw-app`, `kw-host` |
+| Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
@@ -63,6 +66,10 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Workers may not settle, stop, or answer for work that is not below their own; Orca leaves that to the brief | One confused worker would undo the work of others |
 | No groups by kind of agent or worktree, message types, priorities, or receipts of repeated requests | Not needed by a coordinator so far; `all` reaches every worker of the run |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
+| Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
+| The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
+| Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
+| Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 
 ### Subfolder recognition
 
@@ -83,7 +90,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | A link to another worktree is in the place of a deleted one, also a locked one | Belongs to the worktree the link leads to |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
-| A project is named on the command line by a folder, as in `kw project refresh .` or `--project packages/web` | Any folder of the project will do, also one of a linked worktree. One that does not exist names nothing |
+| A project is named on the command line by a folder, as in `kw project refresh .` or `--project packages/web` | Any folder of the project will do, also one of a linked worktree. One that does not exist names nothing, and only `kw project rm` wants the folder of the project itself |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
 | Started in a linked worktree of a repository made with `--separate-git-dir`, where git cannot tell the main folder | Belongs to that worktree, if the repository is a project. If not, `project add` asks for the main folder |
 | A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |
@@ -114,7 +121,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |
-| Tree of agents, workers, and their subagents per project | User decision. The data and `kw agent tree` exist, the diagram is planned | in progress |
+| Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman` | planned |
 
 ## Moving the pinned commit

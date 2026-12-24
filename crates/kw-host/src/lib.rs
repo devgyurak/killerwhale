@@ -1,5 +1,6 @@
 //! File system, clock, randomness, processes and stored screens.
 
+mod power;
 mod processes;
 
 #[cfg(target_os = "macos")]
@@ -20,6 +21,7 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use rustix::fs::{Mode, OFlags};
 
+pub use power::SystemPower;
 pub use processes::SystemProcesses;
 
 pub struct SystemFiles;

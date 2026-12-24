@@ -61,6 +61,58 @@ fn given_monorepo_when_working_from_a_subfolder_then_terminal_belongs_to_its_wor
 }
 
 #[test]
+fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept() {
+    // Given
+    let world = World::new();
+    let before = world.kw("", &["awake"]);
+
+    // When
+    world.kw("", &["awake", "off"]);
+    world.kw("", &["daemon", "stop"]);
+
+    // Then
+    assert_eq!(before, "agents  (may sleep)");
+    assert_eq!(world.kw("", &["awake"]), "off  (may sleep)");
+}
+
+#[test]
+fn given_agent_at_work_when_looking_then_the_computer_is_kept_awake_as_when_asked_to_always() {
+    // Given
+    let world = World::new();
+    let busy = AGENT.replace("tell Stop", "sleep 60");
+    world.tool("claude", &busy);
+    world.kw("app", &["project", "add"]);
+    let always = [world.kw("", &["awake", "always"]), world.kw("", &["awake"])];
+    world.kw("", &["awake", "agents"]);
+
+    // When
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let before = world.kw("", &["awake"]);
+    world.kw("", &["agent", "send", "claude", "the login"]);
+
+    // Then
+    assert_eq!(always[1], "always  (kept awake)");
+    assert_eq!(before, "agents  (may sleep)");
+    world.until("the computer is kept awake", || world.kw("", &["awake"]) == "agents  (kept awake)");
+}
+
+#[test]
+fn given_group_when_renaming_it_then_its_projects_are_listed_under_the_new_name() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["project", "group", "app", "Work"]);
+
+    // When
+    world.kw("", &["project", "rename-group", "Work", "Paid"]);
+
+    // Then
+    assert!(world.kw("", &["project", "list"]).ends_with("(Paid)"));
+    assert!(world.refusal("", &["project", "rename-group", "Work", "Other"]).contains("Work"));
+}
+
+#[test]
 fn given_running_terminal_when_client_is_gone_then_it_can_be_read_written_and_waited_for() {
     // Given
     let world = World::new();
@@ -87,6 +139,27 @@ fn given_terminal_that_keeps_running_when_waiting_runs_out_then_exit_code_says_s
 
     // Then
     assert_eq!(out.status.code(), Some(75));
+}
+
+#[test]
+fn given_terminal_when_closing_it_then_an_idle_shell_goes_at_once_and_work_only_when_forced() {
+    // Given
+    let world = World::new();
+    let idle = world.id("app", &["terminal", "create", "--", "bash", "--norc", "--noprofile", "-i"]);
+    let working = world.id("app", &["terminal", "create", "--", "sleep", "600"]);
+    world.kw("", &["terminal", "send", &idle, "--enter", "echo rea''dy"]);
+    world.until_shown(&idle, "ready");
+
+    // When
+    let refused = world.refusal("", &["terminal", "close", &working]);
+    // It may still be on its way back to the prompt.
+    world.until("the end of the idle one", || world.run("", &["terminal", "close", &idle]).status.success());
+    world.kw("", &["terminal", "close", "--force", &working]);
+
+    // Then
+    assert!(refused.contains("something runs in terminal"), "{refused}");
+    let left = world.kw("", &["--json", "status"]);
+    assert!(!left.contains(&idle) && !left.contains(&working), "{left}");
 }
 
 #[test]
@@ -772,6 +845,36 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     world.until_listed("idle");
 }
 
+/// A computer that shuts down sends the signal.
+#[rstest]
+#[case::told_to("$KW daemon stop --force")]
+#[case::shutting_down("kill -TERM $PID")]
+fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_cut_off_and_the_agent_goes_on(
+    #[case] end: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    let shell = world.id("app/packages/web", &["terminal", "create"]);
+    world.until_listed("idle");
+    let pid = world.daemon_pid();
+
+    // When
+    let mut ends = Command::new("sh");
+    isolated(&mut ends, &world.path(""));
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
+    let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    let state_of = |id: &str| find(&state["sessions"], |session| session["id"] == id)["state"].clone();
+    assert!(has_ended);
+    assert_eq!([state_of(&terminal), state_of(&shell)], ["interrupted", "interrupted"]);
+    world.until_shown(&terminal, "--resume talk-1");
+}
+
 /// The terminal itself was started elsewhere, so its own folder is still there.
 #[test]
 fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
@@ -1131,6 +1234,20 @@ fn given_folder_that_does_not_exist_when_a_project_is_to_be_removed_then_the_one
     // Then
     assert!(said.contains("no project matches"), "{said}");
     assert!(world.kw("", &["project", "list"]).contains("app"));
+}
+
+#[test]
+fn given_folder_inside_a_project_when_it_is_to_be_removed_then_the_project_stays() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let said = world.refusal("app", &["project", "rm", "packages/web"]);
+
+    // Then
+    assert!(said.contains("no project matches"), "{said}");
+    assert_eq!(world.kw("app", &["project", "rm", "."]), "done");
 }
 
 /// Nobody has refreshed it under its new name.
@@ -1814,4 +1931,84 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     // Then
     assert!(ended.is_ok(), "{ended:?}");
     assert!(String::from_utf8_lossy(&everything).contains("exited"));
+}
+
+/// Another window or command that follows the state would try to start them again in the daemon that is ending.
+#[test]
+fn given_somebody_who_follows_when_the_daemon_is_told_to_end_then_they_never_hear_of_cut_off_terminals() {
+    // Given
+    let world = World::new();
+    let slow = "trap '' HUP TERM; echo ready; while :; do sleep 0.1; done";
+    let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", slow]);
+    world.id("app", &["terminal", "create"]);
+    world.until_shown(&terminal, "ready");
+    let mut states = world.client().subscribe().unwrap();
+
+    // When
+    let first = states.recv().unwrap();
+    // What they have not read when the daemon is gone would be lost.
+    let mut stop = world.command(&world.path(""), &["daemon", "stop", "--force"]).spawn().unwrap();
+    let heard: Vec<_> = std::iter::once(first).chain(std::iter::from_fn(|| states.recv().ok())).collect();
+
+    // Then
+    assert!(stop.wait().unwrap().success());
+    let cut_off = heard.iter().flat_map(|state| &state.sessions).filter(|session| session.is_cut_off()).count();
+    assert_eq!((heard[0].sessions.len(), cut_off), (2, 0));
+}
+
+#[test]
+fn given_agent_that_has_just_ended_by_itself_when_the_daemon_ends_then_it_was_not_cut_off() {
+    // Given
+    let world = World::with_agent();
+    let run = format!("'{}'; echo over; exec cat", world.path("tools/claude").display());
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "/bin/sh", "-c", &run]);
+    world.until_listed("idle");
+    let before: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let pid = find(&before, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-9", &pid]).status().unwrap();
+    world.until_shown(&terminal, "over");
+    world.kw("", &["daemon", "stop", "--force"]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    assert!(kill.success());
+    assert_eq!(find(&state["sessions"], |session| session["id"] == terminal)["state"], "interrupted");
+    assert_eq!(state["agents"].as_array().unwrap().iter().filter(|agent| agent["cut_off"] == true).count(), 0);
+}
+
+#[test]
+fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one() {
+    // Given
+    let world = World::new();
+    world.tool("awake", "#!/bin/sh\necho held > \"$HOME/held\"\nexec cat\n");
+    let mut command = world.command(&world.path("app"), &["awake", "always"]);
+
+    // When
+    let is_done = command.env("KILLERWHALE_AWAKE_WITH", world.path("tools/awake")).status().unwrap().success();
+
+    // Then
+    assert!(is_done);
+    world.until("our program runs", || world.path("held").exists());
+}
+
+/// A computer that shuts down ends all programs at once, and agents can be faster than the daemon.
+#[test]
+fn given_agent_when_it_gets_the_signal_together_with_the_daemon_then_it_was_cut_off_and_goes_on() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let agent = find(&agents, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-TERM", &world.daemon_pid().to_string(), &agent]).status().unwrap();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "--resume talk-1");
 }

@@ -1,0 +1,525 @@
+//! What the window knows: the state of the daemon, and how the window looks.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
+use kw_app::api::{Failure, FailureKind, Reply, Request, State};
+use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::graph::NodeState;
+use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
+use kw_core::layout::Layout;
+use kw_core::project::{Millis, Project, Workspace};
+use kw_core::session::Session;
+use kw_core::ui::Ui;
+
+use crate::link::{Shared, off_thread};
+
+/// Agents show what they did in this time.
+pub const HISTORY: Millis = 30 * 60 * 1000;
+/// Changes of one agent that are kept. One that changes all the time would fill the memory.
+const MOST_CHANGES: usize = 500;
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// How long the end of the application waits for the daemon to take the last changes.
+const LAST_SAVE: Duration = Duration::from_millis(300);
+const TRY_AGAIN: Duration = Duration::from_secs(1);
+
+pub fn now() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(0))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    /// Nothing is known yet.
+    Opening,
+    Live,
+    Lost(String),
+}
+
+enum Update {
+    State(Box<State>),
+    Lost(Failure),
+}
+
+/// Something went wrong that the user asked for.
+pub struct Trouble(pub Failure);
+
+pub struct Store {
+    backend: Shared,
+    pub state: State,
+    pub connection: Connection,
+    pub ui: Ui,
+    /// The stored look has arrived. Before that it must not be overwritten.
+    is_ready: bool,
+    is_loading: bool,
+    history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
+    may_start: Arc<AtomicBool>,
+    saving: Option<Task<()>>,
+    is_unsaved: bool,
+    saver: mpsc::Sender<Look>,
+    _release: Subscription,
+    _following: Task<()>,
+}
+
+impl EventEmitter<Trouble> for Store {}
+
+/// How the window looks, on its way to the daemon.
+struct Look {
+    ui: Box<Ui>,
+    done: mpsc::Sender<()>,
+}
+
+/// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
+/// sent.
+fn save_looks(backend: Shared) -> mpsc::Sender<Look> {
+    let (saver, looks) = mpsc::channel::<Look>();
+    std::thread::spawn(move || {
+        while let Ok(first) = looks.recv() {
+            let newest = looks.try_iter().last().unwrap_or(first);
+            // The next change saves it again.
+            drop(backend.request(Request::SaveUi { ui: newest.ui }));
+            // Nobody waits for it, unless the application ends.
+            let _ = newest.done.send(());
+        }
+    });
+    saver
+}
+
+/// Moves one to the place of another. Those in between make room.
+fn put_at<T: PartialEq>(all: &mut Vec<T>, one: &T, onto: &T) {
+    let place = |wanted: &T| all.iter().position(|own| own == wanted);
+    if let (Some(from), Some(to)) = (place(one), place(onto)) {
+        let one = all.remove(from);
+        all.insert(to, one);
+    }
+}
+
+/// Projects that stand together. Those without a name come first.
+pub struct Shelf<'a> {
+    pub name: Option<&'a str>,
+    pub is_open: bool,
+    pub projects: Vec<&'a Project>,
+}
+
+/// What an agent does, as a mark shows it.
+pub fn state_of(agent: &Agent) -> NodeState {
+    match agent.status.activity {
+        _ if !agent.is_alive() => NodeState::Stopped,
+        Activity::Unknown => NodeState::Unknown,
+        Activity::Working => NodeState::Working,
+        Activity::NeedsYou(_) => NodeState::NeedsYou,
+        Activity::Done(Outcome::Failed) => NodeState::Failed,
+        // What the user has seen is not news any more.
+        Activity::Done(Outcome::Completed) if agent.status.is_unseen() => NodeState::Done,
+        Activity::Done(Outcome::Interrupted) => NodeState::Stopped,
+        Activity::Idle | Activity::Done(Outcome::Completed) => NodeState::Idle,
+    }
+}
+
+impl Store {
+    pub fn new(backend: Shared, cx: &mut Context<Self>) -> Self {
+        // Only the newest state matters, so a slow window never falls behind.
+        let newest = Arc::new(Mutex::new(None));
+        let (wake, woken) = async_channel::bounded(1);
+        let may_start = Arc::new(AtomicBool::new(true));
+        let (slot, following, start) = (newest.clone(), backend.clone(), may_start.clone());
+        std::thread::spawn(move || {
+            let tell = |update| {
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
+                !matches!(wake.try_send(()), Err(async_channel::TrySendError::Closed(())))
+            };
+            loop {
+                // It is started once. Somebody who stops it later does not want it back at once.
+                let may_start = start.swap(false, Ordering::SeqCst);
+                let why = following.follow(may_start, &mut |state| tell(Update::State(Box::new(state))));
+                if !tell(Update::Lost(why)) {
+                    return;
+                }
+                std::thread::sleep(TRY_AGAIN);
+            }
+        });
+        let saver = save_looks(backend.clone());
+        let following = cx.spawn(async move |store, cx| {
+            while woken.recv().await.is_ok() {
+                let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let Some(update) = update else { continue };
+                if store.update(cx, |store, cx| store.receive(update, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            backend,
+            state: State::default(),
+            connection: Connection::Opening,
+            ui: Ui::default(),
+            is_ready: false,
+            is_loading: false,
+            history: HashMap::new(),
+            may_start,
+            saving: None,
+            is_unsaved: false,
+            saver,
+            _release: cx.on_release(|store, _| store.save_now()),
+            _following: following,
+        }
+    }
+
+    pub fn backend(&self) -> &Shared {
+        &self.backend
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.is_ready
+    }
+
+    /// The user wants a daemon that was stopped back.
+    pub fn start_daemon(&self) {
+        self.may_start.store(true, Ordering::SeqCst);
+    }
+
+    fn receive(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::State(state) => {
+                self.follow_groups(&state);
+                self.state = *state;
+                // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
+                self.state.agents.retain(|agent| agent.session.is_some());
+                self.connection = Connection::Live;
+                self.remember();
+                if self.is_ready {
+                    self.arrange();
+                } else {
+                    self.load(cx);
+                }
+            }
+            Update::Lost(why) => self.connection = Connection::Lost(why.message),
+        }
+        cx.notify();
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.is_loading, true) {
+            return;
+        }
+        let reply = self.request(Request::Ui, cx);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            // An error means that the window is gone.
+            if store.update(cx, |store, cx| store.loaded(reply, cx)).unwrap_or(true) {
+                return;
+            }
+            cx.background_executor().timer(TRY_AGAIN).await;
+            let _ = store.update(cx, |store, cx| {
+                store.is_loading = false;
+                // Otherwise the next state asks for it.
+                if store.connection == Connection::Live {
+                    store.load(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Without the stored look nothing is shown and nothing is stored, or an empty one would replace it.
+    fn loaded(&mut self, reply: Result<Reply, Failure>, cx: &mut Context<Self>) -> bool {
+        match reply {
+            Ok(Reply::Ui(ui)) => {
+                self.ui = *ui;
+                self.is_ready = true;
+                self.arrange();
+                cx.notify();
+            }
+            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon speaks another language"))),
+            Err(failure) => cx.emit(Trouble(failure)),
+        }
+        self.is_ready
+    }
+
+    fn remember(&mut self) {
+        let now = now();
+        for agent in &self.state.agents {
+            let changes = self.history.entry(agent.id.clone()).or_default();
+            let state = state_of(agent);
+            if changes.back().is_none_or(|(_, last)| *last != state) {
+                changes.push_back((if changes.is_empty() { agent.status.since } else { now }, state));
+            }
+            // The one that was true at the beginning of the time shown stays.
+            while changes.len() > MOST_CHANGES || changes.get(1).is_some_and(|(at, _)| at + HISTORY < now) {
+                changes.pop_front();
+            }
+        }
+        let known: BTreeSet<_> = self.state.agents.iter().map(|agent| agent.id.clone()).collect();
+        self.history.retain(|id, _| known.contains(id));
+    }
+
+    /// Changes of an agent, oldest first.
+    pub fn history(&self, agent: &AgentId) -> impl Iterator<Item = (Millis, NodeState)> {
+        self.history.get(agent).into_iter().flatten().copied()
+    }
+
+    /// Fits the tabs and the selection to what there is.
+    fn arrange(&mut self) {
+        let archived = self.state.archives.iter().map(|archive| archive.workspace.id.clone());
+        let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
+        self.ui.keep(&known);
+        self.ui.project_order.retain(|id| self.state.projects.iter().any(|project| project.id == *id));
+        let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id);
+        if !self.ui.selected.as_ref().is_some_and(is_there) {
+            self.ui.selected = self.state.workspaces.first().map(|w| w.id.clone());
+        }
+        for id in self.state.workspaces.iter().map(|w| w.id.clone()).collect::<Vec<_>>() {
+            let terminals = self.terminals(&id);
+            if !terminals.is_empty() || self.ui.layouts.contains_key(&id) {
+                self.ui.layout(&id, &terminals);
+            }
+        }
+    }
+
+    fn terminals(&self, workspace: &WorkspaceId) -> Vec<SessionId> {
+        let own = self.state.sessions.iter().filter(|session| session.workspace.as_ref() == Some(workspace));
+        own.map(|session| session.id.clone()).collect()
+    }
+
+    pub fn selected(&self) -> Option<&Workspace> {
+        let id = self.ui.selected.as_ref()?;
+        self.state.workspaces.iter().find(|w| w.id == *id)
+    }
+
+    pub fn select(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        self.ui.selected = Some(workspace.clone());
+        self.save(cx);
+    }
+
+    /// Tabs of the selected workspace.
+    pub fn layout(&self) -> Option<&Layout> {
+        self.ui.layouts.get(self.ui.selected.as_ref()?)
+    }
+
+    pub fn change_layout(&mut self, change: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
+        let Some(workspace) = self.ui.selected.clone() else { return };
+        change(self.ui.layouts.entry(workspace).or_default());
+        self.save(cx);
+    }
+
+    /// Stores how the window looks, once it has been left alone for a moment.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if !self.is_ready {
+            return;
+        }
+        self.is_unsaved = true;
+        self.saving = Some(cx.spawn(async move |store, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = store.update(cx, |store, _| {
+                drop(store.send_ui());
+            });
+        }));
+    }
+
+    fn send_ui(&mut self) -> mpsc::Receiver<()> {
+        self.is_unsaved = false;
+        let (done, is_done) = mpsc::channel();
+        // The thread lives as long as the sender.
+        let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), done });
+        is_done
+    }
+
+    /// Stores what has not been stored yet, before the application ends.
+    pub fn save_now(&mut self) {
+        if self.is_ready && self.is_unsaved {
+            // The application ends in any case.
+            let _ = self.send_ui().recv_timeout(LAST_SAVE);
+        }
+    }
+
+    /// Asks for something and tells the user when it fails.
+    pub fn ask(&self, request: Request, cx: &mut Context<Self>) {
+        self.ask_then(request, cx, |_, _, _| {});
+    }
+
+    /// Asks the daemon. Whoever asks deals with a failure.
+    pub fn request(&self, request: Request, cx: &App) -> Task<Result<Reply, Failure>> {
+        let backend = self.backend.clone();
+        let reply = off_thread(move || backend.request(request));
+        cx.background_spawn(async move {
+            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            reply.recv().await.unwrap_or_else(|_| gone())
+        })
+    }
+
+    pub fn ask_then(
+        &self,
+        request: Request,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+    ) {
+        let reply = self.request(request, cx);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            store.update(cx, |store, cx| match reply {
+                Ok(reply) => then(store, reply, cx),
+                Err(failure) => cx.emit(Trouble(failure)),
+            })
+        })
+        .detach();
+    }
+
+    /// Was this terminal cut off, and can it go on without running a command of the user again? An agent can when it has
+    /// told which conversation it had; otherwise a new one would start. Without an agent, a shell can.
+    pub fn can_go_on(&self, session: &Session) -> bool {
+        let agent = cut_off_in(&self.state.agents, &session.id);
+        session.is_cut_off() && agent.map_or(session.command.is_empty(), |agent| agent.conversation.is_some())
+    }
+
+    /// The projects as the sidebar shows them.
+    pub fn shelves(&self) -> Vec<Shelf<'_>> {
+        let place = |project: &&Project| self.ui.project_order.iter().position(|id| *id == project.id);
+        let mut projects: Vec<_> = self.state.projects.iter().collect();
+        // New ones come last. Of those, the oldest is first.
+        projects.sort_by_key(|project| place(project).unwrap_or(usize::MAX));
+        let own = |name: Option<&str>| projects.iter().filter(|p| p.group.as_deref() == name).copied().collect();
+        let shelf = |name| Shelf { name: Some(name), is_open: self.is_group_open(name), projects: own(Some(name)) };
+        let first = Shelf { name: None, is_open: true, projects: own(None) };
+        let first = Some(first).filter(|shelf| !shelf.projects.is_empty());
+        first.into_iter().chain(self.groups().into_iter().map(shelf)).collect()
+    }
+
+    fn is_group_open(&self, name: &str) -> bool {
+        !self.ui.collapsed_groups.contains(name)
+    }
+
+    /// Those the user has made in their order, and then what else projects are in, by name.
+    pub fn groups(&self) -> Vec<&str> {
+        let used = self.state.projects.iter().filter_map(|project| project.group.as_deref());
+        let made = |name: &&str| self.ui.groups.iter().any(|own| own == name);
+        let mut others: Vec<_> = used.filter(|name| !made(name)).collect::<BTreeSet<_>>().into_iter().collect();
+        others.sort_by_key(|name| name.to_lowercase());
+        self.ui.groups.iter().map(String::as_str).chain(others).collect()
+    }
+
+    /// When all projects of a group are together in one that nobody knew, another client has given it that name.
+    fn follow_groups(&mut self, new: &State) {
+        let group = |state: &State, id: &ProjectId| {
+            state.projects.iter().find(|project| project.id == *id).and_then(|project| project.group.clone())
+        };
+        let mut known = self.ui.groups.clone();
+        for name in &mut self.ui.groups {
+            let is_in = |project: &&Project| project.group.as_deref() == Some(name.as_str());
+            let own: Vec<_> = self.state.projects.iter().filter(is_in).map(|project| &project.id).collect();
+            let Some(next) = own.first().and_then(|id| group(new, id)) else { continue };
+            let is_new = |project: &Project| project.group.as_ref() != Some(&next);
+            if own.iter().all(|id| group(new, id).as_ref() == Some(&next))
+                && self.state.projects.iter().all(is_new)
+                // Then its projects were put into a group the window has already.
+                && !known.contains(&next)
+            {
+                known.push(next.clone());
+                *name = next;
+            }
+        }
+    }
+
+    /// Writes down how groups and projects stand now, so that one of them can be moved.
+    fn settle_order(&mut self) {
+        let groups: Vec<_> = self.groups().into_iter().map(str::to_owned).collect();
+        let order = self.shelves().into_iter().flat_map(|shelf| shelf.projects).map(|p| p.id.clone()).collect();
+        (self.ui.groups, self.ui.project_order) = (groups, order);
+    }
+
+    pub fn add_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.settle_order();
+        if !self.ui.groups.iter().any(|own| own == name) {
+            self.ui.groups.push(name.to_owned());
+        }
+        self.save(cx);
+    }
+
+    /// The daemon has given a group another name, or taken all projects out of it.
+    pub fn group_renamed(&mut self, from: &str, to: Option<&str>, cx: &mut Context<Self>) {
+        self.settle_order();
+        let is_taken = to.is_some_and(|to| to != from && self.ui.groups.iter().any(|own| own == to));
+        match to.filter(|_| !is_taken) {
+            Some(to) => self.ui.groups.iter_mut().filter(|own| *own == from).for_each(|own| to.clone_into(own)),
+            None => self.ui.groups.retain(|own| own != from),
+        }
+        if self.ui.collapsed_groups.remove(from)
+            && let Some(to) = to.filter(|_| !is_taken)
+        {
+            self.ui.collapsed_groups.insert(to.to_owned());
+        }
+        // The next state of the daemon says the same. Until then the old name would come back.
+        for project in self.state.projects.iter_mut().filter(|project| project.group.as_deref() == Some(from)) {
+            project.group = to.map(str::to_owned);
+        }
+        self.save(cx);
+    }
+
+    /// Gives a group the place of another one.
+    pub fn move_group(&mut self, name: &str, onto: &str, cx: &mut Context<Self>) {
+        self.settle_order();
+        put_at(&mut self.ui.groups, &name.to_owned(), &onto.to_owned());
+        self.save(cx);
+    }
+
+    /// Gives a project the place of another one, also in its group.
+    pub fn move_project(&mut self, id: &ProjectId, onto: &ProjectId, cx: &mut Context<Self>) {
+        let group =
+            |id: &ProjectId| self.state.projects.iter().find(|p| p.id == *id).map(|project| project.group.clone());
+        let (Some(own), Some(group)) = (group(id), group(onto)) else { return };
+        self.settle_order();
+        if own == group {
+            put_at(&mut self.ui.project_order, id, onto);
+        } else {
+            self.ui.project_order.retain(|other| other != id);
+            let at = self.ui.project_order.iter().position(|other| other == onto).unwrap_or(0);
+            self.ui.project_order.insert(at, id.clone());
+            self.ask(Request::GroupProject { project: id.clone(), group }, cx);
+        }
+        self.save(cx);
+    }
+
+    /// Puts a project at the end of a group.
+    pub fn move_into(&mut self, id: &ProjectId, group: Option<&str>, cx: &mut Context<Self>) {
+        self.settle_order();
+        self.ui.project_order.retain(|other| other != id);
+        self.ui.project_order.push(id.clone());
+        self.ask(Request::GroupProject { project: id.clone(), group: group.map(str::to_owned) }, cx);
+        self.save(cx);
+    }
+
+    /// What the user has called a terminal.
+    pub fn given_name(&self, session: Option<&SessionId>) -> Option<String> {
+        let session = self.state.sessions.iter().find(|known| Some(&known.id) == session)?;
+        session.name.clone().filter(|name| !name.is_empty())
+    }
+
+    /// Living agents of a workspace, oldest first.
+    pub fn agents_in(&self, workspace: &WorkspaceId) -> impl Iterator<Item = &Agent> {
+        self.state.agents.iter().filter(move |agent| agent.is_alive() && self.home_of(agent) == Some(workspace))
+    }
+
+    /// Living agents in terminals that belong to no workspace, oldest first.
+    pub fn homeless(&self) -> impl Iterator<Item = &Agent> {
+        let has_home = |agent: &Agent| self.state.workspaces.iter().any(|own| self.home_of(agent) == Some(&own.id));
+        self.state.agents.iter().filter(move |agent| agent.is_alive() && !has_home(agent))
+    }
+
+    /// One that works in a folder of no project is where its terminal is.
+    fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
+        let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
+        agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// The agent that has waited longest for the user, after the one that is shown now.
+    pub fn next_waiting(&self, shown: Option<&SessionId>) -> Option<&Agent> {
+        let mut waiting: Vec<_> =
+            self.state.agents.iter().filter(|agent| agent.wants_attention() && agent.session.is_some()).collect();
+        // Questions stop somebody's work. Finished work only waits to be read.
+        waiting.sort_by_key(|agent| (!matches!(agent.status.activity, Activity::NeedsYou(_)), agent.status.since));
+        let at = waiting.iter().position(|agent| agent.session.as_ref() == shown).map_or(0, |at| at + 1);
+        waiting.get(at).or(waiting.first()).copied()
+    }
+}

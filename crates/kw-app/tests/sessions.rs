@@ -128,6 +128,65 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
     assert_eq!(s.sessions.count_in(&place(&id, "/w/app")), working(1, 0));
 }
 
+#[rstest]
+#[case::agent_in_front("claude", 101, LEADER)]
+#[case::server_in_the_background("node server.js", 102, 102)]
+fn given_program_in_a_terminal_when_closing_it_then_it_is_refused_and_nothing_ends(
+    #[case] command: &str,
+    #[case] pid: u32,
+    #[case] group: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(pid, LEADER, LEADER, command, "/w/app");
+    s.processes.join(pid, group);
+    let session = s.sessions.create(terminal()).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+#[rstest]
+#[case::editor("vim", LEADER)]
+#[case::shell_that_works("-zsh", 0)]
+fn given_leader_that_does_not_wait_at_a_prompt_when_closing_then_it_is_refused(
+    #[case] command: &str,
+    #[case] foreground: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, command, "/w/app");
+    let _ = (foreground != LEADER).then(|| s.processes.use_terminal(LEADER, foreground));
+    let session = s.sessions.create(terminal()).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+}
+
+#[test]
+fn given_system_that_does_not_tell_what_runs_when_closing_a_shell_then_it_is_refused() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    s.processes.fail();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
 /// Any program can print where it is, so only what the system tells counts.
 #[rstest]
 #[case::really_there("/w/fix/packages", working(1, 0))]
@@ -500,4 +559,21 @@ fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_
     // Then
     assert_eq!(left, Err(vec![300, LEADER]));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_terminal_the_user_has_ended_when_the_daemon_ends_before_it_is_gone_then_only_the_others_were_cut_off() {
+    // Given
+    let s = setup();
+    let ids = [s.sessions.create(terminal()).unwrap().id, s.sessions.create(terminal()).unwrap().id];
+    s.sessions.stop(&ids[0]).unwrap();
+
+    // When
+    s.sessions.shut(true).unwrap();
+    s.sessions.stop(&ids[1]).unwrap();
+    s.terminals.sinks.lock().unwrap().iter().for_each(|sink| sink(exit("bye")));
+
+    // Then
+    let states = ids.map(|id| s.sessions.get(&id).unwrap().is_cut_off());
+    assert_eq!(states, [false, true]);
 }

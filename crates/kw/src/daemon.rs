@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 use kw_agents::{LoginShell, Programs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
+use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
+use kw_app::ui::Window;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
-use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
+use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
@@ -29,6 +31,8 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Another program that keeps the computer awake while it runs, for tests.
+const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -79,6 +83,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
+    let window = Window::open(store.clone());
+    let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -92,7 +98,18 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
     let version = VERSION.into();
-    Ok(Arc::new(Engine::new(Parts { workspaces, sessions, teams, files, git, programs, changes, version })))
+    Ok(Arc::new(Engine::new(Parts {
+        workspaces,
+        sessions,
+        teams,
+        window,
+        awake,
+        files,
+        git,
+        programs,
+        changes,
+        version,
+    })))
 }
 
 /// Ends every terminal in an orderly way and leaves.
@@ -206,7 +223,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
-        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name)))
+        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name) || name == AWAKE_WITH))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")
