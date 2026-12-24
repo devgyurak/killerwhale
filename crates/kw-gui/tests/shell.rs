@@ -14,13 +14,16 @@ use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
-use kw_core::id::{ProjectId, SessionId};
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::{Content, Tab};
+use kw_core::notes::Note;
+use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
-use kw_core::ui::{FirstSteps, TerminalLook, Ui};
+use kw_core::ui::{Draft, FilesUi, FirstSteps, TerminalLook, Ui};
 use kw_gui::faces::Faces;
+use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::news::{Herald, Notice};
@@ -896,6 +899,34 @@ fn given_deleted_folders_when_looking_then_only_worktrees_with_something_in_them
 }
 
 #[test]
+fn given_deleted_folders_when_text_or_notes_of_the_user_are_left_then_their_worktrees_stay() {
+    // Given
+    let mut value = busy();
+    value["workspaces"][1]["present"] = json!(false);
+    value["workspaces"][2]["present"] = json!(false);
+    value["sessions"] = json!([]);
+    value["agents"] = json!([]);
+    let draft =
+        Draft { path: FileName("a.md".into()), text: "mine".to_owned(), form: kw_core::text::Form::default(), over: 0 };
+    let files = FilesUi { drafts: vec![draft], ..FilesUi::default() };
+    let note = Note { path: "a.md".into(), first: 1, last: 1, text: "why?".to_owned() };
+    let ui = Ui {
+        files: [(WorkspaceId::new("ws_2"), files)].into(),
+        notes: [(WorkspaceId::new("ws_3"), vec![note])].into(),
+        ..selected("ws_1")
+    };
+
+    // When
+    let desk = desk(ui, value);
+
+    // Then
+    let shown = desk.store.read_with(&desk.cx, |store, _| {
+        store.workspaces_of(&ProjectId::new("pr_1")).map(|w| w.id.to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(shown, ["ws_1", "ws_2", "ws_3"]);
+}
+
+#[test]
 fn given_groups_when_stepping_through_workspaces_then_it_goes_as_the_sidebar_shows_them() {
     // Given
     let mut desk = desk(selected("ws_4"), grouped());
@@ -1069,7 +1100,7 @@ fn given_open_syllable_when_the_terminal_is_opened_anew_then_it_is_sent_there() 
     desk.daemon.print("se_1", Output::Event(StreamEvent::Lagged));
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "a new view", |_| daemon.times_opened("se_1") > 1);
-    desk.cx.run_until_parked();
+    desk.is_live("se_1");
     desk.press("enter", "enter");
 
     // Then
@@ -1386,6 +1417,46 @@ fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_an
     desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
 }
 
+#[test]
+fn given_largest_letters_when_making_them_larger_then_they_stay() {
+    // Given
+    let look = TerminalLook { larger: 40, ..TerminalLook::default() };
+    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-=", "ctrl-=");
+
+    // Then
+    assert_eq!(wears(&desk).larger, 40);
+}
+
+#[test]
+fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of_the_theme() {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("Seaweed"), "background = 102030\n").unwrap();
+    let look = TerminalLook { background: Some([1, 2, 3]), ..TerminalLook::default() };
+    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let places = Places { configs: Vec::new(), themes: vec![themes.path().to_path_buf()] };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(kw_gui::shell::ChangeLook);
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, 800.0, 392.0);
+    desk.write("sea");
+    shot(&mut desk.cx, desk.window.into(), "look-theme");
+    desk.click(MouseButton::Left, 680.0, 428.0);
+
+    // Then
+    let look = wears(&desk);
+    assert_eq!((look.theme.as_deref(), look.background), (Some("Seaweed"), None));
+    assert_eq!(ground(&mut desk, "look-theme-chosen"), [16, 32, 48]);
+}
+
 fn nothing_yet() -> Value {
     json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []})
 }
@@ -1450,6 +1521,22 @@ fn given_folder_outside_of_a_repository_when_adding_it_first_then_it_is_offered_
     // Then
     let is_open = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
     assert_eq!((is_open, steps(&desk).are_over), (true, false));
+}
+
+#[test]
+fn given_last_question_when_a_project_came_from_elsewhere_then_going_on_ends_the_questions() {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    desk.learns(busy());
+
+    // When
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(steps(&desk).are_over);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
 #[test]

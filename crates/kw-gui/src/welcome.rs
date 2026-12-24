@@ -18,7 +18,7 @@ use crate::assets::{icon, icon_of};
 use crate::dialogs::Modal;
 use crate::link::off_thread;
 use crate::look::LookForm;
-use crate::shell::Shell;
+use crate::shell::{Shell, no_dialog};
 use crate::store::Connection;
 use crate::theme::Palette;
 
@@ -195,10 +195,14 @@ impl Shell {
             PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let Ok(chosen) = chosen.await else { return };
             // The window is gone.
-            let _ = shell.update_in(cx, |shell, window, cx| shell.add_first(path, false, window, cx));
+            let _ =
+                shell.update_in(cx, |shell, window, cx| match chosen.map(|paths| paths.into_iter().flatten().next()) {
+                    Ok(Some(path)) => shell.add_first(path, false, window, cx),
+                    Ok(None) => {}
+                    Err(error) => shell.change_welcome(cx, |open| open.error = Some(no_dialog(&error))),
+                });
         })
         .detach();
     }
