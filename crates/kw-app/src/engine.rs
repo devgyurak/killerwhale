@@ -846,6 +846,15 @@ impl Engine {
                     let _ = self.change(|w| w.refresh(&project));
                 }
                 let last = self.sessions.get(&session)?;
+                // Two would work on the same files and in the same conversation.
+                if let Some((kind, pid)) = self.sessions.agents().outlived_in(&session) {
+                    let message = format!(
+                        "{} of this terminal still runs without it (pid {pid}), since the daemon ended without warning. End \
+                         it first",
+                        kind.label()
+                    );
+                    return Err(Failure::new(FailureKind::Conflict, message));
+                }
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
