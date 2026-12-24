@@ -31,6 +31,7 @@ kw-ipc.workspace = true
 kw-lsp.workspace = true
 kw-term.workspace = true
 libghostty-vt.workspace = true
+log.workspace = true
 lsp-types.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
