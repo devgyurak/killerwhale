@@ -15,7 +15,7 @@ use gpui::{
 use kw_gui::ghostty::{Color, CopyOnSelect, CursorShape, Settings};
 use kw_gui::keys::{Shortcut, shortcut};
 use kw_gui::links::Target;
-use kw_gui::terminal::{TerminalSignal, TerminalView};
+use kw_gui::terminal::{Find, TerminalSignal, TerminalView};
 use rstest::rstest;
 use support::{Sent, application, emulator, shot};
 
@@ -693,4 +693,29 @@ fn given_program_that_copies_when_its_output_arrives_then_the_clipboard_has_the_
     // Then
     let text = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
     assert_eq!(text.as_deref(), Some("hi"));
+}
+
+#[test]
+fn given_text_that_was_looked_for_when_several_lines_are_selected_then_the_bar_keeps_it() {
+    // Given
+    let mut cx = application();
+    cx.update(gpui_component::init);
+    let window = open(&mut cx, "one\r\ntwo\r\none", &Settings::default(), &Sent::default());
+    let does = |cx: &mut HeadlessAppContext, action: Box<dyn gpui::Action>| {
+        cx.update_window(window.into(), |_, window, cx| window.dispatch_action(action, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    does(&mut cx, Box::new(Find));
+    type_keys(&mut cx, window, &[("o", Some("o")), ("n", Some("n")), ("e", Some("e"))]);
+
+    // When
+    let all = window.update(&mut cx, |view, _, _| {
+        view.emulator().select_all().unwrap();
+        view.emulator().selected_text().unwrap()
+    });
+    does(&mut cx, Box::new(Find));
+
+    // Then
+    let found = window.update(&mut cx, |view, _, _| view.emulator().matches().count).unwrap();
+    assert_eq!((all.unwrap().as_deref(), found), (Some("one\ntwo\none"), 2));
 }
