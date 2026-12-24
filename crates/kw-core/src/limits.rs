@@ -38,12 +38,11 @@ impl LimitWindow {
         }
     }
 
-    /// How long until it is empty again, such as `2d 1h`. In whole hours, except shortly before.
+    /// How long until it is empty again, such as `2d 1h`. Always in whole hours.
     pub fn left(&self, now: Millis) -> Option<String> {
-        let minutes = self.resets_at?.saturating_sub(now) / 60_000;
-        let (days, hours) = (minutes / 1440, minutes / 60 % 24);
-        Some(match (days, hours) {
-            (0, 0 | 1) => format!("{minutes}m"),
+        let hours = self.resets_at?.saturating_sub(now) / 3_600_000;
+        Some(match (hours / 24, hours % 24) {
+            (0, 0) => "<1h".to_owned(),
             (0, hours) => format!("{hours}h"),
             (days, 0) => format!("{days}d"),
             (days, hours) => format!("{days}d {hours}h"),
@@ -219,8 +218,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::over(0, "0m")]
-    #[case::soon(119, "119m")]
+    #[case::soon(59, "<1h")]
+    #[case::one_hour(119, "1h")]
     #[case::hours(23 * 60 + 59, "23h")]
     #[case::one_day(24 * 60, "1d")]
     #[case::days_and_hours(49 * 60 + 30, "2d 1h")]
