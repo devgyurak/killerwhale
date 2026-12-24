@@ -272,20 +272,24 @@ fn is_one_program(host: &dyn Processes, pid: u32, parent: u32) -> bool {
     host.group_of(pid).zip(host.group_of(parent)).is_none_or(|(own, above)| own == above)
 }
 
-/// Where the shell script is that started the first of these through programs we do not know, like `caffeinate -i claude`.
-/// No agent is written for a shell. What the agent itself starts for a task has a process group of its own.
-fn started_by(
-    host: &dyn Processes,
-    processes: &HashMap<u32, &Process>,
-    chain: &[(u32, Option<AgentKind>)],
-) -> Option<usize> {
-    let (own, kind) = chain.first().and_then(|(pid, kind)| Some((*pid, (*kind)?)))?;
-    let at = chain.iter().skip(1).position(|(_, kind)| kind.is_some())? + 1;
-    let (above, kind_above) = chain[at];
-    let is_shell_script = processes.get(&above).is_some_and(|script| is_shell(&script.arguments));
-    // One that only prints an answer may have been started for the agent as well.
-    let prints = processes.get(&own).is_some_and(|own| runs_once(kind, &own.arguments));
-    (kind_above == Some(kind) && is_shell_script && !prints && is_one_program(host, own, above)).then_some(at)
+/// Takes out the programs we do not know through which a shell script started its agent, like `caffeinate -i claude`. No
+/// agent is written for a shell. What the agent itself starts for a task has a process group of its own.
+fn drop_wrappers(host: &dyn Processes, processes: &HashMap<u32, &Process>, chain: &mut Vec<(u32, Option<AgentKind>)>) {
+    let mut at = 1;
+    while at < chain.len() {
+        let length = chain[at..].iter().take_while(|(_, kind)| kind.is_none()).count();
+        if length > 0
+            && let ((own, Some(kind)), Some((above, kind_above))) = (chain[at - 1], chain.get(at + length).copied())
+        {
+            let is_shell_script = processes.get(&above).is_some_and(|script| is_shell(&script.arguments));
+            // One that only prints an answer may have been started for the agent as well.
+            let prints = processes.get(&own).is_some_and(|own| runs_once(kind, &own.arguments));
+            if kind_above == Some(kind) && is_shell_script && !prints && is_one_program(host, own, above) {
+                chain.drain(at..at + length);
+            }
+        }
+        at += 1;
+    }
 }
 
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
@@ -302,13 +306,9 @@ fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &Ha
     let is_same = |(pid, kind): &(u32, Option<AgentKind>), (above, kind_above): &(u32, Option<AgentKind>)| {
         kind == kind_above && (kind.is_none() || is_one_program(host, *pid, *above))
     };
-    let agent = chain.iter().position(|(_, kind)| kind.is_some()).unwrap_or_default();
-    if let Some(script) = started_by(host, processes, &chain[agent..]) {
-        chain.drain(..agent + script);
-    }
-    let same: Vec<_> = chain.chunk_by(is_same).collect();
-    let agents: Vec<_> =
-        same.iter().filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
+    drop_wrappers(host, processes, &mut chain);
+    let same = chain.chunk_by(is_same);
+    let agents: Vec<_> = same.filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
     match agents.as_slice() {
         [] => Family::None,
         [(pid, kind)] => Family::Of(*pid, *kind),

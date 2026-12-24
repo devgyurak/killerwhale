@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::{AgentPorts, Agents, Place};
 use kw_app::changes::Changes;
 use kw_app::sessions::Move;
-use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Signal};
+use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Parent, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
@@ -339,6 +339,55 @@ fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_it_rep
     assert_eq!(agent.crew, Crew::default());
 }
 
+/// Installed with npm it is a launcher and the program.
+#[rstest]
+#[case::reports_after_a_look(true)]
+#[case::reports_first(false)]
+fn given_script_that_starts_a_launcher_through_a_program_nobody_knows_when_it_reports_then_all_are_one_agent(
+    #[case] is_seen: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i codex", "/w/app");
+    s.processes.run(202, 201, LEADER, "node /opt/bin/codex", "/w/fix/packages/web");
+    s.processes.run(203, 202, LEADER, "/opt/lib/codex-aarch64-apple-darwin", "/w/fix/packages/web");
+    (201..=203).for_each(|pid| s.processes.join(pid, 200));
+    is_seen.then(|| s.scan());
+
+    // When
+    let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"});
+    s.agents.report(AgentKind::Codex, 203, &event, &places, &owner);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.workspace), (Some(200), Some(WorkspaceId::new("ws_fix"))));
+    assert_eq!((agent.conversation.as_deref(), agent.status.activity), (Some("talk-1"), Activity::Working));
+    assert_eq!(agent.crew, Crew::default());
+}
+
+#[test]
+fn given_agent_behind_a_program_nobody_knows_when_it_starts_others_then_only_those_are_below_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
+    s.processes.run(202, 201, LEADER, "claude", "/w/app/packages");
+    s.processes.run(203, 202, LEADER, "claude -p title", "/w/app");
+    (201..=203).for_each(|pid| s.processes.join(pid, 200));
+
+    // When
+    s.processes.run(204, 202, LEADER, "/bin/zsh -c codex", "/w/app");
+    s.processes.run(205, 204, LEADER, "codex", "/w/app");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    let below: Vec<_> = agent.crew.members().iter().map(|one| (one.id.starts_with("pid:205@"), &one.parent)).collect();
+    assert_eq!(below, [(true, &Parent::Agent)]);
+}
+
 #[test]
 fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_looking_then_the_folder_of_the_agent_counts()
 {
@@ -358,18 +407,21 @@ fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_lookin
 
 /// An agent starts the commands for its tasks in process groups of their own.
 #[rstest]
-#[case::another_group("claude", 203)]
-#[case::only_prints("claude -p title", 200)]
-fn given_agent_below_a_script_when_it_starts_another_through_a_shell_then_that_one_does_not_speak_for_it(
+#[case::by_the_agent_in_another_group(201, "claude", 203)]
+#[case::by_the_agent_and_only_prints(201, "claude -p title", 200)]
+#[case::by_the_script_in_another_group(200, "claude", 203)]
+#[case::by_the_script_and_only_prints(200, "claude -p title", 200)]
+fn given_agent_below_a_script_when_another_is_started_through_a_shell_then_that_one_does_not_speak_for_it(
+    #[case] parent: u32,
     #[case] command: &str,
     #[case] group: u32,
 ) {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
-    s.processes.run(203, 200, LEADER, "/bin/zsh -c run", "/w/app");
-    s.processes.run(204, 203, LEADER, command, "/w/fix/packages/web");
     s.processes.run(201, 200, LEADER, "claude", "/w/app/packages");
+    s.processes.run(203, parent, LEADER, "/bin/zsh -c run", "/w/app");
+    s.processes.run(204, 203, LEADER, command, "/w/fix/packages/web");
     s.processes.join(201, 200);
     [203, 204].into_iter().for_each(|pid| s.processes.join(pid, group));
     s.scan();
