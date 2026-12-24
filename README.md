@@ -23,6 +23,9 @@ You need Rust, which `rust-toolchain.toml` selects, and git. On macOS also the c
 sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers
 ```
 
+The window needs Vulkan. On a computer without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3)
+and worked with those of Debian 13 (Mesa 25.0).
+
 Then:
 
 ```bash
