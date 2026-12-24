@@ -175,4 +175,53 @@ mod tests {
         // Then
         assert_eq!(built, path("/w/app"));
     }
+
+    #[cfg(target_os = "macos")]
+    #[rstest]
+    #[case::inside("/w/app", "/w/app/docs", true, true)]
+    #[case::longer_name("/w/app", "/w/app-old", true, false)]
+    #[case::longer_name_in_another_case("/w/app", "/w/App-old/docs", true, false)]
+    #[case::folder_above("/w/app/docs", "/w/app", true, false)]
+    #[case::other_case_where_it_does_not_matter("/w/app", "/W/App/docs", true, true)]
+    #[case::other_case_where_it_matters("/w/app", "/w/App/docs", false, false)]
+    #[case::other_unicode_form("/w/caf\u{e9}", "/w/cafe\u{301}/docs", false, true)]
+    #[case::other_unicode_form_and_case("/w/CAF\u{c9}", "/w/cafe\u{301}/docs", true, true)]
+    #[case::unlike_letters("/w/cafe", "/w/caf\u{e9}", true, false)]
+    fn given_two_names_when_the_folder_is_gone_then_only_spellings_of_it_match(
+        #[case] folder: &str,
+        #[case] other: &str,
+        #[case] ignores_case: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let (folder, other) = (path(folder), path(other));
+
+        // When
+        let found = folder.may_have_contained(&other, ignores_case);
+
+        // Then
+        assert_eq!(found, expected);
+        assert!(!folder.may_have_been(&other, ignores_case));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn given_name_that_is_not_text_when_the_folder_is_gone_then_the_names_around_it_still_count() {
+        // Given
+        let raw = |bytes: &[u8]| {
+            CanonicalPath::new(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)))
+                .unwrap()
+        };
+        let inside = raw(b"/w/App/\xff");
+
+        // When
+        let found = [
+            path("/w/app").may_have_contained(&inside, true),
+            raw(b"/w/app/\xff").may_have_been(&inside, true),
+            raw(b"/w/app/\xfe").may_have_been(&inside, true),
+        ];
+
+        // Then
+        assert_eq!(found, [true, true, false]);
+    }
 }
