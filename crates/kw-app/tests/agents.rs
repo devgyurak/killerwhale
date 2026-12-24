@@ -320,7 +320,7 @@ fn given_agent_behind_a_program_nobody_knows_when_its_script_has_an_answer_print
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
     s.processes.run(202, 201, LEADER, "claude", "/w/app");
-    [201, 202].map(|pid| s.processes.join(pid, 200));
+    [201, 202].iter().for_each(|pid| s.processes.join(*pid, 200));
     s.scan();
     let before = s.only().id;
 
