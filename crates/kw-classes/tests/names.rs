@@ -278,3 +278,71 @@ fn given_file_when_reading_then_it_is_shown_with_all_of_its_lines() {
     // Then
     assert_eq!((map.classes[0].places[0].first, map.classes[0].places[0].last), (1, 3));
 }
+
+/// Files that all lead to each other. Following every way through them would not end within a lifetime.
+fn circle(file: impl Fn(usize, &[usize]) -> (String, String)) -> Vec<(String, String)> {
+    let others = |own: usize| (0..12).filter(|other| *other != own).collect::<Vec<_>>();
+    (0..12).map(|own| file(own, &others(own))).collect()
+}
+
+fn named(prefix: &str, others: &[usize], separator: &str) -> String {
+    others.iter().map(|other| format!("{prefix}{other}")).collect::<Vec<_>>().join(separator)
+}
+
+#[rstest]
+#[case::interfaces(
+    circle(|own, others| (format!("a/I{own}.java"), format!("package a; interface I{own} extends {} {{}}", named("I", others, ", ")))),
+    ("a/Cart.java", "package a; class Cart implements I0 { Missing one; Inner two; }"),
+    ("a/Base.java", "package a; class Base { class Inner {} }"),
+    &["a/Cart Implements a/I0"]
+)]
+#[case::modules(
+    circle(|own, others| (format!("m{own}.ts"), others.iter().map(|other| format!("export * from './m{other}';\n")).collect::<String>() + &format!("export class C{own} {{}}"))),
+    ("cart.ts", "import { C7, Missing } from './m0';\nclass Cart { one: C7; two: Missing }"),
+    ("other.ts", "export class Missing {}"),
+    &["cart/Cart Holds m7/C7"]
+)]
+#[case::names_for_a_choice(
+    circle(|own, others| (format!("t{own}.ts"), format!("{}export type T{own} = {} | O{own};\nexport class O{own} {{}}", others.iter().map(|other| format!("import {{ T{other} }} from './t{other}';\n")).collect::<String>(), named("T", others, " | ")))),
+    ("cart.ts", "import { T0 } from './t0';\nclass Cart { one: T0 }"),
+    ("other.ts", "export class O0 {}"),
+    &["cart/Cart Holds t0/O0", "cart/Cart Holds t1/O1", "cart/Cart Holds t10/O10", "cart/Cart Holds t11/O11", "cart/Cart Holds t2/O2", "cart/Cart Holds t3/O3", "cart/Cart Holds t4/O4", "cart/Cart Holds t5/O5", "cart/Cart Holds t6/O6", "cart/Cart Holds t7/O7", "cart/Cart Holds t8/O8", "cart/Cart Holds t9/O9"]
+)]
+fn given_files_that_lead_to_each_other_when_linking_then_it_ends_with_what_is_there(
+    #[case] files: Vec<(String, String)>,
+    #[case] cart: (&str, &str),
+    #[case] other: (&str, &str),
+    #[case] expected: &[&str],
+) {
+    // Given
+    let files = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).chain([cart, other]);
+    let files: Vec<_> = files.collect();
+
+    // When
+    let map = map(&files);
+
+    // Then
+    let mut of_cart = relations(&map);
+    of_cart.retain(|relation| relation.contains("Cart "));
+    assert_eq!(of_cart, expected);
+}
+
+#[test]
+fn given_many_levels_of_interfaces_when_linking_then_each_type_in_them_is_found_once() {
+    // Given
+    let level = |at: usize| {
+        let above = format!(" extends A{0}, B{0}, C{0}", at + 1);
+        let all = ["A", "B", "C"].map(|name| format!("interface {name}{at}{above} {{}}\n"));
+        all.concat()
+    };
+    let text: String = (0..40).map(level).collect();
+    let top = "interface A40 { class Inner {} }\ninterface B40 {}\ninterface C40 {}\nclass Cart implements A0 { Inner one; }\n";
+
+    // When
+    let map = map(&[("a/All.java", &format!("package a;\n{text}{top}"))]);
+
+    // Then
+    let mut of_cart = relations(&map);
+    of_cart.retain(|relation| relation.contains("Cart "));
+    assert_eq!(of_cart, ["a/Cart Holds a/A40/Inner", "a/Cart Implements a/A0"]);
+}

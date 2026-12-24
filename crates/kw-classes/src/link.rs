@@ -3,7 +3,9 @@
 //! What is not certain is not a relation: a name that fits several classes, or one that nothing in the file explains,
 //! is listed as unresolved instead.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 
 use kw_core::classes::{
     Amount, Class, ClassKind, ClassMap, Doubt, Member, MemberKind, Place, Relation, RelationKind, Unresolved,
@@ -118,6 +120,35 @@ struct Scope<'a> {
     is_in_body: bool,
 }
 
+/// What was asked on the way to one answer. Many ways can lead to the same place, and some lead back, so without this
+/// the work would double with every level.
+struct Asked<K, V>(RefCell<HashMap<K, V>>);
+
+impl<K: Clone + Eq + Hash, V: Clone + Default> Asked<K, V> {
+    /// A question that is still open has no answer to give to itself.
+    fn once(&self, key: K, find: impl FnOnce() -> V) -> V {
+        if let Some(known) = self.0.borrow().get(&key) {
+            return known.clone();
+        }
+        let is_first = self.0.borrow().is_empty();
+        self.0.borrow_mut().insert(key.clone(), V::default());
+        let found = find();
+        // What was found inside of a circle is right only for the question that began it.
+        if is_first {
+            self.0.borrow_mut().clear();
+        } else {
+            self.0.borrow_mut().insert(key, found.clone());
+        }
+        found
+    }
+}
+
+impl<K, V> Default for Asked<K, V> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
 struct Linker<'f> {
     files: Vec<&'f Source>,
     projects: &'f Projects,
@@ -130,6 +161,9 @@ struct Linker<'f> {
     in_space: HashMap<(Family, &'f str), Vec<usize>>,
     /// Last names of types.
     known: HashSet<(Family, &'f str)>,
+    asked_supers: Asked<usize, Vec<usize>>,
+    asked_aliases: Asked<AliasId, Vec<(usize, Amount)>>,
+    asked_spaces: Asked<(Family, String, String), Option<Found>>,
 }
 
 fn all_spaces(space: &str) -> impl Iterator<Item = &str> {
@@ -178,6 +212,9 @@ impl<'f> Linker<'f> {
             spaces: HashSet::new(),
             in_space: HashMap::new(),
             known: HashSet::new(),
+            asked_supers: Asked::default(),
+            asked_aliases: Asked::default(),
+            asked_spaces: Asked::default(),
         };
         for index in 0..linker.files.len() {
             linker.declare(index);
@@ -270,14 +307,7 @@ impl<'f> Linker<'f> {
                 let own = self.declared(family, &joined(&self.nodes[*node].id, name), near);
                 let inherits = matches!(family, Family::Jvm | Family::CSharp | Family::Cpp | Family::Python);
                 own.unwrap_or_else(|| {
-                    if !inherits {
-                        return Err(Miss::Outside);
-                    }
-                    let supers = self.supers(*node, steps + 1);
-                    let found = supers
-                        .into_iter()
-                        .map(|above| self.inside(family, &Entity::Type(above), name, near, steps + 1));
-                    found.into_iter().find(|found| *found != Err(Miss::Outside)).unwrap_or(Err(Miss::Outside))
+                    if inherits { self.inherited(family, *node, name, near, steps + 1) } else { Err(Miss::Outside) }
                 })
             }
             Entity::Alias(alias) => match &self.behind(*alias, steps + 1)[..] {
@@ -299,8 +329,30 @@ impl<'f> Linker<'f> {
         }
     }
 
+    /// `name` in the types above one, the first of them first.
+    fn inherited(&self, family: Family, node: usize, name: &str, near: usize, steps: usize) -> Found {
+        let mut seen = HashSet::from([node]);
+        let mut next = self.supers(node, steps);
+        next.reverse();
+        while let Some(above) = next.pop() {
+            if !seen.insert(above) {
+                continue;
+            }
+            if let Some(found) = self.declared(family, &joined(&self.nodes[above].id, name), near) {
+                return found;
+            }
+            next.extend(self.supers(above, steps).into_iter().rev());
+        }
+        Err(Miss::Outside)
+    }
+
     /// What a module gives on that it has from somewhere else.
     fn passed_on(&self, family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
+        let key = (family, space.to_owned(), name.to_owned());
+        self.asked_spaces.once(key, || self.find_passed_on(family, space, name, steps))
+    }
+
+    fn find_passed_on(&self, family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
         // A block in a file, such as an inline module of Rust, passes on what is imported in it.
         let files = all_spaces(space).collect::<Vec<_>>().into_iter().rev();
         let files: Vec<_> = files.filter_map(|space| self.in_space.get(&(family, space))).flatten().copied().collect();
@@ -508,6 +560,10 @@ impl<'f> Linker<'f> {
 
     /// Types this one extends or implements.
     fn supers(&self, node: usize, steps: usize) -> Vec<usize> {
+        self.asked_supers.once(node, || self.find_supers(node, steps))
+    }
+
+    fn find_supers(&self, node: usize, steps: usize) -> Vec<usize> {
         if steps > FARTHEST {
             return Vec::new();
         }
@@ -540,8 +596,21 @@ impl<'f> Linker<'f> {
         around
     }
 
-    /// The types an alias stands for.
+    /// The types an alias stands for, each once.
     fn behind(&self, alias: AliasId, steps: usize) -> Vec<(usize, Amount)> {
+        self.asked_aliases.once(alias, || {
+            let mut found: Vec<(usize, Amount)> = Vec::new();
+            for (node, amount) in self.find_behind(alias, steps) {
+                match found.iter_mut().find(|own| own.0 == node) {
+                    Some(own) => own.1 = own.1.max(amount),
+                    None => found.push((node, amount)),
+                }
+            }
+            found
+        })
+    }
+
+    fn find_behind(&self, alias: AliasId, steps: usize) -> Vec<(usize, Amount)> {
         if steps > FARTHEST {
             return Vec::new();
         }
