@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::agent::AgentKind;
-use kw_core::id::SessionId;
-use kw_core::id::WorkspaceId;
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
@@ -406,6 +405,27 @@ impl App {
         Ok((dir, workspace.map(|workspace| workspace.id)))
     }
 
+    /// The project a user names, or the one a folder belongs to.
+    fn project_named(&mut self, wanted: &str) -> Result<ProjectId> {
+        let state = self.state()?;
+        let found = select::project(&state, wanted).map(|project| project.id.clone());
+        // Names of projects are names of folders, so they have no slash.
+        if found.is_ok() || !(wanted.contains('/') || wanted.starts_with('.')) {
+            return Ok(found?);
+        }
+        let dir = absolute(wanted.into())?;
+        if let Some(project) = select::project_at(&state, &dir) {
+            return Ok(project.id.clone());
+        }
+        // A mistyped folder does not exist, and is no reason to do something with the project around it.
+        if dir.is_dir()
+            && let Reply::Owner(Some(workspace)) = self.ask(&Request::Resolve { dir })?
+        {
+            return Ok(workspace.project);
+        }
+        Ok(found?)
+    }
+
     fn session(&mut self, wanted: &str) -> Result<Session> {
         Ok(select::session(&self.state()?, wanted)?.clone())
     }
@@ -442,11 +462,11 @@ impl App {
                 self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
             }
             ProjectCommand::Rm { project } => {
-                let project = select::project(&self.state()?, &project)?.id.clone();
+                let project = self.project_named(&project)?;
                 self.perform(&Request::ForgetProject { project })
             }
             ProjectCommand::Refresh { project } => {
-                let project = select::project(&self.state()?, &project)?.id.clone();
+                let project = self.project_named(&project)?;
                 self.perform(&Request::RefreshProject { project })
             }
         }
@@ -464,7 +484,7 @@ impl App {
             }
             WorktreeCommand::Create { name, project, base, exact } => {
                 let project = match project {
-                    Some(name) => select::project(&self.state()?, &name)?.id.clone(),
+                    Some(name) => self.project_named(&name)?,
                     None => self.workspace(None)?.project,
                 };
                 self.perform(&Request::CreateWorktree { project, name, base, exact })
