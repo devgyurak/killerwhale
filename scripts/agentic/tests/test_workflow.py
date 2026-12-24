@@ -1099,6 +1099,22 @@ class ScratchRepo(unittest.TestCase):
                         out = subprocess.run([shell, "-c", command], input=payload, cwd=self.repo / "docs", env=env, capture_output=True, text=True)
                         self.assertIn("deny", out.stdout, out.stderr)
 
+    def test_given_repository_inside_ours_when_codex_runs_a_hook_there_then_it_is_still_guarded(self) -> None:
+        nested = self.repo / ".upstream/orca/src"
+        self.git("init", "-q", str(nested.parent))
+        nested.mkdir()
+        groups = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        payload = json.dumps({"cwd": str(nested), "tool_name": "Bash", "tool_input": {"command": "git reset --hard"}})
+        found = {}
+        for event, (group, *_) in groups.items():
+            out = subprocess.run(["sh", "-c", group["hooks"][0]["command"]], input=payload, cwd=nested, capture_output=True, text=True)
+            self.assertEqual((out.returncode, out.stderr), (0, ""), event)
+            found[event] = out.stdout
+        self.assertIn("deny", found["PreToolUse"])
+        self.assertIn("conventions", found["SessionStart"])
+        elsewhere = subprocess.run(["sh", "-c", groups["PreToolUse"][0]["hooks"][0]["command"]], input=payload, cwd=self.base, capture_output=True, text=True)
+        self.assertEqual((elsewhere.returncode, elsewhere.stdout, elsewhere.stderr), (0, "", ""))
+
     def test_given_worktree_of_ours_in_a_temporary_folder_when_guarding_then_shared_work_is_protected(self) -> None:
         linked, other = self.base / "linked", self.base / "other"
         spaced = self.base / "my wt"
@@ -1250,7 +1266,7 @@ class ScratchRepo(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "work")
         self.git("switch", "-q", "develop")
         self.git("merge", "-q", "--no-ff", "--no-gpg-sign", "-m", "merge", "topic")
-        self.assertEqual((direct, on_a_topic, stop_gate.is_merged(self.repo)), (False, True, True))
+        self.assertEqual((direct, on_a_topic, stop_gate.is_merged(self.repo)), (False, False, True))
 
     def test_given_docs_left_behind_by_commits_right_on_develop_when_stopping_then_it_blocks(self) -> None:
         self.git("switch", "-q", "-C", "develop")
@@ -1261,6 +1277,8 @@ class ScratchRepo(unittest.TestCase):
         self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
         self.git("switch", "-q", "--detach")
         self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "b")["reason"])
+        self.git("switch", "-q", "-c", "topic")
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "c")["reason"])
         self.assertFalse(stop_gate.is_merged(self.repo))
 
     def test_given_develop_only_on_the_remote_when_stopping_then_commits_are_checked_all_the_same(self) -> None:
