@@ -112,6 +112,7 @@ Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/k
 - **Ending.** A shell the user leaves with success closes its tab. Everything else stays with its last screen, to be restarted or closed. Closing the tab of a shell that waits at its prompt with nothing in the background ends it at once. When something runs, or the system does not tell, the user is asked first. <!-- sync: crates/kw-app/src/sessions.rs::close_terminal --> `kw terminal close` does the same and wants `--force` instead.
 - **After the daemon was cut off,** by a crash or a restart of the computer, tabs, folders, and the old output are still there. A shell, and an agent that has told its conversation, starts again below its old output as soon as its tab is shown. It is tried once; after that, and for every other command, there is a button. <!-- sync: crates/kw-gui/src/shell.rs::bring_back -->
 - **Tests** draw into a picture without a screen, so they never open a window. With `KW_GUI_SHOTS=<folder>` they leave the pictures there.
+- **Trying it out.** `cargo run -p kw-gui --example hidden` opens a real window that is never shown and takes no focus. `cargo run --release -p kw-gui --example measure` measures time and memory against a real daemon in a temporary home, without a screen; build `kw` with `--release` before.
 
 ## Workspace settings
 
