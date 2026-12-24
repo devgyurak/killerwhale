@@ -204,7 +204,15 @@ impl Desk {
     pub fn opened(&mut self, session: &str) {
         let daemon = self.daemon.clone();
         wait_for(&mut self.cx, session, |_| daemon.times_opened(session) > 0);
-        self.cx.run_until_parked();
+        self.is_live(session);
+    }
+
+    /// What the daemon has answered is shown. Keys that come before go to what was there until then.
+    pub fn is_live(&mut self, session: &str) {
+        let (shell, session) = (self.shell(), kw_core::id::SessionId::new(session));
+        wait_for(&mut self.cx, "a terminal", |cx| {
+            shell.read_with(cx, |shell, cx| !matches!(shell.link_of(&session, cx), None | Some(Link::Connecting)))
+        });
     }
 
     /// The daemon answers this way. What it does not say is done without an answer.

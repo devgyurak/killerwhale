@@ -291,6 +291,11 @@ impl Focusable for Shell {
     }
 }
 
+/// Some desktops on Linux have no dialog to choose a folder.
+pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
+    format!("The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.")
+}
+
 impl Shell {
     pub fn new(
         store: Entity<Store>,
@@ -863,11 +868,18 @@ impl Shell {
             PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let _ = shell.update(cx, |shell, cx| {
-                for path in paths {
-                    // The daemon takes the repository the folder is in, and says so when there is none.
-                    shell.ask(Request::AddProject { path, as_folder: false }, cx);
+            let Ok(chosen) = chosen.await else { return };
+            // The window is gone.
+            let _ = shell.update(cx, |shell, cx| match chosen {
+                Ok(paths) => {
+                    for path in paths.into_iter().flatten() {
+                        // The daemon takes the repository the folder is in, and says so when there is none.
+                        shell.ask(Request::AddProject { path, as_folder: false }, cx);
+                    }
+                }
+                Err(error) => {
+                    shell.trouble = Some(no_dialog(&error).into());
+                    cx.notify();
                 }
             });
         })

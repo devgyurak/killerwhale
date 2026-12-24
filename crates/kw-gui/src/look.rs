@@ -231,6 +231,7 @@ impl Shell {
         let chips: Vec<_> = chips.collect();
         let remark = match form.themes.as_ref().map(Vec::len) {
             Some(0) => Some("Themes come with Ghostty, and none were found on this computer.".to_owned()),
+            Some(1) if wanted.is_empty() => Some("One theme of Ghostty is there.".to_owned()),
             Some(count) if wanted.is_empty() => Some(format!("{count} themes of Ghostty are there.")),
             Some(_) if chips.is_empty() => Some("No theme is called like this.".to_owned()),
             _ => None,
