@@ -22,10 +22,16 @@ pub(crate) struct Question {
     own: Field,
     /// The whole text is being fetched, or the answer is being sent.
     pub(crate) is_busy: bool,
+    /// Somebody else has answered, or the run has ended.
+    is_over: bool,
     pub(crate) error: Option<String>,
 }
 
 impl Question {
+    pub(crate) fn is_ready(&self) -> bool {
+        !self.is_busy && !self.is_over
+    }
+
     pub(crate) fn step(&mut self, step: isize) {
         let count = self.decision.options.len();
         self.chosen = match self.chosen {
@@ -60,7 +66,8 @@ impl Shell {
         let own = self.field("Your own answer", window, cx, |_, _, cx| cx.notify());
         own.input.update(cx, |input, cx| input.focus(window, cx));
         let run = Some(decision.run.clone());
-        self.modal = Some(Modal::Decision(Question { decision, chosen: None, own, is_busy: true, error: None }));
+        self.modal =
+            Some(Modal::Decision(Question { decision, chosen: None, own, is_busy: true, is_over: false, error: None }));
         // The state has only the beginning of long questions.
         let backend = self.store.read(cx).backend().clone();
         let details = off_thread(move || backend.request(Request::ShowRun { run }));
@@ -82,6 +89,7 @@ impl Shell {
                     Ok(Err(failure)) => open.error = Some(failure.message),
                     _ => {}
                 }
+                shell.notice_answered(cx);
                 cx.notify();
             });
         })
@@ -89,19 +97,21 @@ impl Shell {
         cx.notify();
     }
 
-    /// Somebody may have answered with `kw` in the meantime, or the run has ended.
-    pub(crate) fn drop_answered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::Decision(open)) = &self.modal else { return };
+    /// Somebody may have answered with `kw` in the meantime, or the run has ended. The dialog stays until the user closes
+    /// it: they may be typing, and the rest of it would go to the terminal behind.
+    pub(crate) fn notice_answered(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::Decision(open)) = &mut self.modal else { return };
         let store = self.store.read(cx);
         let is_open = store.state.teams.decisions.iter().any(|decision| decision.id == open.decision.id);
-        if store.connection == Connection::Live && !is_open {
-            self.dismiss(window, cx);
+        if store.connection == Connection::Live && !is_open && !open.is_busy {
+            open.is_over = true;
+            open.error = Some("This question needs no answer any more.".to_owned());
         }
     }
 
     pub(crate) fn accept_decision(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(Modal::Decision(open)) = &mut self.modal else { return };
-        let Some(answer) = open.answer(cx).filter(|_| !open.is_busy) else { return };
+        let Some(answer) = open.answer(cx).filter(|_| open.is_ready()) else { return };
         (open.is_busy, open.error) = (true, None);
         let request = Request::Decide { decision: open.decision.id.clone(), answer };
         self.run_modal(request, window, cx, |shell, _, window, cx| {
@@ -138,7 +148,7 @@ impl Shell {
         });
         let options = div().flex().flex_col().gap(px(6.0)).children(options);
         let text = div().id("question").max_h(px(280.0)).overflow_y_scroll().child(decision.question.clone());
-        let is_ready = !open.is_busy && open.answer(cx).is_some();
+        let is_ready = open.is_ready() && open.answer(cx).is_some();
         Self::sheet("Your agents need a decision")
             .children(task.map(|task| div().text_size(px(11.0)).text_color(palette.dim).child(task)))
             .child(text)

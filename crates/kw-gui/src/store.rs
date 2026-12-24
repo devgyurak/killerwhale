@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
-use kw_core::agent::{Activity, Agent, Outcome};
+use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
@@ -54,10 +54,15 @@ pub struct Store {
     pub ui: Ui,
     /// The stored look has arrived. Before that it must not be overwritten.
     is_ready: bool,
+    is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     is_unsaved: bool,
+    /// How often the look was sent.
+    saves: u64,
+    /// Number of the save that was stored last. Held while one is stored, so an older one never replaces a newer one.
+    stored: Arc<Mutex<u64>>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -116,10 +121,13 @@ impl Store {
             connection: Connection::Opening,
             ui: Ui::default(),
             is_ready: false,
+            is_loading: false,
             history: HashMap::new(),
             may_start,
             saving: None,
             is_unsaved: false,
+            saves: 0,
+            stored: Arc::default(),
             _release: cx.on_release(|store, _| store.save_now()),
             _following: following,
         }
@@ -156,23 +164,41 @@ impl Store {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
-        let reply = off_thread(move || backend.request(Request::Ui));
+        if std::mem::replace(&mut self.is_loading, true) {
+            return;
+        }
+        let reply = self.request(Request::Ui, cx);
         cx.spawn(async move |store, cx| {
-            let reply = reply.recv().await;
-            store.update(cx, |store, cx| {
-                if store.is_ready {
-                    return;
+            let reply = reply.await;
+            // An error means that the window is gone.
+            if store.update(cx, |store, cx| store.loaded(reply, cx)).unwrap_or(true) {
+                return;
+            }
+            cx.background_executor().timer(TRY_AGAIN).await;
+            let _ = store.update(cx, |store, cx| {
+                store.is_loading = false;
+                // Otherwise the next state asks for it.
+                if store.connection == Connection::Live {
+                    store.load(cx);
                 }
-                if let Ok(Ok(Reply::Ui(ui))) = reply {
-                    store.ui = *ui;
-                }
-                store.is_ready = true;
-                store.arrange();
-                cx.notify();
-            })
+            });
         })
         .detach();
+    }
+
+    /// Without the stored look nothing is shown and nothing is stored, or an empty one would replace it.
+    fn loaded(&mut self, reply: Result<Reply, Failure>, cx: &mut Context<Self>) -> bool {
+        match reply {
+            Ok(Reply::Ui(ui)) => {
+                self.ui = *ui;
+                self.is_ready = true;
+                self.arrange();
+                cx.notify();
+            }
+            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon speaks another language"))),
+            Err(failure) => cx.emit(Trouble(failure)),
+        }
+        self.is_ready
     }
 
     fn remember(&mut self) {
@@ -275,11 +301,18 @@ impl Store {
 
     fn send_ui(&mut self) -> mpsc::Receiver<()> {
         self.is_unsaved = false;
+        self.saves += 1;
         let (backend, ui) = (self.backend.clone(), Box::new(self.ui.clone()));
+        let (number, stored) = (self.saves, self.stored.clone());
         let (done, is_done) = mpsc::channel();
         std::thread::spawn(move || {
-            // The next change saves it again.
-            drop(backend.request(Request::SaveUi { ui }));
+            let mut stored = stored.lock().unwrap_or_else(PoisonError::into_inner);
+            if *stored < number {
+                *stored = number;
+                // The next change saves it again.
+                drop(backend.request(Request::SaveUi { ui }));
+            }
+            // Nobody waits for it, unless the application ends.
             let _ = done.send(());
         });
         is_done
@@ -288,6 +321,7 @@ impl Store {
     /// Stores what has not been stored yet, before the application ends.
     pub fn save_now(&mut self) {
         if self.is_ready && self.is_unsaved {
+            // The application ends in any case.
             let _ = self.send_ui().recv_timeout(LAST_SAVE);
         }
     }
@@ -324,13 +358,11 @@ impl Store {
         .detach();
     }
 
-    /// Was this terminal cut off, and can it go on without running a command of the user again? A shell can, and an agent
-    /// that has told which conversation it had.
+    /// Was this terminal cut off, and can it go on without running a command of the user again? An agent can when it has
+    /// told which conversation it had; otherwise a new one would start. Without an agent, a shell can.
     pub fn can_go_on(&self, session: &Session) -> bool {
-        let goes_on = |agent: &Agent| {
-            agent.session.as_ref() == Some(&session.id) && agent.cut_off && agent.conversation.is_some()
-        };
-        session.is_cut_off() && (session.command.is_empty() || self.state.agents.iter().any(goes_on))
+        let agent = cut_off_in(&self.state.agents, &session.id);
+        session.is_cut_off() && agent.map_or(session.command.is_empty(), |agent| agent.conversation.is_some())
     }
 
     /// Living agents of a workspace, oldest first.

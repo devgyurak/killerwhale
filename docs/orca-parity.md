@@ -19,7 +19,8 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
-| Ghostty settings import | `src/main/ghostty` | candidate | |
+| Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
+| Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
@@ -78,6 +79,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Deleting a worktree asks about unsaved text also on the command line | The daemon keeps that text, and would lose it with the worktree |
 | A link that leads outside of the workspace can be opened but not written through; Orca writes it when the user opened it | Another worktree or the user's settings may be at its other end |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
+| Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 
 ### Subfolder recognition
 

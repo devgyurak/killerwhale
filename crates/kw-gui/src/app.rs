@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ghostty::{Places, Settings};
 use crate::languages::Installed;
@@ -14,6 +15,9 @@ use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
 use kw_ipc::Endpoint;
+
+/// The window opens after this time also when the daemon does not answer.
+const LONGEST_LOOK: Duration = Duration::from_secs(3);
 
 /// Beside us in a package and in a build folder.
 fn kw_program() -> PathBuf {
@@ -35,18 +39,48 @@ fn place(ui: &Ui, cx: &App) -> WindowBounds {
     }
 }
 
-fn open(daemon: Arc<dyn Backend>, settings: Settings, is_shown: bool, cx: &mut App) {
+/// How the window looked last. The daemon keeps that and may have to be started first, so this waits.
+fn last_look(daemon: &Arc<Daemon>, cx: &App) -> async_channel::Receiver<Ui> {
+    let (tell, told) = async_channel::bounded(2);
+    let (daemon, too_late) = (daemon.clone(), tell.clone());
+    std::thread::spawn(move || {
+        let ui = match daemon.request_starting(&Request::Ui) {
+            Ok(Reply::Ui(ui)) => *ui,
+            // The window says itself what is wrong with the daemon.
+            _ => Ui::default(),
+        };
+        // Nobody waits any more after a while.
+        let _ = tell.send_blocking(ui);
+    });
+    let executor = cx.background_executor().clone();
+    let wait = executor.timer(LONGEST_LOOK);
+    executor
+        .spawn(async move {
+            wait.await;
+            // Nobody waits any more when the daemon was faster.
+            let _ = too_late.send(Ui::default()).await;
+        })
+        .detach();
+    told
+}
+
+fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     cx.bind_keys(bindings());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| cx.quit()).detach();
-    let ui = match daemon.request(Request::Ui) {
-        Ok(Reply::Ui(ui)) => *ui,
-        _ => Ui::default(),
-    };
+    let last = last_look(&daemon, cx);
+    cx.spawn(async move |cx| {
+        let ui = last.recv().await.unwrap_or_default();
+        cx.update(|cx| open_window(daemon, settings, &ui, is_shown, cx));
+    })
+    .detach();
+}
+
+fn open_window(daemon: Arc<dyn Backend>, settings: Settings, ui: &Ui, is_shown: bool, cx: &mut App) {
     let options = WindowOptions {
-        window_bounds: Some(place(&ui, cx)),
+        window_bounds: Some(place(ui, cx)),
         window_min_size: Some(size(px(640.0), px(400.0))),
         app_id: Some("killerwhale".to_owned()),
         focus: is_shown,
@@ -84,12 +118,17 @@ fn open(daemon: Arc<dyn Backend>, settings: Settings, is_shown: bool, cx: &mut A
 
 /// Runs until the user quits. With `is_shown` false nothing appears on the screen, for tests of all this. `then` runs once
 /// the window is being opened. The error says why it cannot start.
-pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), &'static str> {
+pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or("there is no home folder")?;
     // The same as `kw`, or the two would use different daemons.
     let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
     let own = own.and_then(|own| std::path::absolute(own).ok());
     let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
+    let _only_window = match endpoint.lock_window() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Err("its window is open already".to_owned()),
+        Err(error) => return Err(format!("cannot use {}: {error}", endpoint.home().display())),
+    };
     let daemon = Arc::new(Daemon { endpoint, program: kw_program() });
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application();

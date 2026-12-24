@@ -26,7 +26,7 @@ use crate::link::off_thread;
 use crate::open_files::Away;
 use crate::palette::search;
 use crate::questions::Question;
-use crate::shell::{self, Shell};
+use crate::shell::{self, NextChoice, PreviousChoice, Shell};
 use crate::store::state_of;
 use crate::theme::Palette;
 
@@ -107,6 +107,28 @@ pub(crate) enum Modal {
     },
     /// Throws changes away.
     Discard(WorkspaceId, Vec<Discard>),
+}
+
+impl Modal {
+    /// These can appear while the user is typing, or right before the Enter they meant for the terminal. So Enter does
+    /// nothing until they have chosen it.
+    fn needs_choice(&self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave)
+    }
+
+    /// Has it everything it shows?
+    pub(crate) fn is_ready(&self) -> bool {
+        match self {
+            Self::Removal { plans, is_busy, .. } => plans.is_some() && !is_busy,
+            Self::Worktree { is_busy, .. } => !is_busy,
+            Self::Agent { kinds, .. } => !kinds.is_empty(),
+            Self::Decision(open) => open.is_ready(),
+            Self::Files { names, .. } => names.is_some(),
+            Self::Unsaved { is_busy, .. } => !is_busy,
+            Self::Palette { .. } | Self::Archives => true,
+            Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
+        }
+    }
 }
 
 /// What a removal would lose, for both ways to do it.
@@ -237,6 +259,7 @@ impl Shell {
     /// A question without a text field has the keyboard itself.
     pub(crate) fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = Some(modal);
+        self.is_chosen = false;
         window.focus(&self.modal_focus, cx);
         cx.notify();
     }
@@ -599,30 +622,50 @@ impl Shell {
                 return;
             }
             "enter" if self.modal_focus.is_focused(window) => {
-                self.accept(window, cx);
+                if self.is_chosen || !self.modal.as_ref().is_some_and(Modal::needs_choice) {
+                    self.accept(window, cx);
+                }
                 return;
             }
-            "down" | "tab" => 1,
+            "down" => 1,
             "up" => -1,
             _ => return,
         };
+        if self.step_choice(step, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Tab goes to the next choice, and in dialogs without one to the next field, which the toolkit does.
+    fn step_with_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if !self.step_choice(step, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Returns whether there is something to choose.
+    fn step_choice(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        if self.modal.as_ref().is_some_and(Modal::needs_choice) {
+            self.is_chosen = !self.is_chosen;
+            cx.notify();
+            return true;
+        }
         if let Some(Modal::Decision(open)) = &mut self.modal {
             open.step(step);
-            cx.stop_propagation();
             cx.notify();
-            return;
+            return true;
         }
         let (at, count) = match &mut self.modal {
             Some(Modal::Palette { at, found, .. }) => (at, found.len().min(MOST_FOUND)),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
-            _ => return,
+            _ => return false,
         };
         if count > 0 {
             *at = at.saturating_add_signed(if step < 0 { step.saturating_add_unsigned(count) } else { step }) % count;
         }
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 
     pub(crate) fn button(
@@ -703,7 +746,10 @@ impl Shell {
             .id("modal")
             .occlude()
             .track_focus(&self.modal_focus)
+            .key_context("Dialog")
             .on_key_down(cx.listener(Self::modal_key))
+            .on_action(cx.listener(|shell, _: &NextChoice, _, cx| shell.step_with_tab(1, cx)))
+            .on_action(cx.listener(|shell, _: &PreviousChoice, _, cx| shell.step_with_tab(-1, cx)))
             .w(px(520.0))
             .max_h(gpui::relative(0.8))
             .bg(palette.panel)
@@ -757,7 +803,18 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
-        Self::sheet(title).child(text).child(self.buttons(accept, true, cx)).into_any_element()
+        let hint = div().flex_1().text_size(px(11.0)).text_color(palette.faint).child("Tab, then Enter");
+        let cancel = self.button("cancel", "Cancel", false, cx);
+        let accept = self.button("accept", accept, self.is_chosen, cx);
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(hint)
+            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
+            .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
+        Self::sheet(title).child(text).child(buttons).into_any_element()
     }
 
     pub(crate) fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {

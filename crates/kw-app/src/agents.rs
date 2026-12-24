@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, is_script, read_hook, read_title, recognize,
-    runs_once,
+    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
+    recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
@@ -407,7 +407,7 @@ impl Agents {
     pub fn open(ports: AgentPorts, changes: Arc<Changes>, sessions: &HashSet<SessionId>) -> Result<Self, Failure> {
         let failed = |e: StoreError| Failure::new(FailureKind::Unavailable, e.to_string());
         let mut table = Table { unverified: true, ..Table::default() };
-        let mut updates = Vec::new();
+        let (mut updates, now) = (Vec::new(), ports.clock.now());
         for (id, json) in ports.store.load(AGENT).map_err(failed)? {
             // Losing one is better than not starting: it only serves to resume a conversation.
             let agent = serde_json::from_str::<Agent>(&json).ok();
@@ -416,7 +416,7 @@ impl Agents {
                 continue;
             };
             if agent.is_alive() {
-                (agent.ended_at, agent.cut_off) = (Some(ports.clock.now()), true);
+                (agent.ended_at, agent.cut_off) = (Some(now), true);
                 updates.extend(record(&agent));
             }
             table.records.insert(agent.id.clone(), agent);
@@ -1120,8 +1120,7 @@ impl Agents {
     /// The agent that was running in a terminal when the daemon went away.
     pub fn cut_off_in(&self, session: &SessionId) -> Option<Agent> {
         let table = self.table();
-        let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
-        own.max_by_key(|agent| agent.started_at).cloned()
+        cut_off_in(table.records.values(), session).cloned()
     }
 
     /// Living agents of a workspace, wherever they are now.

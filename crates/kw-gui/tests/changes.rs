@@ -194,6 +194,7 @@ fn given_changes_when_throwing_them_away_then_nothing_happens_before_the_user_co
     click(&mut desk, DISCARD_ALL.0, DISCARD_ALL.1);
     let before = edits(&desk);
     shot(&mut desk.cx, desk.window.into(), "discard");
+    desk.press("tab", "tab");
     desk.press("enter", "enter");
     desk.asked("the discard", |request| matches!(request, Request::Edit { .. }));
 

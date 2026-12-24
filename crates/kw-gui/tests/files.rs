@@ -20,7 +20,7 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, EditStyle, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal};
-use kw_gui::shell::{RemoveWorktree, ToggleSaveAlone};
+use kw_gui::shell::{OpenPalette, RemoveWorktree, ToggleSaveAlone};
 use support::desk::{Desk, busy, desk_with, selected};
 use support::{shot, wait_for};
 
@@ -529,12 +529,52 @@ fn given_no_trash_when_deleting_a_file_then_it_stays_until_the_user_agrees() {
     shot(&mut desk.cx, desk.window.into(), "delete-forever");
 
     // When
+    desk.press("tab", "tab");
     desk.press("enter", "enter");
     desk.settle();
 
     // Then
     assert_eq!(before.as_deref(), Some("# Shop\n"));
     assert_eq!(on_disk(&disk, "README.md"), None);
+}
+
+#[test]
+fn given_another_dialog_when_the_trash_fails_then_its_keys_do_not_delete_the_file() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    let mut slow = disk.lock().unwrap();
+    slow.has_trash = false;
+    explore(&mut desk, |shell, window, cx| shell.trash_file("README.md".into(), window, cx));
+    desk.does(OpenPalette);
+    desk.write("nothing has this name");
+
+    // When
+    drop(slow);
+    desk.asked("the trash", |request| matches!(request, Request::Files { ask: FileAsk::Trash { .. }, .. }));
+    desk.settle();
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("# Shop\n"));
+}
+
+#[test]
+fn given_dialog_when_a_slow_file_arrives_then_what_the_user_types_stays_in_the_dialog() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    let slow = disk.lock().unwrap();
+    peek(&mut desk, "README.md", Some(Goal { line: 1, part: None }));
+    desk.does(OpenPalette);
+
+    // When
+    drop(slow);
+    let view = open(&mut desk, "README.md");
+    desk.write("mine");
+
+    // Then
+    assert_eq!(text(&desk, &view), "# Shop\n");
 }
 
 #[test]

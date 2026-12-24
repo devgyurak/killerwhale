@@ -145,6 +145,8 @@ pub struct TerminalView {
     turned: f32,
     /// Upper left corner of the first cell, as it was last drawn.
     origin: Point<Pixels>,
+    /// The user has typed or pasted something here.
+    pub was_typed_into: bool,
 }
 
 impl EventEmitter<TerminalSignal> for TerminalView {}
@@ -178,6 +180,7 @@ impl TerminalView {
             held: None,
             turned: 0.0,
             origin: Point::default(),
+            was_typed_into: false,
         }
     }
 
@@ -202,6 +205,12 @@ impl TerminalView {
         }
     }
 
+    /// Sends what the user has typed or pasted.
+    fn type_in(&mut self, bytes: Vec<u8>) {
+        self.was_typed_into |= !bytes.is_empty();
+        self.send(bytes);
+    }
+
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let is_alt = self.emulator.is_alt(keys::mods(event.keystroke.modifiers));
         // The input method may be in the middle of a word, and then needs also Enter and the arrows.
@@ -213,7 +222,7 @@ impl TerminalView {
             return;
         }
         let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
-        self.send(bytes);
+        self.type_in(bytes);
         cx.stop_propagation();
         cx.notify();
     }
@@ -239,7 +248,7 @@ impl TerminalView {
     /// Types text somebody copied. Unless they have confirmed it, not when it could run commands.
     pub fn paste(&mut self, text: &str, is_confirmed: bool, cx: &mut Context<Self>) {
         match self.emulator.paste(text, is_confirmed) {
-            Ok(Ok(bytes)) => self.send(bytes),
+            Ok(Ok(bytes)) => self.type_in(bytes),
             Ok(Err(UnsafePaste)) => cx.emit(TerminalSignal::UnsafePaste(text.to_owned())),
             Err(_) => {}
         }
@@ -465,14 +474,14 @@ impl EntityInputHandler for TerminalView {
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let text = std::mem::take(&mut self.composing);
         let bytes = or_nothing(self.emulator.text(&text));
-        self.send(bytes);
+        self.type_in(bytes);
         cx.notify();
     }
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.composing.clear();
         let bytes = or_nothing(self.emulator.text(text));
-        self.send(bytes);
+        self.type_in(bytes);
         cx.notify();
     }
 

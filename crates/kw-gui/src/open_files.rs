@@ -440,6 +440,10 @@ impl Shell {
             let _ = shell.update_in(cx, |shell, window, cx| {
                 views.iter().for_each(|view| view.update(cx, |view, cx| view.let_go(None, cx)));
                 match answer {
+                    // The user is busy with another dialog by now, and can delete it again after that.
+                    Ok(FileAnswer::NoTrash { why }) if shell.modal.is_some() => {
+                        shell.trouble = Some(format!("\"{}\" was not deleted: {why}", title(&path)).into());
+                    }
                     Ok(FileAnswer::NoTrash { why }) => {
                         shell.ask_plain(Modal::Delete { workspace, path, why }, window, cx);
                     }

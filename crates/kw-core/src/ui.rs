@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
@@ -76,9 +78,12 @@ pub struct Draft {
 #[serde(default)]
 pub struct FilesUi {
     /// Folders whose content is shown.
+    #[serde(deserialize_with = "or_none")]
     pub expanded: BTreeSet<FileName>,
     /// Files that were opened, the newest first.
+    #[serde(deserialize_with = "or_none")]
     pub recent: Vec<FileName>,
+    #[serde(deserialize_with = "readable_ones")]
     pub drafts: Vec<Draft>,
 }
 
@@ -120,29 +125,67 @@ impl FilesUi {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
+    #[serde(deserialize_with = "or_none")]
     pub selected: Option<WorkspaceId>,
     /// Those of archived workspaces stay, for when they are restored.
+    #[serde(deserialize_with = "readable")]
     pub layouts: BTreeMap<WorkspaceId, Layout>,
+    #[serde(deserialize_with = "or_none")]
     pub collapsed: BTreeSet<ProjectId>,
+    #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
+    #[serde(deserialize_with = "or_none")]
     pub bounds: Option<Bounds>,
+    #[serde(deserialize_with = "or_none")]
     pub review: ReviewStyle,
+    #[serde(deserialize_with = "or_none")]
     pub side: Option<Side>,
+    #[serde(deserialize_with = "or_none")]
     pub side_width: Option<u32>,
+    #[serde(deserialize_with = "or_none")]
     pub edit: EditStyle,
+    #[serde(deserialize_with = "readable")]
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     /// Commit messages that are not finished.
+    #[serde(deserialize_with = "readable")]
     pub messages: BTreeMap<WorkspaceId, String>,
     /// Remarks that no agent has got yet.
+    #[serde(deserialize_with = "readable")]
     pub notes: BTreeMap<WorkspaceId, Vec<Note>>,
+}
+
+/// What another version has written in another way is as if it were not there, and the rest stays.
+fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
+}
+
+/// The same for every entry of a list by itself.
+fn readable_ones<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let all: Vec<Value> = or_none(from)?;
+    Ok(all.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
+}
+
+/// The same for every workspace by itself.
+fn readable<'de, D, T>(from: D) -> Result<BTreeMap<WorkspaceId, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let all: BTreeMap<WorkspaceId, Value> = or_none(from)?;
+    Ok(all.into_iter().filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?))).collect())
 }
 
 impl Ui {
     /// From a stored document. Losing how the window looked must not keep it from opening.
     pub fn read(json: &str) -> Self {
         let mut ui: Self = serde_json::from_str(json).unwrap_or_default();
-        ui.layouts.values_mut().for_each(Layout::repair);
+        ui.repair();
         ui
+    }
+
+    /// Makes one that somebody else has written usable.
+    pub fn repair(&mut self) {
+        self.layouts.values_mut().for_each(Layout::repair);
     }
 
     /// The tabs of a workspace, for the terminals it has now.
@@ -248,6 +291,40 @@ mod tests {
         // Then
         assert_eq!(read, ui);
         assert_eq!(read.files.values().map(|files| files.drafts.len()).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn given_one_draft_of_another_version_when_reading_the_window_then_the_other_drafts_are_there() {
+        // Given
+        let (id, path) = (WorkspaceId::new("ws_1"), FileName("a.rs".into()));
+        let draft = Draft { path, text: "mine".into(), form: Form::default(), over: 1 };
+        let own = serde_json::to_string(&draft).unwrap();
+        let json = format!(
+            r#"{{"files":{{"ws_1":{{"recent":"all","drafts":[{{"hologram":1}},{own}]}}}},"side":"moon","edit":7}}"#
+        );
+
+        // When
+        let read = Ui::read(&json);
+
+        // Then
+        assert_eq!(read.files[&id].drafts, [draft]);
+        assert_eq!((read.side, read.edit.wraps), (None, true));
+    }
+
+    #[test]
+    fn given_window_of_another_version_when_reading_it_then_only_what_nobody_understands_is_lost() {
+        // Given
+        let layout = r#"{"root":{"group":{"id":0,"tabs":[],"active":0}},"focus":0,"next":1}"#;
+        let json = format!(
+            r#"{{"layouts":{{"ws_1":{{"root":{{"hologram":1}}}},"ws_2":{layout}}},"sidebar_width":280,"bounds":"all"}}"#
+        );
+
+        // When
+        let read = Ui::read(&json);
+
+        // Then
+        assert_eq!((read.sidebar_width, read.bounds), (Some(280), None));
+        assert_eq!(read.layouts.keys().collect::<Vec<_>>(), [&WorkspaceId::new("ws_2")]);
     }
 
     #[test]

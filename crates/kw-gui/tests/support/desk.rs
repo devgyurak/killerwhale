@@ -118,12 +118,34 @@ pub fn desk_with_tools(
     answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
     starter: Arc<dyn Starter>,
 ) -> Desk {
-    let (daemon, states) = FakeDaemon::new();
     let reply = move |request: &Request| match request {
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => answer(request),
     };
-    *daemon.answer.lock().unwrap() = Some(Box::new(reply));
+    let mut desk = open_with(reply, value, |_| {}, starter);
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
+}
+
+/// A window that may not know yet how it looked.
+pub fn opening(
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+    value: Value,
+    before: impl FnOnce(&FakeDaemon),
+) -> Desk {
+    open_with(answer, value, before, Arc::new(NoTools))
+}
+
+fn open_with(
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+    value: Value,
+    before: impl FnOnce(&FakeDaemon),
+    starter: Arc<dyn Starter>,
+) -> Desk {
+    let (daemon, states) = FakeDaemon::new();
+    *daemon.answer.lock().unwrap() = Some(Box::new(answer));
+    before(&daemon);
     let screen =
         "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
     daemon.screens.lock().unwrap().insert(kw_core::id::SessionId::new("se_1"), screen.to_owned());
@@ -141,7 +163,6 @@ pub fn desk_with_tools(
     });
     let (window, store) = (window.unwrap(), store.unwrap());
     states.send(state(value)).unwrap();
-    wait_for(&mut cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
     Desk { cx, window, store, daemon, states }
 }
 
@@ -202,7 +223,13 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
-    /// Lets other threads hand over what they have.
+    /// A dialog has everything it shows.
+    pub fn is_asked(&mut self) {
+        let shell = self.shell();
+        wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));
+    }
+
+    /// Lets other threads hand over what they have, to see that nothing happens.
     pub fn settle(&mut self) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
