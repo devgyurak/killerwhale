@@ -1355,6 +1355,24 @@ fn given_terminal_in_a_subfolder_when_a_folder_above_becomes_a_link_to_its_new_p
 }
 
 #[test]
+fn given_link_to_another_worktree_in_the_place_of_a_deleted_one_when_restarting_then_nothing_runs_in_the_other() {
+    // Given
+    let world = World::new();
+    let (_, terminal) = terminal_in_worktree(&world, "app");
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("", &["terminal", "stop", &terminal]);
+    world.until_ended(&terminal);
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release"), world.path("app/trees/fix")).unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+#[test]
 fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
     // Given
     let world = World::new();

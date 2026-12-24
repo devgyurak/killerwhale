@@ -662,3 +662,26 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn given_every_command_when_looking_for_our_own_processes_then_it_is_one_of_ours() {
+        // Given
+        let commands = Cli::command();
+
+        // When
+        let unknown: Vec<_> = commands
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .filter(|name| !kw_core::session::COMMANDS.contains(name))
+            .collect();
+
+        // Then
+        assert_eq!(unknown, Vec::<&str>::new());
+    }
+}

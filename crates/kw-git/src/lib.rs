@@ -414,6 +414,10 @@ impl SystemGit {
     /// Deletes a branch when the default branch has all of its commits and nobody uses it.
     /// Source: Orca src/main/git/worktrees/removal/worktree-branch-removal.ts
     fn delete_merged_branch(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
+        // Its name is not text, and what we have of it may be the name of another branch.
+        if branch.contains(char::REPLACEMENT_CHARACTER) {
+            return Ok(false);
+        }
         let (dir, full) = (repo.as_path(), format!("refs/heads/{branch}"));
         let base = self.default_base(repo)?;
         let is_default =
