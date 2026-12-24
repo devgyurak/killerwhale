@@ -17,12 +17,14 @@ use kw_core::buffer::News;
 use kw_core::files::{Entry, EntryKind, Found, FoundFile, FoundLine, Names, sort};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
+use kw_core::notes::Note;
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, EditStyle, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal};
 use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
+use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
 use support::{shot, wait_for};
 
@@ -340,6 +342,26 @@ fn given_file_that_can_only_be_read_when_somebody_makes_text_of_it_then_that_is_
     assert!(is_dirty(&desk, &view), "it can be edited now");
 }
 
+#[test]
+fn given_file_that_became_text_when_undoing_then_the_letters_from_before_do_not_come_back() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().is_lossy = true;
+    let view = open(&mut desk, "README.md");
+    disk.lock().unwrap().is_lossy = false;
+    others_write(&mut desk, &disk, "README.md", "# Theirs\n");
+
+    // When
+    desk.press("cmd-z", "ctrl-z");
+    let undone = (text(&desk, &view), is_dirty(&desk, &view));
+    desk.write("mine ");
+    desk.press("cmd-z", "ctrl-z");
+
+    // Then
+    assert_eq!(undone, ("# Theirs\n".to_owned(), false));
+    assert_eq!(text(&desk, &view), "# Theirs\n");
+}
+
 /// The daemon keeps how the window looks only while it is told to. Returns the unsaved text it has kept last.
 fn forgetful(desk: &Desk, disk: &Shared, is_down: &Arc<AtomicBool>) -> Arc<Mutex<Vec<String>>> {
     let kept = Arc::new(Mutex::new(Vec::new()));
@@ -403,6 +425,38 @@ fn given_unsaved_text_when_the_daemon_does_not_take_it_then_the_window_asks_befo
     // Then
     assert_eq!((refused, taken), (false, true));
     assert_eq!(kept.lock().unwrap().clone(), ["mine # Shop\n"]);
+}
+
+#[rstest]
+#[case::commit_message(|ui: &mut Ui, id| drop(ui.messages.insert(id, "fix: it".into())))]
+#[case::remark(|ui: &mut Ui, id| {
+    let note = Note { path: "a.rs".into(), first: 1, last: 1, text: "why?".into() };
+    ui.notes.insert(id, vec![note]);
+})]
+fn given_words_that_the_daemon_does_not_take_when_the_window_goes_then_it_asks_only_until_they_are_kept(
+    #[case] write: fn(&mut Ui, WorkspaceId),
+) {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let is_down = Arc::new(AtomicBool::new(true));
+    forgetful(&desk, &disk, &is_down);
+    let before = may_leave(&mut desk);
+    let store = desk.store.clone();
+    desk.cx.update(|cx| {
+        store.update(cx, |store, cx| {
+            write(&mut store.ui, WorkspaceId::new("ws_2"));
+            store.save(cx);
+        });
+    });
+
+    // When
+    let refused = may_leave(&mut desk);
+    desk.press("escape", "escape");
+    is_down.store(false, Ordering::SeqCst);
+    let taken = may_leave(&mut desk);
+
+    // Then
+    assert_eq!((before, refused, taken), (true, false, true));
 }
 
 /// Somebody who never stops for half a second.

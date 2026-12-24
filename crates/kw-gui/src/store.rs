@@ -347,6 +347,11 @@ impl Store {
         self.save(cx);
     }
 
+    /// Is there a commit message or a remark that the daemon does not have as it is now?
+    pub fn has_unkept_remarks(&self) -> bool {
+        !self.is_kept() && !(self.ui.messages.is_empty() && self.ui.notes.is_empty())
+    }
+
     fn is_kept(&self) -> bool {
         self.revision == self.kept.load(Ordering::SeqCst)
     }
