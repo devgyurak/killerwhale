@@ -1230,6 +1230,62 @@ fn given_archive_when_its_repository_was_renamed_in_letter_case_only_then_it_can
     assert!(listed.contains(world.path(dir).to_str().unwrap()), "{listed}");
 }
 
+#[rstest]
+#[case::through_a_link("./link", "")]
+#[case::here(".", "app")]
+#[case::from_a_subfolder(".", "app/packages/web")]
+#[case::subfolder_by_name("packages/web", "app")]
+#[case::subfolder_from_above("app/packages/web", "")]
+#[case::worktree("linked/fix/packages/web", "")]
+fn given_project_when_a_folder_of_it_is_named_then_it_is_found(#[case] path: &str, #[case] dir: &str) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("linked")).unwrap();
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../linked/fix"]);
+    std::fs::create_dir_all(world.path("linked/fix/packages/web")).unwrap();
+    world.kw("", &["project", "refresh", "app"]);
+    std::os::unix::fs::symlink(world.path("app"), world.path("link")).unwrap();
+
+    // When
+    let said = world.kw(dir, &["project", "refresh", path]);
+
+    // Then
+    assert_eq!(said, "done");
+}
+
+#[test]
+fn given_folder_that_does_not_exist_when_a_project_is_to_be_removed_then_the_one_around_it_stays() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let said = world.refusal("app", &["project", "rm", "./packges"]);
+
+    // Then
+    assert!(said.contains("no project matches"), "{said}");
+    assert!(world.kw("", &["project", "list"]).contains("app"));
+}
+
+/// Nobody has refreshed it under its new name.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::itself("App")]
+#[case::subfolder("App/packages/web")]
+fn given_project_renamed_in_letter_case_only_when_its_folder_is_named_then_it_is_found(#[case] path: &str) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::rename(world.path("app"), world.path("App")).unwrap();
+
+    // When
+    let said = world.kw("", &["project", "refresh", &format!("./{path}")]);
+
+    // Then
+    assert_eq!(said, "done");
+}
+
 /// Nobody has asked from inside, and something else changes.
 #[cfg(target_os = "macos")]
 #[test]

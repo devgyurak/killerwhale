@@ -39,13 +39,22 @@ pub fn project<'a>(state: &'a State, wanted: &str) -> Result<&'a Project, String
     pick("project", wanted, &state.projects, |p| p.id.as_str(), |p| vec![p.name.clone(), p.root.to_string()])
 }
 
+/// The listed project whose own folder this is, however it is written, and even if it is gone.
+pub fn project_at<'a>(state: &'a State, dir: &Path) -> Option<&'a Project> {
+    let dir = SystemFiles.canonicalize_lossy(dir).ok()?;
+    let ignores_case = |p: &Project| state.workspaces.iter().any(|w| w.project == p.id && w.ignores_case);
+    state.projects.iter().find(|p| p.root.may_have_been(&dir, ignores_case(p)))
+}
+
 /// By id, branch, folder name or path. A path may be any folder inside the workspace.
 pub fn workspace<'a>(state: &'a State, wanted: &str) -> Result<&'a Workspace, String> {
     let names = |w: &Workspace| {
         let folder = w.path.as_path().file_name().map(|name| name.to_string_lossy().into_owned());
         w.branch.iter().cloned().chain(folder).chain([w.path.to_string()]).collect()
     };
-    pick("worktree", wanted, &state.workspaces, |w| w.id.as_str(), names)
+    let found = pick("worktree", wanted, &state.workspaces, |w| w.id.as_str(), names);
+    let is_folder = found.is_err() && wanted.contains('/') && Path::new(wanted).is_dir();
+    found.map_err(|why| if is_folder { format!("{why}; write `./{wanted}` for the folder") } else { why })
 }
 
 /// The listed worktree at a path, or around it, whose own folder is gone. The folder around that one is another worktree.
