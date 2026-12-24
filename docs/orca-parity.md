@@ -63,7 +63,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | `kw agent start --worktree` names a folder below the worktree, also as `.` | Starts in that folder, and belongs to the worktree |
 | git fails while an agent is found in a worktree inside of another one that is not listed yet | Belongs to no workspace until git answers, and never to the one around it |
 | A script of the user starts the agent in another folder, or becomes the agent there with `exec` | The agent belongs to the folder it runs in itself, not to that of the script |
-| An agent starts another one in another worktree | Stays with its own workspace, also when it is run by an interpreter |
+| An agent starts another one in another worktree | Stays with its own workspace. One that an interpreter runs looks like a script until it has reported through a hook, so before that it is taken for being where one of its own kind is that it has started |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
 | The worktree is moved while the agent runs, also when another worktree takes its old place | Stays with its own workspace. The process tells where it is now, and where the system does not tell, the move does |
 | Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, or made again with its name written differently, as far as the volume ignores letter case |

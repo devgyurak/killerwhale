@@ -349,6 +349,52 @@ fn given_agent_taken_for_the_one_a_script_started_when_the_script_speaks_itself_
     assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_app")));
 }
 
+/// The script of the user starts an agent that is a script of Node, and that one starts another agent.
+#[test]
+fn given_agent_below_a_script_that_has_spoken_when_it_starts_another_one_elsewhere_then_it_keeps_its_folder() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "node /opt/bin/claude", "/w/app/packages");
+    s.scan();
+    s.report(201, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}));
+
+    // When
+    s.processes.run(202, 201, LEADER, "claude", "/w/fix/packages/web");
+    s.scan();
+    let with_another = s.only();
+    s.processes.end(202);
+    s.processes.end(201);
+    s.processes.run(203, 200, LEADER, "node /opt/bin/claude", "/w/fix/packages");
+    s.scan();
+
+    // Then
+    assert_eq!((with_another.pid, with_another.cwd.to_str()), (Some(200), Some("/w/app/packages")));
+    assert_eq!(s.only().cwd.to_str(), Some("/w/fix/packages"), "the script has started its agent again");
+}
+
+/// `cd /w/fix/packages/web && exec …` in the script or in a subshell of it, where the agent is a script as well.
+#[rstest]
+#[case::script(200)]
+#[case::subshell(201)]
+fn given_script_that_becomes_an_agent_that_is_a_script_when_looking_then_the_agent_belongs_there(#[case] pid: u32) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    (pid == 201).then(|| s.processes.run(201, 200, LEADER, "/bin/sh /home/me/bin/claude", "/w/app"));
+    s.scan();
+
+    // When
+    s.processes.move_to(pid, "/w/fix/packages/web");
+    s.processes.become_program(pid, "node /opt/bin/claude");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.cwd.to_str()), (Some(200), Some("/w/fix/packages/web")));
+    assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
 #[test]
 fn given_script_whose_agent_ended_when_looking_then_it_is_where_the_script_is() {
     // Given
