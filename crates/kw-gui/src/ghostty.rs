@@ -93,8 +93,8 @@ pub struct Settings {
     pub contrast: Option<f32>,
     pub bold_color: Option<BoldColor>,
     pub copy_on_select: CopyOnSelect,
-    /// Programs may not write the clipboard.
-    pub keeps_clipboard: bool,
+    /// Programs may not write the clipboard. None: the user has not said, and they may.
+    pub keeps_clipboard: Option<bool>,
 }
 
 /// Behind terminals of users who have chosen nothing, as in Ghostty.
@@ -346,7 +346,7 @@ impl Settings {
                 }
             }
             // Without a question to ask, `ask` is a no.
-            "clipboard-write" => self.keeps_clipboard = !matches!(value, "" | "allow"),
+            "clipboard-write" => self.keeps_clipboard = (!value.is_empty()).then_some(value != "allow"),
             "theme" => self.theme = (!value.is_empty()).then(|| theme(value)),
             _ => {}
         }
@@ -375,8 +375,14 @@ impl Settings {
             next += 1;
         }
         // What we could not read may be a no.
-        settings.keeps_clipboard |= is_partial || next < includes.len();
-        match settings.theme_file(places, is_dark).and_then(|path| read(&path)) {
+        if is_partial || next < includes.len() {
+            settings.keeps_clipboard = Some(true);
+        }
+        let Some(path) = settings.theme_file(places, is_dark) else { return settings };
+        if is_unclear(&path) {
+            settings.keeps_clipboard = settings.keeps_clipboard.or(Some(true));
+        }
+        match read(&path) {
             Some(text) => settings.over_theme(&text),
             None => settings,
         }
@@ -454,6 +460,8 @@ impl Settings {
             selection_background: self.selection_background.or(below.selection_background),
             selection_foreground: self.selection_foreground.or(below.selection_foreground),
             palette: below.palette,
+            // A theme is a file with settings like any other.
+            keeps_clipboard: self.keeps_clipboard.or(below.keeps_clipboard),
             ..self
         }
     }
@@ -529,6 +537,8 @@ mod tests {
             home(&[(config, "config-file = ~/own\n"), ("own", deny)]),
             home(&[(config, &long)]),
             home(&[(config, "config-file = folder\n"), (".config/ghostty/folder/a", "")]),
+            home(&[(config, "theme = Mine\n"), (".config/ghostty/themes/Mine", deny)]),
+            home(&[(config, "theme = Mine\nclipboard-write = allow\n"), (".config/ghostty/themes/Mine", deny)]),
             home(&[(config, "config-file = ?gone\n")]),
             home(&[]),
         ];
@@ -537,7 +547,7 @@ mod tests {
         let kept = homes.each_ref().map(|(_, places)| Settings::load(places, true).keeps_clipboard);
 
         // Then
-        assert_eq!(kept, [true, true, true, false, false]);
+        assert_eq!(kept, [Some(true), Some(true), Some(true), Some(true), Some(false), None, None]);
     }
 
     #[test]
@@ -551,7 +561,7 @@ mod tests {
         let settings = Settings::load(&places, true);
 
         // Then
-        assert_eq!((settings.font_size, settings.keeps_clipboard), (Some(15.0), true));
+        assert_eq!((settings.font_size, settings.keeps_clipboard), (Some(15.0), Some(true)));
     }
 
     #[test]
@@ -679,7 +689,7 @@ mod tests {
             contrast: Some(3.0),
             bold_color: Some(BoldColor::Bright),
             copy_on_select: CopyOnSelect::Clipboard,
-            keeps_clipboard: true,
+            keeps_clipboard: Some(true),
             ..Settings::default()
         };
         assert_eq!(settings, expected);
