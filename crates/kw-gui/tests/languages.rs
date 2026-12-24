@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, PipeWriter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::Entity;
 use kw_app::api::{FileAnswer, FileAsk, FileState, FolderState, Look, Reply, Request, Seen};
@@ -265,6 +266,15 @@ fn cursor(desk: &Desk, view: &Entity<FileView>) -> (u32, u32) {
     (at.line, at.character)
 }
 
+/// Time passes again and again, because the next look only begins to wait once the answer to the last one is there.
+fn pass_until_message(desk: &mut Desk, servers: &Servers, method: &str) {
+    wait_for(&mut desk.cx, method, |cx| {
+        // Longer than the pause of a window in the background.
+        cx.advance_clock(Duration::from_secs(20));
+        !servers.all(method).is_empty()
+    });
+}
+
 fn wait_for_message(desk: &mut Desk, servers: &Servers, method: &str) {
     wait_for(&mut desk.cx, method, |_| !servers.all(method).is_empty());
 }
@@ -394,9 +404,7 @@ fn given_open_file_when_an_agent_writes_another_one_then_the_server_hears_of_it(
 
     // When
     disk.lock().unwrap().insert("src/a.rs".into(), "fn new() {}\n".to_owned());
-    // Longer than the pause of a window in the background.
-    desk.pass(20_000);
-    wait_for_message(&mut desk, &servers, "workspace/didChangeWatchedFiles");
+    pass_until_message(&mut desk, &servers, "workspace/didChangeWatchedFiles");
 
     // Then
     let told = servers.all("workspace/didChangeWatchedFiles");

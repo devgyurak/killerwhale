@@ -48,3 +48,18 @@ fn given_unreadable_window_when_the_daemon_starts_then_it_starts_with_an_empty_o
     // Then
     assert_eq!(ui, Ui::default());
 }
+
+#[test]
+fn given_layout_whose_focus_is_nowhere_when_a_window_saves_it_then_new_tabs_have_a_place_all_the_same() {
+    // Given
+    let (window, id) = (Window::open(Arc::new(MemoryStore::default())), WorkspaceId::new("ws_1"));
+    let json = r#"{"layouts":{"ws_1":{"root":{"group":{"id":0,"tabs":[],"active":0}},"focus":9,"next":1}}}"#;
+    let ui: Ui = serde_json::from_str(json).unwrap();
+
+    // When
+    window.save(ui, &BTreeSet::from([id.clone()])).unwrap();
+
+    // Then
+    let mut saved = window.ui();
+    assert_eq!(saved.layout(&id, &[SessionId::new("ses_1")]).tabs().count(), 1);
+}

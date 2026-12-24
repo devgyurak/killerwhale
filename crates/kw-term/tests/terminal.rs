@@ -291,7 +291,7 @@ fn last_screen(notice: TerminalNotice) -> Option<Vec<u8>> {
 #[test]
 fn given_screen_that_falls_behind_when_the_program_ends_then_its_last_words_are_not_lost() {
     // Given
-    let script = r"i=0; while [ $i -lt 60 ]; do printf '\033]2;%s\007' $i; i=$((i+1)); done; printf 'last words'";
+    let script = r"i=0; while [ $i -lt 100 ]; do printf '\033]2;%s\007' $i; i=$((i+1)); done; printf 'last words'";
     let (_terminal, notices) = start_slowly(script);
 
     // When

@@ -19,7 +19,10 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | in progress | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
 | CLI | `src/cli` | in progress | `kw` |
-| Ghostty settings import | `src/main/ghostty` | candidate | |
+| Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
+| Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | in progress | `kw-core`, `kw-app`, `kw-gui` |
+| Keeping the computer awake | `src/main/power` | in progress | `kw-app`, `kw-host` |
+| Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
@@ -43,6 +46,9 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Clicking a text field on Linux needs the pointer; Orca runs its first action, which in GTK is the same as Return | It would send a form that is not finished. The action is listed as `activate` and can be asked for |
 | `paste-text` is refused on Linux when the clipboard holds something other than text; Orca loses it | Rule 2 in `AGENTS.md` |
 | `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
+| Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
+| A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |
+| "Refresh" in the menu of a project; Orca has none | The user asked for it. Changes are noticed without it, too |
 | Commits of a detached worktree are put on a branch before it is deleted, and nothing is deleted when that fails; Orca does it afterwards and warns | Rule 2 in `AGENTS.md` |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
@@ -86,6 +92,11 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Deleting a worktree asks about unsaved text also on the command line | The daemon keeps that text, and would lose it with the worktree |
 | A link that leads outside of the workspace can be opened but not written through; Orca writes it when the user opened it | Another worktree or the user's settings may be at its other end |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
+| Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
+| The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
+| The first questions are about the agent, the look, and the project; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
+| Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
+| Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 
 ### Subfolder recognition
 
@@ -106,6 +117,7 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
 | A link to another worktree is in the place of a deleted one, also a locked one | Belongs to the worktree the link leads to |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
+| A project is named on the command line by a folder, as in `kw project refresh .` or `--project packages/web` | Any folder of the project will do, also one of a linked worktree. One that does not exist names nothing, and only `kw project rm` wants the folder of the project itself |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
 | Started in a linked worktree of a repository made with `--separate-git-dir`, where git cannot tell the main folder | Belongs to that worktree, if the repository is a project. If not, `project add` asks for the main folder |
 | A linked worktree is added as a plain folder, before or after its repository | The repository owns it; there is no second project for the same folder |

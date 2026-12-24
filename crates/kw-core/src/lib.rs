@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod awake;
 pub mod buffer;
 pub mod classes;
 pub mod computer;
@@ -9,6 +10,7 @@ pub mod diff;
 pub mod environment;
 pub mod explorer;
 pub mod files;
+pub mod forge;
 pub mod git;
 pub mod graph;
 pub mod id;

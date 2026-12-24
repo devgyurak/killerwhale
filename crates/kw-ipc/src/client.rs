@@ -101,6 +101,11 @@ impl Client {
         Ok(())
     }
 
+    /// For requests that are answered at once. After a missing answer the connection is of no use any more.
+    pub fn wait_at_most(&self, time: Duration) -> Result<(), ClientError> {
+        Ok(self.output.set_read_timeout(Some(time))?)
+    }
+
     pub fn request(&mut self, request: &Request) -> Result<Reply, ClientError> {
         frame::write_json(&mut self.output, request)?;
         self.answer()

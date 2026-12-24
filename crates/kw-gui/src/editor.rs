@@ -280,7 +280,7 @@ impl FileView {
             window.focus(&self.focus_handle(cx), cx);
         }
         if let Some(goal) = self.goal.take() {
-            self.go(goal, window, cx);
+            self.select(goal, cx);
         }
         cx.notify();
     }
@@ -418,6 +418,14 @@ impl FileView {
             self.goal = Some(goal);
             return;
         };
+        let editor = open.editor.clone();
+        self.select(goal, cx);
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+    }
+
+    /// Leaves the keyboard where it is. The user may do something else by the time a file is read.
+    fn select(&mut self, goal: Goal, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &self.shown else { return };
         open.editor.update(cx, |editor, cx| {
             let text = editor.text();
             let line = (goal.line.max(1) as usize - 1).min(text.lines_len().saturating_sub(1));
@@ -428,7 +436,6 @@ impl FileView {
                 start + line.chars().take(letters as usize).map(char::len_utf8).sum::<usize>()
             };
             editor.set_selected_range(place(from)..place(to), cx);
-            editor.focus(window, cx);
         });
     }
 

@@ -15,6 +15,7 @@ use kw_core::agent::Activity;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::notes::{Note, describe};
 
+use crate::assets::arrow;
 use crate::link::off_thread;
 use crate::shell::StartWithNotes;
 use crate::store::Store;
@@ -352,8 +353,8 @@ impl Notes {
                 .on_click(cx.listener(move |view, _, _, cx| view.send(id.clone(), cx)))
                 .child(format!("Send to {name}"))
         });
-        let mark = if self.is_folded { "\u{25b8}" } else { "\u{25be}" };
-        let fold = Self::button("notes-fold", format!("{mark}  {count}"), palette).px_0();
+        let fold = Self::button("notes-fold", "", palette).px_0().flex().items_center().gap(px(6.0));
+        let fold = fold.child(arrow(!self.is_folded, px(12.0), palette.dim)).child(count.clone());
         let fold = fold.on_click(cx.listener(|view, _, _, cx| {
             view.is_folded = !view.is_folded;
             cx.notify();

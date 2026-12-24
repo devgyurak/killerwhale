@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use kw_agents::{LoginShell, Programs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
+use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
@@ -25,7 +26,7 @@ use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_desktop::Helper;
 use kw_git::SystemGit;
-use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
+use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
@@ -35,6 +36,8 @@ use signal_hook::iterator::Signals;
 use crate::classes::ClassProcess;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Another program that keeps the computer awake while it runs, for tests.
+const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -86,6 +89,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Arc::new(Window::open(store.clone()));
+    let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default());
     let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
@@ -109,6 +113,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         sessions,
         teams,
         window,
+        awake,
         files,
         git,
         working_trees,
@@ -231,7 +236,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
-        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name)))
+        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name) || name == AWAKE_WITH))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")

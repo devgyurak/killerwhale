@@ -19,7 +19,8 @@ Usage:
   doc_sync.py verify                           check markers, links, doc-map (part 2 only)
   doc_sync.py check --working                  parts 1+2 on work tree changes (agent Stop hook)
   doc_sync.py check --staged [--commit-msg F]  on staged changes (git commit-msg hook, accepts Docs-Ack trailers)
-  doc_sync.py check --range BASE..HEAD         on a commit range (CI, accepts Docs-Ack trailers of commits in range)
+  doc_sync.py check --range BASE..HEAD         on a commit range (CI, accepts Docs-Ack trailers of commits in range).
+                                               A doc edit counts for code in its own commit and before it
   doc_sync.py ack <doc> --reason "<reason>"    record "no doc edit needed" for the current work tree changes
   doc_sync.py status                           summarize remaining doc debt in the current work tree
 
@@ -29,8 +30,10 @@ Docs-Ack trailer format (last paragraph of the commit message):
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -48,7 +51,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DOC_MAP = ROOT / "docs" / "doc-map.toml"
 
 SYNC_RE = re.compile(r"<!--\s*sync:\s*(?P<path>[^\s:]+)::(?P<symbol>\w+)\s*-->(?:(?P<value>.*?)<!--\s*/sync\s*-->)?")
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
+CLOSING_RE = re.compile(r"<!--\s*/sync\s*-->")
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\((?P<target>[^)\s]+)\)")
 TRAILER_RE = re.compile(r"^Docs-Ack:\s*(?P<doc>\S+?):?\s+(?P<reason>.+)$", re.MULTILINE)
 
@@ -121,7 +125,7 @@ class GitError(Exception):
 
 
 def _git(*args: str) -> str:
-    out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
     if out.returncode:
         raise GitError(f"git {' '.join(args[:3])} failed ({out.returncode}): {out.stderr.strip()[-500:]}")
     return out.stdout
@@ -149,19 +153,51 @@ def range_changes(rev_range: str) -> list[str]:
     return sorted({p for p in out.split("\0") if p})
 
 
-def range_acks(rev_range: str, doc_map: DocMap) -> dict[str, str]:
-    """Accept only acks in the commit that last changed the mapped code or in later commits."""
+def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> dict[str, str]:
+    """Acks that cover every commit in the range that changed the mapped code: made in that commit or in a later one.
+
+    A change of a doc in `updated` counts like an ack. A merge counts as a change only for what was edited while merging (remerge).
+    """
     log = _git(
-        "log", "--reverse", "--topo-order", "--no-renames", "--name-only",
-        "--format=%x01%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
+        "log", "-z", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
+        "--format=%x01%H %P%n%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
-    acks: dict[str, str] = {}
+    remaining = set(range_changes(rev_range))  # what was undone again needs no doc
+    earlier: dict[str, set[str]] = {}  # each commit with the ones before it
+    changes: dict[str, set[str]] = {}
+    acks: dict[str, list[tuple[str, str]]] = {}
     for entry in log.split("\x01")[1:]:
-        trailers, _, files = entry.partition("\x02")
-        for path in files.splitlines():
-            for doc in doc_map.docs_for(path) if doc_map.is_watched(path) else ():
-                acks.pop(doc, None)
-        acks |= trailer_acks(trailers)
+        head, _, files = entry.partition("\x02")
+        ids, _, trailers = head.partition("\n")
+        commit, *parents = ids.split()
+        earlier[commit] = {commit}.union(*(earlier.get(p, set()) for p in parents))
+        for path in (name.lstrip("\n") for name in files.split("\0")):
+            if path in updated:
+                acks.setdefault(path, []).append((commit, "updated"))
+            for doc in doc_map.docs_for(path) if path in remaining and doc_map.is_watched(path) else ():
+                changes.setdefault(doc, set()).add(commit)
+        for doc, reason in trailer_acks(trailers).items():
+            acks.setdefault(doc, []).append((commit, reason))
+    return {
+        doc: given[-1][1]
+        for doc, given in acks.items()
+        if changes.get(doc, set()) <= set().union(*(earlier[commit] for commit, _ in given))
+    }
+
+
+def incoming_acks(doc_map: DocMap) -> dict[str, str]:
+    """Acks of the commits being merged, except for code the merge itself changed again (conflict resolution)."""
+    acks = range_acks("HEAD..MERGE_HEAD", doc_map)
+    # what git would have merged by itself. Exit code 1 means conflicts, whose files then differ from it
+    merged = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", "HEAD", "MERGE_HEAD"], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False
+    )
+    if merged.returncode not in (0, 1):
+        raise GitError(f"git merge-tree failed ({merged.returncode}): {merged.stderr.strip()[-500:]}")
+    tree = merged.stdout.partition("\n")[0]
+    for path in _git("diff", "--cached", "--name-only", "-z", "--no-renames", tree).split("\0"):
+        for doc in doc_map.docs_for(path):
+            acks.pop(doc, None)
     return acks
 
 
@@ -172,7 +208,10 @@ def _fingerprint(paths: Iterable[str]) -> str:
     h = hashlib.sha256()
     for p in sorted(paths):
         f = ROOT / p
-        h.update(p.encode())
+        h.update(os.fsencode(p))
+        if f.is_symlink():  # git keeps where it leads, and that may be a private file
+            h.update(b"->" + os.fsencode(os.readlink(f)))
+            continue
         h.update(hashlib.sha256(f.read_bytes()).digest() if f.exists() else b"<deleted>")
     return h.hexdigest()
 
@@ -225,6 +264,11 @@ def literal_text(expression: str) -> str | None:
     return number if re.fullmatch(r"-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)", number) else None
 
 
+def _is_own(path: Path) -> bool:
+    """A link may lead to a private file, and what is in it would be printed."""
+    return path.resolve().is_relative_to(ROOT.resolve())
+
+
 def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
     problems: list[str] = []
     for doc in doc_paths:
@@ -237,10 +281,15 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
             if in_fence:
                 continue  # markers inside code blocks are syntax examples
             line = INLINE_CODE_RE.sub(lambda m: "" if "<!--" in m.group() else m.group(), raw_line)  # skip examples written as inline code, like `<!-- sync: … -->`
+            if CLOSING_RE.search(SYNC_RE.sub("", line)):
+                problems.append(f"{rel_doc}:{lineno}: `/sync` without its marker on the same line, so its value is not compared")
             for m in SYNC_RE.finditer(line):
                 where = f"{rel_doc}:{lineno}"
                 src = ROOT / m.group("path")
-                if not src.exists():
+                if not _is_own(src):
+                    problems.append(f"{where}: sync target is outside of the repository → {m.group('path')}")
+                    continue
+                if not src.is_file():
                     problems.append(f"{where}: sync target file not found → {m.group('path')}")
                     continue
                 symbols = rust_symbols(src.read_text(encoding="utf-8"))
@@ -251,10 +300,11 @@ def verify_markers(doc_paths: Iterable[Path]) -> list[str]:
                 if m.group("value") is None:
                     continue
                 code_value = literal_text(symbols[symbol] or "")
+                is_text = (symbols[symbol] or "").startswith('"')
                 shown = m.group("value").strip().strip("`").strip()
                 if code_value is None:
                     problems.append(f"{where}: `{symbol}` is not a literal constant, so its value cannot be compared")
-                elif code_value != shown and code_value != shown.replace(",", "").replace("_", ""):
+                elif shown != code_value and (is_text or shown.replace(",", "").replace("_", "") != code_value):
                     problems.append(f"{where}: value mismatch — doc `{shown}` ≠ code `{symbol} = {code_value}`")
     return problems
 
@@ -277,7 +327,7 @@ def all_docs() -> list[Path]:
     """Docs git knows or would add. Walking the folders would also find other worktrees in .claude/worktrees."""
     roots = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", ".claude")
     listed = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots)
-    return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file()]
+    return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file() and _is_own(p)]
 
 
 def verify(doc_map: DocMap) -> list[str]:
@@ -297,6 +347,7 @@ class Report:
     missing: dict[str, set[str]] = field(default_factory=dict)  # doc -> code files
     unmapped: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
+    committed: bool = False  # `ack` is only for what is not committed yet
 
     @property
     def ok(self) -> bool:
@@ -309,7 +360,9 @@ class Report:
             for doc, codes in sorted(self.missing.items()):
                 lines.append(f"  - {doc}  ← {', '.join(sorted(codes))}")
             lines.append(
-                "  → Update the docs to match the code, or if nothing really needs to change, "
+                "  → These changes are committed. Commit the doc, or a `Docs-Ack: <doc>: <reason>` trailer if nothing needs to change."
+                if self.committed
+                else "  → Update the docs to match the code, or if nothing really needs to change, "
                 '`python3 scripts/agentic/doc_sync.py ack <doc> --reason "…"` (in a commit, a `Docs-Ack:` trailer).'
             )
         if self.unmapped:
@@ -321,9 +374,9 @@ class Report:
         return "\n".join(lines)
 
 
-def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_fps: dict[str, str]) -> Report:
+def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_fps: dict[str, str], updated: set[str] | None = None) -> Report:
     report = Report()
-    changed_set = set(changed)
+    updated = set(changed) if updated is None else updated
     by_doc: dict[str, set[str]] = {}
     for path in changed:
         if not doc_map.is_watched(path):
@@ -334,7 +387,7 @@ def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_
         for d in docs:
             by_doc.setdefault(d, set()).add(path)
     for doc, codes in by_doc.items():
-        if doc in changed_set:
+        if doc in updated:
             continue
         if doc in acks and (doc not in ack_fps or ack_fps[doc] == _fingerprint(codes)):
             continue
@@ -351,6 +404,23 @@ def working_report(doc_map: DocMap | None = None) -> Report:
     return build_report(working_changes(), doc_map, acks, fps)
 
 
+def range_report(commits: str, doc_map: DocMap) -> Report:
+    """A doc has to be updated together with the code or later. An earlier edit was about something else."""
+    changed = set(range_changes(commits))
+    docs = changed & {doc for rule in doc_map.rules for doc in rule.docs}
+    return build_report(sorted(changed), doc_map, range_acks(commits, doc_map, docs), {}, updated=set())
+
+
+def branch_report(base: str) -> Report:
+    """What the commits since `base` left undone. A doc that is being edited now is on its way."""
+    doc_map, commits = load_map(), f"{base}..HEAD"
+    report = range_report(commits, doc_map)
+    report.committed = True
+    for doc in working_changes():
+        report.missing.pop(doc, None)
+    return report
+
+
 # ------------------------------------------------------------------ CLI
 
 
@@ -363,14 +433,18 @@ def cmd_ack(doc: str, reason: str) -> int:
     if not codes:
         print(f"No changed code is mapped to {doc} — nothing to ack", file=sys.stderr)
         return 2
-    acks = load_acks()
-    acks[doc] = {
+    ack = {
         "reason": reason.strip(),
         "fingerprint": _fingerprint(codes),
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "files": ", ".join(sorted(codes)),
     }
-    _acks_file().write_text(json.dumps(acks, ensure_ascii=False, indent=2), encoding="utf-8")
+    store = _acks_file()
+    with store.with_name(f"{store.name}.lock").open("w") as lock:  # another session may ack another doc right now
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fresh = store.with_name(f"{store.name}.new")
+        fresh.write_text(json.dumps(load_acks() | {doc: ack}, indent=2), encoding="utf-8")
+        fresh.replace(store)
     print(f"Recorded ack: {doc} ({len(codes)} files). It becomes invalid if that code changes again.")
     return 0
 
@@ -408,11 +482,11 @@ def main(argv: list[str]) -> int:
                 msg = _git("interpret-trailers", "--parse", str(Path(rest[rest.index("--commit-msg") + 1]).resolve()))
             acks = trailer_acks(msg)
             if (ROOT / _git("rev-parse", "--git-path", "MERGE_HEAD").strip()).exists():
-                acks = range_acks("HEAD..MERGE_HEAD", doc_map) | acks  # acknowledged in the merged commits
+                acks = incoming_acks(doc_map) | acks
             report = build_report(staged_changes(), doc_map, acks, {})
         elif "--range" in rest:
             rng = rest[rest.index("--range") + 1]
-            report = build_report(range_changes(rng), doc_map, range_acks(rng, doc_map), {})
+            report = range_report(rng, doc_map)
         else:
             print("check requires one of --working | --staged | --range", file=sys.stderr)
             return 2
@@ -427,6 +501,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # the name of a file can be any bytes
     try:
         sys.exit(main(sys.argv[1:]))
     except GitError as exc:

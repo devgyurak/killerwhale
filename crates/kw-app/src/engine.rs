@@ -1,10 +1,10 @@
 //! Answers client requests. Holds everything the daemon knows.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
@@ -22,6 +22,7 @@ use crate::api::{
     Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
+use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
@@ -34,6 +35,8 @@ use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the end of the daemon waits for a last look at the agents.
+const LAST_LOOK: Duration = Duration::from_secs(2);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -43,6 +46,8 @@ struct View {
     archives: Vec<Archive>,
 }
 
+/// A program that may not keep the computer awake has ended by then.
+const REFUSED_BY: Duration = Duration::from_millis(100);
 /// Every how many ticks agents are looked at when nobody follows them.
 const RARELY: u32 = 30;
 
@@ -52,6 +57,7 @@ pub struct Parts {
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
     pub window: Arc<Window>,
+    pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
     pub working_trees: WorkingTrees,
@@ -70,6 +76,7 @@ pub struct Engine {
     prompts: Prompts,
     teams: Teams,
     window: Arc<Window>,
+    awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     working_trees: WorkingTrees,
@@ -78,6 +85,8 @@ pub struct Engine {
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
     ticks: AtomicU32,
+    /// What the repositories of the projects looked like when their worktrees were listed last.
+    stamps: Mutex<HashMap<ProjectId, u64>>,
     version: String,
 }
 
@@ -116,6 +125,7 @@ impl Engine {
             sessions,
             teams,
             window,
+            awake,
             files,
             git,
             working_trees,
@@ -134,6 +144,7 @@ impl Engine {
             prompts: Prompts::default(),
             teams,
             window,
+            awake,
             files,
             git,
             working_trees,
@@ -142,6 +153,7 @@ impl Engine {
             computer,
             changes,
             ticks: AtomicU32::new(0),
+            stamps: Mutex::default(),
             version,
         };
         engine.look_again();
@@ -255,6 +267,7 @@ impl Engine {
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
             teams: self.teams.overview(),
+            awake: self.awake.state(),
         }
     }
 
@@ -320,7 +333,10 @@ impl Engine {
         let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
         let is_replaced =
             |w: &Workspace| w.path.may_have_been(&top, w.ignores_case) && (is_of_other(w) || is_other_folder(w));
-        let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
+        // The folder around it may have another spelling by now, which the workspace has not.
+        let is_part = |w: &Workspace| {
+            top.may_have_contained(&w.path, w.ignores_case) && !w.path.may_have_been(&top, w.ignores_case)
+        };
         let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;
         let was_here = |w: &&Workspace| w.path.may_have_contained(&real, w.ignores_case);
@@ -610,6 +626,26 @@ impl Engine {
         self.teams.observe(&self.sessions);
     }
 
+    /// Lets no new terminal start, for good, because somebody has asked for that. Refused with the number of terminals that
+    /// would end, unless forced. Not for a computer that shuts down: that ends the agents at the same moment, and they
+    /// would count as ended by themselves.
+    pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
+        if !self.sessions.is_shut() {
+            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
+            // a computer that shuts down does not wait for long.
+            let (tell, told) = mpsc::channel();
+            let engine = self.clone();
+            std::thread::spawn(move || {
+                engine.find_agents();
+                // Nobody waits any more when it took too long.
+                let _ = tell.send(());
+            });
+            // Without an answer it is as if we had not looked.
+            let _ = told.recv_timeout(LAST_LOOK);
+        }
+        self.sessions.shut(force)
+    }
+
     /// Called every few seconds. Looks only now and then while no terminal runs and nobody watches. Whoever asks for the
     /// agents makes us look anyway.
     pub fn tick(&self) {
@@ -617,6 +653,32 @@ impl Engine {
         let is_followed = self.sessions.running() > 0 || self.changes.is_watched();
         if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
+        }
+        if self.changes.is_watched() {
+            self.follow_worktrees();
+        }
+        self.stay_awake();
+    }
+
+    /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
+    fn follow_worktrees(&self) {
+        let view = self.view();
+        for project in view.projects.iter().filter(|project| project.kind == ProjectKind::Git) {
+            // Taken before git is asked, so that nothing that happens meanwhile is missed.
+            let Some(stamp) = self.git.stamp(&project.root) else { continue };
+            let known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner).insert(project.id.clone(), stamp);
+            if known != Some(stamp) {
+                // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
+                let _ = self.change(|w| w.refresh(&project.id));
+            }
+        }
+    }
+
+    fn stay_awake(&self) {
+        let now = self.sessions.agents().now();
+        let is_working = self.sessions.agents().all().iter().any(|agent| is_at_work(agent, now));
+        if self.awake.follow(is_working, Instant::now()) {
+            self.changes.announce();
         }
     }
 
@@ -669,7 +731,8 @@ impl Engine {
             Request::State => Reply::State(Box::new(self.state())),
             Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
             Request::AddProject { path, as_folder } => {
-                Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
+                let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
+                Reply::Project(Box::new(self.change(added)?))
             }
             Request::ForgetProject { project } => {
                 // Its terminals keep running and are shown as unregistered.
@@ -678,6 +741,23 @@ impl Engine {
             }
             Request::RefreshProject { project } => {
                 self.change(|w| w.refresh(&project))?;
+                Reply::Done
+            }
+            Request::GroupProject { project, group } => {
+                self.change(|w| w.group_project(&project, group.as_deref()))?;
+                Reply::Done
+            }
+            Request::RenameGroup { from, to } => {
+                self.change(|w| w.rename_group(&from, to.as_deref()))?;
+                Reply::Done
+            }
+            Request::StayAwake { mode } => {
+                self.awake.set(mode)?;
+                self.stay_awake();
+                // One that is refused ends at once, and whoever asked wants to know whether it worked.
+                std::thread::sleep(REFUSED_BY);
+                self.stay_awake();
+                self.changes.announce();
                 Reply::Done
             }
             Request::CreateWorktree { project, name, base, exact } => {
@@ -823,6 +903,10 @@ impl Engine {
             Request::ReadSession { session } => Reply::Text(self.sessions.text(&session)?),
             Request::StopSession { session } => {
                 self.sessions.stop(&session)?;
+                Reply::Done
+            }
+            Request::CloseSession { session, force } => {
+                self.sessions.close_terminal(&session, force)?;
                 Reply::Done
             }
             Request::ForgetSession { session } => {

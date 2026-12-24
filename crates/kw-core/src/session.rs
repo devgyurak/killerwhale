@@ -33,7 +33,7 @@ pub enum SessionState {
         code: Option<i32>,
         at: Millis,
     },
-    /// The daemon went away while it ran, so how it ended is not known.
+    /// It ended with the daemon, and can go on in the next one.
     Interrupted,
 }
 
@@ -72,6 +72,11 @@ pub fn paste(text: &str) -> Vec<u8> {
 impl Session {
     pub fn is_running(&self) -> bool {
         self.state == SessionState::Running
+    }
+
+    /// It ran when the daemon went away.
+    pub fn is_cut_off(&self) -> bool {
+        self.state == SessionState::Interrupted
     }
 
     /// Records left as running by a daemon that is gone. Their programs lost their terminal with it.
@@ -118,6 +123,7 @@ pub const COMMANDS: &[&str] = &[
     "hook",
     "statusline",
     "limits",
+    "awake",
     "daemon",
 ];
 

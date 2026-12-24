@@ -206,15 +206,15 @@ mod tests {
     fn given_open_folders_when_listing_then_each_shows_what_is_known_about_it() {
         // Given
         let mut listings =
-            listings(&[("", &["docs/", "empty/", "src/", "target/", "a"]), ("empty", &[]), ("target", &["x"])]);
-        listings.insert("docs".into(), Listing::Failed("not allowed".into()));
+            listings(&[("", &["guide/", "empty/", "src/", "target/", "a"]), ("empty", &[]), ("target", &["x"])]);
+        listings.insert("guide".into(), Listing::Failed("not allowed".into()));
 
         // When
-        let rows = rows(&listings, &open(&["docs", "empty", "src", "target"]), None);
+        let rows = rows(&listings, &open(&["guide", "empty", "src", "target"]), None);
 
         // Then
         let expected = [
-            "v docs",
+            "v guide",
             "  # not allowed",
             "v empty",
             "  # No files in this folder",
@@ -279,7 +279,7 @@ mod tests {
         let files = [
             file("src/web/new.ts", ChangeKind::Untracked),
             file("src/old.ts", ChangeKind::Modified),
-            file("docs/gone.md", ChangeKind::Deleted),
+            file("guide/gone.md", ChangeKind::Deleted),
         ];
 
         // When
@@ -288,9 +288,9 @@ mod tests {
         // Then
         let mark = |path: &str| marks.get(Path::new(path)).copied();
         assert_eq!(
-            ["src", "src/web", "docs"].map(mark),
+            ["src", "src/web", "guide"].map(mark),
             [Some(ChangeKind::Modified), Some(ChangeKind::Untracked), None]
         );
-        assert_eq!(mark("docs/gone.md"), Some(ChangeKind::Deleted));
+        assert_eq!(mark("guide/gone.md"), Some(ChangeKind::Deleted));
     }
 }

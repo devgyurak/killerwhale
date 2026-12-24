@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    App, AppContext, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
 use kw_app::api::{Failure, StreamEvent};
 use kw_core::id::SessionId;
@@ -13,6 +13,7 @@ use kw_core::id::SessionId;
 use crate::emulator::Emulator;
 use crate::ghostty::Settings;
 use crate::link::{Attached, Output, Shared, off_thread};
+use crate::links::Target;
 use crate::terminal::{TerminalSignal, TerminalView};
 use crate::theme::Palette;
 
@@ -22,9 +23,14 @@ const BREATH: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneSignal {
-    /// The program has ended while somebody could see it.
-    Ended(Option<i32>),
+    /// The program has ended while somebody could see it. Has the user typed into this run, here?
+    Ended {
+        code: Option<i32>,
+        was_typed_into: bool,
+    },
     UnsafePaste(String),
+    /// The user has followed a link.
+    Open(Target),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +50,10 @@ pub struct TerminalPane {
     pub link: Link,
     /// Has the keyboard until the terminal is there.
     focus: FocusHandle,
+    /// The user has typed into this run, in a view that was replaced by a new one.
+    was_typed_into: bool,
+    /// The program has been started again since what is shown.
+    is_new_run: bool,
     reading: Option<Task<()>>,
 }
 
@@ -64,9 +74,11 @@ impl TerminalPane {
             view: None,
             link: Link::Connecting,
             focus: cx.focus_handle(),
+            was_typed_into: false,
+            is_new_run: true,
             reading: None,
         };
-        pane.open(cx);
+        pane.open(true, cx);
         pane
     }
 
@@ -74,9 +86,21 @@ impl TerminalPane {
         self.view.as_ref().map(|(view, _)| view)
     }
 
+    pub fn set_look(&mut self, settings: Rc<Settings>, cx: &mut Context<Self>) {
+        if let Some(view) = self.view() {
+            view.update(cx, |view, cx| view.set_look(&settings, cx));
+        }
+        self.settings = settings;
+    }
+
     /// Connects, also again. What was shown stays until the new content is there.
-    pub fn open(&mut self, cx: &mut Context<Self>) {
+    pub fn open(&mut self, is_new_run: bool, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
+        self.was_typed_into = !is_new_run && self.has_input(cx);
+        self.is_new_run = is_new_run;
+        if let Some(view) = self.view().filter(|_| is_new_run) {
+            view.update(cx, |view, _| view.was_typed_into = false);
+        }
         let (backend, session) = (self.backend.clone(), self.session.clone());
         let attached = off_thread(move || backend.attach(&session, None));
         self.reading = Some(cx.spawn(async move |pane, cx| {
@@ -84,6 +108,10 @@ impl TerminalPane {
             let _ = follow(attached, &pane, cx).await;
         }));
         cx.notify();
+    }
+
+    fn has_input(&self, cx: &App) -> bool {
+        self.was_typed_into || self.view().is_some_and(|view| view.read(cx).was_typed_into)
     }
 
     fn show(&mut self, attached: Attached, cx: &mut Context<Self>) {
@@ -95,10 +123,18 @@ impl TerminalPane {
             }
         };
         self.link = Link::Live;
+        self.was_typed_into = self.has_input(cx);
         let settings = self.settings.clone();
+        // Somebody may be in the middle of a syllable. A new run has nothing to do with it.
+        let old = self.view().filter(|_| !self.is_new_run).cloned();
+        let writing = old.map(|view| view.update(cx, |view, _| view.hand_over()));
         let view = cx.new(|cx| TerminalView::new(emulator, &settings, attached.keyboard, cx));
+        if let Some(writing) = writing {
+            view.update(cx, |view, _| view.take_over(writing));
+        }
         let signals = cx.subscribe(&view, |_, _, signal, cx| match signal {
             TerminalSignal::UnsafePaste(text) => cx.emit(PaneSignal::UnsafePaste(text.clone())),
+            TerminalSignal::Open(target) => cx.emit(PaneSignal::Open(target.clone())),
         });
         self.view = Some((view, signals));
     }
@@ -112,12 +148,12 @@ impl TerminalPane {
             Output::Event(StreamEvent::Exited { code }) => {
                 self.link = Link::Ended(code);
                 if !is_new {
-                    cx.emit(PaneSignal::Ended(code));
+                    cx.emit(PaneSignal::Ended { code, was_typed_into: self.has_input(cx) });
                 }
                 return false;
             }
             Output::Event(StreamEvent::Lagged) => {
-                self.open(cx);
+                self.open(false, cx);
                 return false;
             }
             Output::Closed => {
@@ -202,7 +238,8 @@ impl Render for TerminalPane {
                     Link::Broken(why) => why.clone(),
                     _ => String::new(),
                 };
-                content.p(px(12.0)).text_color(palette.dim).child(text)
+                // It has the keyboard until then, and shortcuts of the window start at whoever has it.
+                content.track_focus(&self.focus).p(px(12.0)).text_color(palette.dim).child(text)
             }
         }
     }

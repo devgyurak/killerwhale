@@ -1,89 +1,11 @@
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
-use gpui_component::Root;
-use kw_agents::LoginShell;
-use kw_app::api::{Reply, Request};
-use kw_core::ui::Ui;
-use kw_gui::ghostty::{Places, Settings};
-use kw_gui::languages::Installed;
-use kw_gui::link::{Backend, Daemon};
-use kw_gui::shell::{Quit, Shell, bindings};
-use kw_gui::store::Store;
-use kw_ipc::Endpoint;
-
-/// Beside us in a package and in a build folder.
-fn kw_program() -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("kw")));
-    beside.filter(|path| path.exists()).unwrap_or_else(|| "kw".into())
-}
-
-/// The window comes back where it was, if there is still a screen.
-fn place(ui: &Ui, cx: &App) -> WindowBounds {
-    #[expect(clippy::cast_precision_loss, reason = "places on a screen are small")]
-    let last = ui.bounds.map(|b| Bounds {
-        origin: point(px(b.x as f32), px(b.y as f32)),
-        size: size(px((b.width as f32).max(640.0)), px((b.height as f32).max(400.0))),
-    });
-    let is_visible = |bounds: &Bounds<_>| cx.displays().iter().any(|display| display.bounds().intersects(bounds));
-    match last.filter(is_visible) {
-        Some(bounds) => WindowBounds::Windowed(bounds),
-        None => WindowBounds::centered(None, size(px(1280.0), px(800.0)), cx),
-    }
-}
-
-fn open(daemon: Arc<dyn Backend>, settings: Settings, cx: &mut App) {
-    gpui_component::init(cx);
-    cx.bind_keys(bindings());
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_window_closed(|cx, _| cx.quit()).detach();
-    let ui = match daemon.request(Request::Ui) {
-        Ok(Reply::Ui(ui)) => *ui,
-        _ => Ui::default(),
-    };
-    let options = WindowOptions {
-        window_bounds: Some(place(&ui, cx)),
-        window_min_size: Some(size(px(640.0), px(400.0))),
-        app_id: Some("killerwhale".to_owned()),
-        titlebar: Some(TitlebarOptions {
-            title: Some("killerwhale".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(10.0))),
-        }),
-        ..WindowOptions::default()
-    };
-    let starter = Arc::new(Installed::new(LoginShell::of_user()));
-    let opened = cx.open_window(options, |window, cx| {
-        let store = cx.new(|cx| Store::new(daemon, cx));
-        let shell = cx.new(|cx| Shell::new(store, settings, starter, window, cx));
-        cx.new(|cx| Root::new(shell, window, cx))
-    });
-    cx.spawn(async move |cx| {
-        if let Err(error) = opened.await {
-            eprintln!("killerwhale: cannot open a window: {error}");
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
-    cx.activate(true);
-}
 
 fn main() -> ExitCode {
-    let Some(home) = std::env::home_dir().filter(|home| home.is_absolute()) else {
-        eprintln!("killerwhale: there is no home folder");
-        return ExitCode::FAILURE;
-    };
-    // The same as `kw`, or the two would use different daemons.
-    let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
-    let own = own.and_then(|own| std::path::absolute(own).ok());
-    let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
-    let daemon = Arc::new(Daemon { endpoint, program: kw_program() });
-    let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
-    gpui_platform::application().run(move |cx| {
-        let is_dark = kw_gui::theme::Palette::of(cx.window_appearance()).is_dark;
-        open(daemon, Settings::load(&places, is_dark), cx);
-    });
-    ExitCode::SUCCESS
+    match kw_gui::app::run(true, |_| {}) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("killerwhale: {why}");
+            ExitCode::FAILURE
+        }
+    }
 }

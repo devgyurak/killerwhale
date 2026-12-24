@@ -97,6 +97,7 @@ unicode-normalization = "0.1"
 # Computer use on Linux: the accessibility bus, and input and pictures through the X server.
 x11rb = { version = "0.13", features = ["xtest"] }
 zbus = "5"
+unicode-width = "0.2"
 
 rstest = "0.26"
 tempfile = "3"

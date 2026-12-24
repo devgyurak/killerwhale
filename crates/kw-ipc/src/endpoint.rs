@@ -70,9 +70,18 @@ impl Endpoint {
 
     /// None when another daemon runs on the same folder, or somebody is just looking.
     pub fn lock(&self) -> io::Result<Option<Lock>> {
+        self.lock_file("daemon.lock")
+    }
+
+    /// None when another window is open. Two would write the same document and undo what the other one did.
+    pub fn lock_window(&self) -> io::Result<Option<Lock>> {
+        self.lock_file("window.lock")
+    }
+
+    fn lock_file(&self, name: &str) -> io::Result<Option<Lock>> {
         self.prepare()?;
         let mut options = File::options();
-        let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join("daemon.lock"))?;
+        let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join(name))?;
         match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Some(Lock(file))),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
@@ -131,6 +140,21 @@ pub(crate) fn is_own(stream: &UnixStream) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_running_daemon_when_two_windows_open_on_its_folder_then_only_the_first_can() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(dir.path().join("home"));
+        let _daemon = endpoint.lock().unwrap().unwrap();
+
+        // When
+        let first = endpoint.lock_window().unwrap();
+        let second = endpoint.lock_window().unwrap();
+
+        // Then
+        assert_eq!((first.is_some(), second.is_some()), (true, false));
+    }
 
     #[test]
     fn given_two_daemons_on_one_folder_when_locking_then_only_the_first_gets_it() {

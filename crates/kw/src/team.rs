@@ -13,7 +13,7 @@ use kw_core::orchestration::{Decision, Mail, MailKind, NewTask, Run, Task, TaskS
 use kw_ipc::Client;
 
 use crate::agents::{Kind, ago, piped};
-use crate::{App, Result, TIMED_OUT, absolute, caller, print, select, show_for_sure};
+use crate::{App, Result, TIMED_OUT, absolute, caller, print, show_for_sure};
 
 /// What an agent needs to know to work with others.
 const GUIDE: &str = include_str!("guide.md");
@@ -598,8 +598,8 @@ impl App {
         let state = self.state()?;
         let mut trees = forest(&state.agents, &state.teams);
         if let Some(wanted) = project {
-            let project = &select::project(&state, wanted)?.id;
-            let own = state.workspaces.iter().filter(|workspace| workspace.project == *project);
+            let project = self.project_named(wanted)?;
+            let own = state.workspaces.iter().filter(|workspace| workspace.project == project);
             let own: HashSet<_> = own.map(|workspace| &workspace.id).collect();
             trees.retain(|tree| tree.is_in(&own));
         }

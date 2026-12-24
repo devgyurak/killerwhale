@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -16,24 +17,32 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::TabId;
 use kw_core::notes::Note;
-use kw_core::project::ProjectKind;
+use kw_core::project::{ProjectKind, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
+use kw_core::ui::{StartsWith, TerminalLook};
 
+use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::editor::{Goal, title};
 use crate::link::off_thread;
+use crate::look::LookForm;
 use crate::open_files::Away;
 use crate::palette::search;
-use crate::shell::{self, Shell};
+use crate::permissions::Allowed;
+use crate::questions::Question;
+use crate::shell::{self, NextChoice, PreviousChoice, Shell};
 use crate::store::state_of;
 use crate::theme::Palette;
+use crate::welcome::Welcome;
 
 const MOST_FOUND: usize = 12;
+/// So long it takes to see that a dialog has appeared.
+const NOTICED: Duration = Duration::from_millis(500);
 
 /// A line of text, and what happens when something is typed into it.
 pub(crate) struct Field {
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     _events: Subscription,
 }
 
@@ -57,7 +66,16 @@ pub(crate) enum Modal {
         is_busy: bool,
         error: Option<String>,
     },
+    /// What the user calls something.
+    Name {
+        what: Naming,
+        field: Field,
+        is_busy: bool,
+        error: Option<String>,
+    },
     Agent {
+        /// Where it starts, whatever happens to the selection meanwhile.
+        workspace: WorkspaceId,
         kinds: Vec<AgentKind>,
         chosen: usize,
         prompt: Field,
@@ -71,6 +89,15 @@ pub(crate) enum Modal {
         at: usize,
     },
     Archives,
+    /// How terminals look, and how they did before.
+    Look {
+        form: LookForm,
+        before: TerminalLook,
+    },
+    /// What somebody new is asked.
+    Welcome(Box<Welcome>),
+    Computer(Allowed),
+    Decision(Question),
     /// Ends a terminal in which something may run.
     Stop(SessionId),
     Paste {
@@ -105,6 +132,56 @@ pub(crate) enum Modal {
     },
     /// Throws changes away.
     Discard(WorkspaceId, Vec<Discard>),
+}
+
+impl Modal {
+    pub(crate) fn look_form(&self) -> Option<&LookForm> {
+        match self {
+            Self::Look { form, .. } => Some(form),
+            Self::Welcome(open) => Some(open.look()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn look_form_mut(&mut self) -> Option<&mut LookForm> {
+        match self {
+            Self::Look { form, .. } => Some(form),
+            Self::Welcome(open) => Some(open.look_mut()),
+            _ => None,
+        }
+    }
+
+    /// These can appear while the user is typing, or right before the Enter they meant for the terminal. So Enter does
+    /// nothing until they have chosen it.
+    fn needs_choice(&self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave)
+    }
+
+    /// Has it everything it shows?
+    pub(crate) fn is_ready(&self) -> bool {
+        match self {
+            Self::Removal { plans, is_busy, .. } => plans.is_some() && !is_busy,
+            Self::Worktree { is_busy, .. } | Self::Name { is_busy, .. } => !is_busy,
+            Self::Agent { kinds, .. } => !kinds.is_empty(),
+            Self::Decision(open) => open.is_ready(),
+            Self::Files { names, .. } => names.is_some(),
+            Self::Unsaved { is_busy, .. } => !is_busy,
+            Self::Welcome(open) => open.is_ready(),
+            Self::Computer(open) => open.is_ready(),
+            Self::Palette { .. } | Self::Archives | Self::Look { .. } => true,
+            Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Naming {
+    Terminal(SessionId),
+    /// The group a project is in.
+    Group(ProjectId),
+    /// A group that is made now, and what comes into it.
+    NewGroup(Option<ProjectId>),
+    RenamedGroup(String),
 }
 
 /// What a removal would lose, for both ways to do it.
@@ -185,6 +262,7 @@ fn commands() -> Vec<Entry> {
         command("Split down", || Box::new(shell::SplitDown)),
         command("Review changes", || Box::new(shell::ReviewChanges)),
         command("Review the whole branch", || Box::new(shell::ReviewBranch)),
+        command("Class diagram of the changes", || Box::new(shell::ReviewClasses)),
         command("Show or hide changes", || Box::new(shell::ToggleChanges)),
         command("Open file\u{2026}", || Box::new(shell::OpenFileByName)),
         command("Files", || Box::new(shell::ShowFiles)),
@@ -204,13 +282,18 @@ fn commands() -> Vec<Entry> {
         command("Next agent that needs you", || Box::new(shell::NextWaiting)),
         command("Back to where you were", || Box::new(shell::GoBack)),
         command("Toggle sidebar", || Box::new(shell::ToggleSidebar)),
+        command("Answer the next question of a run", || Box::new(shell::NextDecision)),
+        command("Find in the terminal", || Box::new(crate::terminal::Find)),
+        command("Terminal look: background, theme, text size\u{2026}", || Box::new(shell::ChangeLook)),
+        command("Set up killerwhale: default agent, look, first project\u{2026}", || Box::new(shell::SetUp)),
         command("Archived worktrees", || Box::new(shell::ShowArchives)),
+        command("Permissions for computer use", || Box::new(shell::ShowPermissions)),
         command("Add project\u{2026}", || Box::new(shell::AddProject)),
     ]
 }
 
 impl Shell {
-    fn field(
+    pub(crate) fn field(
         &self,
         placeholder: &'static str,
         window: &mut Window,
@@ -232,10 +315,48 @@ impl Shell {
     }
 
     /// A question without a text field has the keyboard itself.
-    pub(crate) fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
-        self.modal = Some(modal);
+    pub(crate) fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+        let asked = self.show(modal, window, cx);
         window.focus(&self.modal_focus, cx);
+        asked
+    }
+
+    /// Opens a dialog. Its number tells it from those before and after it.
+    pub(crate) fn show(&mut self, modal: Modal, _: &Window, cx: &mut Context<Self>) -> u64 {
+        self.modal = Some(modal);
+        self.is_chosen = false;
+        self.asked += 1;
+        self.asked_at = cx.background_executor().now();
         cx.notify();
+        self.asked
+    }
+
+    fn is_open(&self, asked: u64) -> bool {
+        self.modal.is_some() && self.asked == asked
+    }
+
+    /// Asks for the name of a terminal, or of the group of a project.
+    pub(crate) fn ask_name(&mut self, what: Naming, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let (old, placeholder) = match &what {
+            Naming::Terminal(session) => (store.given_name(Some(session)), "What it works on"),
+            Naming::Group(id) => (
+                store.state.projects.iter().find(|p| p.id == *id).and_then(|p| p.group.clone()),
+                "Work, private, \u{2026}",
+            ),
+            Naming::NewGroup(_) => (None, "Work, private, \u{2026}"),
+            Naming::RenamedGroup(name) => (Some(name.clone()), "Work, private, \u{2026}"),
+        };
+        let field = self.field(placeholder, window, cx, |_, _, cx| cx.notify());
+        if let Some(old) = old {
+            field.input.update(cx, |input, cx| input.set_value(old, window, cx));
+        }
+        let input = field.input.clone();
+        self.show(Modal::Name { what, field, is_busy: false, error: None }, window, cx);
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_selected_range(0..input.value().len(), cx);
+        });
     }
 
     pub(crate) fn ask_stop(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,24 +393,24 @@ impl Shell {
         let name = self.field("fix-login", window, cx, |_, _, cx| cx.notify());
         let base = self.field("main branch of the remote", window, cx, |_, _, _| {});
         name.input.update(cx, |input, cx| input.focus(window, cx));
-        self.modal = Some(Modal::Worktree { project, name, base, is_busy: false, error: None });
-        cx.notify();
+        self.show(Modal::Worktree { project, name, base, is_busy: false, error: None }, window, cx);
     }
 
     pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.read(cx).selected().is_none() {
-            return;
-        }
+        let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
         let prompt = self.field("What should it do? (optional)", window, cx, |_, _, _| {});
         prompt.input.update(cx, |input, cx| input.focus(window, cx));
-        self.modal = Some(Modal::Agent { kinds: Vec::new(), chosen: 0, prompt, notes });
+        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
         cx.spawn(async move |shell, cx| {
             let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                if let Some(Modal::Agent { kinds, .. }) = &mut shell.modal {
+                let usual = shell.store.read(cx).ui.starts_with;
+                if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
+                    // Whoever was quicker with the arrows has nothing to choose from yet.
+                    *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);
                     *kinds = found;
                     cx.notify();
                 }
@@ -319,18 +440,19 @@ impl Shell {
             error: None,
         };
         self.ask_plain(modal, window, cx);
-        self.plan(workspace, cx);
+        self.plan(cx);
     }
 
     /// Asks what a removal would lose.
-    fn plan(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+    fn plan(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::Removal { workspace, .. }) = &self.modal else { return };
+        let (id, asked) = (workspace.clone(), self.asked);
         let store = self.store.read(cx);
         let backend = store.backend().clone();
-        let known = store.state.workspaces.iter().find(|known| known.id == workspace);
+        let known = store.state.workspaces.iter().find(|known| known.id == id);
         if let (Some(known), Some(Modal::Removal { path, .. })) = (known, &mut self.modal) {
             *path = known.path.as_path().to_path_buf();
         }
-        let id = workspace.clone();
         let plans = off_thread(move || {
             let plan = |mode| match backend.request(Request::PlanRemoval { workspace: id.clone(), mode })? {
                 Reply::Plan { facts, blockers } => Ok((facts, blockers)),
@@ -343,10 +465,10 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let Ok(found) = plans.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                let Some(Modal::Removal { workspace: shown, plans, error, .. }) = &mut shell.modal else { return };
-                if *shown != workspace {
+                let is_open = shell.is_open(asked);
+                let Some(Modal::Removal { plans, error, .. }) = shell.modal.as_mut().filter(|_| is_open) else {
                     return;
-                }
+                };
                 match found {
                     Ok(found) => *plans = Some(Box::new(found)),
                     Err(failure) => *error = Some(failure.message),
@@ -363,11 +485,12 @@ impl Shell {
         for agent in store.state.agents.iter().filter(|agent| agent.is_alive() && agent.session.is_some()) {
             let place = store.state.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
             let place = place.map(|w| w.name.clone()).unwrap_or_default();
-            let text = format!("{} {}", agent.kind.label(), agent.task.clone().unwrap_or_default());
+            let given = store.given_name(agent.session.as_ref()).or_else(|| agent.task.clone());
+            let text = format!("{} {}", agent.kind.label(), given.unwrap_or_default());
             let state = crate::theme::name(state_of(agent));
             entries.push(entry(text, format!("{place} \u{b7} {state}"), Does::Agent(agent.id.clone())));
         }
-        for workspace in &store.state.workspaces {
+        for workspace in store.state.workspaces.iter().filter(|w| store.is_shown(w)) {
             let project = store.state.projects.iter().find(|p| p.id == workspace.project);
             let project = project.map(|p| p.name.clone()).unwrap_or_default();
             let branch = workspace.branch.clone().unwrap_or_default();
@@ -388,8 +511,7 @@ impl Shell {
         });
         query.input.update(cx, |input, cx| input.focus(window, cx));
         let found = (0..entries.len()).collect();
-        self.modal = Some(Modal::Palette { query, entries, found, at: 0 });
-        cx.notify();
+        self.show(Modal::Palette { query, entries, found, at: 0 }, window, cx);
     }
 
     /// Lists all files, to open one by a part of its name.
@@ -401,7 +523,7 @@ impl Shell {
         query.input.update(cx, |input, cx| input.focus(window, cx));
         // The names from last time do until the new ones are there.
         let names = self.names.as_ref().filter(|(of, _)| *of == workspace).map(|(_, names)| names.clone());
-        self.modal = Some(Modal::Files { query, names, found: Vec::new(), goal: None, at: 0, error: None });
+        self.show(Modal::Files { query, names, found: Vec::new(), goal: None, at: 0, error: None }, window, cx);
         self.find_files(cx);
         let (backend, id) = (self.store.read(cx).backend().clone(), workspace.clone());
         let listed = off_thread(move || {
@@ -454,8 +576,12 @@ impl Shell {
                 (*is_busy, *error) = (true, None);
                 let base = Some(base.input.read(cx).value().trim().to_owned()).filter(|base| !base.is_empty());
                 let request = Request::CreateWorktree { project: project.clone(), name: text, base, exact: false };
-                self.run_modal(request, window, cx, |shell, reply, window, cx| {
+                self.run_modal(request, window, cx, |shell, reply, is_open, window, cx| {
                     if let Reply::Workspace(workspace) = reply {
+                        // Whoever has closed the dialog is somewhere else now.
+                        if !is_open {
+                            return;
+                        }
                         shell.store.update(cx, |store, cx| {
                             // The state with the new worktree may arrive after this answer.
                             if !store.state.workspaces.iter().any(|w| w.id == workspace.id) {
@@ -463,8 +589,7 @@ impl Shell {
                             }
                             store.select(&workspace.id, cx);
                         });
-                        shell.dismiss(window, cx);
-                        shell.new_terminal(None, window, cx);
+                        shell.start_usual(workspace.id, window, cx);
                     }
                 });
             }
@@ -477,20 +602,56 @@ impl Shell {
                 (*is_busy, *error) = (true, None);
                 let (workspace, path) = (workspace.clone(), path.clone());
                 let request = Request::RemoveWorktree { workspace, path, mode: *mode, confirmed: confirmed.clone() };
-                self.run_modal(request, window, cx, |shell, reply, window, cx| {
+                self.run_modal(request, window, cx, |shell, reply, _, _, _| {
                     if let Reply::Removed { leftover: Some(place), .. } = reply {
                         let place = place.display();
                         shell.trouble = Some(format!("removed, but some files could not be deleted: {place}").into());
                     }
-                    shell.dismiss(window, cx);
                 });
             }
-            Some(Modal::Agent { kinds, chosen, prompt, notes }) => {
+            Some(Modal::Name { what, field, is_busy, error }) => {
+                // Without a name it is called what it was called before.
+                let name = Some(field.input.read(cx).value().trim().to_owned()).filter(|name| !name.is_empty());
+                let group = name.as_deref().and_then(group_name);
+                let needs_name = matches!(what, Naming::NewGroup(_) | Naming::RenamedGroup(_));
+                if needs_name && group.is_none() || std::mem::replace(is_busy, true) {
+                    return;
+                }
+                *error = None;
+                match what.clone() {
+                    Naming::Terminal(session) => {
+                        self.run_modal(Request::RenameSession { session, name }, window, cx, |_, _, _, _, _| {});
+                    }
+                    Naming::Group(project) => {
+                        self.run_modal(Request::GroupProject { project, group }, window, cx, |_, _, _, _, _| {});
+                    }
+                    Naming::NewGroup(project) => {
+                        let Some(group) = group else { return };
+                        self.store.update(cx, |store, cx| store.add_group(&group, cx));
+                        match project {
+                            Some(project) => {
+                                let request = Request::GroupProject { project, group: Some(group) };
+                                self.run_modal(request, window, cx, |_, _, _, _, _| {});
+                            }
+                            None => self.dismiss(window, cx),
+                        }
+                    }
+                    Naming::RenamedGroup(from) => {
+                        let Some(to) = group else { return };
+                        let request = Request::RenameGroup { from: from.clone(), to: Some(to.clone()) };
+                        self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
+                            shell.store.update(cx, |store, cx| store.group_renamed(&from, Some(&to), cx));
+                        });
+                    }
+                }
+            }
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
                 let notes = notes.clone();
+                let workspace = workspace.clone();
                 self.modal = None;
-                self.start_agent(kind, Some(text).filter(|text| !text.is_empty()), notes, window, cx);
+                self.start_agent(kind, workspace, Some(text).filter(|text| !text.is_empty()), notes, window, cx);
             }
             Some(Modal::Palette { entries, found, at, .. }) => {
                 let Some(does) = found.get(*at).and_then(|at| entries.get(*at)).map(|entry| entry.does.clone()) else {
@@ -509,10 +670,7 @@ impl Shell {
             Some(Modal::Stop(session)) => {
                 let session = session.clone();
                 self.dismiss(window, cx);
-                self.store.update(cx, |store, cx| {
-                    let forget = Request::ForgetSession { session: session.clone() };
-                    store.ask_then(Request::StopSession { session }, cx, |store, _, cx| store.ask(forget, cx));
-                });
+                self.ask(Request::CloseSession { session, force: true }, cx);
             }
             Some(Modal::Paste { session, text }) => {
                 let (session, text) = (session.clone(), text.clone());
@@ -539,43 +697,69 @@ impl Shell {
                 self.modal = None;
                 self.open_file(path, true, goal, window, cx);
             }
+            Some(Modal::Decision(_)) => self.accept_decision(window, cx),
+            Some(Modal::Look { .. }) => self.dismiss(window, cx),
+            Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
+            Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Archives) | None => {}
         }
     }
 
-    /// Runs a request of the question that is open. When it fails, the question stays and says why.
-    fn run_modal(
+    /// Escape, or a click beside the dialog.
+    fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.modal {
+            Some(Modal::Welcome(_)) => self.leave_welcome(cx),
+            _ => self.dismiss(window, cx),
+        }
+    }
+
+    /// Runs a request of the dialog that is open, and closes it when that is done. When it fails, the dialog stays and says
+    /// why. The user may have closed it meanwhile, or opened another one, which must not hear of it. `then` is told.
+    pub(crate) fn run_modal(
         &mut self,
         request: Request,
         window: &Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Reply, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Reply, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let backend = self.store.read(cx).backend().clone();
+        let asked = self.asked;
         let reply = off_thread(move || backend.request(request));
         cx.spawn_in(window, async move |shell, cx| {
             let Ok(reply) = reply.recv().await else { return };
             let _ = shell.update_in(cx, |shell, window, cx| match reply {
-                Ok(reply) => then(shell, reply, window, cx),
+                Ok(reply) => {
+                    let is_open = shell.is_open(asked);
+                    if is_open {
+                        shell.dismiss(window, cx);
+                    }
+                    then(shell, reply, is_open, window, cx);
+                    cx.notify();
+                }
                 Err(failure) => {
-                    let again = match &mut shell.modal {
-                        Some(Modal::Worktree { is_busy, error, .. }) => {
+                    let is_open = shell.is_open(asked);
+                    let again = match shell.modal.as_mut().filter(|_| is_open) {
+                        Some(Modal::Worktree { is_busy, error, .. } | Modal::Name { is_busy, error, .. }) => {
                             (*is_busy, *error) = (false, Some(failure.message));
-                            None
+                            false
                         }
-                        Some(Modal::Removal { workspace, is_busy, error, confirmed, .. }) => {
+                        Some(Modal::Removal { is_busy, error, confirmed, .. }) => {
                             (*is_busy, *error) = (false, Some(failure.message));
                             // What was agreed to may not be what there is now.
                             confirmed.clear();
-                            Some(workspace.clone())
+                            true
+                        }
+                        Some(Modal::Decision(open)) => {
+                            (open.is_busy, open.error) = (false, Some(failure.message));
+                            false
                         }
                         _ => {
                             shell.trouble = Some(failure.message.into());
-                            None
+                            false
                         }
                     };
-                    if let Some(workspace) = again {
-                        shell.plan(workspace, cx);
+                    if again {
+                        shell.plan(cx);
                     }
                     cx.notify();
                 }
@@ -589,29 +773,59 @@ impl Shell {
         let key = event.keystroke.key.as_str();
         let step: isize = match key {
             "escape" => {
-                self.dismiss(window, cx);
+                self.turn_away(window, cx);
                 cx.stop_propagation();
                 return;
             }
             "enter" if self.modal_focus.is_focused(window) => {
-                self.accept(window, cx);
+                if self.is_chosen || !self.modal.as_ref().is_some_and(Modal::needs_choice) {
+                    self.accept(window, cx);
+                }
                 return;
             }
-            "down" | "tab" => 1,
+            "down" => 1,
             "up" => -1,
             _ => return,
         };
+        // Programs in terminals use the arrows all the time, so they may be meant for one.
+        if self.modal.as_ref().is_some_and(Modal::needs_choice) || self.step_choice(step, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Tab goes to the next choice, and in dialogs without one to the next field, which the toolkit does.
+    fn step_with_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if !self.step_choice(step, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Returns whether there is something to choose.
+    fn step_choice(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        if self.modal.as_ref().is_some_and(Modal::needs_choice) {
+            // Whoever completes a command in a shell presses Tab, too, and has not seen the dialog yet.
+            if cx.background_executor().now().saturating_duration_since(self.asked_at) >= NOTICED {
+                self.is_chosen = !self.is_chosen;
+                cx.notify();
+            }
+            return true;
+        }
+        if let Some(Modal::Decision(open)) = &mut self.modal {
+            open.step(step);
+            cx.notify();
+            return true;
+        }
         let (at, count) = match &mut self.modal {
             Some(Modal::Palette { at, found, .. }) => (at, found.len().min(MOST_FOUND)),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
-            _ => return,
+            _ => return false,
         };
         if count > 0 {
             *at = at.saturating_add_signed(if step < 0 { step.saturating_add_unsigned(count) } else { step }) % count;
         }
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 
     pub(crate) fn button(
@@ -642,11 +856,17 @@ impl Shell {
                 let place = (workspace, path.as_path());
                 self.removal_question(place, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)
             }
-            Modal::Agent { kinds, chosen, prompt, notes } => {
-                self.agent_question(kinds, *chosen, prompt, notes.len(), cx)
+            Modal::Name { what, field, is_busy, error } => {
+                self.name_question(what, field, *is_busy, error.as_deref(), cx)
+            }
+            Modal::Agent { workspace, kinds, chosen, prompt, notes } => {
+                self.agent_question(workspace, kinds, *chosen, prompt, notes.len(), cx)
             }
             Modal::Palette { query, entries, found, at } => self.palette_list(query, entries, found, *at, cx),
             Modal::Archives => self.archives_list(cx),
+            Modal::Look { form, before } => self.look_question(form, before, cx),
+            Modal::Welcome(open) => self.welcome_sheet(open, cx),
+            Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -662,6 +882,7 @@ impl Shell {
                 let text = "Some files have unsaved text. The daemon keeps it, but there is no connection to it now, so the text would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)
             }
+            Modal::Decision(open) => self.decision_question(open, cx),
             Modal::Stop(session) => {
                 let agent = self
                     .store
@@ -686,20 +907,26 @@ impl Shell {
                 self.question("Paste this text?", text, "Paste", cx)
             }
         };
+        let is_welcome = matches!(modal, Modal::Welcome(_));
+        // Whoever changes the look wants to see the terminals meanwhile.
+        let is_look = matches!(modal, Modal::Look { .. });
         let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
         let sheet = div()
             .id("modal")
             .occlude()
             .track_focus(&self.modal_focus)
+            .key_context("Dialog")
             .on_key_down(cx.listener(Self::modal_key))
-            .w(px(520.0))
+            .on_action(cx.listener(|shell, _: &NextChoice, _, cx| shell.step_with_tab(1, cx)))
+            .on_action(cx.listener(|shell, _: &PreviousChoice, _, cx| shell.step_with_tab(-1, cx)))
+            .w(px(if is_welcome { 700.0 } else { 520.0 }))
             .max_h(gpui::relative(0.8))
             .bg(palette.panel)
             .border_1()
             .border_color(palette.line)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|sheet| if is_list { sheet } else { sheet.p(px(18.0)) })
+            .map(|sheet| if is_list { sheet } else { sheet.p(px(if is_welcome { 28.0 } else { 18.0 })) })
             .child(content);
         Some(
             div()
@@ -710,21 +937,21 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .flex()
-                .justify_center()
+                .map(|ground| if is_look { ground.justify_end().pr(px(24.0)) } else { ground.justify_center() })
                 .items_start()
-                .pt(px(96.0))
-                .bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)))
+                .pt(px(if is_welcome { 64.0 } else { 96.0 }))
+                .when(!is_look, |ground| ground.bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 })))
+                .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.turn_away(window, cx)))
                 .child(sheet),
         )
     }
 
-    fn sheet(title: impl Into<SharedString>) -> Div {
+    pub(crate) fn sheet(title: impl Into<SharedString>) -> Div {
         let title: SharedString = title.into();
         div().flex().flex_col().gap(px(12.0)).child(div().text_size(px(15.0)).child(title))
     }
 
-    fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
+    pub(crate) fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
         let cancel = self.button("cancel", "Cancel", false, cx);
         let accept = self.button("accept", main, true, cx).when(!is_ready, |button| button.opacity(0.4));
         div()
@@ -745,10 +972,21 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
-        Self::sheet(title).child(text).child(self.buttons(accept, true, cx)).into_any_element()
+        let hint = div().flex_1().text_size(px(11.0)).text_color(palette.faint).child("Tab, then Enter");
+        let cancel = self.button("cancel", "Cancel", false, cx);
+        let accept = self.button("accept", accept, self.is_chosen, cx);
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(hint)
+            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
+            .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
+        Self::sheet(title).child(text).child(buttons).into_any_element()
     }
 
-    fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {
+    pub(crate) fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let input = div().border_1().border_color(palette.line).bg(palette.ground);
         let input = input.child(Input::new(&field.input).appearance(false).bordered(false));
@@ -756,7 +994,7 @@ impl Shell {
         div().flex().flex_col().gap(px(4.0)).child(label).child(input)
     }
 
-    fn problem(error: Option<&str>, palette: Palette) -> Option<Div> {
+    pub(crate) fn problem(error: Option<&str>, palette: Palette) -> Option<Div> {
         let error = error?.to_owned();
         let row = div().flex().items_start().gap(px(8.0));
         Some(row.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(error)))
@@ -871,8 +1109,54 @@ impl Shell {
             .into_any_element()
     }
 
+    fn name_question(
+        &self,
+        what: &Naming,
+        field: &Field,
+        is_busy: bool,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let small = |text: &'static str| div().text_size(px(11.0)).text_color(palette.faint).child(text);
+        let sheet = match what {
+            Naming::Terminal(_) => Self::sheet("Rename this session")
+                .child(self.labelled("Name", field, cx))
+                .child(small("Leave it empty to show what the agent or the program tells.")),
+            Naming::NewGroup(_) => Self::sheet("New group")
+                .child(self.labelled("Name", field, cx))
+                .child(small("Drag projects onto its name, or use their menu.")),
+            Naming::RenamedGroup(name) => {
+                Self::sheet(format!("Rename the group {name}")).child(self.labelled("Name", field, cx))
+            }
+            Naming::Group(id) => {
+                let name =
+                    store.state.projects.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+                let known: Vec<_> = store.groups().into_iter().map(str::to_owned).collect();
+                let known = known.into_iter().enumerate().map(|(at, group)| {
+                    let input = field.input.clone();
+                    let row = div().id(("group", at)).px(px(10.0)).py(px(4.0)).border_1().border_color(palette.line);
+                    row.cursor_pointer().hover(|style| style.bg(palette.hover)).child(group.clone()).on_click(
+                        cx.listener(move |shell, _, window, cx| {
+                            input.update(cx, |input, cx| input.set_value(group.clone(), window, cx));
+                            shell.accept(window, cx);
+                        }),
+                    )
+                });
+                Self::sheet(format!("Group of {name}"))
+                    .child(div().flex().flex_wrap().gap(px(6.0)).children(known))
+                    .child(self.labelled("Group", field, cx))
+                    .child(small("Projects with the same group stand together. Leave it empty for none."))
+            }
+        };
+        let buttons = self.buttons(if is_busy { "Saving\u{2026}" } else { "Save" }, !is_busy, cx);
+        sheet.children(Self::problem(error, palette)).child(buttons).into_any_element()
+    }
+
     fn agent_question(
         &self,
+        workspace: &WorkspaceId,
         kinds: &[AgentKind],
         chosen: usize,
         prompt: &Field,
@@ -889,6 +1173,10 @@ impl Shell {
                 .border_color(if at == chosen { palette.text } else { palette.line })
                 .text_color(if at == chosen { palette.text } else { palette.dim })
                 .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(icon(icon_of(*kind), px(14.0), if at == chosen { palette.text } else { palette.dim }))
                 .child(kind.label())
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(Modal::Agent { chosen, .. }) = &mut shell.modal {
@@ -898,7 +1186,8 @@ impl Shell {
                 }))
         });
         let rows = div().flex().flex_wrap().gap(px(6.0)).children(rows);
-        let place = self.store.read(cx).selected().map(|w| w.name.clone()).unwrap_or_default();
+        let workspaces = &self.store.read(cx).state.workspaces;
+        let place = workspaces.iter().find(|w| w.id == *workspace).map(|w| w.name.clone()).unwrap_or_default();
         Self::sheet(format!("Start an agent in {place}"))
             .child(rows)
             .child(self.labelled("Prompt", prompt, cx))

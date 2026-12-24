@@ -62,8 +62,11 @@ impl Place {
     /// Nobody may move or delete a worktree as if it were a folder like any other.
     fn check_free(&self, path: &Path) -> Result<(), FileError> {
         check(path)?;
-        let full = self.root.as_path().join(path);
-        if self.nested.iter().any(|other| other.as_path().starts_with(&full)) {
+        let Ok(full) = CanonicalPath::new(self.root.as_path().join(path)) else {
+            return Err(FileError::Unfit(path.into(), "it is not a place in the workspace"));
+        };
+        // Whether the volume tells letter cases apart is not known here, so it is taken to be one that does not.
+        if self.nested.iter().any(|other| full.may_have_contained(other, true)) {
             return Err(FileError::Unfit(path.into(), "a workspace is in it. Remove that first"));
         }
         Ok(())
@@ -186,5 +189,5 @@ impl WorkFiles {
 
 /// The workspaces inside of another one.
 pub fn nested<'w>(root: &CanonicalPath, all: impl Iterator<Item = &'w CanonicalPath>) -> Vec<CanonicalPath> {
-    all.filter(|other| *other != root && root.contains(other)).cloned().collect()
+    all.filter(|other| *other != root && root.may_have_contained(other, true)).cloned().collect()
 }

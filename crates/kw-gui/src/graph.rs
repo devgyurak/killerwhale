@@ -10,6 +10,7 @@ use gpui::{
 use kw_core::graph::{Node, NodeKind, NodeState, forest};
 use kw_core::project::Millis;
 
+use crate::assets::{icon, icon_of};
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
@@ -168,6 +169,7 @@ impl Shell {
                     .gap(px(7.0))
                     .text_size(px(12.0))
                     .child(palette.mark(node.state))
+                    .children(node.agent.map(|kind| icon(icon_of(kind), px(12.0), palette.text)))
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
                     .child(div().text_size(px(11.0)).text_color(palette.faint).child(took(node, now))),
             )
@@ -184,6 +186,7 @@ mod tests {
             id: id.to_owned(),
             kind: NodeKind::Agent,
             label: id.to_owned(),
+            agent: None,
             task: None,
             state: NodeState::Working,
             workspace: None,

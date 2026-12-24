@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{Activity, Agent, Outcome, Parent, Subagent};
+use crate::agent::{Activity, Agent, AgentKind, Outcome, Parent, Subagent};
 use crate::id::{RunId, SessionId, WorkerId, WorkspaceId};
 use crate::orchestration::{Overview, Run, Task, Worker, WorkerState};
 use crate::project::Millis;
@@ -40,6 +40,8 @@ pub struct Node {
     pub kind: NodeKind,
     /// Name of the agent, kind of the subagent, or the goal.
     pub label: String,
+    /// None for subagents and runs.
+    pub agent: Option<AgentKind>,
     /// What it works on.
     pub task: Option<String>,
     pub state: NodeState,
@@ -86,6 +88,7 @@ fn crew_node(agent: &Agent, member: &Subagent, below: &HashMap<&str, Vec<&Subage
         id: format!("{}/{}", agent.id, member.id),
         kind: NodeKind::Subagent,
         label: member.kind.clone().unwrap_or_else(|| "subagent".into()),
+        agent: None,
         task: member.task.clone(),
         state: if member.is_alive() { NodeState::Working } else { NodeState::Done },
         workspace: if member.cwd.is_some() { &member.workspace } else { &agent.workspace }.clone(),
@@ -120,6 +123,7 @@ fn agent_node(agent: &Agent) -> Node {
         id: agent.id.to_string(),
         kind: NodeKind::Agent,
         label: agent.kind.label().to_owned(),
+        agent: Some(agent.kind),
         task: agent.task.clone(),
         state: state_of(agent),
         workspace: agent.workspace.clone(),
@@ -171,6 +175,7 @@ impl<'a> Forest<'a> {
             id: worker.id.to_string(),
             kind: NodeKind::Worker,
             label: worker.kind.label().to_owned(),
+            agent: Some(worker.kind),
             task: worker.note.clone().or_else(|| task.map(|task| task.title.clone())),
             state,
             workspace: worker.workspace.clone(),
@@ -207,6 +212,7 @@ impl<'a> Forest<'a> {
             id: run.id.to_string(),
             kind: NodeKind::Run,
             label: run.objective.clone(),
+            agent: None,
             task: None,
             state,
             workspace: run.workspace.clone(),

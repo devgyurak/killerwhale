@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::forge::Forge;
 use crate::git::ListedWorktree;
 use crate::id::{ProjectId, WorkspaceId};
 use crate::path::{CanonicalPath, any_path};
@@ -33,7 +34,21 @@ pub struct Project {
     /// Base for new worktrees. When unset, the remote default branch is looked up.
     pub base_ref: Option<String>,
     pub branch_prefix: Option<String>,
+    /// What the user has put it under, such as "work". Projects with the same one stand together.
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub forge: Option<Forge>,
     pub added_at: Millis,
+}
+
+const LONGEST_GROUP: usize = 60;
+
+/// The name of a group as it is kept. None when nothing is left of it.
+pub fn group_name(typed: &str) -> Option<String> {
+    let words: Vec<_> = typed.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
+    let name: String = words.join(" ").chars().take(LONGEST_GROUP).collect();
+    Some(name.trim_end().to_owned()).filter(|name| !name.is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +354,23 @@ mod tests {
         assert_eq!(port, Some(41_010));
     }
 
+    #[rstest]
+    #[case::spaces("  Side \n projects ", Some("Side projects"))]
+    #[case::nothing(" \t ", None)]
+    fn given_name_of_a_group_when_keeping_it_then_only_its_words_stay(
+        #[case] typed: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let typed = typed.to_owned();
+
+        // When
+        let name = group_name(&typed);
+
+        // Then
+        assert_eq!(name.as_deref(), expected);
+    }
+
     #[test]
     fn given_missing_start_folder_when_opening_terminal_then_root_is_used() {
         // Given
@@ -351,6 +383,8 @@ mod tests {
             start_dir: Some("packages/web".into()),
             base_ref: None,
             branch_prefix: None,
+            group: None,
+            forge: None,
             added_at: 0,
         };
 

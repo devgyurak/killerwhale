@@ -22,6 +22,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
+use crate::assets::arrow;
 use crate::files::Files;
 use crate::review::{color_of, letter};
 use crate::store::Store;
@@ -533,10 +534,9 @@ impl Explorer {
             None => palette.text,
         };
         let sign = match row.kind {
-            RowKind::Folder { is_open: true, .. } => "\u{25be}",
-            RowKind::Folder { is_open: false, .. } => "\u{25b8}",
-            RowKind::File { is_link: true, .. } => "\u{2192}",
-            _ => "",
+            RowKind::Folder { is_open, .. } => Some(arrow(is_open, px(12.0), palette.dim).into_any_element()),
+            RowKind::File { is_link: true, .. } => Some("\u{2192}".into_any_element()),
+            _ => None,
         };
         let is_selected = self.selected.as_ref() == Some(&row.path);
         let (own, folder) = (row.clone(), Self::folder_of(Some(row)));
@@ -546,7 +546,7 @@ impl Explorer {
             .when(is_ignored, |row| row.italic())
             .when(is_selected, |row| row.bg(palette.selected))
             .when(!is_selected, |row| row.hover(|style| style.bg(palette.hover)))
-            .child(div().w(px(10.0)).flex_none().text_color(palette.dim).child(sign))
+            .child(div().w(px(12.0)).flex_none().text_color(palette.dim).children(sign))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             // A folder only has the color: it did not change itself.
             .children(mark.filter(|_| !row.is_folder()).map(|kind| div().flex_none().child(letter(kind))))

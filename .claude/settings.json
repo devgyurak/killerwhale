@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/session_start.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "timeout": 15
           }
         ]
@@ -42,11 +42,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Grep|Edit|Write|NotebookEdit",
+        "matcher": "Bash|Read|Glob|Grep|LS|Edit|Write|NotebookEdit|Delete",
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/guard.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "timeout": 10
           }
         ]
@@ -54,11 +54,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Edit|Write|NotebookEdit|Delete",
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/post_edit.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "timeout": 60
           }
         ]
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "command": "unset $(git rev-parse --local-env-vars); f=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/scripts/agent-hooks/stop_gate.py\"; [ ! -f \"$f\" ] || exec python3 \"$f\"",
             "timeout": 900
           }
         ]

@@ -176,6 +176,22 @@ fn click(desk: &mut Desk, x: f32, y: f32) {
 }
 
 #[test]
+fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is_asked_for() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |request| {
+        matches!(request, Request::Look { look: Look::Changes, .. }).then(|| Ok(Reply::WorkingTree(Box::default())))
+    });
+    desk.opened("se_1");
+
+    // When
+    click(&mut desk, 902.0, 17.0);
+
+    // Then
+    desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));
+    assert_eq!(desk.tabs(), ["review", "se_1", "se_2"]);
+}
+
+#[test]
 fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn() {
     // Given
     let mut desk = window(report());

@@ -1,0 +1,299 @@
+//! Addresses and files in the text of a terminal.
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+/// Schemes that a browser or a mail program opens. A program decides what a link says, so nothing else is handed over.
+const SCHEMES: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
+/// They end a sentence more often than an address.
+const TRAILING: [char; 7] = ['.', ',', ';', ':', '!', '?', '\''];
+const LONGEST_ENDING: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Web(String),
+    /// A file as the program has written it, with the line and column it named. Whether it is there is not known.
+    File {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+}
+
+impl Target {
+    /// What a program has marked as a link.
+    pub fn read(address: &str) -> Option<Self> {
+        if let Some(rest) = address.strip_prefix("file://") {
+            // A host may stand before the path. Files of other computers are not there, which shows when they are looked
+            // for.
+            let path = &rest[rest.find('/')?..];
+            let path = path.split(['#', '?']).next().unwrap_or(path);
+            return Some(Self::File { path: decoded(path).into(), line: None, column: None });
+        }
+        let lower = address.to_ascii_lowercase();
+        let is_known = SCHEMES.iter().any(|scheme| lower.starts_with(scheme) && address.len() > scheme.len());
+        (is_known && !address.contains(char::is_control)).then(|| Self::Web(address.to_owned()))
+    }
+
+    /// For the user, before they follow it.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Web(address) => address.clone(),
+            Self::File { path, line: Some(line), .. } => format!("{}:{line}", path.display()),
+            Self::File { path, .. } => path.display().to_string(),
+        }
+    }
+}
+
+/// `%20` and the like are bytes of the name.
+fn decoded(path: &str) -> String {
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((first, others)) = rest.split_first() {
+        let digits = others.get(..2).and_then(|digits| std::str::from_utf8(digits).ok());
+        let byte = digits.filter(|_| *first == b'%').and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        bytes.push(byte.unwrap_or(*first));
+        rest = if byte.is_some() { &others[2..] } else { others };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The link that `at` is a part of, and where it is in the text.
+pub fn find(text: &[char], at: usize) -> Option<(Range<usize>, Target)> {
+    address(text, at).or_else(|| file(text, at))
+}
+
+/// Letters of other alphabets end an address: Korean puts particles right behind it.
+fn is_in_address(letter: char) -> bool {
+    letter.is_ascii_graphic() && !matches!(letter, '<' | '>' | '"' | '`' | '{' | '}' | '|' | '\\' | '^')
+}
+
+fn address(text: &[char], at: usize) -> Option<(Range<usize>, Target)> {
+    let starts_with = |start: usize, scheme: &str| {
+        let letters = text.get(start..start + scheme.len());
+        letters.is_some_and(|letters| letters.iter().zip(scheme.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)))
+    };
+    let begin =
+        at - text.get(..=at)?.iter().rev().take_while(|letter| is_in_address(**letter)).count().checked_sub(1)?;
+    let is_start = |start: &usize| {
+        let is_word = *start > begin && text[start - 1].is_ascii_alphanumeric();
+        !is_word && SCHEMES.iter().any(|scheme| starts_with(*start, scheme))
+    };
+    let start = (begin..=at).rev().find(is_start)?;
+    let length = text[start..].iter().take_while(|letter| is_in_address(**letter)).count();
+    let end = start + trimmed(&text[start..start + length]);
+    if at >= end {
+        return None;
+    }
+    let address: String = text[start..end].iter().collect();
+    Some((start..end, Target::read(&address)?))
+}
+
+/// How much of it is the address, without what belongs to the sentence around it.
+fn trimmed(address: &[char]) -> usize {
+    let count = |part: &[char], wanted: char| part.iter().filter(|letter| **letter == wanted).count();
+    let mut end = address.len();
+    while let Some(last) = address[..end].last() {
+        let opening = match last {
+            ')' => '(',
+            ']' => '[',
+            last if TRAILING.contains(last) => {
+                end -= 1;
+                continue;
+            }
+            _ => break,
+        };
+        if count(&address[..end], *last) <= count(&address[..end], opening) {
+            break;
+        }
+        end -= 1;
+    }
+    end
+}
+
+fn is_in_path(letter: char) -> bool {
+    !letter.is_whitespace()
+        && !letter.is_control()
+        && !matches!(
+            letter,
+            '"' | '\'' | '`' | '<' | '>' | '|' | '*' | '?' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '='
+        )
+}
+
+fn file(text: &[char], at: usize) -> Option<(Range<usize>, Target)> {
+    let before = text.get(..=at)?.iter().rev().take_while(|letter| is_in_path(**letter)).count();
+    let start = at + 1 - Some(before).filter(|before| *before > 0)?;
+    let length = text[start..].iter().take_while(|letter| is_in_path(**letter)).count();
+    // Parts between colons: `src/main.rs:12:5: error`.
+    let mut begin = start;
+    let part = |letters: &[char]| {
+        let part = begin..begin + letters.len();
+        begin = part.end + 1;
+        part
+    };
+    let parts: Vec<Range<usize>> = text[start..start + length].split(|letter| *letter == ':').map(part).collect();
+    let number = |part: &Range<usize>| {
+        let digits: String = text[part.clone()].iter().collect();
+        digits.parse::<u32>().ok().filter(|number| *number > 0)
+    };
+    let mut own = parts.iter().position(|part| at <= part.end)?;
+    // Whoever points at the line means the file before it.
+    while own > 0 && number(&parts[own]).is_some() {
+        own -= 1;
+    }
+    let name = parts[own].clone();
+    let after = |index: usize| parts.get(index).and_then(|part| number(part).map(|number| (number, part.end)));
+    let (mut line, mut column, mut end) = (after(own + 1), None, name.end);
+    if let Some((_, line_end)) = line {
+        end = line_end;
+        column = after(own + 2);
+        end = column.map_or(end, |(_, end)| end);
+    } else if let Some((found, found_column, found_end)) = in_brackets(text, name.end) {
+        (line, column, end) = (Some((found, found_end)), found_column.map(|column| (column, found_end)), found_end);
+    }
+    // A dot at the end belongs to the sentence.
+    let dots =
+        if end == name.end { text[name.clone()].iter().rev().take_while(|letter| **letter == '.').count() } else { 0 };
+    let (name, end) = (name.start..name.end - dots, end - dots);
+    let path: String = text[name.clone()].iter().collect();
+    if at >= end || !is_path(&path) {
+        return None;
+    }
+    let target =
+        Target::File { path: path.into(), line: line.map(|(line, _)| line), column: column.map(|(column, _)| column) };
+    Some((name.start..end, target))
+}
+
+/// `(12,5)` behind the name of a file, as compilers of Microsoft write it.
+fn in_brackets(text: &[char], start: usize) -> Option<(u32, Option<u32>, usize)> {
+    let rest = text.get(start..)?;
+    let length = rest.iter().take(24).position(|letter| *letter == ')')?;
+    let inside: String = rest.get(..length)?.iter().collect();
+    let (line, column) = match inside.strip_prefix('(')?.split_once(',') {
+        Some((line, column)) => (line, Some(column.trim().parse().ok()?)),
+        None => (inside.strip_prefix('(')?, None),
+    };
+    Some((line.parse().ok()?, column, start + length + 1))
+}
+
+/// Words with a slash or an ending. Others are too often no file.
+fn is_path(name: &str) -> bool {
+    if name.starts_with("//") {
+        return false;
+    }
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let has_ending = last.rsplit_once('.').is_some_and(|(before, ending)| {
+        (!before.is_empty() || !ending.is_empty())
+            && ending.len() <= LONGEST_ENDING
+            && ending.starts_with(|first: char| first.is_ascii_alphabetic())
+            && ending.chars().all(|letter| letter.is_ascii_alphanumeric())
+    });
+    has_ending || name.contains('/') && name.chars().any(char::is_alphanumeric)
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn file_at(path: &str, line: Option<u32>, column: Option<u32>) -> Target {
+        Target::File { path: path.into(), line, column }
+    }
+
+    /// The link that the first letter of `under` is a part of.
+    fn found(text: &str, under: &str) -> Option<(String, Target)> {
+        let letters: Vec<_> = text.chars().collect();
+        let at = text[..text.find(under).unwrap()].chars().count();
+        find(&letters, at).map(|(range, target)| (letters[range].iter().collect(), target))
+    }
+
+    #[rstest]
+    #[case::alone("https://a.dev/x?y=1#z", "a.dev", "https://a.dev/x?y=1#z")]
+    #[case::end_of_a_sentence("See https://a.dev/x.", "x", "https://a.dev/x")]
+    #[case::in_brackets("(see https://a.dev/x_(y))", "a.dev", "https://a.dev/x_(y)")]
+    #[case::markdown("[a](http://localhost:3000)", "3000", "http://localhost:3000")]
+    #[case::korean_particle("https://a.dev\u{c5d0}\u{c11c}", "dev", "https://a.dev")]
+    #[case::mail("mailto:me@a.dev", "me", "mailto:me@a.dev")]
+    #[case::two_in_a_row("http://a.dev,http://b.dev", "b.dev", "http://b.dev")]
+    fn given_text_with_an_address_when_pointing_at_it_then_all_of_it_and_no_more_is_the_link(
+        #[case] text: &str,
+        #[case] under: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+
+        // When
+        let link = found(text, under);
+
+        // Then
+        assert_eq!(link, Some((expected.to_owned(), Target::Web(expected.to_owned()))));
+    }
+
+    #[rstest]
+    #[case::rust("  --> src/main.rs:12:5", "main", "src/main.rs:12:5", file_at("src/main.rs", Some(12), Some(5)))]
+    #[case::at_the_line("src/main.rs:12:5: error", "12", "src/main.rs:12:5", file_at("src/main.rs", Some(12), Some(5)))]
+    #[case::grep("a/b.ts:7:const x", "b.ts", "a/b.ts:7", file_at("a/b.ts", Some(7), None))]
+    #[case::typescript("app/x.ts(4,9): error", "app", "app/x.ts(4,9)", file_at("app/x.ts", Some(4), Some(9)))]
+    #[case::quoted("File \"/tmp/a b.py\", line 3", "/tmp", "/tmp/a", file_at("/tmp/a", None, None))]
+    #[case::name_only("edit Cargo.toml.", "Cargo", "Cargo.toml", file_at("Cargo.toml", None, None))]
+    #[case::home("~/notes/x", "notes", "~/notes/x", file_at("~/notes/x", None, None))]
+    #[case::korean_name(
+        "\u{bb38}\u{c11c}/\u{ac00}.md",
+        "\u{ac00}",
+        "\u{bb38}\u{c11c}/\u{ac00}.md",
+        file_at("\u{bb38}\u{c11c}/\u{ac00}.md", None, None)
+    )]
+    fn given_text_with_a_file_when_pointing_at_it_then_its_place_is_known(
+        #[case] text: &str,
+        #[case] under: &str,
+        #[case] expected: &str,
+        #[case] target: Target,
+    ) {
+        // Given
+
+        // When
+        let link = found(text, under);
+
+        // Then
+        assert_eq!(link, Some((expected.to_owned(), target)));
+    }
+
+    #[rstest]
+    #[case::word("hello world", "world")]
+    #[case::time("at 12:30:15 today", "30")]
+    #[case::number("version 1.25", "25")]
+    #[case::comment("// nothing", "//")]
+    #[case::space("a.rs b.rs", " ")]
+    #[case::other_scheme("javascript:alert", "alert")]
+    #[case::behind_the_address("https://a.dev.", ".\n")]
+    fn given_other_text_when_pointing_at_it_then_there_is_no_link(#[case] text: &str, #[case] under: &str) {
+        // Given
+        let text = format!("{text}\n");
+
+        // When
+        let link = found(&text, under);
+
+        // Then
+        assert_eq!(link, None);
+    }
+
+    #[rstest]
+    #[case::web("https://a.dev", Some(Target::Web("https://a.dev".into())))]
+    #[case::file("file://host/tmp/a%20b.rs", Some(file_at("/tmp/a b.rs", None, None)))]
+    #[case::other_application("ssh://a.dev", None)]
+    #[case::script("javascript:alert(1)", None)]
+    #[case::hidden_line_break("https://a.dev/\nx", None)]
+    fn given_link_of_a_program_when_reading_it_then_only_harmless_kinds_can_be_opened(
+        #[case] address: &str,
+        #[case] expected: Option<Target>,
+    ) {
+        // Given
+
+        // When
+        let target = Target::read(address);
+
+        // Then
+        assert_eq!(target, expected);
+    }
+}

@@ -14,9 +14,10 @@ use gpui::{AnyWindowHandle, HeadlessAppContext};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
+use kw_gui::assets::Assets;
 use kw_gui::emulator::Emulator;
 use kw_gui::ghostty::Settings;
-use kw_gui::link::{Attached, Backend, Keyboard, Output, Typed};
+use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed};
 use kw_gui::terminal::Wire;
 use kw_gui::theme::{self, Palette};
 use libghostty_vt::Terminal;
@@ -29,7 +30,7 @@ pub fn application() -> HeadlessAppContext {
     let text = gpui_platform_apple::AppleTextSystem::new();
     #[cfg(not(target_os = "macos"))]
     let text = gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans");
-    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(()), gpui_platform::current_headless_renderer)
+    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(Assets), gpui_platform::current_headless_renderer)
 }
 
 /// A terminal that has shown this.
@@ -83,7 +84,7 @@ pub fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, name: &str) ->
 /// What the window did with a terminal.
 pub struct Opened {
     pub output: async_channel::Sender<Output>,
-    pub typed: mpsc::Receiver<Typed>,
+    pub typed: Keys,
 }
 
 type Answer = Box<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
@@ -97,6 +98,8 @@ pub struct FakeDaemon {
     /// What each terminal shows at first.
     pub screens: Mutex<HashMap<SessionId, String>>,
     pub opened: Mutex<HashMap<SessionId, Vec<Opened>>>,
+    /// Terminals it cannot show.
+    pub broken: Mutex<Vec<SessionId>>,
 }
 
 impl FakeDaemon {
@@ -116,8 +119,9 @@ impl FakeDaemon {
 
     /// Everything typed into the newest view of a terminal.
     pub fn typed(&self, session: &str) -> String {
-        let opened = self.opened.lock().unwrap();
-        let keys = opened[&SessionId::new(session)].last().unwrap().typed.try_iter();
+        let mut opened = self.opened.lock().unwrap();
+        let last = opened.get_mut(&SessionId::new(session)).unwrap().last_mut().unwrap();
+        let keys = std::iter::from_fn(|| last.typed.try_next());
         let bytes = keys.filter_map(|typed| match typed {
             Typed::Bytes(bytes) => Some(bytes),
             Typed::Size(_) => None,
@@ -151,6 +155,9 @@ impl Backend for FakeDaemon {
     }
 
     fn attach(&self, session: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {
+        if self.broken.lock().unwrap().contains(session) {
+            return Err(Failure::new(FailureKind::Unavailable, "it cannot be shown"));
+        }
         let mut terminal = Terminal::new(SIZE.cols, SIZE.rows).unwrap();
         let screen = self.screens.lock().unwrap().get(session).cloned().unwrap_or_default();
         terminal.vt_write(screen.as_bytes());

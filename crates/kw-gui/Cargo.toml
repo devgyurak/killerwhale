@@ -33,6 +33,7 @@ kw-term.workspace = true
 libghostty-vt.workspace = true
 lsp-types.workspace = true
 thiserror.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
@@ -45,6 +46,7 @@ tempfile.workspace = true
 # Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple.workspace = true
+objc2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_renderer_wgpu.workspace = true

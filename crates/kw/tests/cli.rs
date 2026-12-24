@@ -14,7 +14,8 @@ use rstest::rstest;
 
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
-use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
+use kw_core::project::Workspace;
+use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated};
 
 fn send(socket: &mut UnixStream, json: &[u8]) {
@@ -60,6 +61,85 @@ fn given_monorepo_when_working_from_a_subfolder_then_terminal_belongs_to_its_wor
     assert!(world.kw("app/packages", &["worktree", "current"]).contains(world.path("app").to_str().unwrap()));
 }
 
+/// What a window hears, until this is so.
+fn until_told(window: &mut StateStream, is_so: impl Fn(&[Workspace]) -> bool) {
+    while !is_so(&window.recv().unwrap().workspaces) {}
+}
+
+#[test]
+fn given_open_window_when_somebody_else_makes_switches_and_deletes_a_worktree_then_it_hears_each_time() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let mut window = world.client().subscribe().unwrap();
+    let linked = world.path("elsewhere").display().to_string();
+    until_told(&mut window, |all| all.len() == 1);
+
+    // When
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", &linked]);
+    until_told(&mut window, |all| all.iter().any(|w| w.branch.as_deref() == Some("fix")));
+    world.git("elsewhere", &["switch", "-q", "-c", "other"]);
+    until_told(&mut window, |all| all.iter().any(|w| w.branch.as_deref() == Some("other")));
+    std::fs::remove_dir_all(&linked).unwrap();
+    until_told(&mut window, |all| all.iter().any(|w| !w.present));
+    world.git("app", &["worktree", "prune"]);
+
+    // Then
+    until_told(&mut window, |all| all.len() == 1);
+}
+
+#[test]
+fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept() {
+    // Given
+    let world = World::new();
+    let before = world.kw("", &["awake"]);
+
+    // When
+    world.kw("", &["awake", "off"]);
+    world.kw("", &["daemon", "stop"]);
+
+    // Then
+    assert_eq!(before, "agents  (may sleep)");
+    assert_eq!(world.kw("", &["awake"]), "off  (may sleep)");
+}
+
+#[test]
+fn given_agent_at_work_when_looking_then_the_computer_is_kept_awake_as_when_asked_to_always() {
+    // Given
+    let world = World::new();
+    let busy = AGENT.replace("tell Stop", "sleep 60");
+    world.tool("claude", &busy);
+    world.kw("app", &["project", "add"]);
+    let always = [world.kw("", &["awake", "always"]), world.kw("", &["awake"])];
+    world.kw("", &["awake", "agents"]);
+
+    // When
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let before = world.kw("", &["awake"]);
+    world.kw("", &["agent", "send", "claude", "the login"]);
+
+    // Then
+    assert_eq!(always[1], "always  (kept awake)");
+    assert_eq!(before, "agents  (may sleep)");
+    world.until("the computer is kept awake", || world.kw("", &["awake"]) == "agents  (kept awake)");
+}
+
+#[test]
+fn given_group_when_renaming_it_then_its_projects_are_listed_under_the_new_name() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["project", "group", "app", "Work"]);
+
+    // When
+    world.kw("", &["project", "rename-group", "Work", "Paid"]);
+
+    // Then
+    assert!(world.kw("", &["project", "list"]).ends_with("(Paid)"));
+    assert!(world.refusal("", &["project", "rename-group", "Work", "Other"]).contains("Work"));
+}
+
 #[test]
 fn given_running_terminal_when_client_is_gone_then_it_can_be_read_written_and_waited_for() {
     // Given
@@ -87,6 +167,27 @@ fn given_terminal_that_keeps_running_when_waiting_runs_out_then_exit_code_says_s
 
     // Then
     assert_eq!(out.status.code(), Some(75));
+}
+
+#[test]
+fn given_terminal_when_closing_it_then_an_idle_shell_goes_at_once_and_work_only_when_forced() {
+    // Given
+    let world = World::new();
+    let idle = world.id("app", &["terminal", "create", "--", "bash", "--norc", "--noprofile", "-i"]);
+    let working = world.id("app", &["terminal", "create", "--", "sleep", "600"]);
+    world.kw("", &["terminal", "send", &idle, "--enter", "echo rea''dy"]);
+    world.until_shown(&idle, "ready");
+
+    // When
+    let refused = world.refusal("", &["terminal", "close", &working]);
+    // It may still be on its way back to the prompt.
+    world.until("the end of the idle one", || world.run("", &["terminal", "close", &idle]).status.success());
+    world.kw("", &["terminal", "close", "--force", &working]);
+
+    // Then
+    assert!(refused.contains("something runs in terminal"), "{refused}");
+    let left = world.kw("", &["--json", "status"]);
+    assert!(!left.contains(&idle) && !left.contains(&working), "{left}");
 }
 
 #[test]
@@ -772,6 +873,36 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     world.until_listed("idle");
 }
 
+/// A computer that shuts down sends the signal.
+#[rstest]
+#[case::told_to("$KW daemon stop --force")]
+#[case::shutting_down("kill -TERM $PID")]
+fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_cut_off_and_the_agent_goes_on(
+    #[case] end: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    let shell = world.id("app/packages/web", &["terminal", "create"]);
+    world.until_listed("idle");
+    let pid = world.daemon_pid();
+
+    // When
+    let mut ends = Command::new("sh");
+    isolated(&mut ends, &world.path(""));
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
+    let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    let state_of = |id: &str| find(&state["sessions"], |session| session["id"] == id)["state"].clone();
+    assert!(has_ended);
+    assert_eq!([state_of(&terminal), state_of(&shell)], ["interrupted", "interrupted"]);
+    world.until_shown(&terminal, "--resume talk-1");
+}
+
 /// The terminal itself was started elsewhere, so its own folder is still there.
 #[test]
 fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
@@ -1095,6 +1226,76 @@ fn given_archive_when_its_repository_was_renamed_in_letter_case_only_then_it_can
     assert!(listed.contains(world.path(dir).to_str().unwrap()), "{listed}");
 }
 
+#[rstest]
+#[case::through_a_link("./link", "")]
+#[case::here(".", "app")]
+#[case::from_a_subfolder(".", "app/packages/web")]
+#[case::subfolder_by_name("packages/web", "app")]
+#[case::subfolder_from_above("app/packages/web", "")]
+#[case::worktree("linked/fix/packages/web", "")]
+fn given_project_when_a_folder_of_it_is_named_then_it_is_found(#[case] path: &str, #[case] dir: &str) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("linked")).unwrap();
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../linked/fix"]);
+    std::fs::create_dir_all(world.path("linked/fix/packages/web")).unwrap();
+    world.kw("", &["project", "refresh", "app"]);
+    std::os::unix::fs::symlink(world.path("app"), world.path("link")).unwrap();
+
+    // When
+    let said = world.kw(dir, &["project", "refresh", path]);
+
+    // Then
+    assert_eq!(said, "done");
+}
+
+#[test]
+fn given_folder_that_does_not_exist_when_a_project_is_to_be_removed_then_the_one_around_it_stays() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let said = world.refusal("app", &["project", "rm", "./packges"]);
+
+    // Then
+    assert!(said.contains("no project matches"), "{said}");
+    assert!(world.kw("", &["project", "list"]).contains("app"));
+}
+
+#[test]
+fn given_folder_inside_a_project_when_it_is_to_be_removed_then_the_project_stays() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let said = world.refusal("app", &["project", "rm", "packages/web"]);
+
+    // Then
+    assert!(said.contains("no project matches"), "{said}");
+    assert_eq!(world.kw("app", &["project", "rm", "."]), "done");
+}
+
+/// Nobody has refreshed it under its new name.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::itself("App")]
+#[case::subfolder("App/packages/web")]
+fn given_project_renamed_in_letter_case_only_when_its_folder_is_named_then_it_is_found(#[case] path: &str) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::rename(world.path("app"), world.path("App")).unwrap();
+
+    // When
+    let said = world.kw("", &["project", "refresh", &format!("./{path}")]);
+
+    // Then
+    assert_eq!(said, "done");
+}
+
 /// Nobody has asked from inside, and something else changes.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1181,6 +1382,49 @@ fn given_worktree_in_its_repository_made_again_in_other_letter_case_when_asking_
     // Then
     let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     assert_eq!(find(&state["workspaces"], |w| w["is_main"] == false)["present"], false);
+}
+
+/// The worktree of the first repository lies in the second one, whose folder has got another spelling in the meantime.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_plain_folder_in_place_of_a_worktree_of_another_repository_when_asking_there_then_the_one_around_it_owns_it() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("Lib/src")).unwrap();
+    world.git("Lib", &["init", "-q", "-b", "main"]);
+    world.git("Lib", &["commit", "-q", "--allow-empty", "-m", "first"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../Lib/wt"]);
+    world.kw("app", &["project", "add", "."]);
+    world.kw("Lib", &["project", "add", "."]);
+    std::fs::rename(world.path("Lib"), world.path("lib")).unwrap();
+    world.kw("lib/src", &["worktree", "current"]);
+    std::fs::rename(world.path("lib/wt"), world.path("elsewhere")).unwrap();
+    std::fs::create_dir_all(world.path("lib/wt/notes")).unwrap();
+
+    // When
+    let terminal = world.id("lib/wt/notes", &["terminal", "create", "--", "sleep", "60"]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("lib"));
+}
+
+/// Somebody added a worktree as a plain folder, and changed the letter case of its name later.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_plain_folder_that_is_a_worktree_under_another_spelling_when_adding_its_repository_then_it_is_listed_once() {
+    // Given
+    let world = World::new();
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../linked/Fix"]);
+    world.kw("linked/Fix", &["project", "add", "--folder", "."]);
+    std::fs::rename(world.path("linked/Fix"), world.path("linked/fix")).unwrap();
+
+    // When
+    world.kw("app", &["project", "add", "."]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let count = |kind: &str| state[kind].as_array().unwrap().len();
+    assert_eq!((count("projects"), count("workspaces")), (1, 2), "{state}");
 }
 
 /// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
@@ -1344,6 +1588,36 @@ fn given_worktree_inside_another_whose_folder_is_gone_when_removing_it_by_its_pa
 
     // Then
     assert!(refusal.contains("--lose missing-folder"), "{refusal}");
+}
+
+/// Only the project of the folder has looked since then, so the other one still has the old name in its paths.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_of_another_project_inside_when_a_renamed_one_is_removed_then_it_is_still_in_the_way() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.args(["clone", "-q"]).arg(world.path("app")).arg(world.path("library")).status().unwrap();
+    world.git("library", &["worktree", "add", "-q", "-b", "fix", "../trees/Fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "inner", "../trees/Fix/vendor/inner"]);
+    let library = world.id("library", &["project", "add", "."]);
+    world.kw("app/packages/web", &["worktree", "current"]);
+    world.kw("app", &["project", "add", "."]);
+    std::fs::rename(world.path("trees/Fix"), world.path("trees/fix")).unwrap();
+    world.kw("", &["project", "refresh", &library]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let paths: Vec<_> = state["workspaces"].as_array().unwrap().iter().map(|w| w["path"].as_str().unwrap()).collect();
+    let ends = |end: &str| paths.iter().any(|path| path.ends_with(end));
+    assert!(ends("trees/fix") && ends("trees/Fix/vendor/inner"), "{paths:?}");
+    let outer = find(&state["workspaces"], |w| w["path"].as_str().unwrap().ends_with("trees/fix"));
+
+    // When
+    let refusal = world.refusal("", &["worktree", "rm", outer["id"].as_str().unwrap()]);
+
+    // Then
+    assert!(refusal.contains("ContainsOtherWorktree"), "{refusal}");
 }
 
 #[test]
@@ -1685,4 +1959,84 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     // Then
     assert!(ended.is_ok(), "{ended:?}");
     assert!(String::from_utf8_lossy(&everything).contains("exited"));
+}
+
+/// Another window or command that follows the state would try to start them again in the daemon that is ending.
+#[test]
+fn given_somebody_who_follows_when_the_daemon_is_told_to_end_then_they_never_hear_of_cut_off_terminals() {
+    // Given
+    let world = World::new();
+    let slow = "trap '' HUP TERM; echo ready; while :; do sleep 0.1; done";
+    let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", slow]);
+    world.id("app", &["terminal", "create"]);
+    world.until_shown(&terminal, "ready");
+    let mut states = world.client().subscribe().unwrap();
+
+    // When
+    let first = states.recv().unwrap();
+    // What they have not read when the daemon is gone would be lost.
+    let mut stop = world.command(&world.path(""), &["daemon", "stop", "--force"]).spawn().unwrap();
+    let heard: Vec<_> = std::iter::once(first).chain(std::iter::from_fn(|| states.recv().ok())).collect();
+
+    // Then
+    assert!(stop.wait().unwrap().success());
+    let cut_off = heard.iter().flat_map(|state| &state.sessions).filter(|session| session.is_cut_off()).count();
+    assert_eq!((heard[0].sessions.len(), cut_off), (2, 0));
+}
+
+#[test]
+fn given_agent_that_has_just_ended_by_itself_when_the_daemon_ends_then_it_was_not_cut_off() {
+    // Given
+    let world = World::with_agent();
+    let run = format!("'{}'; echo over; exec cat", world.path("tools/claude").display());
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "/bin/sh", "-c", &run]);
+    world.until_listed("idle");
+    let before: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let pid = find(&before, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-9", &pid]).status().unwrap();
+    world.until_shown(&terminal, "over");
+    world.kw("", &["daemon", "stop", "--force"]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    assert!(kill.success());
+    assert_eq!(find(&state["sessions"], |session| session["id"] == terminal)["state"], "interrupted");
+    assert_eq!(state["agents"].as_array().unwrap().iter().filter(|agent| agent["cut_off"] == true).count(), 0);
+}
+
+#[test]
+fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one() {
+    // Given
+    let world = World::new();
+    world.tool("awake", "#!/bin/sh\necho held > \"$HOME/held\"\nexec cat\n");
+    let mut command = world.command(&world.path("app"), &["awake", "always"]);
+
+    // When
+    let is_done = command.env("KILLERWHALE_AWAKE_WITH", world.path("tools/awake")).status().unwrap().success();
+
+    // Then
+    assert!(is_done);
+    world.until("our program runs", || world.path("held").exists());
+}
+
+/// A computer that shuts down ends all programs at once, and agents can be faster than the daemon.
+#[test]
+fn given_agent_when_it_gets_the_signal_together_with_the_daemon_then_it_was_cut_off_and_goes_on() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let agent = find(&agents, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-TERM", &world.daemon_pid().to_string(), &agent]).status().unwrap();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "--resume talk-1");
 }

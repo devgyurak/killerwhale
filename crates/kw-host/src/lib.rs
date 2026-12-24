@@ -1,5 +1,6 @@
 //! File system, clock, randomness, processes and stored screens.
 
+mod power;
 mod processes;
 mod search;
 mod trash;
@@ -23,6 +24,7 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use rustix::fs::{Mode, OFlags};
 
+pub use power::SystemPower;
 pub use processes::SystemProcesses;
 pub use tree::DiskTree;
 
