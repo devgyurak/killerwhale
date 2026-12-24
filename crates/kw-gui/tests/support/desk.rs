@@ -151,7 +151,7 @@ fn open_with(
     starter: Arc<dyn Starter>,
 ) -> Desk {
     let (daemon, states) = FakeDaemon::new();
-    *daemon.answer.lock().unwrap() = Some(Box::new(answer));
+    *daemon.answer.lock().unwrap() = Some(Arc::new(answer));
     before(&daemon);
     let screen =
         "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
@@ -210,7 +210,7 @@ impl Desk {
 
     /// The daemon answers this way. What it does not say is done without an answer.
     pub fn answers(&self, answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static) {
-        *self.daemon.answer.lock().unwrap() = Some(Box::new(answer));
+        *self.daemon.answer.lock().unwrap() = Some(Arc::new(answer));
     }
 
     /// The next terminal gets this id.
