@@ -852,6 +852,27 @@ fn given_archive_when_its_repository_was_renamed_in_letter_case_only_then_it_can
 
 /// Nobody has asked from inside, and something else changes.
 #[cfg(target_os = "macos")]
+#[rstest]
+#[case::through_a_link("link", "")]
+#[case::relative(".", "app")]
+fn given_project_when_its_folder_is_written_in_another_way_then_it_is_found(#[case] path: &str, #[case] dir: &str) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::os::unix::fs::symlink(world.path("app"), world.path("link")).unwrap();
+    let path = if_dot(path, &world);
+
+    // When
+    let said = world.kw(dir, &["project", "refresh", &path]);
+
+    // Then
+    assert_eq!(said, "done");
+}
+
+fn if_dot(path: &str, world: &World) -> String {
+    if path == "." { path.to_owned() } else { world.path(path).display().to_string() }
+}
+
 #[test]
 fn given_repository_renamed_in_letter_case_only_when_another_project_is_added_then_its_terminals_stay() {
     // Given

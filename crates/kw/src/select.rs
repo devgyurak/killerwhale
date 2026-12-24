@@ -35,7 +35,17 @@ fn pick<'a, T>(
 }
 
 pub fn project<'a>(state: &'a State, wanted: &str) -> Result<&'a Project, String> {
-    pick("project", wanted, &state.projects, |p| p.id.as_str(), |p| vec![p.name.clone(), p.root.to_string()])
+    let by = |wanted: &str| {
+        pick("project", wanted, &state.projects, |p| p.id.as_str(), |p| vec![p.name.clone(), p.root.to_string()])
+    };
+    let found = by(wanted);
+    // The same folder may be written in another way, such as through a link.
+    let is_path = wanted.contains('/') || wanted.starts_with('.');
+    let place = std::path::absolute(wanted).ok().filter(|_| found.is_err() && is_path);
+    match place.and_then(|place| SystemFiles.canonicalize_lossy(&place).ok()).map(|real| real.to_string()) {
+        Some(real) => by(&real).or(found),
+        None => found,
+    }
 }
 
 /// By id, branch, folder name or path. A path may be any folder inside the workspace.

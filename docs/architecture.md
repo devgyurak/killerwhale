@@ -40,7 +40,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 
 ## Workspaces
 
-- **Ownership.** `kw_core::project::owner` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. A worktree whose folder was deleted counts only when nothing else contains the folder. See [subfolder recognition](orca-parity.md#subfolder-recognition).
+- **Ownership.** `kw_core::project::owner` is the only rule that maps a folder to a workspace: the innermost registered workspace whose canonical path contains it. A worktree whose folder was deleted counts only when nothing else contains the folder. A folder whose spelling has changed only in letter case since the last look is matched by asking the system. <!-- sync: crates/kw-app/src/engine.rs::owner_in --> See [subfolder recognition](orca-parity.md#subfolder-recognition).
 - **Creating.** git makes a worktree while nothing is locked, because a checkout hook may start a terminal in it or ask `kw` something. Its place is reserved until then. <!-- sync: crates/kw-app/src/workspaces.rs::Reserved -->
 - **One owner.** A folder that is a worktree of a known repository belongs to that repository, also when it was added as a folder project before or after.
 - **Freshness.** Agents create worktrees themselves. When git says that a folder belongs to a worktree of a known project that is not listed, the project is read again before the folder gets an owner. The same happens when the folder of a deleted worktree was made again as an ordinary part of the repository around it, also when the worktree belonged to another project. A worktree that has the place of one that was moved is told apart by its folder, so it does not get the id of the other.

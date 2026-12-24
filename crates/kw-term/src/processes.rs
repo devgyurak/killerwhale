@@ -3,16 +3,16 @@
 
 use rustix::process::Pid;
 
-/// Empty when they cannot be listed. The caller then goes by what it knows.
+/// None when they cannot be listed.
 #[cfg(target_os = "linux")]
-pub(crate) fn all() -> Vec<Pid> {
-    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-    entries.filter_map(|entry| Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)).collect()
+pub(crate) fn all() -> Option<Vec<Pid>> {
+    let entries = std::fs::read_dir("/proc").ok()?.flatten();
+    Some(entries.filter_map(|entry| Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)).collect())
 }
 
 #[cfg(not(target_os = "linux"))]
 #[allow(unsafe_code, reason = "the system call that lists processes writes into a buffer of ours")]
-pub(crate) fn all() -> Vec<Pid> {
+pub(crate) fn all() -> Option<Vec<Pid>> {
     // Processes that start between two calls must fit as well.
     const SPARE: usize = 256;
     let mut pids: Vec<libc::pid_t> = Vec::new();
@@ -22,13 +22,10 @@ pub(crate) fn all() -> Vec<Pid> {
         // SAFETY: `buffer` points to `size` writable bytes that live through the call, or is null with a size of 0, which
         // only asks for the number of processes. Every bit pattern is a valid `pid_t`.
         let count = unsafe { libc::proc_listallpids(buffer, size) };
-        let Ok(count) = usize::try_from(count) else { return Vec::new() };
-        if count == 0 {
-            return Vec::new();
-        }
+        let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
         if count < pids.len() {
             pids.truncate(count);
-            return pids.into_iter().filter_map(Pid::from_raw).collect();
+            return Some(pids.into_iter().filter_map(Pid::from_raw).collect());
         }
         pids.resize(count + SPARE, 0);
     }
@@ -44,7 +41,7 @@ mod tests {
         let own = rustix::process::getpid();
 
         // When
-        let all = all();
+        let all = all().unwrap();
 
         // Then
         assert!(all.contains(&own) && all.contains(&Pid::INIT), "{all:?}");
