@@ -451,10 +451,17 @@ class GuardCommands(unittest.TestCase):
             (repo / "tools/a").touch()
             git("add", "-A")
             git("commit", "-qm", "file")
+            git("switch", "-qc", "nested")
+            (repo / "local.toml").unlink(missing_ok=True)
+            (repo / "local.toml").mkdir()
+            (repo / "local.toml/default").touch()
+            git("add", "-f", "local.toml/default")
+            git("commit", "-qm", "folder in place of a file")
+            git("switch", "-q", "flat")
             git("update-ref", "refs/remotes/origin/new", "theirs")
             git("update-ref", "refs/remotes/upstream/topic/a", "theirs")
             git("switch", "-q", "main")
-            (repo / "local.toml").unlink()
+            (repo / "local.toml").unlink(missing_ok=True)
             git("switch", "-q", "theirs")
             git("switch", "-q", "main")
             (repo / "local.toml").write_text("mine", encoding="utf-8")
@@ -467,6 +474,7 @@ class GuardCommands(unittest.TestCase):
                 ("switch topic/a", True),
                 ("checkout theirs", True),
                 ("switch theirs", True),
+                ("switch nested", True),
                 ("checkout -b new theirs", True),
                 ("switch --detach theirs", True),
                 ("switch same", False),
@@ -1071,9 +1079,17 @@ class ScratchRepo(unittest.TestCase):
         self.git("worktree", "add", "-q", "--detach", str(alone))
         self.git("-C", str(alone), "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "only here")
         self.git("worktree", "add", "-q", str(used))
+        noted, built = self.base / "noted", self.base / "built"
+        for tree, file in ((noted, "docs/notes.local.md"), (built, "target/debug/kw")):
+            self.git("worktree", "add", "-q", str(tree))
+            exclude = self.repo / ".git/info/exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            exclude.write_text("*.local.md\ntarget/\n", encoding="utf-8")
+            (tree / file).parent.mkdir(parents=True, exist_ok=True)
+            (tree / file).touch()
         program = subprocess.Popen(["sleep", "60"], cwd=used / "docs")
         self.addCleanup(lambda: (program.kill(), program.wait()))
-        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {alone}", "no branch"), (f"git worktree remove {alone.name}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"),
+        cases = ((f"git worktree remove {plain}", None), (f"git worktree remove {built}", None), (f"git worktree remove {noted}", "notes.local.md"), (f"git worktree remove {alone}", "no branch"), (f"git worktree remove {alone.name}", "no branch"), (f"cd .. && git -C {self.repo.name} worktree remove ../used", "still runs"),
                  (f"bash -c 'git worktree remove {alone}'", "no branch"), (f'eval "git worktree remove {used}"', "still runs"), (f"sh -c 'cd .. && git -C {self.repo.name} worktree remove plain'", None))  # fmt: skip
         for command, expected in cases:
             with self.subTest(command):
@@ -1173,6 +1189,17 @@ class ScratchRepo(unittest.TestCase):
         with (self.repo / "docs/agentic-workflow.md").open("a") as doc:
             doc.write("\nMore.\n")
         self.assertEqual(self.stop(self.repo, "a"), {})
+
+    def test_given_commit_made_right_on_develop_when_looking_then_it_does_not_count_as_merged(self) -> None:
+        self.git("switch", "-q", "-C", "develop")
+        self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "direct")
+        direct = stop_gate.is_merged(self.repo)
+        self.git("switch", "-q", "-c", "topic")
+        on_a_topic = stop_gate.is_merged(self.repo)
+        self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "work")
+        self.git("switch", "-q", "develop")
+        self.git("merge", "-q", "--no-ff", "--no-gpg-sign", "-m", "merge", "topic")
+        self.assertEqual((direct, on_a_topic, stop_gate.is_merged(self.repo)), (False, True, True))
 
     def test_given_develop_only_on_the_remote_when_stopping_then_commits_are_checked_all_the_same(self) -> None:
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")

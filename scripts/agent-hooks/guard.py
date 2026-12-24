@@ -192,6 +192,16 @@ def _branches(git: list[str], place: Path) -> list[str]:
     return _output(git, place, "for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname)", "refs/heads", "refs/remotes").split()
 
 
+def _in_the_way(top: str, file: str) -> str | None:
+    """What git would replace to write the file: what has its name, or a file or link where it needs a folder."""
+    parts = Path(file).parts
+    for count in range(1, len(parts)):
+        above = os.path.join(top, *parts[:count])
+        if os.path.islink(above) or (os.path.lexists(above) and not os.path.isdir(above)):
+            return os.path.join(*parts[:count])
+    return file if os.path.lexists(os.path.join(top, file)) else None
+
+
 def _collision(git: list[str], place: Path, top: str, name: str, is_there: bool) -> str | None:
     """`is_there`: git does not look for the name among the branches of remotes."""
     refs = [name]
@@ -199,7 +209,7 @@ def _collision(git: list[str], place: Path, top: str, name: str, is_there: bool)
         refs = _output(git, place, "for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}").split()
     for ref in refs:
         added = _output(git, place, "diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--")
-        there = [file for file in added.split("\0") if file and os.path.lexists(os.path.join(top, file))]
+        there = sorted({at for file in added.split("\0") if file and (at := _in_the_way(top, file))})
         for start in range(0, len(there), 500):  # as many as fit on a command line
             # not a file that git knows by another spelling, or a folder of such files
             cmd = [*git, "-C", top, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *there[start : start + 500]]
@@ -251,6 +261,19 @@ def _folders_in_use() -> list[Path] | None:
     return [Path(os.fsdecode(line[1:])) for line in listed.split(b"\n") if line.startswith(b"n")] or None
 
 
+# made again by a tool
+_REBUILT_RE = re.compile(r"(?:^|/)(?:target|node_modules|\.tools|\.venv|__pycache__|\.(?:pytest|ruff|mypy)_cache|\.DS_Store|[^/]+\.pyc)(?:/|$)|^\.upstream/")
+
+
+def _only_there(tree: Path) -> str | None:
+    """A file that git ignores, so that it says nothing when it deletes it with the worktree."""
+    cmd = ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]
+    listed = subprocess.run(cmd, cwd=tree, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
+    if listed.returncode:
+        return "files that cannot be listed"
+    return next((file for file in listed.stdout.split("\0") if file and not _REBUILT_RE.search(file)), None)
+
+
 def _trees_called(name: str, place: Path) -> list[Path]:
     """git takes the path of a worktree, or as much of its end as tells it from the others."""
     listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=place, capture_output=True, check=False)
@@ -275,6 +298,8 @@ def _loses_tree(command: str, cwd: Path) -> str | None:
             cmd = ["git", "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes", "refs/tags"]
             if head.returncode == 0 and not subprocess.run(cmd, cwd=tree, capture_output=True, check=False).stdout:
                 return "no branch or tag has the commits of this worktree. Make a branch for them first"
+            if file := _only_there(tree):
+                return f"it also deletes {file}, which git ignores and does not mention. Move or delete that first"
             used = _folders_in_use()
             if used is None:
                 return "cannot tell whether a program still runs in this worktree"

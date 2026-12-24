@@ -217,6 +217,10 @@ def is_merged(root: Path) -> bool:
     """Is everything committed here already in develop, where both reviews have passed?"""
     if not (develop := develop_ref(root)):
         return False
+    on = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=root, capture_output=True, text=True, check=False).stdout.strip()
+    parents = subprocess.run(["git", "rev-list", "--parents", "-1", "HEAD"], cwd=root, capture_output=True, text=True, check=False).stdout.split()
+    if on == develop and len(parents) == 2:  # committed right there, and not merged
+        return False
     cmd = ["git", "merge-base", "--is-ancestor", "HEAD", develop]
     return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
 
