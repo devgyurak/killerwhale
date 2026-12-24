@@ -469,7 +469,7 @@ impl Agents {
         let Some(process) = by_pid.get(&root) else { return false };
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let speaker = speaking(&by_pid, root, pid, kind);
-        let own = speaker.unwrap_or_else(|| itself(&by_pid, process, kind));
+        let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
         let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
         let known = self.table().itself.get(&root).copied();
         // One that was started by the agent may have spoken before it.

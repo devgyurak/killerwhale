@@ -428,6 +428,7 @@ fn given_agent_not_known_yet_when_one_it_has_started_speaks_first_then_the_agent
     let of_agent = agent.iter().zip([(200, LEADER), (201, 200)]);
     of_agent.for_each(|(program, (pid, parent))| s.processes.run(pid, parent, LEADER, program, "/w/app/packages"));
     s.processes.run(speaker, speaker - 1, LEADER, other, "/w/fix/packages/web");
+    (201..=speaker).for_each(|pid| s.processes.join(pid, 200));
 
     // When
     s.report(speaker, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Check it"}));
@@ -446,6 +447,7 @@ fn given_agent_that_is_a_script_taken_for_the_one_it_started_when_it_speaks_itse
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
     s.processes.run(201, 200, LEADER, "node /opt/bin/claude", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     let speaks = |pid| s.report(pid, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}));
     speaks(201);
     let before = s.only();
