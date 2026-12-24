@@ -31,6 +31,8 @@ fn walk(root: &CanonicalPath, skip: &HashSet<CanonicalPath>) -> WalkBuilder {
     };
     // Files with a dot in front are as good as others. `.ignore` files are for other programs.
     walk.hidden(false).ignore(false).threads(THREADS).filter_entry(is_wanted);
+    // Tests must not depend on what the person who runs them has told git to ignore.
+    walk.git_global(!cfg!(test));
     walk
 }
 

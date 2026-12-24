@@ -327,7 +327,7 @@ impl Shell {
         self.asked
     }
 
-    fn is_open(&self, asked: u64) -> bool {
+    pub(crate) fn is_open(&self, asked: u64) -> bool {
         self.modal.is_some() && self.asked == asked
     }
 

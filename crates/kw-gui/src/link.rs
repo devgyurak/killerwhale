@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kw_app::api::{Caller, Failure, FailureKind, Reply, Request, State, StreamEvent};
+use kw_app::api::{Caller, Failure, FailureKind, FileAsk, Reply, Request, State, StreamEvent};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
@@ -18,6 +18,8 @@ const MOST_TYPED: usize = 1024;
 
 /// Reading and writing how the window looks takes a moment, and nobody notices when it does not work.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
+/// For a file. Disks far away take their time.
+const LONGEST_WRITE: Duration = Duration::from_secs(60);
 
 /// What the window needs from a daemon.
 pub trait Backend: Send + Sync + 'static {
@@ -148,9 +150,15 @@ impl Daemon {
 impl Backend for Daemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
         let mut client = self.connect(false)?;
-        // Everything else may take as long as the work it asks for.
-        if matches!(request, Request::Ui | Request::SaveUi { .. }) {
-            client.wait_at_most(LONGEST_LOOK).map_err(failure)?;
+        let longest = match &request {
+            Request::Ui | Request::SaveUi { .. } => Some(LONGEST_LOOK),
+            // Nothing else can be done with the file meanwhile. When it is written after all, the next look finds that out.
+            Request::Files { ask: FileAsk::Save { .. }, .. } => Some(LONGEST_WRITE),
+            // Everything else may take as long as the work it asks for.
+            _ => None,
+        };
+        if let Some(longest) = longest {
+            client.wait_at_most(longest).map_err(failure)?;
         }
         client.request(&request).map_err(failure)
     }

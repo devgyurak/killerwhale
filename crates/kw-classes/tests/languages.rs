@@ -1,6 +1,6 @@
 //! What single languages do in their own way, and names that are not what they look like.
 
-use kw_classes::{Projects, link, read};
+use kw_classes::{Patient, Projects, link, read};
 use kw_core::classes::{Class, ClassKind, ClassMap, Doubt, Member, RelationKind, Visibility};
 use rstest::rstest;
 
@@ -200,6 +200,22 @@ fn given_very_deep_text_when_reading_then_it_ends(
 
     // Then
     assert!(link(&file.iter().collect::<Vec<_>>(), &Projects::default()).classes.len() <= 200);
+}
+
+#[test]
+fn given_text_that_keeps_the_parser_busy_when_reading_then_it_ends_and_the_file_counts_as_broken() {
+    // Given
+    let text = format!("class A {{ void B() {{ {} }} }}", "a<".repeat(40_000));
+    let start = std::time::Instant::now();
+
+    // When
+    let mut patient = Patient::default();
+    let busy = patient.read("A.cs", text.into_bytes()).unwrap();
+    let next = patient.read("B.cs", b"class B {}".to_vec()).unwrap();
+
+    // Then
+    assert_eq!([&busy, &next].map(|file| (file.has_errors(), file.is_given_up())), [(true, true), (false, false)]);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
 #[rstest]

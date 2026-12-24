@@ -207,6 +207,7 @@ fn tree(disk: &Disk) -> WorkingTree {
         submodule: None,
         lines: None,
         stamp: stamp(text),
+        on_disk: 0,
     };
     WorkingTree { files: disk.lock().unwrap().iter().map(file).collect(), ..WorkingTree::default() }
 }

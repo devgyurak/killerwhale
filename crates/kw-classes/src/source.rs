@@ -113,6 +113,7 @@ pub(crate) struct Source {
     pub default: Option<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
+    pub is_given_up: bool,
     covered: Vec<Range<usize>>,
 }
 
@@ -194,6 +195,7 @@ impl<'s> Reader<'s> {
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
             default: None,
             has_errors: false,
+            is_given_up: false,
             covered: Vec::new(),
         };
         Self { text, source, depth: 0 }

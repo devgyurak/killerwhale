@@ -266,6 +266,7 @@ mod tests {
             cwd: "/w".into(),
             conversation: None,
             pid: Some(1),
+            pid_since: None,
             task: None,
             status: Status::found(0),
             started_at: 0,

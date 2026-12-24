@@ -393,6 +393,7 @@ mod tests {
             submodule: None,
             lines: Some(LineCount { added: 1, removed: 1 }),
             stamp,
+            on_disk: 0,
         };
         (file, Comparison::Unstaged)
     }

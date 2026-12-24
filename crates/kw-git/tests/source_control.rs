@@ -76,7 +76,12 @@ impl Repo {
     }
 
     fn discard(&self, files: &[(&str, ChangeKind)]) -> Result<(), String> {
-        let files: Vec<_> = files.iter().map(|(path, kind)| Discard { path: path.into(), kind: *kind }).collect();
+        let listed = self.git.working_tree(&self.dir()).unwrap().files;
+        let as_seen = |(path, kind): &(&str, ChangeKind)| {
+            let now = listed.iter().find(|file| file.path == Path::new(path) && file.kind == *kind);
+            Discard { path: path.into(), kind: *kind, on_disk: now.map_or(0, |file| file.on_disk) }
+        };
+        let files: Vec<_> = files.iter().map(as_seen).collect();
         self.git.discard(&self.dir(), &files).map_err(|e| e.to_string())
     }
 
@@ -196,7 +201,7 @@ fn given_path_outside_the_working_tree_when_asking_for_anything_then_it_is_refus
     // When
     let read = repo.git.versions(&dir, &path, None, &Comparison::Unstaged);
     let staged = repo.git.stage(&dir, std::slice::from_ref(&path));
-    let discarded = repo.git.discard(&dir, &[Discard { path, kind: ChangeKind::Untracked }]);
+    let discarded = repo.git.discard(&dir, &[Discard { path, kind: ChangeKind::Untracked, on_disk: 0 }]);
 
     // Then
     assert!(read.is_err() && staged.is_err() && discarded.is_err());
@@ -314,6 +319,24 @@ fn given_file_that_is_not_as_the_user_saw_it_when_discarding_then_nothing_is_thr
     // Then
     assert!(refused.contains("a.txt has changed since"), "{refused}");
     assert_eq!((read(&repo.root.join(FILE)), read(&repo.root.join("a.txt"))), ("changed\n".into(), "a\n".into()));
+}
+
+#[rstest]
+#[case::changed(FILE)]
+#[case::new("new.txt")]
+fn given_file_with_more_in_it_than_the_user_saw_when_discarding_then_it_stays(#[case] path: &str) {
+    // Given
+    let repo = repo();
+    repo.write(path, "seen\n");
+    let seen: Vec<_> = repo.git.working_tree(&repo.dir()).unwrap().files.iter().map(Discard::from).collect();
+    repo.write(path, "seen\nand more\n");
+
+    // When
+    let refused = repo.git.discard(&repo.dir(), &seen).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("has changed since"), "{refused}");
+    assert_eq!(read(&repo.root.join(path)), "seen\nand more\n");
 }
 
 #[rstest]

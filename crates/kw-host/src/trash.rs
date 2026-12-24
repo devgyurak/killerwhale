@@ -43,16 +43,20 @@ pub fn put(path: &Path) -> Result<()> {
 fn put_in(trash: &Path, path: &Path, named: &Path) -> Result<()> {
     use std::io::{Error, ErrorKind, Write};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
     use rustix::fs::{CWD, RenameFlags};
 
     let (files, infos) = (trash.join("files"), trash.join("info"));
     for folder in [&files, &infos] {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-        // A link there would lead the files somewhere else.
-        if !trash.symlink_metadata()?.is_dir() || !folder.symlink_metadata()?.is_dir() {
-            return Err(Error::other("the trash is not a folder"));
+        for part in [trash, folder] {
+            // A link there would lead the files somewhere else, and on a shared volume another user may have made it.
+            let meta = part.symlink_metadata()?;
+            let is_own = meta.uid() == rustix::process::getuid().as_raw() && meta.mode() & 0o022 == 0;
+            if !meta.is_dir() || !is_own {
+                return Err(Error::other("the trash is not a folder that only you can change"));
+            }
         }
     }
     let name = path.file_name().ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
@@ -135,6 +139,23 @@ mod tests {
             text("info/my caf\u{e9}.md.2.trashinfo")
                 .starts_with("[Trash Info]\nPath=my%20caf%C3%A9.md\nDeletionDate=20")
         );
+    }
+
+    #[test]
+    fn given_trash_that_others_may_change_when_trashing_a_file_then_it_stays() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let (trash, file) = (dir.path().join("Trash"), dir.path().join("notes.md"));
+        std::fs::write(&file, "mine").unwrap();
+        std::fs::create_dir(&trash).unwrap();
+        std::fs::set_permissions(&trash, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+
+        // When
+        let result = put_in(&trash, &file, &file);
+
+        // Then
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
     }
 
     #[rstest]

@@ -728,6 +728,7 @@ impl Agents {
             cwd,
             conversation: None,
             pid: Some(process.pid),
+            pid_since: self.ports.processes.started(process.pid),
             task: None,
             status: Status::found(now),
             started_at: now,
@@ -1143,15 +1144,20 @@ impl Agents {
         let cut_off: Vec<_> = {
             let table = self.table();
             let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
-            own.filter_map(|agent| Some((agent.kind, agent.pid?))).collect()
+            own.filter_map(|agent| Some((agent.kind, agent.pid?, agent.pid_since))).collect()
         };
         let left = || {
             let processes = self.ports.processes.list().ok();
-            cut_off.iter().copied().find(|(kind, pid)| match &processes {
+            let is_left = |(kind, pid, since): &(AgentKind, u32, Option<u64>)| {
                 // The number may belong to another program by now.
-                Some(all) => all.iter().any(|one| one.pid == *pid && recognize(&one.arguments) == Some(*kind)),
-                None => self.ports.processes.started(*pid).is_some(),
-            })
+                let started = self.ports.processes.started(*pid);
+                let is_same = started.is_some() && since.is_none_or(|since| Some(since) == started);
+                let is_kind = |all: &Vec<Process>| {
+                    all.iter().any(|one| one.pid == *pid && recognize(&one.arguments) == Some(*kind))
+                };
+                is_same && processes.as_ref().is_none_or(is_kind)
+            };
+            cut_off.iter().find(|agent| is_left(agent)).map(|(kind, pid, _)| (*kind, *pid))
         };
         for _ in 0..LOOKS_FOR_ITS_END {
             left()?;

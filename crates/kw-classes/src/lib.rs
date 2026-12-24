@@ -8,12 +8,17 @@ mod link;
 mod source;
 mod written;
 
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Duration;
+
 use tree_sitter::Parser;
 
 pub use link::{Projects, link};
 
 /// Files above this are made by tools.
 pub const LARGEST_FILE: usize = 1024 * 1024;
+/// For one file. The largest ones take a small part of it.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -113,6 +118,45 @@ impl File {
     /// Parts of it could not be parsed, so something may be missing.
     pub fn has_errors(&self) -> bool {
         self.0.has_errors
+    }
+
+    /// Nothing is known of what is in it.
+    pub fn is_given_up(&self) -> bool {
+        self.0.is_given_up
+    }
+}
+
+/// Reads files one after the other, and gives up on those that take too long: some texts of a few thousand letters keep
+/// a parser busy for minutes. It cannot be stopped then, so its thread is left alone until the process ends.
+pub struct Patient {
+    files: SyncSender<(String, Vec<u8>)>,
+    answers: Receiver<Option<File>>,
+}
+
+impl Default for Patient {
+    fn default() -> Self {
+        let (files, waiting) = sync_channel::<(String, Vec<u8>)>(1);
+        let (sender, answers) = sync_channel(1);
+        std::thread::spawn(move || {
+            // Ends once nobody asks any more.
+            waiting.iter().all(|(path, text)| sender.send(read(&path, &text)).is_ok());
+        });
+        Self { files, answers }
+    }
+}
+
+impl Patient {
+    /// As [`read`].
+    pub fn read(&mut self, path: &str, text: Vec<u8>) -> Option<File> {
+        let language = Language::of(path)?;
+        let is_asked = self.files.send((path.to_owned(), text)).is_ok();
+        let answer = is_asked.then(|| self.answers.recv_timeout(PATIENCE).ok()).flatten();
+        answer.unwrap_or_else(|| {
+            *self = Self::default();
+            let mut source = source::Reader::new(path, language, language.space(path), "").finish();
+            (source.has_errors, source.is_given_up) = (true, true);
+            Some(File(source))
+        })
     }
 }
 
