@@ -146,17 +146,17 @@ pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[S
 /// What the daemon calls itself in the list of processes.
 pub const DAEMON: &str = "killerwhale-daemon";
 
-/// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, and
-/// what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
+/// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, also
+/// through `kw` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
 /// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
 pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
     // What a hook of git runs is work of the user.
-    let mut is_git = true;
+    let mut is_asked = true;
     for arguments in line {
         match program(arguments) {
             "killerwhale" => return true,
-            DAEMON => return is_git && !has_terminal,
-            name => is_git &= name == "git",
+            DAEMON => return is_asked && !has_terminal,
+            name => is_asked &= name == "git" || is_ours(arguments),
         }
     }
     false
@@ -400,6 +400,7 @@ mod tests {
     #[rstest]
     #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
     #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
+    #[case::reader_of_classes("git rev-parse HEAD < /opt/kw read-classes < killerwhale-daemon", false, true)]
     #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
     #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]
     #[case::git_in_a_terminal("git rebase < killerwhale-daemon", true, false)]
