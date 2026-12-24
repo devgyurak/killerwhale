@@ -153,6 +153,8 @@ pub struct Shell {
     was_live: bool,
     focus: FocusHandle,
     pub(crate) modal_focus: FocusHandle,
+    /// The button that does something was chosen with the keyboard, in a dialog where Enter alone does nothing.
+    pub(crate) is_chosen: bool,
     /// Terminals that were cut off and started again, with the run that was cut off.
     brought_back: HashSet<(SessionId, Millis)>,
     pub(crate) told: Told,
@@ -188,6 +190,14 @@ impl Shell {
                 }
                 shell.notice(window, cx);
             }),
+            // What had the keyboard is gone, for example with its tab. This is told in the middle of drawing, when nothing
+            // can ask to be drawn again.
+            cx.on_focus_lost(window, |_, window, cx| {
+                cx.defer_in(window, |shell, window, cx| match shell.modal {
+                    Some(_) => window.focus(&shell.modal_focus, cx),
+                    None => shell.focus_tab(window, cx),
+                });
+            }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
         ];
         Self {
@@ -204,6 +214,7 @@ impl Shell {
             was_live: false,
             focus,
             modal_focus: cx.focus_handle(),
+            is_chosen: false,
             brought_back: HashSet::new(),
             told: Told::default(),
             discarding: None,
@@ -227,8 +238,9 @@ impl Shell {
             let run = runs.get(id).copied().unwrap_or(pane.run);
             let is_broken = matches!(pane.view.read(cx).link, Link::Broken(_));
             if is_live && (run != pane.run || (is_broken && pane.connection != self.connection)) {
+                let is_new_run = run != pane.run;
                 (pane.run, pane.connection) = (run, self.connection);
-                pane.view.update(cx, TerminalPane::open);
+                pane.view.update(cx, |view, cx| view.open(is_new_run, cx));
             }
         }
         // Whoever has just seen the first tabs wants to type.
@@ -236,7 +248,7 @@ impl Shell {
             self.focus_tab(window, cx);
         }
         self.bring_back(cx);
-        self.drop_answered(window, cx);
+        self.notice_answered(cx);
         self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
@@ -314,7 +326,7 @@ impl Shell {
         let view = cx.new(|cx| TerminalPane::new(session.clone(), backend, settings, cx));
         let id = session.clone();
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
-            PaneSignal::Ended(code) => shell.ended(&id, *code, cx),
+            PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });
         let pane = Pane { view: view.clone(), run, connection: self.connection, _signals: signals };
@@ -340,11 +352,12 @@ impl Shell {
         self.panes.len()
     }
 
-    /// A shell the user has left needs no tab any more. What failed stays, with its last words.
-    fn ended(&mut self, session: &SessionId, code: Option<i32>, cx: &mut Context<Self>) {
+    /// A shell the user has left needs no tab any more. What failed stays, with its last words, and so does a terminal
+    /// that only a program has used, because somebody may still want to read it.
+    fn ended(&mut self, session: &SessionId, code: Option<i32>, was_typed_into: bool, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let is_shell = store.state.sessions.iter().any(|s| s.id == *session && s.command.is_empty());
-        if code == Some(0) && is_shell {
+        if code == Some(0) && is_shell && was_typed_into {
             self.ask(Request::ForgetSession { session: session.clone() }, cx);
         }
         cx.notify();
@@ -361,8 +374,29 @@ impl Shell {
         }
     }
 
-    /// Gives the keyboard to the tab that is in front.
+    /// Is a dialog open that waits for the user?
+    pub fn is_asking(&self) -> bool {
+        self.modal.as_ref().is_some_and(Modal::is_ready)
+    }
+
+    /// Shortcuts of the window do nothing while a dialog is open. What the user types belongs to it.
+    fn unless_asked<A: 'static>(
+        cx: &Context<Self>,
+        does: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |shell, action, window, cx| {
+            if shell.modal.is_none() {
+                does(shell, action, window, cx);
+            }
+        })
+    }
+
+    /// Gives the keyboard to the tab that is in front, unless a dialog has it.
     pub(crate) fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            cx.notify();
+            return;
+        }
         let handle = match self.terminal_shown(cx) {
             Some(session) => self.pane(&session, window, cx).focus_handle(cx),
             None => self.focus.clone(),
@@ -725,65 +759,71 @@ impl Render for Shell {
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|shell, _: &NewWorktree, window, cx| shell.new_worktree(None, window, cx)))
-            .on_action(cx.listener(|shell, _: &RemoveWorktree, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &NewWorktree, window, cx| {
+                shell.new_worktree(None, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &RemoveWorktree, window, cx| {
                 if let Some(id) = shell.store.read(cx).ui.selected.clone() {
                     shell.ask_removal(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|shell, _: &NewTerminal, window, cx| shell.new_terminal(None, window, cx)))
-            .on_action(cx.listener(|shell, _: &StartAgent, window, cx| shell.ask_agent(window, cx)))
-            .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &NewTerminal, window, cx| {
+                shell.new_terminal(None, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &StartAgent, window, cx| shell.ask_agent(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &CloseTab, window, cx| {
                 let current = shell.store.read(cx).layout().and_then(|l| l.current()).map(|tab| tab.id);
                 if let Some(tab) = current {
                     shell.close_tab(tab, window, cx);
                 }
             }))
-            .on_action(cx.listener(|shell, _: &SplitRight, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &SplitRight, window, cx| {
                 shell.new_terminal(Some(Edge::Right), window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &SplitDown, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &SplitDown, window, cx| {
                 shell.new_terminal(Some(Edge::Down), window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &NextPane, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &NextPane, window, cx| {
                 shell.arrange(|layout| layout.step_group(Step::Next), window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &PreviousPane, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &PreviousPane, window, cx| {
                 shell.arrange(|layout| layout.step_group(Step::Previous), window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &NextTab, window, cx| {
                 shell.arrange(|layout| layout.step_tab(Step::Next), window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &PreviousTab, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &PreviousTab, window, cx| {
                 shell.arrange(|layout| layout.step_tab(Step::Previous), window, cx);
             }))
-            .on_action(cx.listener(|shell, tab: &SelectTab, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, tab: &SelectTab, window, cx| {
                 shell.arrange(|layout| layout.show_nth(tab.0), window, cx);
             }))
-            .on_action(cx.listener(|shell, nth: &SelectWorkspace, window, cx| shell.select_nth(nth.0, window, cx)))
-            .on_action(cx.listener(|shell, _: &NextWorkspace, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, nth: &SelectWorkspace, window, cx| {
+                shell.select_nth(nth.0, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &NextWorkspace, window, cx| {
                 shell.step_workspace(Step::Next, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &PreviousWorkspace, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &PreviousWorkspace, window, cx| {
                 shell.step_workspace(Step::Previous, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &Zoom, _, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &Zoom, _, cx| {
                 shell.is_zoomed = !shell.is_zoomed;
                 cx.notify();
             }))
-            .on_action(cx.listener(|shell, _: &ToggleSidebar, _, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleSidebar, _, cx| {
                 shell.has_sidebar = !shell.has_sidebar;
                 cx.notify();
             }))
-            .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
-            .on_action(cx.listener(|shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
-            .on_action(cx.listener(|shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
-            .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
-            .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
+            .on_action(Self::unless_asked(cx, |shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
-            .on_action(cx.listener(|shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]

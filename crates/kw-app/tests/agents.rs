@@ -929,6 +929,24 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
     assert_eq!((agent.is_alive(), agent.task), (false, None));
 }
 
+#[test]
+fn given_agent_that_had_started_another_one_when_the_daemon_died_then_the_first_one_goes_on() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+    s.clock.0.store(5, Ordering::SeqCst);
+    s.processes.run(300, 200, LEADER, "codex", "/w/app");
+    s.scan();
+    s.report(300, &json!({"hook_event_name": "SessionStart", "session_id": "c2"}));
+
+    // When
+    let agent = open(&s.ports).cut_off_in(&session()).unwrap();
+
+    // Then
+    assert_eq!(agent.conversation.as_deref(), Some("c1"));
+}
+
 /// None when nobody can tell.
 fn living(s: &Setup, id: &WorkspaceId) -> Option<usize> {
     if let Known::Yes(agents) = s.agents.living_in(id) { Some(agents.len()) } else { None }

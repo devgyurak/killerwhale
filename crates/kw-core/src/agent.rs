@@ -6,6 +6,7 @@ mod hook;
 mod status;
 mod title;
 
+use std::cmp::Reverse;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -60,4 +61,11 @@ impl Agent {
     pub fn wants_attention(&self) -> bool {
         self.is_alive() && (matches!(self.status.activity, Activity::NeedsYou(_)) || self.status.is_unseen())
     }
+}
+
+/// The agent to go on with in a terminal that the end of the daemon has cut off. Others that ran there then were started by
+/// it, so it is the oldest one of the last time.
+pub fn cut_off_in<'a>(agents: impl IntoIterator<Item = &'a Agent>, session: &SessionId) -> Option<&'a Agent> {
+    let own = agents.into_iter().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
+    own.max_by_key(|agent| (agent.ended_at, Reverse(agent.started_at)))
 }

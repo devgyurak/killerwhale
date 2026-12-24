@@ -7,11 +7,13 @@ mod support;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui::{Action, AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use gpui_component::Root;
 use kw_app::api::{Failure, FailureKind, Reply, Request, State, StreamEvent};
+use kw_core::id::SessionId;
 use kw_core::layout::{Content, Tab};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
@@ -99,12 +101,25 @@ fn busy() -> Value {
 }
 
 fn desk(ui: Ui, value: Value) -> Desk {
-    let (daemon, states) = FakeDaemon::new();
     let reply = move |request: &Request| matches!(request, Request::Ui).then(|| Ok(Reply::Ui(Box::new(ui.clone()))));
-    *daemon.answer.lock().unwrap() = Some(Box::new(reply));
+    let mut desk = opening(reply, value, |_| {});
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
+}
+
+/// A window that may not know yet how it looked.
+fn opening(
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+    value: Value,
+    before: impl FnOnce(&FakeDaemon),
+) -> Desk {
+    let (daemon, states) = FakeDaemon::new();
+    *daemon.answer.lock().unwrap() = Some(Box::new(answer));
+    before(&daemon);
     let screen =
         "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
-    daemon.screens.lock().unwrap().insert(kw_core::id::SessionId::new("se_1"), screen.to_owned());
+    daemon.screens.lock().unwrap().insert(SessionId::new("se_1"), screen.to_owned());
     let mut cx = application();
     let backend = daemon.clone();
     let (mut store, mut own_shell) = (None, None);
@@ -120,7 +135,6 @@ fn desk(ui: Ui, value: Value) -> Desk {
     });
     let (window, store, shell) = (window.unwrap(), store.unwrap(), own_shell.unwrap());
     states.send(state(value)).unwrap();
-    wait_for(&mut cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
     Desk { cx, window, store, shell, daemon, states }
 }
 
@@ -184,7 +198,13 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
-    /// Lets other threads hand over what they have.
+    /// A dialog has everything it shows.
+    fn is_asked(&mut self) {
+        let shell = self.shell.clone();
+        wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));
+    }
+
+    /// Lets other threads hand over what they have, to see that nothing happens.
     fn settle(&mut self) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
@@ -252,6 +272,17 @@ fn restarts(request: &Request, wanted: &str) -> bool {
     matches!(request, Request::RestartSession { session, .. } if session.as_str() == wanted)
 }
 
+fn tells_the_look_when_asked_again() -> impl Fn(&Request) -> Option<Result<Reply, Failure>> {
+    let is_first = AtomicBool::new(true);
+    move |request| match request {
+        Request::Ui if is_first.swap(false, Ordering::SeqCst) => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "too busy")))
+        }
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(selected("ws_3"))))),
+        _ => None,
+    }
+}
+
 /// Something runs in every terminal.
 fn is_busy(request: &Request) -> Option<Result<Reply, Failure>> {
     let is_careful = matches!(request, Request::CloseSession { force: false, .. });
@@ -266,6 +297,11 @@ fn cut_off(command: Value, conversation: Value) -> Value {
     value["agents"][0]["ended_at"] = now().into();
     value["agents"][0]["cut_off"] = true.into();
     value["agents"][0]["conversation"] = conversation;
+    value
+}
+
+fn without_agents(mut value: Value) -> Value {
+    value["agents"] = json!([]);
     value
 }
 
@@ -459,7 +495,7 @@ fn given_worktree_that_moves_after_the_question_when_removing_then_the_place_the
     };
     desk.answers(nothing_lost);
     desk.press("cmd-shift-backspace", "ctrl-shift-backspace");
-    desk.settle();
+    desk.is_asked();
     let mut moved = busy();
     moved["workspaces"][2]["path"] = "/code/moved".into();
     desk.learns(moved);
@@ -513,12 +549,80 @@ fn given_shell_that_the_user_leaves_when_it_ends_then_its_terminal_is_forgotten(
     desk.opened("se_1");
 
     // When
+    desk.write("exit");
     desk.daemon.print("se_1", Output::Bytes(b"exit\r\n".to_vec()));
     desk.settle();
     desk.daemon.print("se_1", Output::Event(StreamEvent::Exited { code: Some(0) }));
 
     // Then
     desk.asked("forgets the terminal", |request| forgets(request, "se_1"));
+}
+
+/// `kw terminal send` and `kw terminal text` work with terminals nobody has typed into.
+#[test]
+fn given_shell_that_only_a_program_has_used_when_it_ends_then_its_last_screen_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.daemon.print("se_1", Output::Bytes(b"make test; exit\r\n".to_vec()));
+    desk.settle();
+    desk.daemon.print("se_1", Output::Event(StreamEvent::Exited { code: Some(0) }));
+    desk.settle();
+
+    // Then
+    assert!(!desk.daemon.asked(|request| forgets(request, "se_1")));
+}
+
+#[test]
+fn given_tab_in_front_when_it_goes_away_then_the_next_one_has_the_keyboard() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let mut without = busy();
+    without["sessions"].as_array_mut().unwrap().remove(0);
+
+    // When
+    desk.learns(without);
+    desk.opened("se_2");
+    desk.write("ls");
+
+    // Then
+    assert_eq!(desk.daemon.typed("se_2"), "ls");
+}
+
+#[test]
+fn given_terminal_that_cannot_be_shown_when_pressing_a_shortcut_then_the_window_hears_it() {
+    // Given
+    let reply = |request: &Request| matches!(request, Request::Ui).then(|| Ok(Reply::Ui(Box::new(selected("ws_4")))));
+    let mut desk = opening(reply, busy(), |daemon| daemon.broken.lock().unwrap().push(SessionId::new("se_4")));
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk.settle();
+
+    // When
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+
+    // Then
+    assert_eq!(desk.tabs(), ["agents", "se_4"]);
+}
+
+#[test]
+fn given_daemon_that_does_not_tell_how_the_window_looked_when_it_tells_later_then_nothing_was_replaced() {
+    // Given
+    let mut desk = opening(tells_the_look_when_asked_again(), busy(), |_| {});
+
+    // When
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the look", |cx| {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        store.read_with(cx, |store, _| store.is_ready())
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_3");
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::SaveUi { .. })));
 }
 
 #[test]
@@ -567,9 +671,14 @@ fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_
     // When
     desk.press("cmd-w", "ctrl-shift-w");
     desk.asked("tries to close", |request| closes(request, "se_1", false));
-    desk.settle();
+    desk.is_asked();
     shot(&mut desk.cx, desk.window.into(), "close-terminal");
+    // Meant for the terminal, by somebody who has not seen the question.
+    desk.write("ls");
+    desk.press("enter", "enter");
+    desk.settle();
     let ended_early = desk.daemon.asked(|request| closes(request, "se_1", true));
+    desk.press("down", "down");
     desk.press("enter", "enter");
 
     // Then
@@ -578,14 +687,13 @@ fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_
 }
 
 #[rstest]
-#[case::shell(json!([]), json!(null))]
-#[case::agent_with_a_conversation(json!(["claude"]), json!("c-1"))]
+#[case::shell(without_agents(cut_off(json!([]), json!(null))))]
+#[case::agent_with_a_conversation(cut_off(json!([]), json!("c-1")))]
+#[case::agent_the_user_has_named(cut_off(json!(["claude"]), json!("c-1")))]
 fn given_terminal_that_was_cut_off_when_it_is_shown_then_it_goes_on_by_itself_but_tries_only_once(
-    #[case] command: Value,
-    #[case] conversation: Value,
+    #[case] value: Value,
 ) {
     // Given
-    let value = cut_off(command, conversation);
 
     // When
     let mut desk = desk(selected("ws_2"), value.clone());
@@ -597,10 +705,11 @@ fn given_terminal_that_was_cut_off_when_it_is_shown_then_it_goes_on_by_itself_bu
     assert_eq!(times, 1);
 }
 
-/// Running a command twice may do harm, and an agent without its conversation would start anew.
+/// Running a command twice may do harm.
 #[rstest]
 #[case::command_of_the_user("ws_2", json!(["make", "deploy"]), json!(null))]
-#[case::nobody_sees_it("ws_4", json!([]), json!(null))]
+#[case::nobody_sees_it("ws_4", json!([]), json!("c-1"))]
+#[case::agent_that_would_start_anew("ws_2", json!([]), json!(null))]
 fn given_terminal_that_was_cut_off_when_it_should_not_go_on_by_itself_then_it_waits(
     #[case] shown: &str,
     #[case] command: Value,
@@ -630,8 +739,7 @@ fn given_question_of_a_run_when_the_user_answers_then_the_run_gets_what_they_sai
     let mut desk = desk(selected("ws_1"), asking(busy()));
     desk.answers(whole_question);
     desk.does(NextDecision);
-    desk.asked("the whole question", |request| matches!(request, Request::ShowRun { .. }));
-    desk.settle();
+    desk.is_asked();
 
     // When
     desk.press("enter", "enter");
@@ -647,22 +755,55 @@ fn given_question_of_a_run_when_the_user_answers_then_the_run_gets_what_they_sai
 }
 
 #[test]
-fn given_question_answered_elsewhere_when_it_is_open_then_it_closes() {
+fn given_question_answered_elsewhere_when_the_user_is_typing_then_nothing_goes_to_the_terminal_behind() {
     // Given
     let before = busy();
     let mut desk = desk(selected("ws_2"), asking(before.clone()));
     desk.opened("se_1");
     desk.answers(whole_question);
     desk.does(NextDecision);
-    desk.asked("the whole question", |request| matches!(request, Request::ShowRun { .. }));
-    desk.settle();
+    desk.is_asked();
 
     // When
     desk.learns(before);
+    desk.write("yes");
+    shot(&mut desk.cx, desk.window.into(), "decision-over");
+    desk.press("enter", "enter");
+    let behind = desk.daemon.typed("se_1");
+    desk.press("escape", "escape");
     desk.write("ls");
 
     // Then
-    assert_eq!(desk.daemon.typed("se_1"), "ls");
+    assert_eq!((behind.as_str(), desk.daemon.typed("se_1").as_str()), ("", "ls"));
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::Decide { .. })));
+}
+
+#[rstest]
+#[case::other_workspace("cmd-3", "ctrl-3")]
+#[case::other_tab("ctrl-tab", "ctrl-tab")]
+#[case::close_the_tab("cmd-w", "ctrl-shift-w")]
+#[case::agents("cmd-shift-a", "ctrl-alt-a")]
+fn given_open_question_when_pressing_a_shortcut_of_the_window_then_the_answer_still_gets_the_keys(
+    #[case] mac: &'static str,
+    #[case] other: &'static str,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), asking(busy()));
+    desk.opened("se_1");
+    desk.answers(whole_question);
+    desk.does(NextDecision);
+    desk.is_asked();
+    let before = desk.tabs();
+
+    // When
+    desk.press(mac, other);
+    desk.write("yes");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the answer", |request| decides(request, "yes"));
+    assert_eq!((desk.selected().as_str(), desk.tabs()), ("ws_2", before));
+    assert!(!desk.daemon.asked(|request| closes(request, "se_1", false)));
 }
 
 #[test]

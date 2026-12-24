@@ -31,6 +31,7 @@ impl Window {
     /// `known` are the workspaces that are there or can be restored.
     pub fn save(&self, mut new: Ui, known: &BTreeSet<WorkspaceId>) -> Result<(), Failure> {
         new.keep(known);
+        new.repair();
         let failed = |e: String| Failure::new(FailureKind::Unavailable, format!("cannot save the window: {e}"));
         let mut ui = self.ui.lock().unwrap_or_else(PoisonError::into_inner);
         if *ui == new {

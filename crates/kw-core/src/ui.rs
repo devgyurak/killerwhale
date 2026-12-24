@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
@@ -20,20 +22,45 @@ pub struct Bounds {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
+    #[serde(deserialize_with = "or_none")]
     pub selected: Option<WorkspaceId>,
     /// Those of archived workspaces stay, for when they are restored.
+    #[serde(deserialize_with = "readable")]
     pub layouts: BTreeMap<WorkspaceId, Layout>,
+    #[serde(deserialize_with = "or_none")]
     pub collapsed: BTreeSet<ProjectId>,
+    #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
+    #[serde(deserialize_with = "or_none")]
     pub bounds: Option<Bounds>,
+}
+
+/// What another version has written in another way is as if it were not there, and the rest stays.
+fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
+}
+
+/// The same for every workspace by itself.
+fn readable<'de, D, T>(from: D) -> Result<BTreeMap<WorkspaceId, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let all: BTreeMap<WorkspaceId, Value> = or_none(from)?;
+    Ok(all.into_iter().filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?))).collect())
 }
 
 impl Ui {
     /// From a stored document. Losing how the window looked must not keep it from opening.
     pub fn read(json: &str) -> Self {
         let mut ui: Self = serde_json::from_str(json).unwrap_or_default();
-        ui.layouts.values_mut().for_each(Layout::repair);
+        ui.repair();
         ui
+    }
+
+    /// Makes one that somebody else has written usable.
+    pub fn repair(&mut self) {
+        self.layouts.values_mut().for_each(Layout::repair);
     }
 
     /// The tabs of a workspace, for the terminals it has now.
@@ -95,6 +122,22 @@ mod tests {
         // Then
         assert_eq!((count, layout.tabs().count()), (layouts, 3));
         assert_eq!(layout.current().map(|tab| &tab.content), Some(&Content::Agents));
+    }
+
+    #[test]
+    fn given_window_of_another_version_when_reading_it_then_only_what_nobody_understands_is_lost() {
+        // Given
+        let layout = r#"{"root":{"group":{"id":0,"tabs":[],"active":0}},"focus":0,"next":1}"#;
+        let json = format!(
+            r#"{{"layouts":{{"ws_1":{{"root":{{"hologram":1}}}},"ws_2":{layout}}},"sidebar_width":280,"bounds":"all"}}"#
+        );
+
+        // When
+        let read = Ui::read(&json);
+
+        // Then
+        assert_eq!((read.sidebar_width, read.bounds), (Some(280), None));
+        assert_eq!(read.layouts.keys().collect::<Vec<_>>(), [&WorkspaceId::new("ws_2")]);
     }
 
     #[test]

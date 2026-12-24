@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use kw_app::api::{Caller, Failure, FailureKind, Reply, Request, State, StreamEvent};
 use kw_core::id::SessionId;
@@ -11,6 +12,8 @@ use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
 /// Messages of a terminal that may wait to be shown. The daemon notices when nobody takes them.
 const QUEUE: usize = 64;
+/// Keys and pastes that may wait for a program that does not read.
+const MOST_TYPED: usize = 1024;
 
 /// What the window needs from a daemon.
 pub trait Backend: Send + Sync + 'static {
@@ -35,25 +38,58 @@ pub enum Typed {
 /// Sends to a terminal without waiting for it. The stream ends with the last copy of this.
 #[derive(Clone)]
 pub struct Keyboard {
-    typed: std::sync::mpsc::Sender<Typed>,
+    typed: SyncSender<Typed>,
+    late: Late,
+}
+
+/// The newest size that had no place in the queue. It must arrive, unlike the ones before it.
+type Late = Arc<Mutex<Option<GridSize>>>;
+
+/// What was typed, in its order. It ends when nobody can type any more.
+pub struct Keys {
+    typed: Receiver<Typed>,
+    late: Late,
+}
+
+impl Keys {
+    fn late(&self) -> Option<Typed> {
+        self.late.lock().unwrap_or_else(PoisonError::into_inner).take().map(Typed::Size)
+    }
+
+    /// Does not wait.
+    pub fn try_next(&mut self) -> Option<Typed> {
+        self.typed.try_recv().ok().or_else(|| self.late())
+    }
+}
+
+impl Iterator for Keys {
+    type Item = Typed;
+
+    fn next(&mut self) -> Option<Typed> {
+        self.try_next().or_else(|| self.typed.recv().ok())
+    }
 }
 
 impl Keyboard {
-    /// The other end gets what is typed. It ends when nobody can type any more.
-    pub fn new() -> (Self, std::sync::mpsc::Receiver<Typed>) {
-        let (typed, keys) = std::sync::mpsc::channel();
-        (Self { typed }, keys)
+    pub fn new() -> (Self, Keys) {
+        let (typed, keys) = std::sync::mpsc::sync_channel(MOST_TYPED);
+        let late = Late::default();
+        (Self { typed, late: late.clone() }, Keys { typed: keys, late })
     }
 }
 
 impl crate::terminal::Wire for Keyboard {
     fn send(&self, bytes: Vec<u8>) {
-        // Fails when the terminal has ended, which is shown anyway.
-        let _ = self.typed.send(Typed::Bytes(bytes));
+        // Fails when the terminal has ended, which is shown anyway, or when its program has not read for so long that the
+        // queue is full. Then nobody wants the keys that come now to arrive later.
+        let _ = self.typed.try_send(Typed::Bytes(bytes));
     }
 
     fn resize(&self, size: GridSize) {
-        let _ = self.typed.send(Typed::Size(size));
+        // Held until the size is in one of the two places, so that the reader cannot miss it.
+        let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_full = matches!(self.typed.try_send(Typed::Size(size)), Err(TrySendError::Full(_)));
+        *late = is_full.then_some(size);
     }
 }
 
@@ -88,6 +124,11 @@ impl Daemon {
             }
             other => other.map_err(failure),
         }
+    }
+
+    /// Asks, and starts the daemon when it does not run.
+    pub fn request_starting(&self, request: &Request) -> Result<Reply, Failure> {
+        self.connect(true)?.request(request).map_err(failure)
     }
 
     fn start(&self) -> Result<(), Failure> {
@@ -167,3 +208,26 @@ pub fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 pub type Shared = Arc<dyn Backend>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::Wire;
+
+    #[test]
+    fn given_program_that_does_not_read_when_typing_on_then_the_queue_ends_but_the_newest_size_arrives() {
+        // Given
+        let (keyboard, mut keys) = Keyboard::new();
+        let sizes = [GridSize { cols: 80, rows: 24 }, GridSize { cols: 100, rows: 30 }];
+
+        // When
+        (0..5000).for_each(|_| keyboard.send(b"x".to_vec()));
+        sizes.into_iter().for_each(|size| keyboard.resize(size));
+
+        // Then
+        let arrived: Vec<_> = std::iter::from_fn(|| keys.try_next()).collect();
+        let (last, letters) = arrived.split_last().unwrap();
+        assert_eq!(letters.len(), 1024);
+        assert!(matches!(last, Typed::Size(GridSize { cols: 100, rows: 30 })));
+    }
+}

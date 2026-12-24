@@ -71,6 +71,25 @@ pub(crate) enum Modal {
     },
 }
 
+impl Modal {
+    /// These can appear while the user is typing, or right before the Enter they meant for the terminal. So Enter does
+    /// nothing until they have chosen it.
+    fn needs_choice(&self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Paste { .. })
+    }
+
+    /// Has it everything it shows?
+    pub(crate) fn is_ready(&self) -> bool {
+        match self {
+            Self::Removal { plans, is_busy, .. } => plans.is_some() && !is_busy,
+            Self::Worktree { is_busy, .. } => !is_busy,
+            Self::Agent { kinds, .. } => !kinds.is_empty(),
+            Self::Decision(open) => open.is_ready(),
+            Self::Palette { .. } | Self::Archives | Self::Stop(_) | Self::Paste { .. } => true,
+        }
+    }
+}
+
 /// What a removal would lose, for both ways to do it.
 pub(crate) struct Plans {
     facts: RemovalFacts,
@@ -181,6 +200,7 @@ impl Shell {
     /// A question without a text field has the keyboard itself.
     fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = Some(modal);
+        self.is_chosen = false;
         window.focus(&self.modal_focus, cx);
         cx.notify();
     }
@@ -455,13 +475,21 @@ impl Shell {
                 return;
             }
             "enter" if self.modal_focus.is_focused(window) => {
-                self.accept(window, cx);
+                if self.is_chosen || !self.modal.as_ref().is_some_and(Modal::needs_choice) {
+                    self.accept(window, cx);
+                }
                 return;
             }
             "down" | "tab" => 1,
             "up" => -1,
             _ => return,
         };
+        if self.modal.as_ref().is_some_and(Modal::needs_choice) {
+            self.is_chosen = !self.is_chosen;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(Modal::Decision(open)) = &mut self.modal {
             open.step(step);
             cx.stop_propagation();
@@ -585,7 +613,18 @@ impl Shell {
     fn question(&self, title: &'static str, text: String, accept: &'static str, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
-        Self::sheet(title).child(text).child(self.buttons(accept, true, cx)).into_any_element()
+        let hint = div().flex_1().text_size(px(11.0)).text_color(palette.faint).child("Tab, then Enter");
+        let cancel = self.button("cancel", "Cancel", false, cx);
+        let accept = self.button("accept", accept, self.is_chosen, cx);
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(hint)
+            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
+            .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
+        Self::sheet(title).child(text).child(buttons).into_any_element()
     }
 
     pub(crate) fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {

@@ -171,6 +171,22 @@ fn given_leader_that_does_not_wait_at_a_prompt_when_closing_then_it_is_refused(
     assert_eq!(refused.kind, FailureKind::Conflict);
 }
 
+#[test]
+fn given_system_that_does_not_tell_what_runs_when_closing_a_shell_then_it_is_refused() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    s.processes.fail();
+
+    // When
+    let refused = s.sessions.close_terminal(&session.id, false).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
 /// Any program can print where it is, so only what the system tells counts.
 #[rstest]
 #[case::really_there("/w/fix/packages", working(1, 0))]
