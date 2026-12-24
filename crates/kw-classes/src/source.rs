@@ -145,6 +145,21 @@ pub(crate) fn fields<'t>(node: Node<'t>, name: &str) -> Vec<Node<'t>> {
     node.children_by_field_name(name, &mut node.walk()).collect()
 }
 
+/// Comments and attributes inside of it, in their order.
+fn remarks(node: Node<'_>) -> Vec<Range<usize>> {
+    let (mut found, mut open) = (Vec::new(), vec![node]);
+    while let Some(node) = open.pop() {
+        if node.kind().contains("comment") || node.kind() == "attribute_item" {
+            found.push(node.byte_range());
+        } else {
+            let from = open.len();
+            open.extend(node.named_children(&mut node.walk()));
+            open[from..].reverse();
+        }
+    }
+    found
+}
+
 /// Has it this keyword or sign directly?
 pub(crate) fn has_token(node: Node<'_>, token: &str) -> bool {
     node.children(&mut node.walk()).any(|child| !child.is_named() && child.kind() == token)
@@ -207,9 +222,26 @@ impl<'s> Reader<'s> {
         self.written(node).to_owned()
     }
 
-    /// On one line.
+    /// On one line, without comments and attributes between its parts.
     pub fn line(&self, node: Node<'_>) -> String {
-        self.written(node).split_whitespace().collect::<Vec<_>>().join(" ")
+        let written = self.written(node);
+        let mut parts = Vec::new();
+        let mut from = node.start_byte();
+        if written.contains(['/', '#']) {
+            for remark in remarks(node) {
+                parts.extend(self.text.get(from..remark.start));
+                from = remark.end;
+            }
+        }
+        parts.extend(self.text.get(from..node.end_byte()));
+        let line = parts.iter().flat_map(|part| part.split_whitespace()).collect::<Vec<_>>().join(" ");
+        if !written.contains('\n') {
+            return line;
+        }
+        // A list with a row for each part ends with a comma.
+        let ends = [(", }", " }"), (", )", ")"), (", ]", "]"), (", >", ">"), (" )", ")"), (" ]", "]"), (" >", ">")];
+        let begins = [("( ", "("), ("[ ", "["), ("< ", "<")];
+        ends.into_iter().chain(begins).fold(line, |line, (long, short)| line.replace(long, short))
     }
 
     pub fn field(&self, node: Node<'_>, name: &str) -> Option<String> {
