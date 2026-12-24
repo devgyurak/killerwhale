@@ -442,6 +442,7 @@ mod tests {
     #[case::wide_characters("\u{d55c}\u{ae00} a\n", "\u{d55c}\u{ae00} b\n", Some((vec![vec![7..8]], vec![vec![7..8]])))]
     #[case::next_to_each_other("f(a, b)\n", "f(a)\n", Some((vec![vec![3..6]], vec![vec![]])))]
     #[case::nothing_in_common("alpha beta gamma\n", "one two three\n", None)]
+    #[case::little_of_the_longer_one("a b\n", "a b c d e f g h\n", None)]
     #[case::only_added("", "a\n", None)]
     fn given_changed_line_when_marking_then_the_words_that_differ_are_marked(
         #[case] before: &str,
