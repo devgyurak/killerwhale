@@ -8,18 +8,19 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
-    ScrollDelta, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Styled, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
+    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, Rgba, ScrollDelta, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Styled, Subscription, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
 };
 use kw_core::session::GridSize;
+use libghostty_vt::key::{Key, Mods};
 use libghostty_vt::mouse;
 use libghostty_vt::style::Underline;
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Row, Run, Spot, UnsafePaste};
+use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Press, Row, Run, Spot, UnsafePaste};
 use crate::ghostty::{Color, CursorShape, Settings};
-use crate::keys;
+use crate::{hangul, keys};
 
 actions!(terminal, [Copy, Paste, SelectAll]);
 
@@ -27,6 +28,8 @@ actions!(terminal, [Copy, Paste, SelectAll]);
 pub const CONTEXT: &str = "Terminal";
 const DEFAULT_FONT_SIZE: f32 = 13.0;
 const FAINT: f32 = 0.5;
+/// Longer than anything an input method looks back at.
+const MOST_RECENT: usize = 4096;
 #[cfg(target_os = "macos")]
 const USUAL_FONTS: [&str; 3] = ["JetBrains Mono", "SF Mono", "Menlo"];
 #[cfg(not(target_os = "macos"))]
@@ -219,8 +222,13 @@ pub struct TerminalView {
     wanted: Option<GridSize>,
     cell: CellSize,
     rows: Vec<Shaped>,
-    /// Text the input method is still composing.
+    /// Text the input method may still change. The program does not have it yet.
     composing: String,
+    /// The input method has said so. Otherwise it is a syllable that it can only replace.
+    is_marked: bool,
+    /// What was typed right before that, since the last key that did something else.
+    recent: String,
+    _blur: Option<Subscription>,
     began: Instant,
     is_selecting: bool,
     /// Button that a program which follows the mouse believes to be held.
@@ -241,6 +249,11 @@ impl Focusable for TerminalView {
     }
 }
 
+/// As input methods count.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// Failures of the library mean that it is out of memory or was used wrongly. The terminal stays as it is then.
 fn or_nothing<T: Default>(result: Result<T, libghostty_vt::Error>) -> T {
     result.unwrap_or_default()
@@ -259,6 +272,9 @@ impl TerminalView {
             cell: CellSize { width: 8.0, height: 16.0 },
             rows: Vec::new(),
             composing: String::new(),
+            is_marked: false,
+            recent: String::new(),
+            _blur: None,
             began: Instant::now(),
             is_selecting: false,
             held: None,
@@ -298,17 +314,60 @@ impl TerminalView {
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let is_alt = self.emulator.is_alt(keys::mods(event.keystroke.modifiers));
         // The input method may be in the middle of a word, and then needs also Enter and the arrows.
-        if !self.composing.is_empty() || keys::is_text(&event.keystroke, is_alt) && !self.emulator.wants_all_keys() {
+        let is_korean = event.keystroke.key_char.as_deref().is_some_and(|text| text.chars().any(hangul::is_letter));
+        let is_text = keys::is_text(&event.keystroke, is_alt);
+        if self.is_marked || is_text && (is_korean || !self.emulator.wants_all_keys()) {
             return;
         }
         // Shortcuts of the window have been looked at already. Others with Command do nothing in a terminal.
         if event.keystroke.modifiers.platform && !self.emulator.wants_all_keys() {
             return;
         }
-        let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
-        self.type_in(bytes);
         cx.stop_propagation();
         cx.notify();
+        let is_plain = event.keystroke.modifiers == Modifiers::default();
+        if let Some(last) = self.composing.chars().last().filter(|_| is_plain && event.keystroke.key == "backspace") {
+            self.composing.pop();
+            self.composing.extend(hangul::take_back(last));
+            return;
+        }
+        self.finish(cx);
+        self.recent.clear();
+        let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
+        self.type_in(bytes);
+    }
+
+    /// Sends what was still being composed.
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.is_marked = false;
+        let text = std::mem::take(&mut self.composing);
+        let bytes = or_nothing(self.emulator.text(&text));
+        self.type_in(bytes);
+        self.recent.push_str(&text);
+        if self.recent.len() > MOST_RECENT || text.contains(char::is_control) {
+            self.recent.clear();
+        }
+        cx.notify();
+    }
+
+    /// Changes a part of what was typed last. Without a range, what is marked, or nothing. The program is told to erase what
+    /// it has already.
+    fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+        let sent = units(&self.recent);
+        let all: Vec<u16> = self.recent.encode_utf16().chain(self.composing.encode_utf16()).collect();
+        let marked = if self.is_marked { sent } else { all.len() };
+        let range = range.unwrap_or(marked..all.len());
+        let start = range.start.min(all.len());
+        let end = range.end.clamp(start, all.len());
+        let from = start.min(sent);
+        let text_of = |units: &[u16]| String::from_utf16_lossy(units);
+        for _ in text_of(&all[from..sent]).chars() {
+            let key = Press { key: Key::Backspace, mods: Mods::empty(), text: None, unshifted: None, is_repeat: false };
+            let bytes = or_nothing(self.emulator.press(&key));
+            self.type_in(bytes);
+        }
+        self.recent = text_of(&all[..from]);
+        self.composing = text_of(&all[from..start]) + text + &text_of(&all[end..]);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -331,6 +390,8 @@ impl TerminalView {
 
     /// Types text somebody copied. Unless they have confirmed it, not when it could run commands.
     pub fn paste(&mut self, text: &str, is_confirmed: bool, cx: &mut Context<Self>) {
+        self.finish(cx);
+        self.recent.clear();
         match self.emulator.paste(text, is_confirmed) {
             Ok(Ok(bytes)) => self.type_in(bytes),
             Ok(Err(UnsafePaste)) => cx.emit(TerminalSignal::UnsafePaste(text.to_owned())),
@@ -346,6 +407,8 @@ impl TerminalView {
 
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.finish(cx);
+        self.recent.clear();
         let spot = self.spot(event.position);
         // Shift selects also while the program follows the mouse.
         if self.emulator.follows_mouse() && !event.modifiers.shift {
@@ -526,7 +589,8 @@ fn button(button: MouseButton) -> Option<mouse::Button> {
     }
 }
 
-/// Text that is typed goes straight to the program, so there is never any to edit but what is being composed.
+/// Text that is typed goes to the program and stays with it. The input method still has to see what it has written last:
+/// that of macOS corrects a Korean syllable by replacing it, with or without marking it before.
 impl EntityInputHandler for TerminalView {
     fn text_for_range(
         &mut self,
@@ -535,45 +599,67 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let units: Vec<u16> = self.composing.encode_utf16().collect();
+        let units: Vec<u16> = self.recent.encode_utf16().chain(self.composing.encode_utf16()).collect();
         let range = range.start.min(units.len())..range.end.min(units.len());
-        let text = String::from_utf16_lossy(units.get(range.clone())?);
+        // An empty answer would say that there is text, and that it is empty.
+        let text = String::from_utf16_lossy(units.get(range.clone()).filter(|units| !units.is_empty())?);
         *adjusted = Some(range);
         Some(text)
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let end = self.composing.encode_utf16().count();
+        let end = units(&self.recent) + units(&self.composing);
         Some(UTF16Selection { range: end..end, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        (!self.composing.is_empty()).then(|| 0..self.composing.encode_utf16().count())
+        let start = units(&self.recent);
+        self.is_marked.then(|| start..start + units(&self.composing))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let text = std::mem::take(&mut self.composing);
-        let bytes = or_nothing(self.emulator.text(&text));
-        self.type_in(bytes);
-        cx.notify();
+        self.finish(cx);
     }
 
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.composing.clear();
-        let bytes = or_nothing(self.emulator.text(text));
-        self.type_in(bytes);
-        cx.notify();
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut letters = text.chars();
+        let letter = letters.next().filter(|letter| letters.next().is_none() && hangul::is_letter(*letter));
+        let last = self.composing.chars().last().filter(|_| !self.is_marked && range.is_none());
+        if let Some((done, new)) = last.zip(letter).and_then(|(last, letter)| hangul::add(last, letter)) {
+            self.composing.pop();
+            self.composing.extend(done.into_iter().chain([new]));
+        } else {
+            self.replace(range, text);
+        }
+        if std::mem::take(&mut self.is_marked) {
+            return self.finish(cx);
+        }
+        // The input method may still replace this one.
+        let last = self.composing.chars().last().filter(|last| hangul::is_korean(*last));
+        self.composing.truncate(self.composing.len() - last.map_or(0, char::len_utf8));
+        self.finish(cx);
+        self.composing.extend(last);
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        text.clone_into(&mut self.composing);
+        if !self.is_marked && range.is_none() {
+            self.finish(cx);
+        }
+        self.replace(range, text);
+        self.is_marked = !self.composing.is_empty();
         cx.notify();
     }
 
@@ -594,7 +680,10 @@ impl EntityInputHandler for TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._blur.is_none() {
+            self._blur = Some(cx.on_blur(&self.focus, window, |view, _, cx| view.finish(cx)));
+        }
         div()
             .size_full()
             .key_context(CONTEXT)

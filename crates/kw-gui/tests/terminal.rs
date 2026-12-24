@@ -141,7 +141,7 @@ fn given_window_when_it_opens_then_the_size_that_fits_is_asked_for_once() {
 #[rstest]
 #[case::text(&[("l", Some("l")), ("s", Some("s")), ("enter", Some("\n"))], "ls\r")]
 #[case::keys_of_a_program(&[("ctrl-c", None), ("escape", None), ("up", None), ("tab", None)], "\x03\x1b\x1b[A\t")]
-#[case::other_alphabet(&[("a", Some("\u{3141}"))], "\u{3141}")]
+#[case::other_alphabet(&[("a", Some("\u{444}"))], "\u{444}")]
 fn given_focused_terminal_when_typing_then_the_program_gets_it_once(
     #[case] keys: &[(&'static str, Option<&str>)],
     #[case] expected: &str,
@@ -158,7 +158,6 @@ fn given_focused_terminal_when_typing_then_the_program_gets_it_once(
     assert_eq!(sent.text(), expected);
 }
 
-/// The program must not see syllables that are not finished.
 /// What an input method does while somebody writes a word, and when it is done.
 fn compose(cx: &mut HeadlessAppContext, window: WindowHandle<TerminalView>, text: &'static str, is_done: bool) {
     let change = |view: &mut TerminalView, window: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>| {
@@ -175,6 +174,76 @@ fn compose(cx: &mut HeadlessAppContext, window: WindowHandle<TerminalView>, text
     cx.run_until_parked();
 }
 
+/// Text, and what it replaces, as the input method hands them over.
+type Written = (&'static str, Option<(usize, usize)>);
+
+fn insert(cx: &mut HeadlessAppContext, window: WindowHandle<TerminalView>, written: &[Written]) {
+    for (text, range) in written {
+        let range = range.map(|(start, end)| start..end);
+        cx.update_window(window.into(), |view, window, cx| {
+            view.downcast::<TerminalView>().unwrap().update(cx, |view, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(view, range, text, window, cx);
+            });
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+}
+
+/// The one of macOS does not always mark a syllable, for example after the user has switched from English.
+#[rstest]
+#[case::replaced(&[("a", None), ("ㄱ", None), ("가", Some((1, 2))), ("각", Some((1, 2)))], "a각")]
+#[case::next_syllable(&[("ㄱ", None), ("각", Some((0, 1))), ("가", Some((0, 1))), ("가", None)], "가가")]
+#[case::letter_by_letter(&[("a", None), ("ㄱ", None), ("ㅏ", None), ("ㄱ", None), ("ㅅ", None), ("ㅏ", None)], "a각사")]
+#[case::then_a_space(&[("ㄱ", None), ("ㅏ", None), (" ", None), ("b", None)], "가 b")]
+#[case::accent_of_a_sent_letter(&[("e", None), ("\u{e9}", Some((0, 1)))], "e\u{7f}\u{e9}")]
+fn given_input_method_that_marks_nothing_when_writing_then_whole_syllables_are_sent(
+    #[case] written: &[Written],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "$ ", &Settings::default(), &sent);
+
+    // When
+    insert(&mut cx, window, written);
+    type_keys(&mut cx, window, &[("enter", None)]);
+
+    // Then
+    assert_eq!(sent.text(), format!("{expected}\r"));
+}
+
+#[test]
+fn given_program_that_wants_every_key_when_writing_korean_then_syllables_are_sent() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "\x1b[>8u", &Settings::default(), &sent);
+
+    // When
+    type_keys(&mut cx, window, &[("r", Some("ㄱ")), ("k", Some("ㅏ")), ("r", Some("ㄱ")), ("left", None)]);
+
+    // Then
+    assert_eq!(sent.text(), "각\x1b[D");
+}
+
+#[test]
+fn given_open_syllable_when_erasing_then_only_its_last_letter_goes() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "$ ", &Settings::default(), &sent);
+    insert(&mut cx, window, &[("ㄱ", None), ("ㅏ", None), ("ㄱ", None)]);
+
+    // When
+    type_keys(&mut cx, window, &[("backspace", None), ("enter", None)]);
+
+    // Then
+    assert_eq!(sent.text(), "가\r");
+}
+
+/// The program must not see syllables that are not finished.
 #[test]
 fn given_syllable_that_is_being_composed_when_it_is_finished_then_only_the_whole_one_is_sent() {
     // Given

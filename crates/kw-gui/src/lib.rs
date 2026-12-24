@@ -9,6 +9,7 @@ pub mod emulator;
 pub mod faces;
 pub mod ghostty;
 pub mod graph;
+mod hangul;
 pub mod keys;
 pub mod link;
 pub mod news;

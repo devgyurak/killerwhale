@@ -340,6 +340,18 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Gives a group another name, which another group may have already, or takes all projects out of it.
+    pub fn rename_group(&mut self, from: &str, to: Option<&str>) -> Result<(), WorkspaceError> {
+        let to = to.and_then(project::group_name);
+        let mut projects = self.projects.clone();
+        projects.iter_mut().filter(|p| p.group.as_deref() == Some(from)).for_each(|p| p.group.clone_from(&to));
+        let changed = projects.iter().zip(&self.projects).filter(|(new, old)| new != old);
+        let changes = changed.map(|(new, _)| put(PROJECT, new.id.as_str(), new)).collect::<Result<Vec<_>, _>>()?;
+        self.ports.store.commit(&changes)?;
+        self.projects = projects;
+        Ok(())
+    }
+
     /// Matches git's current list. If git fails, the known list stays as it is.
     pub fn refresh(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
         let known = self.project(id)?.clone();

@@ -13,9 +13,10 @@ use gpui::{
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
+use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
-use kw_core::layout::{Content, Edge, Layout, Step};
+use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
 use kw_core::project::Millis;
 use kw_core::ui::Bounds as WindowPlace;
 
@@ -158,6 +159,8 @@ pub struct Shell {
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
     pub(crate) is_zoomed: bool,
+    /// Where the tab that is being dragged would go.
+    pub(crate) drop_at: Option<(GroupId, Option<Edge>)>,
     has_sidebar: bool,
     /// Where the user was before they went to an agent that waited.
     back: Option<SessionId>,
@@ -223,6 +226,7 @@ impl Shell {
             faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
+            drop_at: None,
             has_sidebar: true,
             back: None,
             connection: 0,
@@ -480,12 +484,8 @@ impl Shell {
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);
-        match &agent.session {
-            Some(session) => self.show_session(&session.clone(), window, cx),
-            None => {
-                self.trouble = Some("this agent runs in a terminal of another application".into());
-                cx.notify();
-            }
+        if let Some(session) = &agent.session {
+            self.show_session(session, window, cx);
         }
     }
 
@@ -699,6 +699,7 @@ impl Shell {
         ];
         let counts: Vec<_> = counts.into_iter().map(|(state, name)| (state, count(state), name)).collect();
         let questions = store.state.teams.decisions.len();
+        let limits = self.limits(cx);
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some("connecting\u{2026}".to_owned()),
@@ -716,13 +717,23 @@ impl Shell {
             .border_color(palette.line)
             .text_size(px(11.0))
             .text_color(palette.dim)
-            // Otherwise they are at the bottom of the sidebar.
-            .children((!self.has_sidebar).then(|| self.limits(cx)).flatten())
+            // They may be cut off when the window is narrow, and what follows may not.
+            .children((!limits.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(px(16.0))
+                    .children(limits)
+                    .child(div().flex_none().w(px(1.0)).h(px(12.0)).bg(palette.line))
+            }))
             .children(connection.map(|text| div().text_color(palette.danger).child(text)))
             .children(counts.into_iter().filter(|(_, count, _)| *count > 0).map(|(state, count, name)| {
                 div()
                     .id(name)
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
@@ -732,12 +743,39 @@ impl Shell {
             }))
             .children((questions > 0).then(|| {
                 let text = if questions == 1 { "1 question".to_owned() } else { format!("{questions} questions") };
-                let item = div().id("questions").flex().items_center().gap(px(6.0)).cursor_pointer();
+                let item = div().id("questions").flex().flex_none().items_center().gap(px(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
             }))
             .child(div().flex_1())
+            .child(self.awake(cx))
+    }
+
+    /// Tells whether the computer may fall asleep. A click goes to the next choice.
+    fn awake(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let awake = self.store.read(cx).state.awake;
+        let (text, about, next) = match awake.mode {
+            AwakeMode::Off => ("Sleep allowed", "The computer may fall asleep while agents work.", AwakeMode::Agents),
+            AwakeMode::Agents => {
+                ("Awake with agents", "The computer does not fall asleep while an agent works.", AwakeMode::Always)
+            }
+            AwakeMode::Always => {
+                ("Always awake", "The computer does not fall asleep while killerwhale runs.", AwakeMode::Off)
+            }
+        };
+        let lid = if cfg!(target_os = "macos") { " Closing the lid still lets it sleep." } else { "" };
+        let about = format!("{about}{lid} Click to change.");
+        div()
+            .id("awake")
+            .flex_none()
+            .cursor_pointer()
+            .text_color(if awake.is_held { palette.text } else { palette.faint })
+            .hover(|style| style.text_color(palette.text))
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+            .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::StayAwake { mode: next }, cx)))
+            .child(text)
     }
 
     /// Something above everything else that the user can act on.

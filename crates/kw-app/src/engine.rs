@@ -21,6 +21,7 @@ use crate::api::{
     Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
+use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
@@ -49,6 +50,7 @@ pub struct Parts {
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
     pub window: Window,
+    pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
     pub programs: Arc<dyn AgentPrograms>,
@@ -64,6 +66,7 @@ pub struct Engine {
     prompts: Prompts,
     teams: Teams,
     window: Window,
+    awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     programs: Arc<dyn AgentPrograms>,
@@ -102,7 +105,7 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, window, files, git, programs, changes, version } = parts;
+        let Parts { workspaces, sessions, teams, window, awake, files, git, programs, changes, version } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
@@ -112,6 +115,7 @@ impl Engine {
             prompts: Prompts::default(),
             teams,
             window,
+            awake,
             files,
             git,
             programs,
@@ -230,6 +234,7 @@ impl Engine {
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
             teams: self.teams.overview(),
+            awake: self.awake.state(),
         }
     }
 
@@ -564,6 +569,14 @@ impl Engine {
         if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
         }
+        self.stay_awake();
+    }
+
+    fn stay_awake(&self) {
+        let is_working = self.sessions.agents().all().iter().any(is_at_work);
+        if self.awake.follow(is_working, Instant::now()) {
+            self.changes.announce();
+        }
     }
 
     /// Tells resting agents about their mail. Called often, because an agent may wait for it.
@@ -620,6 +633,16 @@ impl Engine {
             }
             Request::GroupProject { project, group } => {
                 self.change(|w| w.group_project(&project, group.as_deref()))?;
+                Reply::Done
+            }
+            Request::RenameGroup { from, to } => {
+                self.change(|w| w.rename_group(&from, to.as_deref()))?;
+                Reply::Done
+            }
+            Request::StayAwake { mode } => {
+                self.awake.set(mode)?;
+                self.stay_awake();
+                self.changes.announce();
                 Reply::Done
             }
             Request::CreateWorktree { project, name, base, exact } => {

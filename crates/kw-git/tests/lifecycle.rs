@@ -100,6 +100,28 @@ fn given_project_in_a_group_when_refreshing_and_starting_again_then_it_is_still_
     assert_eq!(s.service.project(&s.project).unwrap().group, None);
 }
 
+#[rstest]
+#[case::other_name("Work", Some(" Paid  work "), Some("Paid work"))]
+#[case::none("Work", None, None)]
+#[case::another_group("Private", Some("Paid work"), Some("Work"))]
+fn given_project_in_a_group_when_renaming_a_group_then_only_its_projects_follow_also_after_a_restart(
+    #[case] from: &str,
+    #[case] to: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let mut s = setup();
+    s.service.group_project(&s.project, Some("Work")).unwrap();
+
+    // When
+    s.service.rename_group(from, to).unwrap();
+
+    // Then
+    let again = s.world.service();
+    let groups = [&s.service, &again].map(|service| service.project(&s.project).unwrap().group.clone());
+    assert_eq!(groups, [expected, expected].map(|group| group.map(str::to_owned)));
+}
+
 #[test]
 fn given_taken_name_when_creating_twice_then_number_is_added_and_ports_differ() {
     // Given

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod awake;
 pub mod environment;
 pub mod forge;
 pub mod git;

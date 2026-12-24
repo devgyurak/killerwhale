@@ -191,6 +191,16 @@ pub trait HeldFolder: Send + Sync {
     fn path(&self) -> Option<PathBuf>;
 }
 
+/// Keeps the computer awake until it is dropped.
+pub trait Hold: Send {
+    /// False when it has ended by itself.
+    fn is_held(&mut self) -> bool;
+}
+
+pub trait Power: Send + Sync {
+    fn hold(&self) -> std::io::Result<Box<dyn Hold>>;
+}
+
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
     fn count_in(&self, workspace: &Workspace) -> Known<Working>;

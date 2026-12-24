@@ -13,7 +13,7 @@ use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
-use kw_core::project::ProjectKind;
+use kw_core::project::{ProjectKind, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 
 use crate::assets::{icon, icon_of};
@@ -108,6 +108,9 @@ pub(crate) enum Naming {
     Terminal(SessionId),
     /// The group a project is in.
     Group(ProjectId),
+    /// A group that is made now, and what comes into it.
+    NewGroup(Option<ProjectId>),
+    RenamedGroup(String),
 }
 
 /// What a removal would lose, for both ways to do it.
@@ -247,6 +250,8 @@ impl Shell {
                 store.state.projects.iter().find(|p| p.id == *id).and_then(|p| p.group.clone()),
                 "Work, private, \u{2026}",
             ),
+            Naming::NewGroup(_) => (None, "Work, private, \u{2026}"),
+            Naming::RenamedGroup(name) => (Some(name.clone()), "Work, private, \u{2026}"),
         };
         let field = self.field(placeholder, window, cx, |_, _, cx| cx.notify());
         if let Some(old) = old {
@@ -445,11 +450,33 @@ impl Shell {
                 *error = None;
                 // Without a name it is called what it was called before.
                 let name = Some(field.input.read(cx).value().trim().to_owned()).filter(|name| !name.is_empty());
-                let request = match what.clone() {
-                    Naming::Terminal(session) => Request::RenameSession { session, name },
-                    Naming::Group(project) => Request::GroupProject { project, group: name },
-                };
-                self.run_modal(request, window, cx, |_, _, _, _, _| {});
+                let group = name.as_deref().and_then(group_name);
+                match what.clone() {
+                    Naming::Terminal(session) => {
+                        self.run_modal(Request::RenameSession { session, name }, window, cx, |_, _, _, _, _| {});
+                    }
+                    Naming::Group(project) => {
+                        self.run_modal(Request::GroupProject { project, group }, window, cx, |_, _, _, _, _| {});
+                    }
+                    Naming::NewGroup(project) => {
+                        let Some(group) = group else { return };
+                        self.store.update(cx, |store, cx| store.add_group(&group, cx));
+                        match project {
+                            Some(project) => {
+                                let request = Request::GroupProject { project, group: Some(group) };
+                                self.run_modal(request, window, cx, |_, _, _, _, _| {});
+                            }
+                            None => self.dismiss(window, cx),
+                        }
+                    }
+                    Naming::RenamedGroup(from) => {
+                        let Some(to) = group else { return };
+                        let request = Request::RenameGroup { from: from.clone(), to: Some(to.clone()) };
+                        self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
+                            shell.store.update(cx, |store, cx| store.group_renamed(&from, Some(&to), cx));
+                        });
+                    }
+                }
             }
             Some(Modal::Agent { workspace, kinds, chosen, prompt }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
@@ -868,10 +895,16 @@ impl Shell {
             Naming::Terminal(_) => Self::sheet("Rename this session")
                 .child(self.labelled("Name", field, cx))
                 .child(small("Leave it empty to show what the agent or the program tells.")),
+            Naming::NewGroup(_) => Self::sheet("New group")
+                .child(self.labelled("Name", field, cx))
+                .child(small("Drag projects onto its name, or use their menu.")),
+            Naming::RenamedGroup(name) => {
+                Self::sheet(format!("Rename the group {name}")).child(self.labelled("Name", field, cx))
+            }
             Naming::Group(id) => {
                 let name =
                     store.state.projects.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
-                let known: Vec<_> = store.shelves().iter().filter_map(|shelf| shelf.name.map(str::to_owned)).collect();
+                let known: Vec<_> = store.groups().into_iter().map(str::to_owned).collect();
                 let known = known.into_iter().enumerate().map(|(at, group)| {
                     let input = field.input.clone();
                     let row = div().id(("group", at)).px(px(10.0)).py(px(4.0)).border_1().border_color(palette.line);

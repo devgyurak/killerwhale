@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
+use kw_core::awake::{Awake, AwakeMode};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
@@ -138,6 +139,15 @@ pub enum Request {
     GroupProject {
         project: ProjectId,
         group: Option<String>,
+    },
+    /// Gives a group another name, or takes all projects out of it.
+    RenameGroup {
+        from: String,
+        to: Option<String>,
+    },
+    /// When the computer is kept from falling asleep.
+    StayAwake {
+        mode: AwakeMode,
     },
     CreateWorktree {
         project: ProjectId,
@@ -353,6 +363,8 @@ pub struct State {
     pub limits: Vec<Limits>,
     #[serde(default)]
     pub teams: Overview,
+    #[serde(default)]
+    pub awake: Awake,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

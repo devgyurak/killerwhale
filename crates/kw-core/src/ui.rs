@@ -31,6 +31,12 @@ pub struct Ui {
     pub collapsed: BTreeSet<ProjectId>,
     #[serde(deserialize_with = "or_none")]
     pub collapsed_groups: BTreeSet<String>,
+    /// Groups the user has made, from the top. They stay when they are empty.
+    #[serde(deserialize_with = "or_none")]
+    pub groups: Vec<String>,
+    /// Projects from the top, as far as the user has moved them. New ones come last.
+    #[serde(deserialize_with = "or_none")]
+    pub project_order: Vec<ProjectId>,
     #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]

@@ -11,15 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui::{
-    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    PlatformInput, WindowHandle, point, px, size,
+    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
 };
 use gpui_component::Root;
 use kw_app::api::{Failure, FailureKind, Reply, Request, State, StreamEvent};
 use kw_core::agent::AgentKind;
+use kw_core::awake::AwakeMode;
 use kw_core::id::SessionId;
 use kw_core::layout::{Content, Tab};
-use kw_core::project::Workspace;
+use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
@@ -177,6 +178,47 @@ impl Desk {
             })
             .unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Carries what is at one place to another one.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32), name: &str) {
+        let place = |(x, y): (f32, f32)| point(px(x), px(y));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let moved =
+            |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
+        let position = place(from);
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
+        let near = place((from.0 + 6.0, from.1 + 6.0));
+        for event in [PlatformInput::MouseDown(down), moved(near), moved(place(to)), moved(place(to))] {
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.cx.run_until_parked();
+        }
+        shot(&mut self.cx, self.window.into(), name);
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// The projects of each group, as the sidebar shows them.
+    fn shelves(&self) -> Vec<(String, Vec<String>)> {
+        self.store.read_with(&self.cx, |store, _| {
+            let shelves = store.shelves().into_iter();
+            let names = |projects: Vec<&Project>| projects.into_iter().map(|p| p.name.clone()).collect();
+            shelves.map(|shelf| (shelf.name.unwrap_or_default().to_owned(), names(shelf.projects))).collect()
+        })
+    }
+
+    /// The tabs of each part of the window.
+    fn parts(&self) -> Vec<Vec<String>> {
+        let name = |tab: &Tab| match &tab.content {
+            Content::Terminal(session) => session.to_string(),
+            Content::Agents => "agents".to_owned(),
+        };
+        self.store.read_with(&self.cx, |store, _| {
+            store.layout().unwrap().groups().iter().map(|group| group.tabs.iter().map(name).collect()).collect()
+        })
     }
 
     /// Chooses the nth entry of the menu that a right click opens.
@@ -401,12 +443,12 @@ fn worker(session: &str) -> Value {
     })
 }
 
-/// Is something orange at the bottom of the sidebar?
+/// Is something orange in the status bar, left of what the agents do?
 fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
-    picture.enumerate_pixels().any(|(x, y, color)| {
-        x < width / 5 && y > height - 200 && y < height - 60 && color[0] > 180 && color[1] < 130 && color[2] < 60
-    })
+    picture
+        .enumerate_pixels()
+        .any(|(x, y, color)| x < width / 5 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -945,7 +987,7 @@ fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
 }
 
 #[test]
-fn given_plan_limits_when_looking_then_they_are_at_the_bottom_of_the_sidebar() {
+fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status_bar() {
     // Given
     let mut value = busy();
     let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now()});
@@ -953,6 +995,8 @@ fn given_plan_limits_when_looking_then_they_are_at_the_bottom_of_the_sidebar() {
         {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
         {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
     ]);
+    // Nobody waits for the user, which has the same color.
+    value["agents"][1]["status"]["activity"] = json!("working");
 
     // When
     let mut desk = desk(selected("ws_2"), value.clone());
@@ -1077,6 +1121,10 @@ fn given_session_with_a_name_when_emptying_it_then_it_is_called_what_it_was_befo
     desk.asked("no name", |request| renames(request, "se_1", None));
 }
 
+/// Where the names of the projects are, without groups.
+const SHOP: (f32, f32) = (80.0, 57.0);
+const NOTES: (f32, f32) = (80.0, 226.0);
+
 /// Each project in a group, from the top: notes in none, shop in "Work".
 fn grouped() -> Value {
     let mut value = busy();
@@ -1132,6 +1180,161 @@ fn given_group_when_clicking_on_its_name_then_what_is_in_it_is_hidden_the_next_t
     // Then
     assert_eq!(desk.selected(), "ws_4");
     desk.asked("the look", |request| looks(request, |ui| ui.collapsed_groups.contains("Work")));
+}
+
+fn names(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    let own = |projects: &[&str]| projects.iter().map(|name| (*name).to_owned()).collect();
+    groups.iter().map(|(name, projects)| ((*name).to_owned(), own(projects))).collect()
+}
+
+#[rstest]
+#[case::up(NOTES, SHOP)]
+#[case::down(SHOP, NOTES)]
+fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_and_that_is_kept(
+    #[case] from: (f32, f32),
+    #[case] to: (f32, f32),
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.drag(from, to, "drag-project");
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"])]));
+    desk.asked("the look", |request| {
+        looks(request, |ui| ui.project_order.first().is_some_and(|id| id.as_str() == "pr_2"))
+    });
+}
+
+#[rstest]
+#[case::its_name((60.0, 128.0))]
+#[case::a_project_in_it((90.0, 200.0))]
+fn given_group_when_dropping_a_project_on_it_then_the_daemon_hears_it(#[case] to: (f32, f32)) {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+
+    // When
+    desk.drag(SHOP, to, "drag-into-group");
+
+    // Then
+    desk.asked("the group", |request| groups(request, "pr_2", "Work"));
+}
+
+#[test]
+fn given_sidebar_when_making_a_group_with_a_right_click_then_it_is_there_before_a_project_is_in_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.choose(120.0, 560.0, 1);
+    desk.write("Work");
+    shot(&mut desk.cx, desk.window.into(), "new-group");
+    desk.press("enter", "enter");
+    desk.pass(1000);
+    shot(&mut desk.cx, desk.window.into(), "empty-group");
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["shop", "notes"]), ("Work", &[])]));
+    desk.asked("the look", |request| looks(request, |ui| ui.groups == ["Work"]));
+}
+
+fn renames_group(request: &Request, from: &str, to: Option<&str>) -> bool {
+    matches!(request, Request::RenameGroup { from: old, to: new } if old == from && new.as_deref() == to)
+}
+
+#[test]
+fn given_closed_group_when_renaming_and_then_removing_it_then_the_daemon_hears_both_and_projects_stay() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    desk.click(MouseButton::Left, 60.0, 128.0);
+
+    // When
+    desk.choose(60.0, 128.0, 1);
+    desk.write("Paid");
+    desk.press("enter", "enter");
+    desk.asked("the new name", |request| renames_group(request, "Work", Some("Paid")));
+    desk.settle();
+    let renamed = desk.shelves();
+    let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.contains("Paid"));
+    desk.choose(60.0, 128.0, 2);
+    desk.asked("no group", |request| renames_group(request, "Paid", None));
+    desk.settle();
+
+    // Then
+    assert_eq!((renamed, is_closed), (names(&[("", &["notes"]), ("Paid", &["shop"])]), true));
+    assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"])]));
+}
+
+#[test]
+fn given_agents_outside_of_our_terminals_when_looking_then_only_our_own_are_there() {
+    // Given
+    let mut value = busy();
+    value["agents"][1]["session"] = Value::Null;
+    // It works in a folder of no project, in a terminal of ours.
+    value["agents"][2]["workspace"] = Value::Null;
+
+    // When
+    let desk = desk(selected("ws_2"), value);
+
+    // Then
+    let shown = desk.store.read_with(&desk.cx, |store, _| {
+        let own = |workspace: &Workspace| store.agents_in(&workspace.id).map(|a| a.id.to_string()).collect::<Vec<_>>();
+        (store.state.agents.len(), store.state.workspaces.iter().map(own).collect::<Vec<_>>())
+    });
+    assert_eq!(shown, (2, vec![vec![], vec!["ag_1".to_owned()], vec![], vec!["ag_3".to_owned()]]));
+}
+
+#[rstest]
+#[case::button_right(1140.0)]
+#[case::button_down(1166.0)]
+fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[case] x: f32) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.starts("se_9");
+
+    // When
+    desk.click(MouseButton::Left, x, 49.0);
+    desk.opened("se_9");
+    shot(&mut desk.cx, desk.window.into(), "split");
+
+    // Then
+    assert_eq!(desk.parts(), [vec!["se_1", "se_2"], vec!["se_9"]]);
+}
+
+#[test]
+fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is_beside_and_then_a_tab_again() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-tab-to-edge");
+    let split = desk.parts();
+    desk.drag((760.0, 49.0), (500.0, 400.0), "drag-tab-to-middle");
+
+    // Then
+    assert_eq!(split, [vec!["se_2"], vec!["se_1"]]);
+    assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
+}
+
+#[test]
+fn given_computer_that_stays_awake_with_agents_when_clicking_on_that_then_it_always_does() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.click(MouseButton::Left, 1130.0, 708.0);
+
+    // Then
+    desk.asked("the choice", |request| matches!(request, Request::StayAwake { mode: AwakeMode::Always }));
 }
 
 fn green(picture: &image::RgbaImage) -> usize {

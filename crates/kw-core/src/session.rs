@@ -119,6 +119,7 @@ pub const COMMANDS: &[&str] = &[
     "hook",
     "statusline",
     "limits",
+    "awake",
     "daemon",
 ];
 

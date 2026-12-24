@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::agent::AgentKind;
+use kw_core::awake::AwakeMode;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
@@ -89,9 +90,19 @@ enum Command {
         #[arg(long)]
         refresh: bool,
     },
+    /// Keep the computer from falling asleep. Without an argument, tells what is set.
+    Awake { when: Option<When> },
     /// The background process that owns the terminals.
     #[command(subcommand)]
     Daemon(DaemonCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum When {
+    Off,
+    /// While an agent works in one of our terminals.
+    Agents,
+    Always,
 }
 
 #[derive(Subcommand)]
@@ -113,6 +124,11 @@ enum ProjectCommand {
     Group {
         project: String,
         /// Without a name it leaves its group.
+        name: Option<String>,
+    },
+    /// Give a group another name. Without one, its projects are in no group any more.
+    RenameGroup {
+        group: String,
         name: Option<String>,
     },
     /// Read the worktrees from git again.
@@ -500,11 +516,36 @@ impl App {
                 let project = self.project_named(&project)?;
                 self.perform(&Request::GroupProject { project, group: name })
             }
+            ProjectCommand::RenameGroup { group, name } => {
+                if !self.state()?.projects.iter().any(|p| p.group.as_ref() == Some(&group)) {
+                    return Err(format!("no project is in a group called {group}").into());
+                }
+                self.perform(&Request::RenameGroup { from: group, to: name })
+            }
             ProjectCommand::Refresh { project } => {
                 let project = self.project_named(&project)?;
                 self.perform(&Request::RefreshProject { project })
             }
         }
+    }
+
+    fn awake(&mut self, when: Option<When>) -> Result<()> {
+        if let Some(when) = when {
+            let mode = match when {
+                When::Off => AwakeMode::Off,
+                When::Agents => AwakeMode::Agents,
+                When::Always => AwakeMode::Always,
+            };
+            return self.perform(&Request::StayAwake { mode });
+        }
+        let awake = self.state()?.awake;
+        let mode = match awake.mode {
+            AwakeMode::Off => "off",
+            AwakeMode::Agents => "agents",
+            AwakeMode::Always => "always",
+        };
+        let now = if awake.is_held { "kept awake" } else { "may sleep" };
+        self.show(&awake, || format!("{mode}  ({now})"))
     }
 
     fn worktree(&mut self, command: WorktreeCommand) -> Result<()> {
@@ -727,6 +768,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Ask { question, wait } => return app.ask_coordinator(question, wait),
         Command::Decision(command) => app.decision_command(command)?,
         Command::Limits { refresh } => app.limits(refresh)?,
+        Command::Awake { when } => app.awake(when)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
