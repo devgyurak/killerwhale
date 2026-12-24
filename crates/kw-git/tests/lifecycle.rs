@@ -1130,6 +1130,48 @@ fn checkout_hook(repo: &Path, script: &str) {
     set_mode(&hook, 0o755);
 }
 
+#[test]
+fn given_ignored_file_with_the_name_of_our_mark_when_archiving_then_it_comes_back() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), ".killerwhale-kept\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join(".killerwhale-kept"), "mine");
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(read(&path.join(".killerwhale-kept")), "mine");
+}
+
+/// Only Linux has file names that are no text, which a branch needs.
+#[cfg(target_os = "linux")]
+#[test]
+fn given_branch_whose_name_is_no_text_when_deleting_its_worktree_then_a_branch_with_a_similar_name_stays() {
+    use std::os::unix::ffi::OsStrExt;
+
+    // Given
+    let mut s = setup();
+    let path = s.repo.with_file_name("raw");
+    let mut add = std::process::Command::new("git");
+    add.args(["worktree", "add", "-q", "-b"]).arg(std::ffi::OsStr::from_bytes(b"topic\xff")).arg(&path);
+    let added = add.current_dir(&s.repo).status().unwrap();
+    git(&s.repo, &["branch", "topic\u{fffd}"]);
+    s.service.refresh(&s.project).unwrap();
+    let id = s.service.all().iter().find(|w| w.path.as_path().ends_with("raw")).unwrap().id.clone();
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert!(added.success());
+    assert_eq!((removed.branch, path.exists()), (None, false));
+    git(&s.repo, &["rev-parse", "--verify", "refs/heads/topic\u{fffd}"]);
+}
+
 #[rstest]
 #[case::decomposed_letters("\u{1106}\u{1162}\u{110e}\u{116e}\u{11af}/cafe\u{301}.env")]
 #[case::composed_letters("매출/café.env")] // lang-ok

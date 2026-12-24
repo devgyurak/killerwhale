@@ -94,9 +94,14 @@ pub fn is_shell(arguments: &[String]) -> bool {
     shells.contains(&program(arguments))
 }
 
-/// Is it `kw` itself?
+/// First words after `kw`.
+pub const COMMANDS: &[&str] =
+    &["status", "project", "worktree", "terminal", "agent", "hooks", "hook", "statusline", "limits", "daemon"];
+
+/// Is it `kw` itself? Another program may have that name, too.
 pub fn is_ours(arguments: &[String]) -> bool {
-    program(arguments) == "kw"
+    let command = arguments.iter().skip(1).find(|word| !word.starts_with('-'));
+    program(arguments) == "kw" && command.is_some_and(|word| COMMANDS.contains(&word.as_str()))
 }
 
 /// A program that may lose nothing when its folder goes away: `kw` itself, or a shell somebody types into. Whether that one
@@ -298,6 +303,8 @@ mod tests {
     #[case("-zsh", true, "login -fp me", true)]
     #[case("/bin/bash -l", true, "tmux", true)]
     #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
+    #[case("kw --json terminal attach ses_1", true, "-zsh", true)]
+    #[case::another_program_of_that_name("kw convert main.kw", true, "-zsh", false)]
     #[case("bash build.sh", true, "tmux", false)]
     #[case("/bin/sh -c sleep 5", true, "make", false)]
     #[case("node server.js", true, "-zsh", false)]
