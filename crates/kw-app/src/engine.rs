@@ -41,9 +41,9 @@ struct View {
     archives: Vec<Archive>,
 }
 
-/// Every how many ticks agents are looked at when nobody follows them.
 /// A program that may not keep the computer awake has ended by then.
 const REFUSED_BY: Duration = Duration::from_millis(100);
+/// Every how many ticks agents are looked at when nobody follows them.
 const RARELY: u32 = 30;
 
 /// What an engine is made of.

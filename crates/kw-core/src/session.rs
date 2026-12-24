@@ -33,7 +33,7 @@ pub enum SessionState {
         code: Option<i32>,
         at: Millis,
     },
-    /// The daemon went away while it ran, so how it ended is not known.
+    /// It ended with the daemon, and can go on in the next one.
     Interrupted,
 }
 

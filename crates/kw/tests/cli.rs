@@ -845,6 +845,36 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     world.until_listed("idle");
 }
 
+/// A computer that shuts down sends the signal.
+#[rstest]
+#[case::told_to("$KW daemon stop --force")]
+#[case::shutting_down("kill -TERM $PID")]
+fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_cut_off_and_the_agent_goes_on(
+    #[case] end: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    let shell = world.id("app/packages/web", &["terminal", "create"]);
+    world.until_listed("idle");
+    let pid = world.daemon_pid();
+
+    // When
+    let mut ends = Command::new("sh");
+    isolated(&mut ends, &world.path(""));
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
+    let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    let state_of = |id: &str| find(&state["sessions"], |session| session["id"] == id)["state"].clone();
+    assert!(has_ended);
+    assert_eq!([state_of(&terminal), state_of(&shell)], ["interrupted", "interrupted"]);
+    world.until_shown(&terminal, "--resume talk-1");
+}
+
 /// The terminal itself was started elsewhere, so its own folder is still there.
 #[test]
 fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
