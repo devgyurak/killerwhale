@@ -217,7 +217,7 @@ impl Engine {
         let Some(top) = place.toplevel.clone() else { return Ok(known) };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
-        let found = project_of(&*self.git, &view.projects, &place);
+        let found = project_of(&*self.git, &*self.files, &view.projects, &place);
         // A worktree that was deleted or moved, and its folder made again as a part of the one around it, or as another
         // worktree, maybe of another project.
         let is_other_folder = |w: &Workspace| {
@@ -254,12 +254,16 @@ impl Engine {
         let (view, real) = (self.view(), self.canonical(dir)?);
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         // The folder may have been made again with its name written differently, which is the same name on macOS.
-        let was_here =
-            |w: &&Workspace| w.present && is_git(&w.project) && w.path.may_have_contained(&real, w.ignores_case);
+        // What is no repository can only have got another spelling.
+        let was_here = |w: &&Workspace| {
+            w.present
+                && w.path.may_have_contained(&real, w.ignores_case)
+                && (is_git(&w.project) || !w.path.contains(&real))
+        };
         let deepest = view.workspaces.iter().filter(was_here).max_by_key(|w| w.path.as_path().components().count());
         let Some(stale) = deepest else { return Ok(known) };
         if !self.files.is_dir(dir) || self.change(|w| w.refresh(&stale.project)).is_err() {
-            return Ok(known);
+            return Ok(known.or_else(|| Some(stale.clone())));
         }
         self.owner_of(dir)
     }
