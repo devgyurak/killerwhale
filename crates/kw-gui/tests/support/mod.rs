@@ -87,7 +87,7 @@ pub struct Opened {
     pub typed: Keys,
 }
 
-type Answer = Box<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
+type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
 
 /// A daemon that does what the test says.
 #[derive(Default)]
@@ -137,7 +137,9 @@ impl FakeDaemon {
 impl Backend for FakeDaemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
         self.requests.lock().unwrap().push(request.clone());
-        let answer = self.answer.lock().unwrap().as_ref().and_then(|answer| answer(&request));
+        // One that takes its time must not keep the others waiting.
+        let answer = self.answer.lock().unwrap().clone();
+        let answer = answer.and_then(|answer| answer(&request));
         answer.unwrap_or_else(|| match request {
             Request::Ui => Ok(Reply::Ui(Box::default())),
             _ => Ok(Reply::Done),

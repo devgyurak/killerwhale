@@ -52,13 +52,10 @@ fn candidates(path: &Path, folder: Option<&Path>, root: Option<&Path>, home: Opt
     if path.is_absolute() {
         return vec![path.to_path_buf()];
     }
+    // These begin at the root, wherever git runs, unless it was told otherwise.
     let bare = ["a", "b"].into_iter().find_map(|side| path.strip_prefix(side).ok());
-    let names = [Some(path), bare];
-    names
-        .into_iter()
-        .flatten()
-        .flat_map(|name| [folder, root].into_iter().flatten().map(move |at| at.join(name)))
-        .collect()
+    let places = [(folder, Some(path)), (root, Some(path)), (root, bare), (folder, bare)];
+    places.into_iter().filter_map(|(at, name)| Some(at?.join(name?))).collect()
 }
 
 impl Shell {
@@ -303,9 +300,15 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
-    /// May the window go? Unsaved text is kept by the daemon, so without one it would be lost.
+    /// May the window go? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
+    /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.store.read(cx).connection == Connection::Live || !self.has_unsaved(cx) {
+        if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
+            return true;
+        }
+        self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
+        let is_live = self.store.read(cx).connection == Connection::Live;
+        if is_live && self.store.update(cx, |store, _| store.has_kept_all()) {
             return true;
         }
         self.ask_plain(Modal::Leave, window, cx);
@@ -331,7 +334,7 @@ impl Shell {
             return;
         }
         (*is_busy, *error) = (saves, None);
-        let (workspace, tab, path) = (workspace.clone(), *tab, path.clone());
+        let (workspace, tab, path, asked) = (workspace.clone(), *tab, path.clone(), self.asked);
         let view = self.file_view(&workspace, &path, window, cx);
         if !saves {
             view.update(cx, FileView::discard);
@@ -340,15 +343,22 @@ impl Shell {
         let saved = view.update(cx, |view, cx| view.save(SaveBy::User, cx));
         cx.spawn_in(window, async move |shell, cx| {
             let saved = saved.await;
-            let _ = shell.update_in(cx, |shell, window, cx| match saved {
-                // More may have been typed, or the user has changed their mind.
-                Ok(()) if !matches!(&shell.modal, Some(Modal::Unsaved { tab: asked, .. }) if *asked == tab) => {}
-                Ok(()) => shell.close_tab_of(&workspace, tab, window, cx),
-                Err(why) => {
-                    if let Some(Modal::Unsaved { is_busy, error, .. }) = &mut shell.modal {
-                        (*is_busy, *error) = (false, Some(why));
-                        cx.notify();
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                // The user has changed their mind. What is asked by now may be the same question about newer text.
+                if !shell.is_open(asked) {
+                    return;
+                }
+                let why = match saved {
+                    Ok(()) if !shell.unsaved(&workspace, &path, cx).contains(&path) => {
+                        return shell.close_tab_of(&workspace, tab, window, cx);
                     }
+                    // Somebody has changed it since.
+                    Ok(()) => None,
+                    Err(why) => Some(why),
+                };
+                if let Some(Modal::Unsaved { is_busy, error, .. }) = &mut shell.modal {
+                    (*is_busy, *error) = (false, why);
+                    cx.notify();
                 }
             });
         })
@@ -439,13 +449,22 @@ impl Shell {
             let _ = shell.update_in(cx, |shell, window, cx| match answer {
                 Ok(_) => shell.followed_move(&workspace, &from, &to, &views, window, cx),
                 Err(why) => {
-                    views.iter().for_each(|view| view.update(cx, |view, cx| view.let_go(None, cx)));
+                    shell.stayed(&workspace, &views, cx);
                     shell.trouble = Some(format!("\"{}\" was not moved: {why}", title(&from)).into());
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// These files are still where they were. What was written into them meanwhile has gone unheard.
+    fn stayed(&mut self, workspace: &WorkspaceId, views: &[Entity<FileView>], cx: &mut Context<Self>) {
+        for view in views {
+            view.update(cx, |view, cx| view.let_go(None, cx));
+            let path = view.read(cx).path.clone();
+            self.files.update(cx, |files, cx| files.forget(workspace, &path, cx));
+        }
     }
 
     fn followed_move(
@@ -514,7 +533,7 @@ impl Shell {
             };
             let answer = ask_files(&shell, &workspace, ask, cx).await;
             let _ = shell.update_in(cx, |shell, window, cx| {
-                views.iter().for_each(|view| view.update(cx, |view, cx| view.let_go(None, cx)));
+                shell.stayed(&workspace, &views, cx);
                 match answer {
                     // The user is busy with another dialog by now, and can delete it again after that.
                     Ok(FileAnswer::NoTrash { why }) if shell.modal.is_some() => {

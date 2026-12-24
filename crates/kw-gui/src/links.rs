@@ -27,12 +27,16 @@ impl Target {
             // A host may stand before the path. Files of other computers are not there, which shows when they are looked
             // for.
             let path = &rest[rest.find('/')?..];
-            let path = path.split(['#', '?']).next().unwrap_or(path);
-            return Some(Self::File { path: decoded(path).into(), line: None, column: None });
+            let path = decoded(path.split(['#', '?']).next().unwrap_or(path));
+            let is_clear = !path.contains(is_hidden);
+            return is_clear.then(|| Self::File { path: path.into(), line: None, column: None });
         }
         let lower = address.to_ascii_lowercase();
         let is_known = SCHEMES.iter().any(|scheme| lower.starts_with(scheme) && address.len() > scheme.len());
-        (is_known && !address.contains(char::is_control)).then(|| Self::Web(address.to_owned()))
+        // Letters of other alphabets can look like those of a well-known host. Its real name has none.
+        let host = address.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+        let is_clear = !address.contains(|letter: char| letter.is_whitespace() || is_hidden(letter));
+        (is_known && is_clear && host.is_none_or(str::is_ascii)).then(|| Self::Web(address.to_owned()))
     }
 
     /// For the user, before they follow it.
@@ -43,6 +47,13 @@ impl Target {
             Self::File { path, .. } => path.display().to_string(),
         }
     }
+}
+
+/// Does not show, or changes how the letters around it do, so that a target reads as another one.
+fn is_hidden(letter: char) -> bool {
+    letter.is_control()
+        || matches!(letter, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+        || matches!(letter, '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// `%20` and the like are bytes of the name.
@@ -284,6 +295,12 @@ mod tests {
     #[case::other_application("ssh://a.dev", None)]
     #[case::script("javascript:alert(1)", None)]
     #[case::hidden_line_break("https://a.dev/\nx", None)]
+    #[case::blank("https://a.dev/ x", None)]
+    #[case::other_direction("https://a.dev/\u{202e}moc.live", None)]
+    #[case::other_alphabet("https://a.dev/caf\u{e9}", Some(Target::Web("https://a.dev/caf\u{e9}".into())))]
+    #[case::host_that_looks_like_another("https://\u{430}.dev/x", None)]
+    #[case::file_with_a_line_break("file:///tmp/a%0Ab", None)]
+    #[case::file_with_another_direction("file:///tmp/%E2%80%AEsr.a", None)]
     fn given_link_of_a_program_when_reading_it_then_only_harmless_kinds_can_be_opened(
         #[case] address: &str,
         #[case] expected: Option<Target>,

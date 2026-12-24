@@ -60,7 +60,7 @@ fn paths<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> Vec<FileName> {
 }
 
 fn discards<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> Vec<Discard> {
-    files.filter(|file| file.can_discard()).map(|file| Discard { path: file.path.clone(), kind: file.kind }).collect()
+    files.filter(|file| file.can_discard()).map(Discard::from).collect()
 }
 
 /// What happens to files whose changes are thrown away, for the question before it.
@@ -514,7 +514,7 @@ mod tests {
     use super::*;
 
     fn file(path: &str, kind: ChangeKind) -> Discard {
-        Discard { path: path.into(), kind }
+        Discard { path: path.into(), kind, on_disk: 0 }
     }
 
     #[rstest]

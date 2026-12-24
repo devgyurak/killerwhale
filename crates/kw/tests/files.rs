@@ -8,7 +8,7 @@ use kw_app::api::{FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, 
 use kw_core::files::Search;
 use kw_core::id::WorkspaceId;
 use kw_core::text::{Document, Form};
-use kw_core::ui::{Draft, Ui};
+use kw_core::ui::Draft;
 use support::World;
 
 struct Desk {
@@ -178,9 +178,9 @@ fn given_folder_without_git_when_working_with_its_files_then_everything_but_the_
 /// Text that somebody typed into a file of this workspace, as the window keeps it.
 fn type_into(desk: &Desk, workspace: &WorkspaceId, path: &str) {
     let draft = Draft { path: FileName(path.into()), text: "mine\n".to_owned(), form: Form::default(), over: 1 };
-    let mut ui = Ui::default();
+    let Reply::Ui(mut ui) = desk.world.client().request(&Request::Ui).unwrap() else { panic!("no window") };
     ui.files.entry(workspace.clone()).or_default().keep_draft(draft);
-    desk.world.client().request(&Request::SaveUi { ui: Box::new(ui) }).unwrap();
+    desk.world.client().request(&Request::SaveUi { ui }).unwrap();
 }
 
 fn drafts(desk: &Desk, workspace: &WorkspaceId) -> usize {
@@ -204,4 +204,163 @@ fn given_unsaved_text_when_its_worktree_is_deleted_then_the_user_has_to_say_so_a
     // Then
     assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
     assert_eq!(drafts(&desk, &fix), 1);
+}
+
+#[test]
+fn given_unsaved_text_when_its_project_is_taken_off_the_list_then_the_user_has_to_say_so() {
+    // Given
+    let desk = desk();
+    let fix = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &fix, "packages/web/main.ts");
+
+    // When
+    let refusal = desk.world.refusal("app", &["project", "rm", "app"]);
+    let kept = drafts(&desk, &fix);
+    desk.world.kw("app", &["project", "rm", "app", "--lose", "unsaved-files"]);
+
+    // Then
+    assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
+    assert_eq!(kept, 1);
+    assert!(!desk.world.kw("app", &["project", "list"]).contains("app"));
+}
+
+#[test]
+fn given_unsaved_text_when_git_removes_its_worktree_then_it_stays_until_the_user_gives_it_up() {
+    // Given
+    let desk = desk();
+    let fix = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &fix, "packages/web/main.ts");
+    desk.world.git("app", &["worktree", "remove", "--force", ".worktrees/fix"]);
+
+    // When
+    desk.world.kw("app", &["project", "refresh", "app"]);
+    let refusal = desk.world.refusal("app", &["worktree", "rm", fix.as_str()]);
+    let kept = drafts(&desk, &fix);
+    desk.world.kw("app", &["worktree", "rm", fix.as_str(), "--lose", "unsaved-files"]);
+
+    // Then
+    assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
+    assert_eq!(kept, 1);
+    assert!(!desk.world.kw("app", &["worktree", "list"]).contains(fix.as_str()));
+}
+
+/// The window stores how it looks, as it does after every change. Whatever nobody knows any more is dropped then.
+fn window_changes(desk: &Desk) {
+    let Reply::Ui(mut ui) = desk.world.client().request(&Request::Ui).unwrap() else { panic!("no window") };
+    ui.sidebar_width = Some(333);
+    desk.world.client().request(&Request::SaveUi { ui }).unwrap();
+}
+
+/// `fix` was removed by git, and `other` was moved into its place, where a terminal works in it.
+fn replaced(desk: &Desk) -> (WorkspaceId, WorkspaceId, String) {
+    let world = &desk.world;
+    world.git("app", &["worktree", "add", "-q", ".worktrees/other", "-b", "other"]);
+    world.kw("app", &["project", "refresh", "app"]);
+    let (fix, other) = (owner(world, "app/.worktrees/fix"), owner(world, "app/.worktrees/other"));
+    type_into(desk, &fix, "packages/web/main.ts");
+    world.git("app", &["worktree", "remove", "--force", ".worktrees/fix"]);
+    world.git("app", &["worktree", "move", ".worktrees/other", ".worktrees/fix"]);
+    world.kw("app", &["project", "refresh", "app"]);
+    let web = "app/.worktrees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sleep", "60"]);
+    (fix, other, terminal)
+}
+
+#[test]
+fn given_unsaved_text_when_another_worktree_takes_the_place_of_its_own_then_it_stays() {
+    // Given
+    let desk = desk();
+
+    // When
+    let (fix, other, _) = replaced(&desk);
+    window_changes(&desk);
+
+    // Then
+    assert_eq!(owner(&desk.world, "app/.worktrees/fix"), other);
+    assert_eq!((drafts(&desk, &fix), drafts(&desk, &other)), (1, 0));
+}
+
+#[test]
+fn given_another_worktree_in_the_place_of_a_removed_one_when_giving_up_its_text_then_the_other_one_is_not_touched() {
+    // Given
+    let desk = desk();
+    let (fix, other, terminal) = replaced(&desk);
+    std::fs::write(desk.world.path("app/.worktrees/fix/new.txt"), "work\n").unwrap();
+
+    // When
+    let refusal = desk.world.refusal("app", &["worktree", "rm", fix.as_str()]);
+    let lost = ["--lose", "unsaved-files", "--lose", "running", "--lose", "uncommitted", "--lose", "ignored-files"];
+    desk.world.kw("app", &[&["worktree", "rm", fix.as_str(), "--delete"], &lost[..]].concat());
+
+    // Then
+    let listed = desk.world.kw("app", &["worktree", "list"]);
+    let terminals = desk.world.kw("app", &["terminal", "list"]);
+    assert!(refusal.contains("--lose unsaved-files") && !refusal.contains("running"), "{refusal}");
+    assert_eq!(std::fs::read_to_string(desk.world.path("app/.worktrees/fix/new.txt")).unwrap(), "work\n");
+    assert!(listed.contains(other.as_str()) && !listed.contains(fix.as_str()), "{listed}");
+    assert!(terminals.lines().any(|line| line.contains(&format!("{terminal}  running"))), "{terminals}");
+}
+
+#[test]
+fn given_unsaved_text_of_a_removed_worktree_when_an_archive_comes_back_to_its_place_then_both_keep_theirs() {
+    // Given
+    let desk = desk();
+    let first = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &first, "packages/web/main.ts");
+    desk.world.kw("app", &["worktree", "rm", first.as_str()]);
+    desk.world.git("app", &["worktree", "add", "-q", ".worktrees/fix", "-b", "second"]);
+    desk.world.kw("app", &["project", "refresh", "app"]);
+    let second = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &second, "packages/web/main.ts");
+    desk.world.git("app", &["worktree", "remove", "--force", ".worktrees/fix"]);
+    desk.world.kw("app", &["project", "refresh", "app"]);
+
+    // When
+    let archive = desk.world.id("app", &["worktree", "archives"]);
+    desk.world.kw("app", &["worktree", "restore", &archive]);
+    window_changes(&desk);
+
+    // Then
+    assert_eq!(owner(&desk.world, "app/.worktrees/fix"), first);
+    assert_eq!((drafts(&desk, &first), drafts(&desk, &second)), (1, 1));
+}
+
+#[test]
+fn given_unsaved_text_in_a_folder_when_its_repository_is_added_then_the_folder_keeps_its_id_and_the_text() {
+    // Given
+    let world = World::new();
+    world.git("app", &["worktree", "add", "-q", "../side", "-b", "side"]);
+    world.kw("side", &["project", "add", "--folder"]);
+    let side = owner(&world, "side/packages/web");
+    let desk = Desk { world, id: side.clone() };
+    type_into(&desk, &side, "packages/web/main.ts");
+
+    // When
+    desk.world.kw("app", &["project", "add"]);
+    window_changes(&desk);
+
+    // Then
+    assert_eq!(owner(&desk.world, "side/packages/web"), side);
+    assert_eq!(drafts(&desk, &side), 1);
+}
+
+#[test]
+fn given_links_to_the_data_of_git_and_to_worktrees_when_changing_files_there_then_it_is_refused() {
+    // Given
+    let desk = desk();
+    std::os::unix::fs::symlink(".git", desk.world.path("app/data")).unwrap();
+    std::os::unix::fs::symlink(".worktrees", desk.world.path("app/trees")).unwrap();
+
+    // When
+    let results = [
+        desk.save("data/config", "", None).map(|_| FileAnswer::Done),
+        desk.ask(FileAsk::Delete { path: "data/config".into() }),
+        desk.ask(FileAsk::Delete { path: "trees/fix".into() }),
+        desk.ask(FileAsk::Move { from: "trees/fix".into(), to: "elsewhere".into() }),
+    ];
+
+    // Then
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert!(desk.world.path("app/.worktrees/fix/packages/web/main.ts").exists());
+    assert!(desk.world.path("app/.git/config").exists());
 }

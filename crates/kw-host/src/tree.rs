@@ -11,6 +11,7 @@ use kw_app::ports::{FileError, FileRead, FileTree, Written};
 use kw_core::files::{Entry, EntryKind, Found, HIDDEN, Search, copy_name, is_inside};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::stamp;
+use kw_core::text::LARGEST_FILE;
 use rustix::fs::{CWD, OFlags, RenameFlags};
 use rustix::io::Errno;
 
@@ -51,6 +52,29 @@ fn open(options: &mut OpenOptions, path: &Path) -> std::io::Result<File> {
     options.custom_flags((OFlags::NONBLOCK | OFlags::NOCTTY).bits().cast_signed()).open(path)
 }
 
+/// Refuses a real path in the data of git. Its written one may have led there through a link.
+fn check_git(root: &CanonicalPath, real: &Path, path: &Path) -> Result<()> {
+    let own = real.strip_prefix(root.as_path()).unwrap_or(real);
+    let is_named = own.components().any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+    // Some volumes find `.git` also under names that look different.
+    let same = |a: &Metadata, b: &Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
+    let git = real.parent().and_then(|folder| folder.join(".git").symlink_metadata().ok());
+    let is_same = git.zip(real.symlink_metadata().ok()).is_some_and(|(git, real)| same(&git, &real));
+    if is_named || is_same { Err(FileError::Unfit(path.into(), "git keeps its data there")) } else { Ok(()) }
+}
+
+/// Refuses a real path that is one of these folders, or has one inside.
+fn check_free(real: &Path, path: &Path, keep: &[CanonicalPath]) -> Result<()> {
+    let Ok(full) = CanonicalPath::new(real) else {
+        return Err(FileError::Unfit(path.into(), "it is not a place in the workspace"));
+    };
+    // Whether the volume tells letter cases apart is not known here, so it is taken to be one that does not.
+    if keep.iter().any(|other| full.may_have_contained(other, true)) {
+        return Err(FileError::Unfit(path.into(), "a workspace is in it. Remove that first"));
+    }
+    Ok(())
+}
+
 /// Where a name is, once links in the folders above it are followed. The name itself may be a link.
 fn place(root: &CanonicalPath, path: &Path) -> Result<PathBuf> {
     let (Some(name), true) = (path.file_name(), is_inside(path)) else { return Err(FileError::Outside(path.into())) };
@@ -59,7 +83,9 @@ fn place(root: &CanonicalPath, path: &Path) -> Result<PathBuf> {
     if !folder.starts_with(root.as_path()) {
         return Err(FileError::Outside(path.into()));
     }
-    Ok(folder.join(name))
+    let real = folder.join(name);
+    check_git(root, &real, path)?;
+    Ok(real)
 }
 
 /// The same for a name whose folders may be missing, and are made.
@@ -73,7 +99,10 @@ fn new_place(root: &CanonicalPath, path: &Path) -> Result<PathBuf> {
     for name in path.parent().into_iter().flat_map(Path::components) {
         folder.push(name);
         match std::fs::canonicalize(&folder) {
-            Ok(real) if real.starts_with(root.as_path()) => folder = real,
+            Ok(real) if real.starts_with(root.as_path()) => {
+                check_git(root, &real, path)?;
+                folder = real;
+            }
             Ok(_) => return Err(FileError::Outside(path.into())),
             // A link to nothing stands in the way, too.
             Err(e) if e.kind() == ErrorKind::NotFound => std::fs::create_dir(&folder).map_err(failed(path))?,
@@ -195,12 +224,20 @@ impl FileTree for DiskTree {
         match std::fs::canonicalize(root.as_path().join(file)) {
             Ok(real) if !real.starts_with(root.as_path()) => Err(FileError::Outside(file.into())),
             Ok(real) => {
+                check_git(root, &real, file)?;
                 let mut opened = open(OpenOptions::new().read(true).write(true), &real).map_err(failed(file))?;
                 if !opened.metadata().map_err(failed(file))?.is_file() {
                     return Err(FileError::Unfit(file.into(), "not a file"));
                 }
                 let mut old = Vec::new();
-                opened.read_to_end(&mut old).map_err(failed(file))?;
+                (&mut opened).take(LARGEST_FILE + 1).read_to_end(&mut old).map_err(failed(file))?;
+                if old.len() as u64 > LARGEST_FILE {
+                    // Nobody has seen that one in the editor, and it could not be put back when writing fails.
+                    return match over {
+                        Some(_) => Ok(Written::Changed),
+                        None => Err(FileError::Unfit(file.into(), "it has become too large to be replaced here")),
+                    };
+                }
                 if old == bytes {
                     return done(&opened);
                 }
@@ -243,7 +280,9 @@ impl FileTree for DiskTree {
         for number in 1..=MOST_COPIES {
             let name = copy_name(file, number);
             let to = from.with_file_name(name.file_name().unwrap_or_default());
-            let mut target = match open(OpenOptions::new().write(true).create_new(true), &to) {
+            // Never open to more people than the first one, not even for a moment.
+            let mode = meta.mode() & 0o777;
+            let mut target = match open(OpenOptions::new().write(true).create_new(true).mode(mode), &to) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 opened => opened.map_err(failed(&name))?,
             };
@@ -255,8 +294,9 @@ impl FileTree for DiskTree {
         Err(FileError::Exists(copy_name(file, MOST_COPIES)))
     }
 
-    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path) -> Result<()> {
+    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<()> {
         let source = place(root, from)?;
+        check_free(&source, from, keep)?;
         source.symlink_metadata().map_err(failed(from))?;
         if to.starts_with(from) && to != from {
             return Err(FileError::Unfit(to.into(), "a folder cannot be moved into itself"));
@@ -265,14 +305,16 @@ impl FileTree for DiskTree {
         rename_new(&source, &target).map_err(failed(to))
     }
 
-    fn trash(&self, root: &CanonicalPath, path: &Path) -> Result<()> {
+    fn trash(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<()> {
         let full = place(root, path)?;
+        check_free(&full, path, keep)?;
         full.symlink_metadata().map_err(failed(path))?;
         (self.trash)(&full).map_err(|e| FileError::Failed(path.into(), e.to_string()))
     }
 
-    fn delete(&self, root: &CanonicalPath, path: &Path) -> Result<()> {
+    fn delete(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<()> {
         let full = place(root, path)?;
+        check_free(&full, path, keep)?;
         let meta = full.symlink_metadata().map_err(failed(path))?;
         // Neither follows links.
         if meta.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) }.map_err(failed(path))
@@ -490,11 +532,11 @@ mod tests {
             desk.write("../outside/theirs.txt", "x", None, true).map(drop),
             tree.create(root, Path::new("out/new"), false),
             tree.create(root, Path::new("out/new/deep"), true),
-            tree.rename(root, theirs, Path::new("mine")),
-            tree.rename(root, Path::new("src/main.rs"), Path::new("out/main.rs")),
+            tree.rename(root, theirs, Path::new("mine"), &[]),
+            tree.rename(root, Path::new("src/main.rs"), Path::new("out/main.rs"), &[]),
             tree.copy(root, theirs).map(drop),
-            tree.trash(root, theirs),
-            tree.delete(root, theirs),
+            tree.trash(root, theirs, &[]),
+            tree.delete(root, theirs, &[]),
         ];
 
         // Then
@@ -510,7 +552,7 @@ mod tests {
         symlink(&desk.outside, desk.path("out")).unwrap();
 
         // When
-        let deleted = desk.tree.delete(&desk.root, Path::new("out"));
+        let deleted = desk.tree.delete(&desk.root, Path::new("out"), &[]);
 
         // Then
         assert_eq!(deleted, Ok(()));
@@ -531,8 +573,8 @@ mod tests {
         let results = [
             tree.create(root, Path::new("a"), false),
             tree.create(root, Path::new("src"), true),
-            tree.rename(root, Path::new("b"), Path::new("a")),
-            tree.rename(root, Path::new("a"), Path::new("A2")),
+            tree.rename(root, Path::new("b"), Path::new("a"), &[]),
+            tree.rename(root, Path::new("a"), Path::new("A2"), &[]),
         ];
 
         // Then
@@ -550,7 +592,7 @@ mod tests {
         let before = desk.path(from).metadata().unwrap().ino();
 
         // When
-        let moved = desk.tree.rename(&desk.root, Path::new(from), Path::new(to));
+        let moved = desk.tree.rename(&desk.root, Path::new(from), Path::new(to), &[]);
 
         // Then
         assert_eq!(moved, Ok(()));
@@ -564,7 +606,7 @@ mod tests {
         let desk = desk();
 
         // When
-        let moved = desk.tree.rename(&desk.root, Path::new("src"), Path::new("src/inner/src"));
+        let moved = desk.tree.rename(&desk.root, Path::new("src"), Path::new("src/inner/src"), &[]);
 
         // Then
         assert!(matches!(moved, Err(FileError::Unfit(..))), "{moved:?}");
@@ -593,10 +635,80 @@ mod tests {
         let desk = desk();
 
         // When
-        let result = desk.tree.trash(&desk.root, Path::new("src/main.rs"));
+        let result = desk.tree.trash(&desk.root, Path::new("src/main.rs"), &[]);
 
         // Then
         assert_eq!(result, Err(FileError::Failed("src/main.rs".into(), "no trash here".into())));
         assert!(desk.path("src/main.rs").exists());
+    }
+
+    #[test]
+    fn given_links_to_the_data_of_git_when_changing_things_then_nothing_there_is_touched() {
+        // Given
+        let desk = desk();
+        std::fs::create_dir_all(desk.path("vendor/.git/hooks")).unwrap();
+        std::fs::write(desk.path("vendor/.git/config"), "theirs").unwrap();
+        symlink("vendor/.git", desk.path("git")).unwrap();
+        symlink("vendor/.git/config", desk.path("config")).unwrap();
+        let (tree, root) = (&desk.tree, &desk.root);
+        let config = Path::new("git/config");
+
+        // When
+        let results = [
+            desk.write("git/config", "x", None, true).map(drop),
+            desk.write("config", "x", None, true).map(drop),
+            tree.create(root, Path::new("git/hooks/post-commit"), false),
+            tree.create(root, Path::new("git/hooks/deep/one"), false),
+            tree.copy(root, config).map(drop),
+            tree.rename(root, config, Path::new("mine"), &[]),
+            tree.rename(root, Path::new("src/main.rs"), Path::new("git/hooks/post-commit"), &[]),
+            tree.trash(root, config, &[]),
+            tree.delete(root, config, &[]),
+            tree.delete(root, Path::new("vendor/.git"), &[]),
+        ];
+
+        // Then
+        assert!(results.iter().all(|result| matches!(result, Err(FileError::Unfit(..)))), "{results:?}");
+        assert_eq!(desk.text("vendor/.git/config"), "theirs");
+        assert_eq!(std::fs::read_dir(desk.path("vendor/.git/hooks")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn given_link_to_a_folder_around_a_workspace_when_moving_or_deleting_it_then_it_stays() {
+        // Given
+        let desk = desk();
+        std::fs::create_dir_all(desk.path("trees/deep/fix")).unwrap();
+        symlink("trees", desk.path("link")).unwrap();
+        let keep = [CanonicalPath::new(desk.path("trees/deep/fix")).unwrap()];
+        let (tree, root) = (&desk.tree, &desk.root);
+
+        // When
+        let results = [
+            tree.delete(root, Path::new("link/deep"), &keep),
+            tree.delete(root, Path::new("link/deep/fix"), &keep),
+            tree.trash(root, Path::new("link/deep"), &keep),
+            tree.rename(root, Path::new("link/deep"), Path::new("elsewhere"), &keep),
+        ];
+
+        // Then
+        assert!(results.iter().all(|result| matches!(result, Err(FileError::Unfit(..)))), "{results:?}");
+        assert!(desk.path("trees/deep/fix").is_dir());
+    }
+
+    #[test]
+    fn given_file_that_has_become_huge_when_saving_then_it_is_not_read_and_stays() {
+        // Given
+        let desk = desk();
+        let file = File::options().write(true).open(desk.path("src/main.rs")).unwrap();
+        file.set_len(10 * 1024 * 1024 + 1).unwrap();
+
+        // When
+        let saved = desk.write("src/main.rs", "mine", Some("fn main() {}\n"), false);
+        let forced = desk.write("src/main.rs", "mine", None, false);
+
+        // Then
+        assert!(matches!(saved, Ok(Written::Changed)), "{saved:?}");
+        assert!(matches!(forced, Err(FileError::Unfit(..))), "{forced:?}");
+        assert_eq!(file.metadata().unwrap().len(), 10_485_761);
     }
 }

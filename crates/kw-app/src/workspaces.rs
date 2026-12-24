@@ -270,6 +270,7 @@ impl Workspaces {
         let project = Project { forge: self.forge_of(&project), ..project };
         let found = self.scan(&project)?;
         let taken = self.taken_over(&project.id, &found);
+        let found = self.adopted(&project.id, &taken, found);
         let mut changes = self.deleted(&taken);
         changes.push(put(PROJECT, project.id.as_str(), &project)?);
         for workspace in &found {
@@ -290,16 +291,38 @@ impl Workspaces {
     /// Folders added as projects of their own that turn out to be worktrees of this one. A folder has one owner, and that is
     /// its repository.
     fn taken_over(&self, by: &ProjectId, found: &[Workspace]) -> Vec<ProjectId> {
-        let is_at = |place: &CanonicalPath, root: &CanonicalPath| {
-            place == root
-                || place.may_have_been(root, true) && respelled(&*self.ports.files, root).as_ref() == Some(place)
-        };
         let is_taken = |project: &&Project| {
             project.id != *by
                 && project.kind == ProjectKind::Folder
-                && found.iter().any(|w| w.present && is_at(&w.path, &project.root))
+                && found.iter().any(|w| w.present && self.is_at(&w.path, &project.root))
         };
         self.projects.iter().filter(is_taken).map(|project| project.id.clone()).collect()
+    }
+
+    fn is_at(&self, place: &CanonicalPath, root: &CanonicalPath) -> bool {
+        place == root || place.may_have_been(root, true) && respelled(&*self.ports.files, root).as_ref() == Some(place)
+    }
+
+    /// The folders of these projects go on under their old ids, which their terminals, tabs, and unsaved text have.
+    fn adopted(&self, by: &ProjectId, taken: &[ProjectId], mut found: Vec<Workspace>) -> Vec<Workspace> {
+        let mut left = Vec::new();
+        for old in self.workspaces.iter().filter(|w| taken.contains(&w.project)) {
+            let is_new = |id: &WorkspaceId| self.workspaces.iter().all(|w| w.id != *id);
+            match found.iter_mut().find(|w| w.present && is_new(&w.id) && self.is_at(&w.path, &old.path)) {
+                Some(new) => {
+                    (new.id, new.note) = (old.id.clone(), old.note.clone());
+                    (new.pinned, new.created_at) = (old.pinned, old.created_at);
+                }
+                None => left.extend(self.with_unsaved(old).map(|old| Workspace { project: by.clone(), ..old })),
+            }
+        }
+        found.extend(left);
+        found
+    }
+
+    /// What was typed for it and not saved is nowhere else, so it stays, without a folder.
+    fn with_unsaved(&self, old: &Workspace) -> Option<Workspace> {
+        (self.ports.unsaved.count_in(&old.id) > 0).then(|| Workspace { present: false, ..old.clone() })
     }
 
     fn deleted(&self, projects: &[ProjectId]) -> Vec<Change> {
@@ -315,9 +338,13 @@ impl Workspaces {
         self.workspaces.retain(|w| !projects.contains(&w.project));
     }
 
-    /// Takes it off the list only. Files and worktrees are not touched.
-    pub fn forget_project(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
+    /// Takes it off the list only. Files and worktrees are not touched, but what was typed and not saved is only here.
+    pub fn forget_project(&mut self, id: &ProjectId, confirmed: &[Blocker]) -> Result<(), WorkspaceError> {
         let gone = [self.project(id)?.id.clone()];
+        let has_unsaved = self.workspaces.iter().any(|w| w.project == *id && self.ports.unsaved.count_in(&w.id) > 0);
+        if has_unsaved && !confirmed.contains(&Blocker::UnsavedFiles) {
+            return Err(WorkspaceError::Blocked(vec![Blocker::UnsavedFiles]));
+        }
         self.ports.store.commit(&self.deleted(&gone))?;
         self.drop_projects(&gone);
         Ok(())
@@ -361,9 +388,14 @@ impl Workspaces {
             project.root = root;
         }
         project.forge = self.forge_of(&project);
-        let next = self.scan(&project)?;
+        let mut next = self.scan(&project)?;
         let before: Vec<_> = self.workspaces.iter().filter(|w| w.project == *id).cloned().collect();
+        // Somebody removed the worktree without us. Another one may be in its place.
+        let gone = before.iter().filter(|old| next.iter().all(|w| w.id != old.id));
+        let kept: Vec<_> = gone.filter_map(|old| self.with_unsaved(old)).collect();
+        next.extend(kept);
         let taken = self.taken_over(id, &next);
+        let next = self.adopted(id, &taken, next);
         let mut changes = self.deleted(&taken);
         for old in before.iter().filter(|old| next.iter().all(|w| w.id != old.id)) {
             changes.push(Change::Delete { kind: WORKSPACE, id: old.id.to_string() });
@@ -507,7 +539,7 @@ impl Workspaces {
             .chain(self.archives.iter().map(|a| &a.workspace))
             .filter_map(|w| w.port_base)
             .collect();
-        let at = self.workspaces.iter().position(|w| w.path == path);
+        let at = self.workspaces.iter().position(|w| w.present && w.path == path);
         let at = at.ok_or_else(|| WorkspaceError::NotFound(path.to_string()))?;
         let updated = Workspace {
             name,
@@ -526,17 +558,36 @@ impl Workspaces {
         !workspace.present && !self.ports.files.may_exist(workspace.path.as_path())
     }
 
+    /// Git does not know it any more, and it is only here for its unsaved text. Whatever is in its place by now is not it.
+    fn is_forgotten(&self, workspace: &Workspace) -> Result<bool, WorkspaceError> {
+        let is_known = || Ok(self.scan(self.project(&workspace.project)?)?.iter().any(|w| w.id == workspace.id));
+        if workspace.present { Ok(false) } else { is_known().map(|is_known: bool| !is_known) }
+    }
+
     pub fn plan_removal(&self, id: &WorkspaceId, mode: RemovalMode) -> Result<RemovalPlan, WorkspaceError> {
         let workspace = self.workspace(id)?;
         let project = self.project(&workspace.project)?;
-        let missing = self.is_gone(workspace);
+        let is_gone = self.is_gone(workspace);
+        let is_forgotten = self.is_forgotten(workspace)?;
+        let missing = is_gone && !is_forgotten;
         let left_submodules = || match project.kind {
             ProjectKind::Git => {
                 self.ports.git.has_left_submodules(&project.root, &workspace.path, workspace.ignores_case)
             }
             ProjectKind::Folder => Known::Yes(false),
         };
-        let seen = if missing {
+        let seen = if is_forgotten {
+            WorktreeInspection {
+                uncommitted: Known::Yes(0),
+                orphan_commits: Known::Yes(0),
+                unpushed_commits: Known::Yes(0),
+                ignored_files: Known::Yes(0),
+                operation_in_progress: Known::Yes(false),
+                submodules: Known::Yes(false),
+                hidden_changes: Known::Yes(false),
+                digest: None,
+            }
+        } else if missing {
             WorktreeInspection {
                 uncommitted: Known::Unknown,
                 // Without the folder there is no telling whether its last commit is on some branch.
@@ -567,10 +618,13 @@ impl Workspaces {
         // Another project may still know its folder by the name it had before it was renamed in letter case only.
         let holds = |other: &CanonicalPath| workspace.path.may_have_contained(other, workspace.ignores_case);
         let is_itself = |other: &CanonicalPath| workspace.path.may_have_been(other, workspace.ignores_case);
-        let contains_other = self.workspaces.iter().any(|w| w.id != *id && holds(&w.path))
-            || self.projects.iter().any(|p| !is_itself(&p.root) && holds(&p.root));
-        let now = Workspace { present: !missing, ..workspace.clone() };
+        let contains_other = !is_forgotten
+            && (self.workspaces.iter().any(|w| w.id != *id && holds(&w.path))
+                || self.projects.iter().any(|p| !is_itself(&p.root) && holds(&p.root)));
+        let now = Workspace { present: !is_gone, ..workspace.clone() };
         let (live_sessions, outside_programs) = match self.ports.sessions.count_in(&now) {
+            // They work in what has taken its place, which nobody touches.
+            _ if is_forgotten && !is_gone => (Known::Yes(0), Known::Yes(0)),
             Known::Yes(working) => (Known::Yes(working.terminals), Known::Yes(working.outside)),
             Known::Unknown => (Known::Unknown, Known::Unknown),
         };
@@ -611,7 +665,9 @@ impl Workspaces {
             return Err(WorkspaceError::Moved { from: seen.to_path_buf(), to: now.to_path_buf() });
         }
         // There is nothing left to archive.
-        let mode = if self.is_gone(self.workspace(id)?) { RemovalMode::Delete } else { mode };
+        let workspace = self.workspace(id)?;
+        let has_nothing = self.is_gone(workspace) || self.is_forgotten(workspace)?;
+        let mode = if has_nothing { RemovalMode::Delete } else { mode };
         let plan = self.plan_removal(id, mode)?;
         let left = removal::unresolved(&plan.blockers, confirmed);
         if left.is_empty() { Ok((mode, plan)) } else { Err(WorkspaceError::Blocked(left)) }
@@ -657,6 +713,8 @@ impl Workspaces {
         };
         let may_hide = plan.seen.hidden_changes == Known::Yes(true);
         let removed = match mode {
+            // The user has given up what was left of it.
+            _ if self.is_forgotten(&workspace)? => Removed::default(),
             RemovalMode::Archive => self.archive(&root, workspace, may_hide, &is_free)?,
             RemovalMode::Delete => {
                 let (path, ignores_case) = (&workspace.path, workspace.ignores_case);
@@ -734,10 +792,11 @@ impl Workspaces {
         let mut changes = vec![Change::Delete { kind: ARCHIVE, id: id.to_string() }];
         changes.push(put(WORKSPACE, old.id.as_str(), &old)?);
         // A refresh in between has registered the folder under a new id. The old one keeps its history.
-        let duplicates = self.workspaces.iter().filter(|w| w.path == old.path && w.id != old.id);
-        changes.extend(duplicates.map(|w| Change::Delete { kind: WORKSPACE, id: w.id.to_string() }));
+        let is_double = |w: &&Workspace| w.path == old.path && w.id != old.id && self.with_unsaved(w).is_none();
+        let doubles: Vec<_> = self.workspaces.iter().filter(is_double).map(|w| w.id.clone()).collect();
+        changes.extend(doubles.iter().map(|id| Change::Delete { kind: WORKSPACE, id: id.to_string() }));
         self.ports.store.commit(&changes)?;
-        self.workspaces.retain(|w| w.path != old.path);
+        self.workspaces.retain(|w| w.id != old.id && !doubles.contains(&w.id));
         self.archives.remove(at);
         let (project, workspace) = (old.project.clone(), old.id.clone());
         self.workspaces.push(old);

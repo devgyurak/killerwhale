@@ -23,7 +23,7 @@ pub struct Place {
     pub root: CanonicalPath,
     /// Other worktrees of the same project inside of it. Their files are not its own.
     pub skip: Vec<CanonicalPath>,
-    /// Every workspace inside of it.
+    /// Every workspace inside of it. Nobody may move or delete one as if it were a folder like any other.
     pub nested: Vec<CanonicalPath>,
 }
 
@@ -56,21 +56,6 @@ fn check(path: &Path) -> Result<(), FileError> {
         return Err(FileError::Unfit(path.into(), "git keeps its data there"));
     }
     Ok(())
-}
-
-impl Place {
-    /// Nobody may move or delete a worktree as if it were a folder like any other.
-    fn check_free(&self, path: &Path) -> Result<(), FileError> {
-        check(path)?;
-        let Ok(full) = CanonicalPath::new(self.root.as_path().join(path)) else {
-            return Err(FileError::Unfit(path.into(), "it is not a place in the workspace"));
-        };
-        // Whether the volume tells letter cases apart is not known here, so it is taken to be one that does not.
-        if self.nested.iter().any(|other| full.may_have_contained(other, true)) {
-            return Err(FileError::Unfit(path.into(), "a workspace is in it. Remove that first"));
-        }
-        Ok(())
-    }
 }
 
 impl WorkFiles {
@@ -123,13 +108,13 @@ impl WorkFiles {
             }
             FileAsk::Move { from, to } => {
                 check(&to)?;
-                place.check_free(&from)?;
-                self.disk.rename(root, &from, &to)?;
+                check(&from)?;
+                self.disk.rename(root, &from, &to, &place.nested)?;
                 FileAnswer::Done
             }
             FileAsk::Trash { path } => {
-                place.check_free(&path)?;
-                match self.disk.trash(root, &path) {
+                check(&path)?;
+                match self.disk.trash(root, &path, &place.nested) {
                     // Somebody else was faster.
                     Ok(()) | Err(FileError::Missing(_)) => FileAnswer::Done,
                     Err(FileError::Failed(_, why)) => FileAnswer::NoTrash { why },
@@ -137,8 +122,8 @@ impl WorkFiles {
                 }
             }
             FileAsk::Delete { path } => {
-                place.check_free(&path)?;
-                match self.disk.delete(root, &path) {
+                check(&path)?;
+                match self.disk.delete(root, &path, &place.nested) {
                     Ok(()) | Err(FileError::Missing(_)) => FileAnswer::Done,
                     Err(e) => return Err(e.into()),
                 }

@@ -295,8 +295,11 @@ pub enum Request {
         #[serde(default)]
         as_folder: bool,
     },
+    /// Refused while there is unsaved text in it that the user has not given up.
     ForgetProject {
         project: ProjectId,
+        #[serde(default)]
+        confirmed: Vec<Blocker>,
     },
     RefreshProject {
         project: ProjectId,

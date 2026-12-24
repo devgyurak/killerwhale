@@ -250,6 +250,7 @@ impl SystemGit {
             let status = self.parse(self.ok(some.iter().fold(call.arg("--"), |call, path| call.arg(path)))?)?;
             files.extend(WorkingTree::new(status, None, &Counts::default()).files);
         }
+        stamp_disk(worktree, files.iter_mut());
         Ok(files)
     }
 
@@ -269,7 +270,7 @@ impl SystemGit {
         for file in files {
             let name = file.path.display();
             let now = state.iter().find(|now| now.path == file.path && now.area == Area::Changes);
-            let Some(now) = now.filter(|now| now.kind == file.kind) else {
+            let Some(now) = now.filter(|now| (now.kind, now.on_disk) == (file.kind, file.on_disk)) else {
                 return refused(format!("{name} has changed since the list was loaded; nothing was discarded"));
             };
             if !now.can_discard() {
@@ -572,6 +573,7 @@ impl SystemGit {
             submodule: None,
             lines: None,
             stamp: 0,
+            on_disk: 0,
         });
         Ok(new.collect())
     }
@@ -582,6 +584,7 @@ fn stamp_disk<'a>(worktree: &CanonicalPath, files: impl Iterator<Item = &'a mut 
     for file in files {
         let meta = worktree.as_path().join(&file.path).symlink_metadata().ok();
         let state = meta.map(|meta| (meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(), meta.ctime_nsec()));
-        file.stamp = stamp((file.stamp, state));
+        file.on_disk = stamp(state);
+        file.stamp = stamp((file.stamp, file.on_disk));
     }
 }
