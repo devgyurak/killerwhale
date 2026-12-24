@@ -165,7 +165,7 @@ fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
     picture
         .enumerate_pixels()
-        .any(|(x, y, color)| x < width / 5 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
+        .any(|(x, y, color)| x < width / 3 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -722,6 +722,49 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
 
     // Then
     assert_eq!((warns(&with), warns(&without)), (true, false));
+}
+
+/// Nearly used up, until this time.
+fn used_until(resets_at: u64) -> Value {
+    let mut value = busy();
+    let window = json!({"minutes": 10_080, "used_percent": 92, "resets_at": resets_at});
+    value["limits"] = json!([{"kind": "claude", "windows": [window], "plan": null, "updated": now()}]);
+    value["agents"][1]["status"]["activity"] = json!("working");
+    value
+}
+
+#[test]
+fn given_plan_that_has_reset_since_the_last_report_when_looking_then_it_is_shown_as_unused() {
+    // Given
+    let values = [now() + 7_200_000, now()].map(used_until);
+
+    // When
+    let warned = values.map(|value| {
+        let mut desk = desk(selected("ws_2"), value);
+        desk.opened("se_1");
+        warns(&shot(&mut desk.cx, desk.window.into(), "limit-reset"))
+    });
+
+    // Then
+    assert_eq!(warned, [true, false]);
+}
+
+#[test]
+fn given_window_where_nothing_happens_when_a_minute_passes_then_it_is_drawn_again_for_the_times_in_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.settle();
+    let (shell, drawn) = (desk.shell(), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let count = drawn.clone();
+    let _watch = desk.cx.update(|cx| cx.observe(&shell, move |_, _| count.set(count.get() + 1)));
+
+    // When
+    desk.cx.advance_clock(std::time::Duration::from_secs(61));
+    desk.cx.run_until_parked();
+
+    // Then
+    assert_eq!(drawn.get(), 1);
 }
 
 #[test]

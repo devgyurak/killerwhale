@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -108,6 +108,8 @@ pub struct SelectWorkspace(pub usize);
 #[derive(Debug, Clone, PartialEq, Eq, Action)]
 #[action(namespace = killerwhale, no_json)]
 pub struct SelectTab(pub usize);
+
+const MINUTE: Duration = Duration::from_secs(60);
 
 const NUMBERS: [[&str; 3]; 9] = [
     ["cmd-1", "ctrl-1", "alt-1"],
@@ -378,6 +380,16 @@ impl Shell {
                 std::future::ready(())
             }),
         ];
+        // Times go on while nothing else changes.
+        cx.spawn(async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                if shell.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         Self {
             store,
             settings: Rc::new(settings.clone()),
