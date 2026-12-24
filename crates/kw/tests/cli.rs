@@ -1199,6 +1199,70 @@ fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_s
     assert_eq!(owner(), before);
 }
 
+/// Nobody has refreshed anything: whoever asks from inside gets the right answer.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::repository("dev/app", "dev/App", "dev/App/packages/web", &["project", "add", "."])]
+#[case::folder_around_everything("dev", "Dev", "Dev/app/packages/web", &["project", "add", "."])]
+#[case::worktree_outside("dev", "Dev", "Dev/linked/fix/packages/web", &["project", "add", "."])]
+#[case::plain_folder("notes", "Notes", "Notes/deep", &["project", "add", "--folder", "."])]
+fn given_folder_renamed_in_letter_case_only_when_asking_inside_then_it_is_still_known(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] inside: &str,
+    #[case] add: &[&str],
+) {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("dev")).unwrap();
+    std::fs::create_dir_all(world.path("notes/deep")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let project = world.id("dev/app", &["project", "add", "."]);
+    world.git("dev/app", &["worktree", "add", "-q", "-b", "fix", "../linked/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.kw("notes", &["project", "add", "--folder", "."]);
+    let state = || serde_json::from_str::<serde_json::Value>(&world.kw("", &["--json", "status"])).unwrap();
+    let ids = |state: &serde_json::Value| {
+        let of = |kind: &str| state[kind].as_array().unwrap().iter().map(|it| it["id"].to_string()).collect::<Vec<_>>();
+        let mut ids = [of("projects"), of("workspaces")].concat();
+        ids.sort();
+        ids
+    };
+    let terminal = world.id(&inside.replacen(to, from, 1), &["terminal", "create", "--", "sleep", "60"]);
+    let (before, place) = (ids(&state()), place_of(&world, &terminal));
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+
+    // When
+    let found = world.kw(inside, &["worktree", "current"]);
+
+    // Then
+    let name = place.file_name().unwrap().to_str().unwrap().to_lowercase();
+    assert!(found.to_lowercase().contains(&name), "{found}");
+    assert!(place_of(&world, &terminal).to_str().unwrap().contains(to), "{found}");
+    world.kw(place_of(&world, &terminal).to_str().unwrap(), add);
+    assert_eq!(ids(&state()), before, "it was added once more");
+}
+
+/// The entry of the old one stays as a missing one, under the name git has for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_in_its_repository_made_again_in_other_letter_case_when_asking_there_then_the_old_one_is_missing() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/Fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    std::fs::remove_dir_all(world.path("app/trees/Fix")).unwrap();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+
+    // When
+    world.kw("app/trees/fix/packages/web", &["worktree", "current"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert_eq!(find(&state["workspaces"], |w| w["is_main"] == false)["present"], false);
+}
+
 /// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
 fn terminal_in_worktree(world: &World, repo: &str) -> (String, String) {
     let project = world.id(repo, &["project", "add", "."]);

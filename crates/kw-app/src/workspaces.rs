@@ -141,11 +141,35 @@ fn put<T: Serialize>(kind: &'static str, id: &str, value: &T) -> Result<Change, 
     Ok(Change::Put { kind, id: id.to_owned(), json })
 }
 
+/// The place of a project as it is written now, if somebody only changed how. The same name on macOS, in other letter case
+/// for example, also when that is a folder above it. What a link there leads to is another folder.
+fn respelled(files: &dyn Files, root: &CanonicalPath) -> Option<CanonicalPath> {
+    let now = files.canonicalize(root.as_path()).ok()?;
+    (now != *root && now.may_have_been(root, true)).then_some(now)
+}
+
+fn project_at<'a>(
+    files: &dyn Files,
+    projects: impl Iterator<Item = &'a Project> + Clone,
+    root: &CanonicalPath,
+) -> Option<&'a Project> {
+    let mut same = projects.clone();
+    same.find(|project| project.root == *root).or_else(|| {
+        let mut others = projects.filter(|project| project.root.may_have_been(root, true));
+        others.find(|project| respelled(files, &project.root).as_ref() == Some(root))
+    })
+}
+
 /// The known project of a repository.
-pub(crate) fn project_of<'a>(git: &dyn Git, projects: &'a [Project], place: &RepoLocation) -> Option<&'a Project> {
+pub(crate) fn project_of<'a>(
+    git: &dyn Git,
+    files: &dyn Files,
+    projects: &'a [Project],
+    place: &RepoLocation,
+) -> Option<&'a Project> {
     let mut known = projects.iter().filter(|project| project.kind == ProjectKind::Git);
     match &place.main_root {
-        Some(root) => known.find(|project| project.root == *root),
+        Some(root) => project_at(files, known, root),
         None => known.find(|p| git.locate(&p.root).is_ok_and(|other| other.common_dir == place.common_dir)),
     }
 }
@@ -195,7 +219,7 @@ impl Workspaces {
                 other => other?,
             };
             let inside = place.toplevel.as_ref().and_then(|top| dir.relative_to(top));
-            let known = || project_of(&*self.ports.git, &self.projects, &place).map(|project| project.root.clone());
+            let known = || self.project_of(&place).map(|project| project.root.clone());
             let root = place.main_root.clone().or_else(known).ok_or_else(|| {
                 let data = &place.common_dir;
                 GitError::Refused(format!(
@@ -205,7 +229,8 @@ impl Workspaces {
             (ProjectKind::Git, root, inside.filter(|p| !p.as_os_str().is_empty()))
         };
         // One project per root, or its folders would have two owners.
-        if let Some(at) = self.projects.iter().position(|p| p.root == root) {
+        let known = project_at(&*self.ports.files, self.projects.iter(), &root).map(|project| project.id.clone());
+        if let Some(at) = self.projects.iter().position(|p| Some(&p.id) == known.as_ref()) {
             let old = &self.projects[at];
             // A folder can become a repository, but a repository is never treated as less.
             let kind = if old.kind == ProjectKind::Git { ProjectKind::Git } else { kind };
@@ -220,7 +245,7 @@ impl Workspaces {
         }
         // A worktree of a known repository, added as if it were a plain folder. The repository may not know it yet.
         let place = self.ports.git.locate(&root).ok();
-        let repository = place.and_then(|place| project_of(&*self.ports.git, &self.projects, &place));
+        let repository = place.and_then(|place| self.project_of(&place));
         if let Some(id) = repository.map(|project| project.id.clone()) {
             self.refresh(&id)?;
         }
@@ -251,6 +276,10 @@ impl Workspaces {
         self.projects.push(project);
         self.workspaces.extend(found);
         Ok(id)
+    }
+
+    fn project_of(&self, place: &RepoLocation) -> Option<&Project> {
+        project_of(&*self.ports.git, &*self.ports.files, &self.projects, place)
     }
 
     /// Folders added as projects of their own that turn out to be worktrees of this one. A folder has one owner, and that is
@@ -287,7 +316,11 @@ impl Workspaces {
 
     /// Matches git's current list. If git fails, the known list stays as it is.
     pub fn refresh(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
-        let project = self.project(id)?.clone();
+        let mut project = self.project(id)?.clone();
+        let respelled = respelled(&*self.ports.files, &project.root);
+        if let Some(root) = &respelled {
+            project.root = root.clone();
+        }
         let next = self.scan(&project)?;
         let before: Vec<_> = self.workspaces.iter().filter(|w| w.project == *id).cloned().collect();
         let taken = self.taken_over(id, &next);
@@ -298,9 +331,13 @@ impl Workspaces {
         for workspace in next.iter().filter(|w| !before.contains(w)) {
             changes.push(put(WORKSPACE, workspace.id.as_str(), workspace)?);
         }
+        if respelled.is_some() {
+            changes.push(put(PROJECT, project.id.as_str(), &project)?);
+        }
         if !changes.is_empty() {
             self.ports.store.commit(&changes)?;
         }
+        self.projects.iter_mut().filter(|p| p.id == *id).for_each(|p| p.root = project.root.clone());
         self.drop_projects(&taken);
         self.workspaces.retain(|w| w.project != *id);
         self.workspaces.extend(next);
@@ -475,7 +512,7 @@ impl Workspaces {
             if project.kind == ProjectKind::Git {
                 let is_ours = match self.ports.git.locate(&workspace.path) {
                     Ok(place) => {
-                        let owner = project_of(&*self.ports.git, &self.projects, &place);
+                        let owner = self.project_of(&place);
                         place.toplevel.as_ref() == Some(&workspace.path) && owner.is_some_and(|p| p.id == project.id)
                     }
                     Err(GitError::NotARepository(_)) => false,
