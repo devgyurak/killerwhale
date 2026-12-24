@@ -505,6 +505,21 @@ fn given_index_another_git_holds_for_a_moment_when_staging_then_it_waits() {
 }
 
 #[test]
+fn given_worktree_that_was_deleted_when_listing_then_the_error_names_the_folder() {
+    // Given
+    let repo = repo();
+    let dir = repo.dir();
+    std::fs::rename(&repo.root, repo.world.path("elsewhere")).unwrap();
+
+    // When
+    let tree = repo.git.working_tree(&dir);
+
+    // Then
+    let why = tree.unwrap_err().to_string();
+    assert_eq!(why, format!("cannot run git: the folder {dir} is gone"));
+}
+
+#[test]
 fn given_file_that_does_not_exist_when_staging_then_it_fails_at_once() {
     // Given
     let mut repo = repo();
