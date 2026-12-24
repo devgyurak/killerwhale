@@ -20,6 +20,7 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
 }
 
 pub const FOLDER: &str = "folder.svg";
+pub const BELL: &str = "bell.svg";
 /// What stands below a row is shown, or hidden.
 const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
@@ -47,6 +48,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/cursor.svg" => include_bytes!("../assets/agents/cursor.svg"),
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),
+        BELL => include_bytes!("../assets/bell.svg"),
         OPEN => include_bytes!("../assets/open.svg"),
         CLOSED => include_bytes!("../assets/closed.svg"),
         _ => return None,

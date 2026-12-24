@@ -703,7 +703,8 @@ fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
 fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status_bar() {
     // Given
     let mut value = busy();
-    let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now()});
+    let window =
+        |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now() + 178_000_000});
     value["limits"] = json!([
         {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
         {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
@@ -1715,4 +1716,30 @@ fn given_two_groups_when_another_client_puts_both_into_a_new_one_then_that_is_th
     // Then
     let shelves = desk.shelves();
     assert_eq!(shelves.iter().filter(|(name, _)| name == "Paid").count(), 1, "{shelves:?}");
+}
+
+fn has_rung(desk: &Desk, session: &str) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.has_rung(&SessionId::new(session)))
+}
+
+#[test]
+fn given_terminal_behind_another_when_it_rings_then_its_tab_has_a_bell_until_somebody_looks() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.is_live("se_1");
+    desk.press("ctrl-tab", "ctrl-tab");
+    desk.is_live("se_2");
+
+    // When
+    desk.daemon.print("se_1", Output::Bytes(b"\x07".to_vec()));
+    desk.daemon.print("se_2", Output::Bytes(b"\x07".to_vec()));
+    desk.settle();
+    let behind = [has_rung(&desk, "se_1"), has_rung(&desk, "se_2")];
+    shot(&mut desk.cx, desk.window.into(), "bell");
+    desk.press("ctrl-tab", "ctrl-tab");
+    desk.settle();
+
+    // Then
+    assert_eq!(behind, [true, false]);
+    assert!(!has_rung(&desk, "se_1"));
 }

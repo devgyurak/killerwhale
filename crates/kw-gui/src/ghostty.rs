@@ -93,6 +93,8 @@ pub struct Settings {
     pub contrast: Option<f32>,
     pub bold_color: Option<BoldColor>,
     pub copy_on_select: CopyOnSelect,
+    /// Programs may not write the clipboard.
+    pub keeps_clipboard: bool,
 }
 
 /// Behind terminals of users who have chosen nothing, as in Ghostty.
@@ -332,6 +334,8 @@ impl Settings {
                     _ => CopyOnSelect::Selection,
                 }
             }
+            // Without a question to ask, `ask` is a no.
+            "clipboard-write" => self.keeps_clipboard = !matches!(value, "" | "allow"),
             "theme" => self.theme = (!value.is_empty()).then(|| theme(value)),
             _ => {}
         }
@@ -606,7 +610,8 @@ mod tests {
     fn given_settings_for_text_when_loading_then_they_are_read_as_ghostty_writes_them() {
         // Given
         let text = "font-feature = -calt, ss01\nfont-feature = cv01=2\nadjust-cell-height = 20%\n\
-                    minimum-contrast = 3\nbold-is-bright = true\ncopy-on-select = clipboard\n";
+                    minimum-contrast = 3\nbold-is-bright = true\ncopy-on-select = clipboard\n\
+                    clipboard-write = ask\n";
         let (_home, places) = home(&[(".config/ghostty/config", text)]);
 
         // When
@@ -620,6 +625,7 @@ mod tests {
             contrast: Some(3.0),
             bold_color: Some(BoldColor::Bright),
             copy_on_select: CopyOnSelect::Clipboard,
+            keeps_clipboard: true,
             ..Settings::default()
         };
         assert_eq!(settings, expected);

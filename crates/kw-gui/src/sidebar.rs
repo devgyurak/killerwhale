@@ -12,6 +12,7 @@ use kw_app::api::Request;
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId};
+use kw_core::limits::LimitWindow;
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 
 use crate::assets::{FOLDER, arrow, icon, icon_of};
@@ -160,10 +161,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let all = &self.store.read(cx).state.limits;
         let rows = all.iter().map(|limits| {
-            let left = |at: Millis| {
-                let left = at.saturating_sub(now()) / 60_000;
-                if left < 120 { format!("resets in {left}m") } else { format!("resets in {}h", left / 60) }
-            };
+            let left = |window: &LimitWindow| Some(format!("resets in {}", window.left(now())?));
             let windows = limits.windows.iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
                 // Only what is nearly used up needs somebody.
@@ -171,7 +169,7 @@ impl Shell {
                 let color = if is_urgent { palette.signal } else { palette.dim };
                 let gauge = div().w(px(26.0)).h(px(3.0)).bg(palette.line);
                 let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                let reset = window.resets_at.filter(|_| is_urgent).map(left);
+                let reset = is_urgent.then(|| left(window)).flatten();
                 div()
                     .flex()
                     .items_center()
@@ -182,7 +180,7 @@ impl Shell {
                     .children(reset.map(|reset| div().text_color(palette.faint).child(reset)))
             });
             let about = limits.windows.iter().map(|window| {
-                let reset = window.resets_at.map(|at| format!(", {}", left(at))).unwrap_or_default();
+                let reset = left(window).map(|left| format!(", {left}")).unwrap_or_default();
                 format!("{} {}%{reset}", window.label(), window.used_percent)
             });
             let about = format!("{}: {}", limits.kind.label(), about.collect::<Vec<_>>().join(" \u{b7} "));

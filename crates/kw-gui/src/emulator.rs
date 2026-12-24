@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kw_core::session::GridSize;
+use libghostty_vt::effect::{
+    ClipboardLocation, ClipboardWrite, ClipboardWriteError, Effects, OnBell, OnClipboardWrite, Replied,
+};
 use libghostty_vt::grid_ref::{GridRef, TrackedGridRef};
 use libghostty_vt::key::{self, KittyKeyFlags, Mods};
 use libghostty_vt::mode::Mode;
@@ -32,6 +35,47 @@ const MOST_WHEEL_STEPS: usize = 100;
 
 /// What Ghostty shows without settings. The library uses neither color unless it has both.
 const FOREGROUND: Color = Color(0xff, 0xff, 0xff);
+
+/// What a program did besides changing the screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Deeds {
+    pub rang: bool,
+    pub copied: Option<Copied>,
+}
+
+/// Text a program wants in the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub text: String,
+    /// For the clipboard that is pasted with the middle button, on systems that have that.
+    pub is_primary: bool,
+}
+
+/// Nobody answers programs that want to read the clipboard, so they cannot.
+struct Witness {
+    deeds: Deeds,
+    may_copy: bool,
+}
+
+impl OnBell for Witness {
+    fn on_bell(&mut self, _: &Terminal<'_>) {
+        self.deeds.rang = true;
+    }
+}
+
+impl OnClipboardWrite for Witness {
+    fn on_clipboard_write<'t>(&mut self, _: &'t Terminal<'_>, write: ClipboardWrite<'t>) -> Replied {
+        if !self.may_copy {
+            return write.reply(Err(ClipboardWriteError::Denied)).finish();
+        }
+        let plain = write.contents().find(|content| content.mime.starts_with(b"text/plain"));
+        let text = plain.and_then(|content| std::str::from_utf8(content.data).ok()).filter(|text| !text.is_empty());
+        let Some(text) = text else { return write.reply(Err(ClipboardWriteError::Unsupported)).finish() };
+        let is_primary = write.location() != ClipboardLocation::Standard;
+        self.deeds.copied = Some(Copied { text: text.to_owned(), is_primary });
+        write.reply(Ok(())).finish()
+    }
+}
 
 /// How text is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -363,7 +407,11 @@ fn read_row(cells: &mut CellIteration<'_, '_>, colors: &Colors, text: &mut Strin
 impl Emulator {
     /// `snapshot` is the state when the stream of output began.
     pub fn new(snapshot: &[u8], size: GridSize, settings: &Settings) -> Result<Self, Error> {
-        let terminal = kw_term::decode(snapshot)?;
+        let mut terminal = kw_term::decode(snapshot)?;
+        terminal
+            .register_effects(Witness { deeds: Deeds::default(), may_copy: true })
+            .and_then(Effects::with_on_bell)
+            .and_then(Effects::with_on_clipboard_write)?;
         let blank = Color(0, 0, 0);
         let mut emulator = Self {
             terminal,
@@ -417,12 +465,17 @@ impl Emulator {
         self.selection_colors = (settings.selection_background, settings.selection_foreground);
         self.bold_color = settings.bold_color;
         self.contrast = settings.contrast.unwrap_or(1.0);
+        self.terminal.effect_handler_mut::<Witness>()?.may_copy = !settings.keeps_clipboard;
         self.is_stale = true;
         Ok(())
     }
 
-    pub fn feed(&mut self, output: &[u8]) {
+    pub fn feed(&mut self, output: &[u8]) -> Deeds {
         self.terminal.vt_write(output);
+        self.terminal
+            .effect_handler_mut::<Witness>()
+            .map(|witness| std::mem::take(&mut witness.deeds))
+            .unwrap_or_default()
     }
 
     pub fn size(&self) -> GridSize {
