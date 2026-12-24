@@ -610,6 +610,7 @@ impl Sessions {
     pub fn end_all_in(&self, workspace: &Workspace, timeout: std::time::Duration) -> Result<u32, Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
         let (mut told, mut wanted) = (HashSet::new(), None);
+        let mut were_ours = false;
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
             let found = self.inside(workspace);
@@ -621,6 +622,9 @@ impl Sessions {
                 ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
             let inside = found.unwrap_or_default();
+            // One that ended during the look is not in the table any more, but its last programs may still be there.
+            let was_seen = !inside.terminals.is_empty();
+            were_ours |= was_seen;
             let mut pids = inside.others;
             // The user has confirmed the end of those that were there, and not of one that comes meanwhile.
             let is_new = |id: &SessionId| wanted.as_ref().is_some_and(|wanted: &HashSet<_>| !wanted.contains(id));
@@ -637,10 +641,10 @@ impl Sessions {
                     terminal.terminate();
                 }
             }
-            if left.is_empty() && pids.is_empty() {
+            if left.is_empty() && pids.is_empty() && !was_seen {
                 return Ok(u32::try_from(inside.unclear.len()).unwrap_or(u32::MAX));
             }
-            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty()) {
+            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty() && !were_ours) {
                 return Err(pids);
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
