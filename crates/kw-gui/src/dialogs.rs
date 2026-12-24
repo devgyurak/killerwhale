@@ -573,13 +573,14 @@ impl Shell {
                 });
             }
             Some(Modal::Name { what, field, is_busy, error }) => {
-                if std::mem::replace(is_busy, true) {
-                    return;
-                }
-                *error = None;
                 // Without a name it is called what it was called before.
                 let name = Some(field.input.read(cx).value().trim().to_owned()).filter(|name| !name.is_empty());
                 let group = name.as_deref().and_then(group_name);
+                let needs_name = matches!(what, Naming::NewGroup(_) | Naming::RenamedGroup(_));
+                if needs_name && group.is_none() || std::mem::replace(is_busy, true) {
+                    return;
+                }
+                *error = None;
                 match what.clone() {
                     Naming::Terminal(session) => {
                         self.run_modal(Request::RenameSession { session, name }, window, cx, |_, _, _, _, _| {});

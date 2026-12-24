@@ -44,6 +44,8 @@ struct View {
     archives: Vec<Archive>,
 }
 
+/// A program that may not keep the computer awake has ended by then.
+const REFUSED_BY: Duration = Duration::from_millis(100);
 /// Every how many ticks agents are looked at when nobody follows them.
 const RARELY: u32 = 30;
 
@@ -627,7 +629,8 @@ impl Engine {
     }
 
     fn stay_awake(&self) {
-        let is_working = self.sessions.agents().all().iter().any(is_at_work);
+        let now = self.sessions.agents().now();
+        let is_working = self.sessions.agents().all().iter().any(|agent| is_at_work(agent, now));
         if self.awake.follow(is_working, Instant::now()) {
             self.changes.announce();
         }
@@ -695,6 +698,9 @@ impl Engine {
             }
             Request::StayAwake { mode } => {
                 self.awake.set(mode)?;
+                self.stay_awake();
+                // One that is refused ends at once, and whoever asked wants to know whether it worked.
+                std::thread::sleep(REFUSED_BY);
                 self.stay_awake();
                 self.changes.announce();
                 Reply::Done

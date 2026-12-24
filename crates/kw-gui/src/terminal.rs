@@ -214,6 +214,50 @@ fn composed(text: &str, column: u16, ink: &Ink) -> Vec<Run> {
     runs
 }
 
+/// What an input method is about to write, and what it may look back at. It counts from the first letter it has ever
+/// written here, so positions that it remembers stay right.
+#[derive(Debug, Default)]
+pub(crate) struct Writing {
+    /// Letters before `recent`, which nobody remembers any more.
+    forgotten: usize,
+    /// What was typed last, since the last key that did something else. The program has it.
+    recent: String,
+    /// Text that may still change. The program does not have it yet.
+    composing: String,
+    /// The part of it that the input method has marked. Without one, it is a syllable that it can only replace.
+    marked: Option<Range<usize>>,
+}
+
+impl Writing {
+    /// Where `composing` begins.
+    fn sent(&self) -> usize {
+        self.forgotten + units(&self.recent)
+    }
+
+    fn end(&self) -> usize {
+        self.sent() + units(&self.composing)
+    }
+
+    fn forget(&mut self) {
+        self.forgotten += units(&self.recent);
+        self.recent.clear();
+    }
+
+    /// The program has got this.
+    fn typed(&mut self, text: &str) {
+        self.recent.push_str(text);
+        if text.contains(char::is_control) {
+            return self.forget();
+        }
+        if self.recent.len() > MOST_RECENT {
+            let half = self.recent.len() / 2;
+            let half = (half..self.recent.len()).find(|at| self.recent.is_char_boundary(*at)).unwrap_or(half);
+            self.forgotten += units(&self.recent[..half]);
+            self.recent.drain(..half);
+        }
+    }
+}
+
 type Shaped = (Arc<Row>, Vec<Letters>);
 
 pub struct TerminalView {
@@ -227,12 +271,7 @@ pub struct TerminalView {
     wanted: Option<GridSize>,
     cell: CellSize,
     rows: Vec<Shaped>,
-    /// Text the input method may still change. The program does not have it yet.
-    composing: String,
-    /// The input method has said so. Otherwise it is a syllable that it can only replace.
-    is_marked: bool,
-    /// What was typed right before that, since the last key that did something else.
-    recent: String,
+    writing: Writing,
     _blur: Option<Subscription>,
     began: Instant,
     is_selecting: bool,
@@ -276,9 +315,7 @@ impl TerminalView {
             wanted: None,
             cell: CellSize { width: 8.0, height: 16.0 },
             rows: Vec::new(),
-            composing: String::new(),
-            is_marked: false,
-            recent: String::new(),
+            writing: Writing::default(),
             _blur: None,
             began: Instant::now(),
             is_selecting: false,
@@ -321,7 +358,7 @@ impl TerminalView {
         // The input method may be in the middle of a word, and then needs also Enter and the arrows.
         let is_korean = event.keystroke.key_char.as_deref().is_some_and(|text| text.chars().any(hangul::is_letter));
         let is_text = keys::is_text(&event.keystroke, is_alt);
-        if self.is_marked || is_text && (is_korean || !self.emulator.wants_all_keys()) {
+        if self.writing.marked.is_some() || is_text && (is_korean || !self.emulator.wants_all_keys()) {
             return;
         }
         // Shortcuts of the window have been looked at already. Others with Command do nothing in a terminal.
@@ -331,37 +368,45 @@ impl TerminalView {
         cx.stop_propagation();
         cx.notify();
         let is_plain = event.keystroke.modifiers == Modifiers::default();
-        if let Some(last) = self.composing.chars().last().filter(|_| is_plain && event.keystroke.key == "backspace") {
-            self.composing.pop();
-            self.composing.extend(hangul::take_back(last));
+        let last = self.writing.composing.chars().last();
+        if let Some(last) = last.filter(|_| is_plain && event.keystroke.key == "backspace") {
+            self.writing.composing.pop();
+            self.writing.composing.extend(hangul::take_back(last));
             return;
         }
         self.finish(cx);
-        self.recent.clear();
+        self.writing.forget();
         let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
         self.type_in(bytes);
     }
 
     /// Sends what was still being composed.
     fn finish(&mut self, cx: &mut Context<Self>) {
-        self.is_marked = false;
-        let text = std::mem::take(&mut self.composing);
+        self.writing.marked = None;
+        let text = std::mem::take(&mut self.writing.composing);
         let bytes = or_nothing(self.emulator.text(&text));
         self.type_in(bytes);
-        self.recent.push_str(&text);
-        if self.recent.len() > MOST_RECENT || text.contains(char::is_control) {
-            self.recent.clear();
-        }
+        self.writing.typed(&text);
         cx.notify();
     }
 
+    /// Whoever writes into this view goes on in another one of the same terminal.
+    pub(crate) fn hand_over(&mut self) -> Writing {
+        std::mem::take(&mut self.writing)
+    }
+
+    pub(crate) fn take_over(&mut self, writing: Writing) {
+        self.writing = writing;
+    }
+
     /// Changes a part of what was typed last. Without a range, what is marked, or nothing. The program is told to erase what
-    /// it has already.
-    fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
-        let sent = units(&self.recent);
-        let all: Vec<u16> = self.recent.encode_utf16().chain(self.composing.encode_utf16()).collect();
-        let marked = if self.is_marked { sent } else { all.len() };
-        let range = range.unwrap_or(marked..all.len());
+    /// it has already. Returns where the text is in what is composed now.
+    fn replace(&mut self, range: Option<Range<usize>>, text: &str) -> Range<usize> {
+        let (sent, forgotten) = (units(&self.writing.recent), self.writing.forgotten);
+        let all: Vec<u16> = self.writing.recent.encode_utf16().chain(self.writing.composing.encode_utf16()).collect();
+        let marked = self.writing.marked.clone().map(|marked| sent + marked.start..sent + marked.end);
+        let range = range.map(|range| range.start.saturating_sub(forgotten)..range.end.saturating_sub(forgotten));
+        let range = range.or(marked).unwrap_or(all.len()..all.len());
         let start = range.start.min(all.len());
         let end = range.end.clamp(start, all.len());
         let from = start.min(sent);
@@ -371,8 +416,9 @@ impl TerminalView {
             let bytes = or_nothing(self.emulator.press(&key));
             self.type_in(bytes);
         }
-        self.recent = text_of(&all[..from]);
-        self.composing = text_of(&all[from..start]) + text + &text_of(&all[end..]);
+        self.writing.recent = text_of(&all[..from]);
+        self.writing.composing = text_of(&all[from..start]) + text + &text_of(&all[end..]);
+        start - from..start - from + units(text)
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -396,7 +442,7 @@ impl TerminalView {
     /// Types text somebody copied. Unless they have confirmed it, not when it could run commands.
     pub fn paste(&mut self, text: &str, is_confirmed: bool, cx: &mut Context<Self>) {
         self.finish(cx);
-        self.recent.clear();
+        self.writing.forget();
         match self.emulator.paste(text, is_confirmed) {
             Ok(Ok(bytes)) => self.type_in(bytes),
             Ok(Err(UnsafePaste)) => cx.emit(TerminalSignal::UnsafePaste(text.to_owned())),
@@ -413,7 +459,7 @@ impl TerminalView {
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.finish(cx);
-        self.recent.clear();
+        self.writing.forget();
         let spot = self.spot(event.position);
         // Shift selects also while the program follows the mouse.
         if self.emulator.follows_mouse() && !event.modifiers.shift {
@@ -532,7 +578,7 @@ impl TerminalView {
     fn draw_cursor(&self, cursor: &Cursor, frame: &Frame, window: &mut Window, cx: &mut App) {
         let place = self.cell_bounds(cursor.column, cursor.row, cursor.width);
         let color = hsla(cursor.color);
-        if !self.composing.is_empty() {
+        if !self.writing.composing.is_empty() {
             let ink = Ink {
                 color: frame.foreground,
                 is_bold: false,
@@ -541,7 +587,7 @@ impl TerminalView {
                 underline: Some((Underline::Single, frame.foreground)),
                 is_struck: false,
             };
-            for run in composed(&self.composing, cursor.column, &ink) {
+            for run in composed(&self.writing.composing, cursor.column, &ink) {
                 let below = self.cell_bounds(run.column, cursor.row, run.width);
                 window.paint_quad(fill(below, hsla(frame.background)));
                 self.look.shape_at(&run, self.cell, window).paint(below, window, cx);
@@ -604,22 +650,25 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let units: Vec<u16> = self.recent.encode_utf16().chain(self.composing.encode_utf16()).collect();
-        let range = range.start.min(units.len())..range.end.min(units.len());
+        let (writing, first) = (&self.writing, self.writing.forgotten);
+        let units: Vec<u16> = writing.recent.encode_utf16().chain(writing.composing.encode_utf16()).collect();
+        let own = |at: usize| at.saturating_sub(first).min(units.len());
+        let range = own(range.start)..own(range.end);
         // An empty answer would say that there is text, and that it is empty.
         let text = String::from_utf16_lossy(units.get(range.clone()).filter(|units| !units.is_empty())?);
-        *adjusted = Some(range);
+        *adjusted = Some(first + range.start..first + range.end);
         Some(text)
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let end = units(&self.recent) + units(&self.composing);
+        // While it marks something, the cursor stands behind that.
+        let end = self.writing.marked.as_ref().map_or(self.writing.end(), |marked| self.writing.sent() + marked.end);
         Some(UTF16Selection { range: end..end, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let start = units(&self.recent);
-        self.is_marked.then(|| start..start + units(&self.composing))
+        let start = self.writing.sent();
+        self.writing.marked.as_ref().map(|marked| start + marked.start..start + marked.end)
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -635,21 +684,23 @@ impl EntityInputHandler for TerminalView {
     ) {
         let mut letters = text.chars();
         let letter = letters.next().filter(|letter| letters.next().is_none() && hangul::is_letter(*letter));
-        let last = self.composing.chars().last().filter(|_| !self.is_marked && range.is_none());
+        let is_marked = self.writing.marked.is_some();
+        let last = self.writing.composing.chars().last().filter(|_| !is_marked && range.is_none());
         if let Some((done, new)) = last.zip(letter).and_then(|(last, letter)| hangul::add(last, letter)) {
-            self.composing.pop();
-            self.composing.extend(done.into_iter().chain([new]));
+            self.writing.composing.pop();
+            self.writing.composing.extend(done.into_iter().chain([new]));
         } else {
             self.replace(range, text);
         }
-        if std::mem::take(&mut self.is_marked) {
+        if is_marked {
             return self.finish(cx);
         }
         // The input method may still replace this one.
-        let last = self.composing.chars().last().filter(|last| hangul::is_korean(*last));
-        self.composing.truncate(self.composing.len() - last.map_or(0, char::len_utf8));
+        let composing = &mut self.writing.composing;
+        let last = composing.chars().last().filter(|last| hangul::is_korean(*last));
+        composing.truncate(composing.len() - last.map_or(0, char::len_utf8));
         self.finish(cx);
-        self.composing.extend(last);
+        self.writing.composing.extend(last);
     }
 
     fn replace_and_mark_text_in_range(
@@ -660,11 +711,11 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_marked && range.is_none() {
+        if self.writing.marked.is_none() && range.is_none() {
             self.finish(cx);
         }
-        self.replace(range, text);
-        self.is_marked = !self.composing.is_empty();
+        let marked = self.replace(range, text);
+        self.writing.marked = Some(marked).filter(|marked| !marked.is_empty());
         cx.notify();
     }
 

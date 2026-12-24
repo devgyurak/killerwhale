@@ -24,6 +24,11 @@ impl Default for SystemPower {
 }
 
 impl SystemPower {
+    /// Another program in the place of the one of the system, for whoever has their own, and for tests.
+    pub fn or_with(program: Option<String>) -> Self {
+        program.map_or_else(Self::default, |program| Self::new(&[&program]))
+    }
+
     /// `{pid}` stands for this process. The program has to end when that does, or when its input ends.
     pub fn new(command: &[&str]) -> Self {
         let pid = std::process::id().to_string();
