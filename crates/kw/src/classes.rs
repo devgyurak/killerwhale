@@ -16,8 +16,8 @@ use kw_app::api::{Look, Reply, Request};
 use kw_app::ports::ClassReader;
 use kw_classes::{File, LARGEST_FILE, Language, Projects, link, read};
 use kw_core::classes::{
-    Change, Class, ClassAnswer, ClassChange, ClassMap, ClassName, ClassQuery, ClassReport, MOST_CLASSES, Member,
-    MemberChange, MemberKind, Relation, RelationChange, RelationKind, around, compare,
+    Change, Class, ClassAnswer, ClassChange, ClassMap, ClassName, ClassQuery, ClassReport, MOST_CLASSES, MemberChange,
+    Relation, RelationChange, RelationKind, around, compare,
 };
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::Scope;
@@ -247,16 +247,9 @@ fn sign(change: Change) -> char {
     }
 }
 
-fn signature(member: &Member) -> String {
-    let parameters = member.parameters.as_ref().map(|all| format!("({})", all.join(", "))).unwrap_or_default();
-    let of = member.of.as_ref().filter(|of| !of.is_empty()).map(|of| format!(": {of}")).unwrap_or_default();
-    let kind = if member.kind == MemberKind::Constant && of.is_empty() { "constant " } else { "" };
-    format!("{kind}{}{parameters}{of}", member.name)
-}
-
 fn member_line(change: &MemberChange) -> String {
-    let before = change.before.as_ref().map(|old| format!("  (was {})", signature(old))).unwrap_or_default();
-    format!("  {} {}{before}", sign(change.change), signature(&change.member))
+    let before = change.before.as_ref().map(|old| format!("  (was {})", old.signature())).unwrap_or_default();
+    format!("  {} {}{before}", sign(change.change), change.member.signature())
 }
 
 fn relation_line(change: &RelationChange) -> String {

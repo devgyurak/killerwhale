@@ -100,6 +100,18 @@ impl Line {
         matches!(self, Self::Inline(Row::Removed(_) | Row::Added(_)) | Self::Sides(Pair::Changed { .. }))
     }
 
+    fn is_gone_at(self, line: u32) -> bool {
+        match self {
+            Self::Inline(Row::Removed(before)) => before == line,
+            Self::Sides(Pair::Changed { before, .. }) => before == Some(line),
+            _ => false,
+        }
+    }
+
+    fn is_only_gone(self) -> bool {
+        matches!(self, Self::Inline(Row::Removed(_)) | Self::Sides(Pair::Changed { after: None, .. }))
+    }
+
     /// Its number in the new version, or in the old one if it is gone.
     fn number(self) -> u32 {
         match self {
@@ -331,6 +343,16 @@ impl Sheet {
         Some(((file.area, file.path.clone()), line))
     }
 
+    /// The item that shows a line of the new version, or of the old one, also when it is folded away there.
+    pub fn at_line(&self, key: &Key, line: u32, is_gone: bool) -> Option<usize> {
+        let section = self.find(key)?;
+        let lines = &self.sections[section].lines;
+        let own = if is_gone { lines.iter().position(|it| it.is_gone_at(line)) } else { None };
+        let is_before = |it: &Line| !it.is_only_gone() && it.number() <= line;
+        let at = own.or_else(|| lines.iter().rposition(is_before)).unwrap_or(0);
+        Some((self.items(section).start + 1 + at).min(self.items(section).end - 1))
+    }
+
     /// The item at a place, or the closest one that is left.
     pub fn at_place(&self, (key, line): &(Key, Option<u32>)) -> Option<usize> {
         let section = self.find(key)?;
@@ -443,6 +465,28 @@ mod tests {
         assert!(changed && a.is_stale && matches!(a.load, Load::Ready(_)));
         assert_eq!(sheet.at_place(&place), Some(5 + 2));
         assert!(!sheet.update(vec![file("0", 1), file("a", 2), file("b", 1)]));
+    }
+
+    #[rstest]
+    #[case::removed(1, true, 2)]
+    #[case::added(1, false, 3)]
+    #[case::folded(9, false, 7)]
+    #[case::not_really_removed(9, true, 7)]
+    #[case::last(19, false, 12)]
+    #[case::beyond_the_end(500, false, 12)]
+    fn given_line_of_one_version_when_looking_for_it_then_the_item_that_shows_it_is_found(
+        #[case] line: u32,
+        #[case] is_gone: bool,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let sheet = sheet();
+
+        // When
+        let found = sheet.at_line(&(Area::Changes, "a".into()), line, is_gone);
+
+        // Then
+        assert_eq!(found, Some(expected));
     }
 
     /// Why no lines are shown.

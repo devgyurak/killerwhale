@@ -127,6 +127,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
         KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
         KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
+        KeyBinding::new("alt-c", review::ToggleClasses, Some(review::CONTEXT)),
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),

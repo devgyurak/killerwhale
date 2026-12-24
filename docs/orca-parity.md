@@ -111,7 +111,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
 | VSCode-style code editor and per-language linting | User decision | planned |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
-| Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`; the diagram in the window is planned | in progress |
+| Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 
 ## Moving the pinned commit
 

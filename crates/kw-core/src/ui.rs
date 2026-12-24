@@ -25,6 +25,8 @@ pub struct ReviewStyle {
     pub wraps: bool,
     /// Also lines that differ only in the space around them.
     pub shows_whitespace: bool,
+    /// A diagram of the changed classes instead of the lines.
+    pub shows_classes: bool,
 }
 
 /// Every field may be missing: an older or newer version may have written it.

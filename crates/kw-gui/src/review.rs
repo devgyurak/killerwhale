@@ -2,13 +2,14 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, Focusable, Font, Hsla, InteractiveElement, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, Render, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Window, actions, div, list, px,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, ScrollEvent, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions, div, list, px,
 };
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::diff::{Pair, Row, Whitespace};
@@ -17,6 +18,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree};
 use kw_core::ui::ReviewStyle;
 
+use crate::classes::{ClassSignal, ClassView};
 use crate::link::{Shared, off_thread};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::syntax::draw;
@@ -31,7 +33,7 @@ const MOST_AT_ONCE: usize = 3;
 /// Items that are drawn beyond what is visible.
 const BEYOND: f32 = 300.0;
 
-actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace]);
+actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses]);
 
 /// What another part of the window has to do.
 pub enum ReviewSignal {
@@ -56,6 +58,10 @@ pub struct Review {
     cursor: Option<usize>,
     /// Shown as soon as it is in the list.
     goal: Option<Key>,
+    /// A line to show as soon as its file is compared, and whether it is one of the old version.
+    wanted: Option<(Key, u32, bool)>,
+    /// Made when somebody looks at it for the first time.
+    classes: Option<(Entity<ClassView>, Subscription)>,
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
@@ -143,6 +149,8 @@ impl Review {
             left: px(0.0),
             cursor: None,
             goal: None,
+            wanted: None,
+            classes: None,
             is_listed: false,
             error: None,
             left_out: 0,
@@ -165,6 +173,13 @@ impl Review {
             return;
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
+        // What nobody looks at is read again when somebody does.
+        if !is_first && !matches!(self.scope, Scope::Commit(_)) {
+            match &self.classes {
+                Some((view, _)) if self.style.shows_classes => view.update(cx, ClassView::refresh),
+                _ => self.classes = None,
+            }
+        }
         match self.scope {
             Scope::Uncommitted => {
                 let comparison = |area| if area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
@@ -267,6 +282,50 @@ impl Review {
         cx.notify();
     }
 
+    fn class_view(&mut self, cx: &mut Context<Self>) -> Entity<ClassView> {
+        if let Some((view, _)) = &self.classes {
+            return view.clone();
+        }
+        let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
+        let view = cx.new(|cx| ClassView::new(workspace, scope, backend, cx));
+        let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
+            review.show_line(path, *line, *is_gone, cx);
+        });
+        self.classes = Some((view.clone(), signals));
+        view
+    }
+
+    /// Leaves the classes for the lines of a file.
+    fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
+        let is_it = |file: &ChangedFile| file.path == path || is_gone && file.original.as_deref() == Some(path);
+        let files = self.sheet.sections().iter().map(|section| &section.file).filter(|file| is_it(file));
+        // What is not staged is newer.
+        let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return };
+        let key = (file.area, file.path.clone());
+        self.style(|style| style.shows_classes = false, cx);
+        self.show(key.clone(), cx);
+        self.wanted = Some((key, line, is_gone));
+        self.show_wanted();
+    }
+
+    fn show_wanted(&mut self) {
+        let Some((key, line, is_gone)) = &self.wanted else { return };
+        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at].load);
+        match section {
+            Some(Load::Ready(_)) => {}
+            Some(Load::Waiting | Load::Loading) => return,
+            _ => {
+                self.wanted = None;
+                return;
+            }
+        }
+        if let Some(at) = self.sheet.at_line(key, *line, *is_gone) {
+            self.cursor = Some(at);
+            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(4), offset_in_item: px(0.0) });
+        }
+        self.wanted = None;
+    }
+
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         let (before, now) = change(&mut self.sheet);
         self.cursor = None;
@@ -301,6 +360,7 @@ impl Review {
                 review.loading.remove(&key);
                 if let Some(section) = review.sheet.find(&key) {
                     review.splice(|sheet| sheet.change(section, |section| section.load = loaded));
+                    review.show_wanted();
                 }
                 cx.notify();
             });
@@ -562,7 +622,7 @@ impl Review {
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let files = self.sheet.sections().len();
         let sum = |count: fn(LineCount) -> u32| {
@@ -582,9 +642,11 @@ impl Review {
                 .hover(|style| style.text_color(palette.text))
                 .child(label)
         };
-        let ReviewStyle { is_split, wraps, shows_whitespace } = self.style;
+        let ReviewStyle { is_split, wraps, shows_whitespace, shows_classes } = self.style;
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);
-        div()
+        let switch =
+            |shows: bool| cx.listener(move |review, _, _, cx| review.style(|style| style.shows_classes = shows, cx));
+        let bar = div()
             .flex()
             .flex_none()
             .items_center()
@@ -594,7 +656,12 @@ impl Review {
             .text_size(px(11.5))
             .border_b_1()
             .border_color(palette.line)
-            .child(div().flex_none().child(if files == 1 { "1 file".to_owned() } else { format!("{files} files") }))
+            .child(toggle("lines", "Lines", !shows_classes).on_click(switch(false)))
+            .child(toggle("classes", "Classes", shows_classes).on_click(switch(true)));
+        if let Some((view, _)) = self.classes.as_ref().filter(|_| shows_classes) {
+            return bar.child(view.update(cx, |view, cx| view.controls(cx)));
+        }
+        bar.child(div().flex_none().child(if files == 1 { "1 file".to_owned() } else { format!("{files} files") }))
             .children(counts(Some(lines), &palette))
             .child(div().flex_1())
             .child(
@@ -634,7 +701,9 @@ impl Render for Review {
         let centered = |text: String| {
             div().flex_1().flex().items_center().justify_center().text_color(palette.dim).child(text).into_any_element()
         };
+        let classes = self.style.shows_classes.then(|| self.class_view(cx));
         let content = match (&self.error, self.is_listed) {
+            _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(format!("The changes could not be read: {why}")),
             (None, false) => centered("Looking for changes\u{2026}".to_owned()),
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered("Nothing changed".to_owned()),
@@ -679,6 +748,9 @@ impl Render for Review {
             }))
             .on_action(cx.listener(|review, _: &ToggleWhitespace, _, cx| {
                 review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+            }))
+            .on_action(cx.listener(|review, _: &ToggleClasses, _, cx| {
+                review.style(|style| style.shows_classes = !style.shows_classes, cx);
             }))
             .size_full()
             .flex()

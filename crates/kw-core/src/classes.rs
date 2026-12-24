@@ -107,6 +107,14 @@ impl Member {
         self.name == other.name && self.from == other.from && self.kind == other.kind
     }
 
+    /// Its name with what the source says about it.
+    pub fn signature(&self) -> String {
+        let parameters = self.parameters.as_ref().map(|all| format!("({})", all.join(", "))).unwrap_or_default();
+        let of = self.of.as_ref().filter(|of| !of.is_empty()).map(|of| format!(": {of}")).unwrap_or_default();
+        let kind = if self.kind == MemberKind::Constant && of.is_empty() { "constant " } else { "" };
+        format!("{kind}{}{parameters}{of}", self.name)
+    }
+
     fn has_signature_of(&self, other: &Self) -> bool {
         self.parameters == other.parameters && self.of == other.of
     }
@@ -284,6 +292,27 @@ pub enum ClassAnswer {
 }
 
 impl ClassChanges {
+    /// Adds what is only in the other one. What is in both stays as it is here, with the members of the other one if they
+    /// are missing here.
+    pub fn join(&mut self, other: &Self) {
+        let known: HashMap<_, _> =
+            self.classes.iter().enumerate().map(|(at, class)| (class.class.id.clone(), at)).collect();
+        for class in &other.classes {
+            match known.get(&class.class.id) {
+                Some(at) if self.classes[*at].members.is_empty() => {
+                    self.classes[*at].members.clone_from(&class.members);
+                }
+                Some(_) => {}
+                None => self.classes.push(class.clone()),
+            }
+        }
+        let ends = |it: &RelationChange| (it.relation.from.clone(), it.relation.to.clone(), it.relation.kind);
+        let drawn: HashSet<_> = self.relations.iter().map(ends).collect();
+        self.relations.extend(other.relations.iter().filter(|it| !drawn.contains(&ends(it))).cloned());
+        let missing: Vec<_> = other.unresolved.iter().filter(|it| !self.unresolved.contains(it)).cloned().collect();
+        self.unresolved.extend(missing);
+    }
+
     /// Drops what is too much, neighbours first, and tells how many classes that were.
     pub fn limit(&mut self, most: usize) -> u32 {
         let all = self.classes.len();
@@ -576,6 +605,30 @@ mod tests {
         let ends: Vec<_> = changes.relations.iter().map(|it| (&*it.relation.from, &*it.relation.to)).collect();
         assert_eq!(ends, [("b", "c")]);
         assert_eq!(changes.limit(2), 0);
+    }
+
+    #[test]
+    fn given_changes_and_what_is_around_a_class_when_joining_then_changes_stay_and_the_rest_is_added() {
+        // Given
+        let extends = |from, to| relation(from, RelationKind::Extends, to);
+        let old = map(vec![class("base", vec![]), class("far", vec![])], vec![extends("base", "far")]);
+        let new_class = class("new", vec![member("pay", "int", 1)]);
+        let base = class("base", vec![member("id", "int", 1)]);
+        let new =
+            map(vec![base, class("far", vec![]), new_class], vec![extends("base", "far"), extends("new", "base")]);
+        let old = map(vec![new.classes[0].clone(), old.classes[1].clone()], old.relations);
+        let mut changes = compare(&old, &new);
+        let before = seen(&changes).len();
+
+        // When
+        changes.join(&around(&new, &HashSet::from(["base".to_owned()])));
+
+        // Then
+        assert_eq!(before, 2);
+        assert_eq!(seen(&changes), [("base", Change::Same), ("new", Change::Added), ("far", Change::Same)]);
+        assert_eq!(changes.classes[0].members.len(), 1);
+        let drawn: Vec<_> = changes.relations.iter().map(|it| (&*it.relation.from, it.change)).collect();
+        assert_eq!(drawn, [("new", Change::Added), ("base", Change::Same)]);
     }
 
     #[test]
