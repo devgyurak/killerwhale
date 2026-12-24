@@ -642,11 +642,11 @@ impl Sessions {
             let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
             let here = processes.cwd(process.pid).map(is_inside);
             match (terminal, here) {
+                // It has ended since they were listed. A terminal where something is built starts many short ones.
+                (_, None) if processes.session_of(process.pid).is_none() => {}
                 (Some(terminal), Some(true)) => drop(inside.terminals.insert(terminal.clone())),
-                // Of another user. It may be anywhere, unless it is gone already.
-                (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
-                    inside.unclear.insert(terminal.clone());
-                }
+                // Of another user. It may be anywhere.
+                (Some(terminal), None) => drop(inside.unclear.insert(terminal.clone())),
                 (None, here)
                     if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
                         && !is_harmless(process, parent) =>
@@ -691,10 +691,17 @@ impl Sessions {
                     of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
                 })
                 .filter(|_| !is_held);
-            let cwd = own
-                .filter(|_| start.is_some())
-                .and_then(|own| own.rebased(&session.cwd))
-                .or_else(|| of(&session.cwd).filter(|_| !is_there(&session.cwd))?.rebased(&session.cwd));
+            // One that is held was moved along only if that folder is in the new place.
+            let held = live.get(&session.id).and_then(|live| live.folder.as_ref()?.path());
+            let went_along =
+                |own: &&Move| held.as_ref().map_or(start.is_some(), |now| now.starts_with(own.to.as_path()));
+            let along = |dir: &Path| {
+                let own = own.filter(went_along).and_then(|own| own.rebased(dir));
+                own.or_else(|| of(dir).filter(|_| !is_there(dir))?.rebased(dir))
+            };
+            // A shell reports the way it went, which may lead through links such as `/tmp` on macOS.
+            let real = || self.ports.files.canonicalize_lossy(&session.cwd).ok();
+            let cwd = along(&session.cwd).or_else(|| along(real()?.as_path()));
             if start.is_some() || cwd.is_some() {
                 session.start_dir = start.unwrap_or_else(|| session.start_dir.clone());
                 session.cwd = cwd.unwrap_or_else(|| session.cwd.clone());

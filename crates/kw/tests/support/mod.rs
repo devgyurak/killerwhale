@@ -3,8 +3,10 @@
 #![allow(dead_code, reason = "every test file uses a part of it")]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 
+use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kw_app::api::Caller;
@@ -12,7 +14,12 @@ use kw_ipc::{Client, Endpoint};
 
 pub struct World {
     dir: tempfile::TempDir,
+    /// Waits for a line. When this test is killed, which runs no `drop`, it hears the end of it and ends the daemon. Those
+    /// that were left behind looked for agents all the time, and slowed down the next run until it was killed, too.
+    guard: std::process::Child,
 }
+
+const GUARD: &str = r#"read -r line || exec "$0" daemon stop --force"#;
 
 pub fn isolated(command: &mut Command, home: &Path) {
     command
@@ -28,7 +35,12 @@ pub fn isolated(command: &mut Command, home: &Path) {
 impl World {
     /// A home with one monorepo in it.
     pub fn new() -> Self {
-        let world = Self { dir: tempfile::tempdir().unwrap() };
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = Command::new("/bin/sh");
+        isolated(&mut guard, dir.path());
+        guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).current_dir(dir.path()).process_group(0);
+        let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let world = Self { dir, guard };
         let app = world.path("app/packages/web");
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("main.ts"), "one\n").unwrap();
@@ -142,5 +154,7 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         let _ = self.command(&self.path(""), &["daemon", "stop", "--force"]).output();
+        let _ = self.guard.stdin.take().map(|mut input| input.write_all(b"done\n"));
+        let _ = self.guard.wait();
     }
 }

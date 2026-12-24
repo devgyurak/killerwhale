@@ -78,6 +78,7 @@ impl From<WorkspaceError> for Failure {
             }
             WorkspaceError::NamesExhausted(_)
             | WorkspaceError::Replaced(_)
+            | WorkspaceError::Moved { .. }
             | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
             WorkspaceError::Blocked(_) => FailureKind::Blocked,
             WorkspaceError::Store(_) | WorkspaceError::Git(_) | WorkspaceError::Corrupt(_) => FailureKind::Unavailable,
@@ -181,7 +182,14 @@ impl Engine {
             Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
-        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir));
+        // A worktree or repository inside of the one we know.
+        let may_be_other = |dir: &Path| {
+            let around = CanonicalPath::new(dir).ok().and_then(|dir| project::owner(&dir, &view.workspaces));
+            let Some(root) = around.map(|w| w.path.as_path()) else { return false };
+            let between = dir.ancestors().take_while(|above| *above != root);
+            between.map(|above| above.join(".git")).any(|git| self.files.may_exist(&git))
+        };
+        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir), may_be_other);
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -258,9 +266,14 @@ impl Engine {
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found = project_of(&*self.git, &view.projects, &place);
-        // A worktree that was deleted, and its folder made again as a part of the one around it, or as a worktree of
-        // another project.
-        let is_replaced = |w: &Workspace| w.path == top && found.is_some_and(|project| project.id != w.project);
+        // A worktree that was deleted or moved, and its folder made again as a part of the one around it, or as another
+        // worktree, maybe of another project.
+        let is_other_folder = |w: &Workspace| {
+            let now = self.files.identity(w.path.as_path());
+            now.is_some() && w.identity.is_some() && now != w.identity
+        };
+        let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
+        let is_replaced = |w: &Workspace| w.path == top && (is_of_other(w) || is_other_folder(w));
         let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
         let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;
@@ -585,7 +598,7 @@ impl Engine {
                 let plan = self.workspaces().plan_removal(&workspace, mode)?;
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
-            Request::RemoveWorktree { workspace, mode, confirmed } => {
+            Request::RemoveWorktree { workspace, path, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
@@ -594,7 +607,7 @@ impl Engine {
                 let mut unclear = 0;
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
-                    let checked = self.change(|w| w.check_removal(&workspace, mode, &confirmed));
+                    let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
                     checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                     let target = self.workspace(&workspace)?;
                     if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
@@ -610,7 +623,7 @@ impl Engine {
                 }
                 // The agents of the terminals that were ended would still count.
                 self.find_agents();
-                let removed = self.change(|w| w.remove_with(&workspace, mode, &confirmed, unclear));
+                let removed = self.change(|w| w.remove_with(&workspace, &path, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
                     archive: removed.archive,

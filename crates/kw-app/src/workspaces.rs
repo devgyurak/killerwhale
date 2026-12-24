@@ -43,6 +43,8 @@ pub enum WorkspaceError {
     NamesExhausted(String),
     #[error("{} is no longer the worktree it was; move it away, or take it off the list with `git worktree prune`", .0.display())]
     Replaced(PathBuf),
+    #[error("nothing was removed: the worktree at {} was moved to {}; look at both, then try again", .from.display(), .to.display())]
+    Moved { from: PathBuf, to: PathBuf },
     #[error("needs confirmation before removal: {0:?}")]
     Blocked(Vec<Blocker>),
     #[error("stored data is unreadable: {0}")]
@@ -512,15 +514,21 @@ impl Workspaces {
         Ok(RemovalPlan { facts, blockers, seen })
     }
 
-    /// How it can be removed. An error when the user has not confirmed everything that would be lost.
+    /// How it can be removed. An error when the user has not confirmed everything that would be lost, or when it is not
+    /// where they have seen it.
     pub fn check_removal(
         &mut self,
         id: &WorkspaceId,
+        seen: &Path,
         mode: RemovalMode,
         confirmed: &[Blocker],
     ) -> Result<(RemovalMode, RemovalPlan), WorkspaceError> {
         let project = self.workspace(id)?.project.clone();
         self.refresh(&project)?;
+        let now = self.workspace(id)?.path.as_path();
+        if now != seen {
+            return Err(WorkspaceError::Moved { from: seen.to_path_buf(), to: now.to_path_buf() });
+        }
         // There is nothing left to archive.
         let mode = if self.is_gone(self.workspace(id)?) { RemovalMode::Delete } else { mode };
         let plan = self.plan_removal(id, mode)?;
@@ -535,7 +543,8 @@ impl Workspaces {
         mode: RemovalMode,
         confirmed: &[Blocker],
     ) -> Result<Removed, WorkspaceError> {
-        self.remove_with(id, mode, confirmed, u32::MAX)
+        let seen = self.workspace(id)?.path.as_path().to_path_buf();
+        self.remove_with(id, &seen, mode, confirmed, u32::MAX)
     }
 
     /// Same, but refuses when more than `terminals` run there. The user confirmed the end of those that were there, and
@@ -543,11 +552,12 @@ impl Workspaces {
     pub fn remove_with(
         &mut self,
         id: &WorkspaceId,
+        seen: &Path,
         mode: RemovalMode,
         confirmed: &[Blocker],
         terminals: u32,
     ) -> Result<Removed, WorkspaceError> {
-        let (mode, plan) = self.check_removal(id, mode, confirmed)?;
+        let (mode, plan) = self.check_removal(id, seen, mode, confirmed)?;
         if matches!(plan.facts.live_sessions, Known::Yes(running) if running > terminals) {
             return Err(WorkspaceError::Blocked(vec![Blocker::LiveSessions]));
         }
