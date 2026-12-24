@@ -1786,3 +1786,28 @@ fn given_terminal_behind_another_when_it_rings_then_its_tab_has_a_bell_until_som
     assert_eq!(behind, [true, false]);
     assert!(!has_rung(&desk, "se_1"));
 }
+
+#[rstest]
+#[case::usual("", "")]
+#[case::follows_the_mouse("\u{1b}[?1000h\u{1b}[?1006h", "x")]
+fn given_program_when_right_clicking_then_a_menu_opens_unless_the_program_gets_the_mouse(
+    #[case] output: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.daemon.print("se_1", Output::Bytes(output.as_bytes().to_vec()));
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Right, 700.0, 300.0);
+    // An open menu has the keyboard.
+    desk.write("x");
+
+    // Then
+    let typed = desk.daemon.typed("se_1");
+    assert_eq!(typed.contains("\u{1b}[<2;"), !expected.is_empty(), "{typed:?}");
+    assert_eq!(&typed[typed.len() - expected.len()..], expected);
+    assert_eq!(typed.is_empty(), expected.is_empty());
+}
