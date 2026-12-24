@@ -259,7 +259,7 @@ fn given_name_when_creating_a_worktree_then_it_is_shown_with_a_terminal() {
     desk.opened("se_9");
 
     // Then
-    assert!(desk.daemon.asked(|request| creates(request, "pr_1", "tidy up")));
+    desk.asked("a worktree", |request| creates(request, "pr_1", "tidy up"));
     assert_eq!(desk.selected(), "ws_9");
 }
 
@@ -339,7 +339,7 @@ fn given_agents_that_wait_when_pressing_the_key_for_the_next_then_the_question_c
 
     // Then
     assert_eq!([first, second, desk.selected()], ["ws_3", "ws_4", "ws_2"].map(str::to_owned));
-    assert!(desk.daemon.asked(|request| sees(request, "ag_3")));
+    desk.asked("has seen the agent", |request| sees(request, "ag_3"));
 }
 
 #[test]

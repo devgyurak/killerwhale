@@ -730,8 +730,8 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
         }
         other => other?,
     }
-    // The lock is free once the process is really gone.
-    let until = Instant::now() + Duration::from_secs(15);
+    // The lock is free once the process is really gone. Longer than the daemon gives itself for its end.
+    let until = Instant::now() + Duration::from_secs(30);
     while endpoint.lock()?.is_none() {
         if Instant::now() > until {
             return Err("the daemon did not end in time".into());
