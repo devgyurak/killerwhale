@@ -26,7 +26,9 @@ use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_desktop::Helper;
 use kw_git::SystemGit;
-use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
+use kw_host::{
+    DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses, missing_language,
+};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
@@ -237,6 +239,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
         .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name) || name == AWAKE_WITH))
+        .envs(missing_language().map(|language| ("LANG", language)))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")

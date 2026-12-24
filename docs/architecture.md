@@ -63,7 +63,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds, including jobs that were started while the session was ending. When the system does not list the programs, it is asked again, for up to 30 seconds. <!-- sync: crates/kw-term/src/lib.rs::LONGEST_UNKNOWN --> Programs that left the session (`setsid`) and jobs in the background of a shell that ended by itself are not touched. They count as running in their folder.
 - What a client types goes only to the run of the terminal it is attached to. After a restart the new program does not get it.
 - `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`). The terminal around it would answer them a second time. Folders a program reports are dropped when they contain control characters. When it is told to end, it puts the terminal back first, after two seconds also while that terminal takes no more output. <!-- sync: crates/kw/src/attach.rs::PATIENCE -->
-- Children start with the variables a desktop gives every application (`kw_core::environment`), and the login shell adds the rest. What the terminal or agent that happened to start the daemon had set, Orca included, does not reach them.
+- Children start with the variables a desktop gives every application (`kw_core::environment`), and the login shell adds the rest. macOS gives applications no `LANG`, so the daemon starts with the language of the user, or with `en_US.UTF-8`. <!-- sync: crates/kw-host/src/language.rs::missing_language --> What the terminal or agent that happened to start the daemon had set, Orca included, does not reach them.
 - A session belongs to the workspace that contains the folder it was started in. Links in that folder are resolved once, at the start, so a link that changes later, or takes the place of the folder, does not move the session. A folder that is moved while the terminal runs takes it along when a workspace has the new place. The workspace is worked out again after every change, so a terminal started before its project was added is not lost.
 - No terminal can start in a workspace that is being removed, and one that is starting already blocks the removal.
 
@@ -206,6 +206,15 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 | Longest time the window did not answer while showing terminals with full history | 71 ms, and below 2 ms in half of the turns |
 | One quiet terminal | The daemon uses 0.2 % of one core |
 
+## Packages
+
+`scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there.
+
+- **macOS**: `killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it.
+- **Linux**: an archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop.
+- Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
+- `assets/icon.py` draws the icon as SVG and as pixels from the same shapes.
+
 ## Workspace settings
 
 Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.
@@ -334,3 +343,5 @@ Agents implement the recommended option first and record it here. Report them to
 | Computer use without private calls | Orca reaches windows in the background with private functions of macOS. We refuse the pointer there, and the agent asks the user for `--restore-window` |
 | Permission for computer use | Given to `kw-computer` alone. macOS ties it to the signature, so a build without a stable signing identity loses it with every update. Releases need a developer certificate |
 | Computer use for every agent | Any agent in a terminal can use it once the user has allowed the helper. There is no list of allowed applications, only of refused ones, as in Orca |
+| Packages | An app that is signed only locally, and an archive for Linux. Other computers need a certificate of Apple, and packages for distributions can follow when there are releases |
+| License | MIT, in the name of "The killerwhale authors" |
