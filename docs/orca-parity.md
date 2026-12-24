@@ -43,6 +43,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
+| A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
@@ -71,10 +72,16 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | --- | --- |
 | An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
 | Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
+| `kw agent start --worktree` names a folder below the worktree, also as `.` | Starts in that folder, and belongs to the worktree |
+| git fails while an agent is found in a worktree inside of another one that is not listed yet | Belongs to no workspace until git answers, and never to the one around it |
+| A script of the user starts the agent in another folder, or becomes the agent there with `exec` | The agent belongs to the folder it runs in itself, not to that of the script |
+| An agent starts another one in another worktree | Stays with its own workspace. One that an interpreter runs looks like a script until it has reported through a hook, so before that it is taken for being where one of its own kind is that it has started |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
-| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, as far as the volume ignores letter case |
+| The worktree is moved while the agent runs, also when another worktree takes its old place | Stays with its own workspace. The process tells where it is now, and where the system does not tell, the move does |
+| Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, made again with its name written differently, or it or a folder above it was renamed that way, as far as the volume ignores letter case |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
+| A link to another worktree is in the place of a deleted one, also a locked one | Belongs to the worktree the link leads to |
 | Names share only a prefix, like `/w/app` and `/w/app-old` | Different workspaces |
 | A subfolder is added as a project | Find and register the repository, and remember the chosen folder as the start location |
 | Started in a linked worktree of a repository made with `--separate-git-dir`, where git cannot tell the main folder | Belongs to that worktree, if the repository is a project. If not, `project add` asks for the main folder |

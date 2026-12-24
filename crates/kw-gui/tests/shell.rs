@@ -232,6 +232,10 @@ fn plan(request: &Request) -> Option<Result<Reply, Failure>> {
     Some(Ok(Reply::Plan { facts: Box::new(facts()), blockers }))
 }
 
+fn removes(request: &Request, place: &str) -> bool {
+    matches!(request, Request::RemoveWorktree { path, .. } if path == Path::new(place))
+}
+
 fn selected(id: &str) -> Ui {
     Ui { selected: Some(kw_core::id::WorkspaceId::new(id)), ..Ui::default() }
 }
@@ -329,6 +333,31 @@ fn given_changes_that_would_be_lost_when_removing_then_nothing_happens_before_ea
 
     // Then
     assert!(!desk.daemon.asked(|request| matches!(request, Request::RemoveWorktree { .. })));
+}
+
+/// The daemon refuses when the worktree is not where the user has seen it, so it has to be told that place.
+#[test]
+fn given_worktree_that_moves_after_the_question_when_removing_then_the_place_the_user_saw_is_sent() {
+    // Given
+    let mut desk = desk(selected("ws_3"), busy());
+    desk.opened("se_3");
+    let nothing_lost = |request: &Request| {
+        let is_plan = matches!(request, Request::PlanRemoval { .. });
+        is_plan.then(|| Ok(Reply::Plan { facts: Box::new(facts()), blockers: Vec::new() }))
+    };
+    desk.answers(nothing_lost);
+    desk.press("cmd-shift-backspace", "ctrl-shift-backspace");
+    desk.settle();
+    let mut moved = busy();
+    moved["workspaces"][2]["path"] = "/code/moved".into();
+    desk.states.send(state(moved)).unwrap();
+    desk.settle();
+
+    // When
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the removal", |request| removes(request, "/code/shop-checkout"));
 }
 
 #[test]

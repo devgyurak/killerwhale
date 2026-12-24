@@ -88,8 +88,10 @@ fn given_program_whose_name_is_not_text_when_listing_processes_then_it_is_listed
     // Given
     let home = tempfile::tempdir().unwrap();
     let program = home.path().join(std::ffi::OsString::from_vec(b"slee\xff) p".to_vec()));
-    std::fs::copy("/bin/sleep", &program).unwrap();
-    let mut child = Command::new(&program).arg("60").spawn().unwrap();
+    // A copy could still be open for writing in a child of another test, and then it does not start. A shell runs under
+    // any name, while `sleep` may be a part of a larger program that looks at its name.
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let mut child = Command::new(&program).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
 
     // When
     let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());

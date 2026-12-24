@@ -16,7 +16,7 @@ use kw_core::project::Millis;
 use kw_core::session::Session;
 
 use crate::hook::{now, windows};
-use crate::{App, Result, TIMED_OUT, absolute, attach, select, session_line};
+use crate::{App, Result, TIMED_OUT, attach, select, session_line};
 
 /// Longer than startup files of a shell usually take.
 const START_PATIENCE: Duration = Duration::from_secs(10);
@@ -237,8 +237,8 @@ impl App {
                 self.show(&kinds, || kinds.iter().map(line).collect::<Vec<_>>().join("\n"))?;
             }
             AgentCommand::Start { kind, prompt, worktree, dir, name, model, resume } => {
-                let workspace = worktree.map(|wanted| self.workspace(Some(&wanted)).map(|w| w.id)).transpose()?;
-                let (dir, prompt) = (dir.map(absolute).transpose()?, piped(prompt)?);
+                let (dir, workspace) = self.place(worktree, dir)?;
+                let prompt = piped(prompt)?;
                 let size = attach::window_size();
                 let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size };
                 let session = self.start_agent(new)?;
@@ -343,12 +343,14 @@ fn folder(variable: Option<&str>, home: &Path, default: &str) -> PathBuf {
 pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let home = std::env::home_dir().ok_or("cannot find the home folder")?;
     let cli = std::env::current_exe()?;
+    let pi = folder(Some("PI_CODING_AGENT_DIR"), &home, ".pi/agent");
     let hooks = Hooks {
         claude: folder(Some("CLAUDE_CONFIG_DIR"), &home, ".claude"),
         codex: folder(Some("CODEX_HOME"), &home, ".codex"),
         grok: folder(Some("GROK_HOME"), &home, ".grok"),
         gemini: folder(None, &home, ".gemini"),
-        pi: folder(None, &home, ".pi/agent"),
+        // Pi resolves this itself, for a variable no shell has looked at. The others do not.
+        pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
         cli: cli.clone(),
         backups: data.join("backups"),
     };

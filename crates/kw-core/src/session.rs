@@ -59,12 +59,14 @@ pub struct Session {
     pub state: SessionState,
 }
 
+/// What of a text is pasted. Without control characters nothing in it can end the paste early and be taken for typing.
+pub fn pasted(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 /// Text as a terminal program receives it when the user pastes it: line breaks do not submit it.
 pub fn paste(text: &str) -> Vec<u8> {
-    // Without control characters nothing in the text can end the paste early and be taken for typing.
-    let plain = text.replace("\r\n", "\n");
-    let plain = plain.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
-    format!("\x1b[200~{}\x1b[201~", plain.collect::<String>()).into_bytes()
+    format!("\x1b[200~{}\x1b[201~", pasted(text)).into_bytes()
 }
 
 impl Session {
@@ -94,13 +96,41 @@ pub fn is_shell(arguments: &[String]) -> bool {
     shells.contains(&program(arguments))
 }
 
-/// A program that loses nothing when its folder goes away: a shell that waits at its prompt, or `kw` itself.
+/// First words after `kw`.
+pub const COMMANDS: &[&str] = &[
+    "status",
+    "project",
+    "worktree",
+    "terminal",
+    "agent",
+    "run",
+    "task",
+    "worker",
+    "mail",
+    "ask",
+    "decision",
+    "guide",
+    "hooks",
+    "hook",
+    "statusline",
+    "limits",
+    "daemon",
+];
+
+/// Is it `kw` itself? Another program may have that name, too.
+pub fn is_ours(arguments: &[String]) -> bool {
+    let command = arguments.iter().skip(1).find(|word| !word.starts_with('-'));
+    program(arguments) == "kw" && command.is_some_and(|word| COMMANDS.contains(&word.as_str()))
+}
+
+/// A program that may lose nothing when its folder goes away: `kw` itself, or a shell somebody types into. Whether that one
+/// waits at its prompt only its terminal tells, because it runs `source` and loops itself.
 pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[String]>) -> bool {
     // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
     // started by another shell.
     let waits = has_terminal && is_shell(arguments) && !parent.is_some_and(is_shell);
     let is_plain = |word: &String| matches!(word.as_str(), "-l" | "-i" | "-il" | "-li" | "--login");
-    program(arguments) == "kw" || (waits && arguments.iter().skip(1).all(is_plain))
+    is_ours(arguments) || (waits && arguments.iter().skip(1).all(is_plain))
 }
 
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
@@ -147,23 +177,45 @@ pub struct Draft {
     pasting: bool,
     /// The last key was a backslash, after which Enter only begins a new line.
     escaped: bool,
-    /// An earlier input was called up, and nobody knows how long it is.
-    recalled: bool,
+    /// How many inputs back it is. Nobody knows how long an earlier one is.
+    back: usize,
+}
+
+/// Caps Lock and Num Lock in the numbers of the keyboard protocol.
+const LOCKS: u32 = 64 | 128;
+
+/// Does this key go to an earlier input, or back from it? None for other keys, and for a key that is let go. The keyboard
+/// protocol of kitty adds which others are held, also Caps Lock. A program may ignore an arrow with others, so that one
+/// may have gone back, but is not sure to have returned.
+fn goes_back(key: &[u8]) -> Option<bool> {
+    let ([0x1b, b'[' | b'O', held @ .., last], false) = (key, key.ends_with(b":3A") || key.ends_with(b":3B")) else {
+        return None;
+    };
+    let is_arrow = held.iter().all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'));
+    let others = held.split(|byte| *byte == b';').nth(1).and_then(|part| part.split(|byte| *byte == b':').next());
+    let others = others.and_then(|number| std::str::from_utf8(number).ok()?.parse::<u32>().ok()).unwrap_or(1);
+    // One more than a bit for each. The locks are not held.
+    let is_alone = others.saturating_sub(1) & !(LOCKS) == 0;
+    match last {
+        b'A' if is_arrow => Some(true),
+        b'B' if is_arrow && is_alone => Some(false),
+        _ => None,
+    }
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.blanks.is_empty() && !self.recalled
+        self.blanks.is_empty() && self.back == 0
     }
 
     /// None when that is not known.
     pub fn len(&self) -> Option<usize> {
-        (!self.recalled).then_some(self.blanks.len())
+        (self.back == 0).then_some(self.blanks.len())
     }
 
     pub fn forget_text(&mut self) {
         self.blanks.clear();
-        self.recalled = false;
+        self.back = 0;
     }
 
     fn add(&mut self, is_blank: bool) {
@@ -199,10 +251,11 @@ impl Draft {
                         Some(b"\x1b[201~") => self.pasting = false,
                         // Alt and Backspace.
                         Some(b"\x1b\x7f") => self.erase_word(),
-                        // Up and down.
-                        Some(b"\x1b[A" | b"\x1bOA") => self.recalled = true,
-                        Some(b"\x1b[B" | b"\x1bOB") => self.recalled = false,
-                        _ => {}
+                        key => match key.and_then(goes_back) {
+                            Some(true) => self.back = self.back.saturating_add(1),
+                            Some(false) => self.back = self.back.saturating_sub(1),
+                            None => {}
+                        },
                     }
                 }
                 b'\r' | b'\n' | b'\t' | b' ' if self.pasting => self.add(true),
@@ -210,8 +263,8 @@ impl Draft {
                 // Enter, Ctrl-C and Ctrl-U.
                 b'\r' | 0x03 | 0x15 => self.forget_text(),
                 // Ctrl-P and Ctrl-N, as up and down.
-                0x10 => self.recalled = true,
-                0x0e => self.recalled = false,
+                0x10 => self.back = self.back.saturating_add(1),
+                0x0e => self.back = self.back.saturating_sub(1),
                 0x7f | 0x08 => drop(self.blanks.pop()),
                 0x17 => self.erase_word(),
                 b' ' => self.add(true),
@@ -292,6 +345,8 @@ mod tests {
     #[case("-zsh", true, "login -fp me", true)]
     #[case("/bin/bash -l", true, "tmux", true)]
     #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
+    #[case("kw --json terminal attach ses_1", true, "-zsh", true)]
+    #[case::another_program_of_that_name("kw convert main.kw", true, "-zsh", false)]
     #[case("bash build.sh", true, "tmux", false)]
     #[case("/bin/sh -c sleep 5", true, "make", false)]
     #[case("node server.js", true, "-zsh", false)]
@@ -356,6 +411,13 @@ mod tests {
     #[case::paste("\x1b[200~fix\rit\r\x1b[201~", true)]
     #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
     #[case::up_and_down("\x1b[A\x1bOB", false)]
+    #[case::twice_up_and_once_down("\x1b[A|\x1b[A|\x1b[B", true)]
+    #[case::up_with_caps_lock("\x1b[1;65A", true)]
+    #[case::down_with_shift("\x1b[A\x1b[1;2B", true)]
+    #[case::down_with_caps_lock("\x1b[A\x1b[1;65B", false)]
+    #[case::up_held_and_once_down("\x1b[1;1:1A\x1b[1;1:2A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", true)]
+    #[case::up_and_down_and_let_go("\x1b[1;1:1A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", false)]
+    #[case::twice_back_and_once_on("\x10\x10\x0e", true)]
     #[case::earlier_input("\x1b[A", true)]
     #[case::earlier_input_changed("\x1bOA|\x7f", true)]
     #[case::earlier_input_submitted("\x10|\r", false)]

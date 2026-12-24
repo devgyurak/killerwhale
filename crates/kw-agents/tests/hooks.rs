@@ -160,7 +160,27 @@ fn given_settings_behind_a_link_when_installing_then_the_link_and_the_mode_stay(
     assert!(link.symlink_metadata().unwrap().is_symlink());
     assert!(read(&real).contains("killerwhale-hook"));
     assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o640);
-    assert_eq!(read(&s.path("kw/backups/claude-hooks")), SETTINGS);
+    let kept = std::fs::read_dir(s.path("kw/backups")).unwrap().map(|entry| entry.unwrap().path());
+    assert!(kept.into_iter().any(|file| read(&file) == SETTINGS));
+}
+
+/// As with `CLAUDE_CONFIG_DIR`, which some set to have several accounts.
+#[test]
+fn given_two_folders_of_an_agent_when_removing_from_both_then_each_gets_its_own_settings_back() {
+    // Given
+    let s = setup();
+    let other = Hooks { claude: s.path("work"), ..s.hooks.clone() };
+    let files = [s.write(".claude/settings.json", SETTINGS), s.write("work/settings.json", "{\"model\":   \"opus\"}")];
+    let before = [read(&files[0]), read(&files[1])];
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    other.set(AgentKind::Claude, true).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+    other.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!([read(&files[0]), read(&files[1])], before);
 }
 
 #[rstest]

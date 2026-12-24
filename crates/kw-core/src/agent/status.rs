@@ -246,8 +246,7 @@ impl Status {
             Signal::NewTurn => {
                 (self.background, self.pending) = (false, None);
                 (self.title_worked, self.title_rested) = (false, None);
-                // Agents also begin one by themselves, while the question of a subagent is still open.
-                self.asked.retain(|asked| asked.agent.is_some());
+                // Agents also begin one by themselves, while a question is still open. See `prompted`.
                 if self.asked.is_empty() {
                     self.enter(Activity::Working, now);
                 }
@@ -582,7 +581,7 @@ mod tests {
     #[case::end_of_the_child(call("a", "", "x"), Signal::ChildFinished { background: true }, call("a", "", ""), false)]
     #[case::end_of_the_turn_while_a_child_asks(call("a", "", "x"), DONE_BUT_BUSY, call("", "", ""), true)]
     #[case::turn_the_agent_began_itself(call("a", "", "x"), Signal::NewTurn, call("", "", ""), true)]
-    #[case::next_prompt(call("", "", "x"), Signal::NewTurn, call("", "", ""), false)]
+    #[case::turn_the_agent_began_itself_while_it_asks(call("", "", "x"), Signal::NewTurn, call("", "", ""), true)]
     #[case::end_of_everything(call("a", "", "x"), DONE, call("", "", ""), false)]
     fn given_open_question_when_something_else_is_reported_then_it_stays_open(
         #[case] asked: Call,

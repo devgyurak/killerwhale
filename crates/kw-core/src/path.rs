@@ -27,6 +27,10 @@ impl CanonicalPath {
         &self.0
     }
 
+    pub fn name(&self) -> Option<String> {
+        self.0.file_name().map(|name| name.to_string_lossy().into_owned())
+    }
+
     /// Compares path components, not text: `/w/app-old` is not inside `/w/app`.
     pub fn contains(&self, other: &CanonicalPath) -> bool {
         other.0.starts_with(&self.0)

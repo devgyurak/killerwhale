@@ -781,6 +781,25 @@ fn given_worker_that_has_reported_when_its_terminal_decides_about_others_then_it
 }
 
 #[test]
+fn given_worker_that_has_reported_when_it_takes_the_run_over_then_it_decides_about_all_of_it() {
+    // Given
+    let mut s = setup();
+    let (own, other) = (s.task("own", &[]), s.task("other", &[]));
+    s.worker(&own, "a");
+    let working = s.worker(&other, "b");
+    let run = s.run.clone();
+    s.report("a", true).unwrap();
+
+    // When
+    s.board.use_run(&run, &ses("a")).unwrap();
+    let decided = [Charge::Run, Charge::Task(&other), Charge::Worker(&working)]
+        .map(|of| s.board.check_in_charge(Some(&ses("a")), &run, of).is_ok());
+
+    // Then
+    assert_eq!(decided, [true, true, true]);
+}
+
+#[test]
 fn given_worker_that_was_given_up_when_it_reports_then_the_coordinator_hears_it_once_and_the_task_stays_free() {
     // Given
     let mut s = setup();

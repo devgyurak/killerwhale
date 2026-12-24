@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::agent::AgentKind;
 use kw_core::id::SessionId;
+use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
@@ -378,10 +379,31 @@ impl App {
             Some(path) => absolute(path.into())?,
             None => std::env::current_dir()?,
         };
+        if wanted.is_some()
+            && let Some(missing) = select::missing_at(&self.state()?, &dir)
+        {
+            return Ok(missing.clone());
+        }
         match self.ask(&Request::Resolve { dir: dir.clone() })? {
             Reply::Owner(Some(workspace)) => Ok(workspace),
             _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
         }
+    }
+
+    /// Where a program starts, for `--worktree` and `--dir`.
+    fn place(
+        &mut self,
+        worktree: Option<String>,
+        dir: Option<PathBuf>,
+    ) -> Result<(Option<PathBuf>, Option<WorkspaceId>)> {
+        let workspace = worktree.as_deref().map(|wanted| self.workspace(Some(wanted))).transpose()?;
+        let mut dir = dir.map(absolute).transpose()?;
+        // A folder below the worktree is where to start. The worktree itself may have a start folder of its own.
+        if let (None, Some(workspace), Some(wanted)) = (&dir, &workspace, worktree.filter(|w| select::is_path(w))) {
+            let wanted = std::fs::canonicalize(absolute(wanted.into())?)?;
+            dir = Some(wanted).filter(|wanted| wanted != workspace.path.as_path());
+        }
+        Ok((dir, workspace.map(|workspace| workspace.id)))
     }
 
     fn session(&mut self, wanted: &str) -> Result<Session> {
@@ -448,10 +470,14 @@ impl App {
                 self.perform(&Request::CreateWorktree { project, name, base, exact })
             }
             WorktreeCommand::Rm { worktree, delete, lose } => {
-                let workspace = self.workspace(Some(&worktree))?.id;
+                // Somebody may have moved worktrees, or switched branches, since the last look.
+                let project = self.workspace(Some(&worktree))?.project;
+                self.ask(&Request::RefreshProject { project })?;
+                let Workspace { id: workspace, path, .. } = self.workspace(Some(&worktree))?;
+                let path = path.as_path().to_path_buf();
                 let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
                 let confirmed = lose.into_iter().map(Blocker::from).collect();
-                let result = self.perform(&Request::RemoveWorktree { workspace, mode, confirmed });
+                let result = self.perform(&Request::RemoveWorktree { workspace, path, mode, confirmed });
                 result.map_err(|error| match error.downcast_ref() {
                     Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
                         format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
@@ -477,16 +503,7 @@ impl App {
                 return self.show(&sessions, || sessions.iter().map(session_line).collect::<Vec<_>>().join("\n"));
             }
             TerminalCommand::Create { worktree, dir, name, command } => {
-                let workspace = worktree.as_deref().map(|wanted| self.workspace(Some(wanted))).transpose()?;
-                let mut dir = dir.map(absolute).transpose()?;
-                // A folder below the worktree is where to start. The worktree itself may have a start folder of its own.
-                if let (None, Some(workspace), Some(wanted)) =
-                    (&dir, &workspace, worktree.filter(|w| select::is_path(w)))
-                {
-                    let wanted = std::fs::canonicalize(absolute(wanted.into())?)?;
-                    dir = Some(wanted).filter(|wanted| wanted != workspace.path.as_path());
-                }
-                let workspace = workspace.map(|workspace| workspace.id);
+                let (dir, workspace) = self.place(worktree, dir)?;
                 Request::CreateSession(NewSession { dir, workspace, command, name, size: attach::window_size() })
             }
             TerminalCommand::Read { terminal, lines } => {
@@ -691,4 +708,27 @@ fn main() -> ExitCode {
         }
         ExitCode::FAILURE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn given_every_command_when_looking_for_our_own_processes_then_it_is_one_of_ours() {
+        // Given
+        let commands = Cli::command();
+
+        // When
+        let unknown: Vec<_> = commands
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .filter(|name| !kw_core::session::COMMANDS.contains(name))
+            .collect();
+
+        // Then
+        assert_eq!(unknown, Vec::<&str>::new());
+    }
 }
