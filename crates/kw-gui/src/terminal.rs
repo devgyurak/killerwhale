@@ -9,12 +9,13 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
-    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
+    ScrollDelta, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Styled, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
 };
 use kw_core::session::GridSize;
 use libghostty_vt::mouse;
 use libghostty_vt::style::Underline;
+use unicode_width::UnicodeWidthChar as _;
 
 use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Row, Run, Spot, UnsafePaste};
 use crate::ghostty::{Color, CursorShape, Settings};
@@ -57,9 +58,14 @@ struct Type {
 
 impl Type {
     fn new(settings: &Settings, cx: &App) -> Self {
-        let installed = cx.text_system().all_font_names();
+        let text = cx.text_system();
+        // For one that is missing the toolkit takes another.
+        let is_there = |name: &&str| {
+            let found = text.get_font_for_id(text.resolve_font(&gpui::font((*name).to_owned())));
+            found.is_some_and(|font| font.family == **name)
+        };
         let wanted = settings.font_families.iter().map(String::as_str).chain(USUAL_FONTS);
-        let mut found = wanted.filter(|name| installed.iter().any(|font| font == name)).map(str::to_owned);
+        let mut found = wanted.filter(is_there).map(str::to_owned);
         let family = found.next().unwrap_or_else(|| "monospace".to_owned());
         let font = Font {
             family: family.into(),
@@ -83,6 +89,10 @@ impl Type {
         CellSize { width: whole(width), height: whole(height) }
     }
 
+    fn line(&self) -> Pixels {
+        px((f32::from(self.size) / 14.0).max(1.0))
+    }
+
     fn run(&self, text: &str, ink: &Ink) -> TextRun {
         let mut font = self.font.clone();
         if ink.is_bold {
@@ -95,7 +105,7 @@ impl Type {
         if ink.is_faint {
             color.a = FAINT;
         }
-        let thickness = px((f32::from(self.size) / 14.0).max(1.0));
+        let thickness = self.line();
         TextRun {
             len: text.len(),
             font,
@@ -106,18 +116,97 @@ impl Type {
                 color: Some(hsla(color)),
                 wavy: line == Underline::Curly,
             }),
-            strikethrough: ink.is_struck.then_some(StrikethroughStyle { thickness, color: Some(color) }),
+            // Drawn by us, as long as the cells are.
+            strikethrough: None,
         }
     }
 
-    fn shape(&self, run: &Run, cell: CellSize, window: &Window) -> ShapedLine {
+    fn shape_at(&self, run: &Run, cell: CellSize, window: &Window) -> Letters {
         let width = px(cell.width * f32::from(run.width));
         let style = self.run(&run.text, &run.ink);
-        window.text_system().shape_line(run.text.clone().into(), self.size, &[style], Some(width))
+        let strike =
+            run.ink.is_struck.then_some(StrikethroughStyle { thickness: self.line(), color: Some(style.color) });
+        let line = window.text_system().shape_line(run.text.clone().into(), self.size, &[style], Some(width));
+        Letters { column: run.column, cells: run.width * run.cells, line, strike }
+    }
+
+    /// Fonts have their own idea of how wide a letter is. Some made for terminals say one cell for all of them, also for
+    /// Korean ones that need two, and the toolkit then takes every second letter for an accent of the one before. The
+    /// terminal decides where letters are, so those that are not there are drawn one by one.
+    fn shape(&self, run: &Run, cell: CellSize, window: &Window, to: &mut Vec<Letters>) {
+        let all = self.shape_at(run, cell, window);
+        if run.cells <= 1 || is_in_cells(&all.line, &run.text, cell.width * f32::from(run.width)) {
+            return to.push(all);
+        }
+        let columns = (run.column..).step_by(usize::from(run.width));
+        to.extend(run.text.chars().zip(columns).filter(|(letter, _)| *letter != ' ' || run.ink.has_line()).map(
+            |(letter, column)| {
+                let alone = Run { column, cells: 1, text: letter.to_string(), ..run.clone() };
+                self.shape_at(&alone, cell, window)
+            },
+        ));
     }
 }
 
-type Shaped = (Arc<Row>, Vec<(u16, ShapedLine)>);
+/// Letters in cells next to each other.
+struct Letters {
+    column: u16,
+    /// How many cells they take.
+    cells: u16,
+    line: ShapedLine,
+    strike: Option<StrikethroughStyle>,
+}
+
+impl Letters {
+    fn paint(&self, place: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let (line, height, width) = (&self.line, place.size.height, place.size.width);
+        // The line below is as long as the cells, whatever the font says. A glyph that cannot be drawn leaves its cell
+        // empty.
+        let _ = line.paint_with_underline_handler(
+            place.origin,
+            height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+            |_, origin, _, style, window| window.paint_underline(point(place.origin.x, origin.y), width, style),
+        );
+        if let Some(strike) = &self.strike {
+            let baseline = (height - line.ascent - line.descent) * 0.5 + line.ascent;
+            let middle = (line.ascent * 0.5 + baseline) * 0.5;
+            window.paint_strikethrough(place.origin + point(px(0.0), middle), width, strike);
+        }
+    }
+}
+
+/// Is every letter where its cell begins?
+fn is_in_cells(line: &ShapedLine, text: &str, width: f32) -> bool {
+    let mut letters = text.char_indices().enumerate();
+    line.runs.iter().flat_map(|run| &run.glyphs).all(|glyph| {
+        let letter = letters.find(|(_, (index, _))| *index == glyph.index);
+        // The toolkit leaves letters alone that are only one pixel away.
+        #[expect(clippy::cast_precision_loss, reason = "a row has few letters")]
+        letter.is_some_and(|(at, _)| (f32::from(glyph.position.x) - at as f32 * width).abs() <= 1.5)
+    })
+}
+
+/// What the input method is still composing, with the cells it takes.
+fn composed(text: &str, column: u16, ink: &Ink) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for letter in text.chars() {
+        let width = letter.width().and_then(|width| u16::try_from(width).ok()).unwrap_or(0);
+        match runs.last_mut() {
+            Some(last) if width == 0 => last.text.push(letter),
+            last => {
+                let column = last.map_or(column, |last| last.column + last.width);
+                runs.push(Run { column, width: width.max(1), cells: 1, text: letter.into(), ink: *ink });
+            }
+        }
+    }
+    runs
+}
+
+type Shaped = (Arc<Row>, Vec<Letters>);
 
 pub struct TerminalView {
     emulator: Emulator,
@@ -336,8 +425,9 @@ impl TerminalView {
             if self.rows.get(index).is_some_and(|(known, _)| Arc::ptr_eq(known, row)) {
                 continue;
             }
-            let shaped = row.runs.iter().map(|run| (run.column, self.look.shape(run, cell, window))).collect();
-            let shaped = (row.clone(), shaped);
+            let mut letters = Vec::with_capacity(row.runs.len());
+            row.runs.iter().for_each(|run| self.look.shape(run, cell, window, &mut letters));
+            let shaped = (row.clone(), letters);
             match self.rows.get_mut(index) {
                 Some(slot) => *slot = shaped,
                 None => self.rows.push(shaped),
@@ -353,7 +443,6 @@ impl TerminalView {
 
     fn draw(&self, frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         window.paint_quad(fill(bounds, hsla(frame.background)));
-        let height = px(self.cell.height);
         for (index, (row, _)) in self.rows.iter().enumerate() {
             let index = u16::try_from(index).unwrap_or(u16::MAX);
             for (columns, color) in &row.fills {
@@ -363,10 +452,8 @@ impl TerminalView {
         }
         for (index, (_, runs)) in self.rows.iter().enumerate() {
             let index = u16::try_from(index).unwrap_or(u16::MAX);
-            for (column, line) in runs {
-                let place = self.cell_bounds(*column, index, 1);
-                // A glyph that cannot be drawn leaves its cell empty.
-                let _ = line.paint(place.origin, height, TextAlign::Left, None, window, cx);
+            for letters in runs {
+                letters.paint(self.cell_bounds(letters.column, index, letters.cells), window, cx);
             }
         }
         if let Some(cursor) = &frame.cursor {
@@ -386,12 +473,11 @@ impl TerminalView {
                 underline: Some((Underline::Single, frame.foreground)),
                 is_struck: false,
             };
-            let run = self.look.run(&self.composing, &ink);
-            let text: SharedString = self.composing.clone().into();
-            let line = window.text_system().shape_line(text, self.look.size, &[run], None);
-            let below = Bounds::new(place.origin, size(line.width().max(place.size.width), place.size.height));
-            window.paint_quad(fill(below, hsla(frame.background)));
-            let _ = line.paint(place.origin, place.size.height, TextAlign::Left, None, window, cx);
+            for run in composed(&self.composing, cursor.column, &ink) {
+                let below = self.cell_bounds(run.column, cursor.row, run.width);
+                window.paint_quad(fill(below, hsla(frame.background)));
+                self.look.shape_at(&run, self.cell, window).paint(below, window, cx);
+            }
             return;
         }
         let line = px(f32::from(self.look.size / 7.0).max(1.0).round());
@@ -413,8 +499,7 @@ impl TerminalView {
                 let row = frame.rows.get(usize::from(cursor.row));
                 if let Some(mut run) = row.and_then(|row| character_at(row, cursor.column)) {
                     run.ink.color = self.cursor_text.unwrap_or(frame.background);
-                    let line = self.look.shape(&run, self.cell, window);
-                    let _ = line.paint(place.origin, place.size.height, TextAlign::Left, None, window, cx);
+                    self.look.shape_at(&run, self.cell, window).paint(place, window, cx);
                 }
             }
         }

@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::ops::Range;
+
 use gpui::{AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use kw_gui::ghostty::{Color, CursorShape, Settings};
 use kw_gui::terminal::TerminalView;
@@ -54,6 +56,69 @@ fn given_output_with_colors_when_drawing_then_the_picture_has_them() {
     let has = |wanted: [u8; 3]| picture.pixels().any(|pixel| pixel.0[..3] == wanted);
     assert_eq!(last.0, [16, 16, 24, 255]);
     assert!(has([255, 120, 0]), "no cursor");
+}
+
+/// Columns of pixels with something in them, next to each other.
+fn drawn(picture: &image::RgbaImage) -> Vec<Range<u32>> {
+    let ground = *picture.get_pixel(picture.width() - 1, picture.height() - 1);
+    let mut found: Vec<Range<u32>> = Vec::new();
+    for x in (0..picture.width()).filter(|x| (0..picture.height()).any(|y| *picture.get_pixel(*x, y) != ground)) {
+        match found.last_mut() {
+            Some(last) if last.end == x => last.end = x + 1,
+            _ => found.push(x..x + 1),
+        }
+    }
+    found
+}
+
+/// With a font that calls every letter one cell wide, as "Nerd Font Mono" ones do.
+fn draw_narrow(output: &str, composing: Option<&'static str>) -> Vec<Range<u32>> {
+    let mut cx = application();
+    let font = include_bytes!("fixtures/narrow.ttf");
+    cx.update(|cx| cx.text_system().add_fonts(vec![font.as_slice().into()])).unwrap();
+    let settings = Settings { font_families: vec!["Killerwhale Narrow Test".to_owned()], ..Settings::default() };
+    let window = open(&mut cx, output, &settings, &Sent::default());
+    if let Some(text) = composing {
+        compose(&mut cx, window, text, false);
+    }
+    drawn(&shot(&mut cx, window.into(), "terminal-narrow"))
+}
+
+#[test]
+fn given_font_that_calls_korean_letters_narrow_when_drawing_them_then_each_one_has_two_cells() {
+    // Given
+    let korean = "\x1b[?25l\u{ac00}\u{b098}\u{ac00}";
+
+    // When
+    let letters = draw_narrow(korean, None);
+
+    // Then
+    let starts = |found: &[Range<u32>]| found.iter().map(|range| range.start).collect::<Vec<_>>();
+    assert_eq!(letters.len(), 3, "{letters:?}");
+    // Each color is drawn by itself, at its own cell.
+    let alone = draw_narrow("\x1b[?25l\x1b[31mM\x1b[3GM\x1b[32m\x1b[3GM\x1b[33m\x1b[5GM", None);
+    assert_eq!(starts(&letters), starts(&alone));
+}
+
+#[rstest]
+#[case::underlined("\x1b[?25l\x1b[4m\u{ac00}\u{b098}", "\x1b[?25l\x1b[4mMMMM", None, None)]
+#[case::struck("\x1b[?25l\x1b[9m\u{ac00}\u{b098}", "\x1b[?25l\x1b[9mMMMM", None, None)]
+#[case::composing("", "", Some("\u{ac00}\u{b098}"), Some("MMMM"))]
+fn given_font_that_calls_korean_letters_narrow_when_they_have_a_line_then_it_is_as_long_as_their_cells(
+    #[case] korean: &str,
+    #[case] latin: &str,
+    #[case] composing_korean: Option<&'static str>,
+    #[case] composing_latin: Option<&'static str>,
+) {
+    // Given
+    let expected = draw_narrow(latin, composing_latin);
+
+    // When
+    let line = draw_narrow(korean, composing_korean);
+
+    // Then
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert_eq!(line, expected);
 }
 
 #[test]

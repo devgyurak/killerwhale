@@ -30,6 +30,7 @@ kw-ipc.workspace = true
 kw-term.workspace = true
 libghostty-vt.workspace = true
 thiserror.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
