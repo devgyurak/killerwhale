@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -28,7 +28,7 @@ use lsp_types::{ShowDocumentParams, TextEdit};
 
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
-use crate::store::Store;
+use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
 use crate::theme::Palette;
 
@@ -74,6 +74,8 @@ struct Open {
     editor: Entity<EditorState>,
     buffer: Buffer,
     is_dirty: bool,
+    /// The letters in the editor are not those of the file, because it was not UTF-8.
+    shows_lossy: bool,
     _events: [Subscription; 2],
 }
 
@@ -116,6 +118,8 @@ pub struct FileView {
     problems: Vec<(Range<usize>, Diagnostic)>,
     consulting: Option<Task<()>>,
     keeping: Option<Task<()>>,
+    /// Since when typed text waits to be kept.
+    typed_since: Option<Instant>,
     saving_alone: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -201,6 +205,7 @@ impl FileView {
             problems: Vec::new(),
             consulting: None,
             keeping: None,
+            typed_since: None,
             saving_alone: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -219,6 +224,10 @@ impl FileView {
     /// Would something be lost or cut off without the view?
     pub fn is_busy(&self) -> bool {
         self.is_dirty() || self.is_saving || self.is_held
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.is_saving
     }
 
     pub fn is_gone(&self) -> bool {
@@ -273,7 +282,8 @@ impl FileView {
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
         let had_focus = self.focus.is_focused(window);
-        self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, _events: events });
+        let shows_lossy = buffer.is_lossy;
+        self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, _events: events });
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -305,8 +315,9 @@ impl FileView {
             // Without a view nobody wants to know.
             let _ = view.update(cx, Self::consult);
         }));
+        let wait = moment(&mut self.typed_since, KEEP_AFTER, cx);
         self.keeping = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(KEEP_AFTER).await;
+            cx.background_executor().timer(wait).await;
             // Without a view there is nothing to keep: whoever closed it has decided that.
             let _ = view.update(cx, Self::keep_draft);
         }));
@@ -322,7 +333,7 @@ impl FileView {
 
     /// Stores what is not saved, for the next start.
     pub fn keep_draft(&mut self, cx: &mut Context<Self>) {
-        self.keeping = None;
+        (self.keeping, self.typed_since) = (None, None);
         let Shown::Text(open) = &self.shown else { return };
         let draft = open.is_dirty.then(|| Draft {
             path: FileName(self.path.clone()),
@@ -347,7 +358,7 @@ impl FileView {
 
     /// The user does not want what they typed.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
-        (self.keeping, self.saving_alone) = (None, None);
+        (self.keeping, self.typed_since, self.saving_alone) = (None, None, None);
         // Whoever waits to save finds nothing to save.
         self.shown = Shown::Loading;
         let (workspace, path) = (&self.workspace, &self.path);
@@ -402,9 +413,20 @@ impl FileView {
 
     /// Shows the text of the file when there is a new one.
     fn follow(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Shown::Text(open), Next::Show) = (&self.shown, next) {
+        if let (Shown::Text(open), Next::Show) = (&mut self.shown, next) {
             let text = open.buffer.text().unwrap_or_default().to_owned();
+            if open.shows_lossy && !open.buffer.is_lossy {
+                // With a new history: undoing would bring back letters that were never in the file, and they could be saved.
+                let buffer = open.buffer.clone();
+                self.open(buffer, text, window, cx);
+                self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
+                return self.keep_draft(cx);
+            }
+            open.shows_lossy = open.buffer.is_lossy;
+            // The editor takes no text while it is only for reading, not even ours.
+            open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
             replace(&open.editor, &text, window, cx);
+            open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
             self.consult(cx);
             self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
         }

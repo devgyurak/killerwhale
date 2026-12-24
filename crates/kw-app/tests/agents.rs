@@ -1002,6 +1002,21 @@ fn given_number_of_an_ended_agent_that_another_program_has_when_asking_then_noth
     assert_eq!(left, None);
 }
 
+#[test]
+fn given_number_of_an_ended_agent_that_another_agent_has_when_asking_then_nothing_is_left() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+    s.processes.end(200);
+    s.processes.run(200, 1, 200, "claude", "/elsewhere");
+
+    // When
+    let left = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!(left, None);
+}
+
 /// None when nobody can tell.
 fn living(s: &Setup, id: &WorkspaceId) -> Option<usize> {
     if let Known::Yes(agents) = s.agents.living_in(id) { Some(agents.len()) } else { None }

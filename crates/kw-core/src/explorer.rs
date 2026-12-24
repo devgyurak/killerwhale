@@ -275,6 +275,7 @@ mod tests {
             submodule: None,
             lines: None,
             stamp: 0,
+            on_disk: 0,
         };
         let files = [
             file("src/web/new.ts", ChangeKind::Untracked),

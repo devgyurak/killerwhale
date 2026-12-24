@@ -29,6 +29,10 @@ use crate::links::{self, Target};
 /// Rows above and below that can belong to the same link.
 const MOST_ROWS: u16 = 16;
 const MOST_ACCENTS: usize = 8;
+/// Nobody goes through more of them, and each takes memory. The first letter of a longer text can be everywhere.
+pub const MOST_MATCHES: usize = 50_000;
+/// Bytes that a program may put into the clipboard at once.
+const LARGEST_COPY: usize = 4 * 1024 * 1024;
 
 /// Lines the wheel moves a program that does not follow the mouse.
 const MOST_WHEEL_STEPS: usize = 100;
@@ -70,9 +74,13 @@ impl OnClipboardWrite for Witness {
         }
         let plain = write.contents().find(|content| content.mime.starts_with(b"text/plain"));
         let text = plain.and_then(|content| std::str::from_utf8(content.data).ok()).filter(|text| !text.is_empty());
+        let text = text.filter(|text| text.len() <= LARGEST_COPY);
         let Some(text) = text else { return write.reply(Err(ClipboardWriteError::Unsupported)).finish() };
+        // Whoever pastes it does not see the others, and another terminal might obey them.
+        let is_text = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\r' | '\t');
+        let text: String = text.chars().filter(is_text).collect();
         let is_primary = write.location() != ClipboardLocation::Standard;
-        self.deeds.copied = Some(Copied { text: text.to_owned(), is_primary });
+        self.deeds.copied = Some(Copied { text, is_primary });
         write.reply(Ok(())).finish()
     }
 }
@@ -230,6 +238,8 @@ pub struct Emulator {
     contrast: f32,
     /// While somebody looks for text.
     search: Option<Search<'static>>,
+    /// So many matches that the search was given up.
+    has_too_many: bool,
     found: MatchBuffer,
     /// Where the chosen match begins.
     chosen: Option<TrackedGridRef<'static>>,
@@ -428,6 +438,7 @@ impl Emulator {
             bold_color: None,
             contrast: 1.0,
             search: None,
+            has_too_many: false,
             found: MatchBuffer::new(),
             chosen: None,
             frame: Frame { rows: Vec::new(), cursor: None, background: blank, foreground: blank },
@@ -711,6 +722,7 @@ impl Emulator {
 
     /// Looks for this text from now on. Nothing is looked at yet.
     pub fn seek(&mut self, text: &str) -> Result<(), Error> {
+        self.has_too_many = false;
         let search = match &mut self.search {
             Some(search) => search,
             none => none.insert(Search::new(&self.terminal)?),
@@ -725,15 +737,23 @@ impl Emulator {
 
     pub fn stop_seeking(&mut self) {
         (self.search, self.chosen, self.found) = (None, None, MatchBuffer::new());
+        self.has_too_many = false;
     }
 
-    /// Goes on looking, also through what came since the last call, for about this long. True when it is through.
+    /// Goes on looking, also through what came since the last call, for about this long. True when it is through, or has
+    /// found too many.
     pub fn look(&mut self, time: Duration) -> Result<bool, Error> {
         let Some(search) = &mut self.search else { return Ok(true) };
         let until = Instant::now() + time;
         search.feed(&self.terminal)?;
         loop {
-            match search.tick()? {
+            let status = search.tick()?;
+            if search.total_matches()? >= MOST_MATCHES {
+                self.stop_seeking();
+                self.has_too_many = true;
+                return Ok(true);
+            }
+            match status {
                 Status::Complete => return Ok(true),
                 Status::FeedRequired => search.feed(&self.terminal)?,
                 _ => {}
@@ -745,6 +765,9 @@ impl Emulator {
     }
 
     pub fn matches(&self) -> Matches {
+        if self.has_too_many {
+            return Matches { count: MOST_MATCHES, chosen: None };
+        }
         let of = |search: &Search<'static>| Matches {
             count: search.total_matches().unwrap_or(0),
             chosen: search.selected_index().ok().flatten(),
@@ -770,12 +793,13 @@ impl Emulator {
         for found in search.viewport_matches(&self.terminal, &mut self.found)? {
             // The library also names some that are just outside.
             let place = |at| self.terminal.point_from_grid_ref(at, Space::Viewport).ok().flatten();
+            let is_wide = matches!(found.end().cell().and_then(|cell| cell.wide()), Ok(CellWide::Wide));
             let Some((begin, end)) = place(found.start()).zip(place(found.end())) else { continue };
             let is_chosen = chosen.is_some_and(|chosen| (chosen.x, chosen.y) == (begin.x, begin.y));
             for row in begin.y..=end.y {
                 let Some(row_here) = u16::try_from(row).ok().filter(|row| *row < self.size.rows) else { break };
                 let first = if row == begin.y { begin.x } else { 0 };
-                let last = if row == end.y { end.x.saturating_add(1) } else { self.size.cols };
+                let last = if row == end.y { end.x.saturating_add(1 + u16::from(is_wide)) } else { self.size.cols };
                 marks.push(Mark { cells: (row_here, first..last), is_chosen });
             }
         }

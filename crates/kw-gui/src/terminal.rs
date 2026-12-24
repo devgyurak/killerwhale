@@ -24,7 +24,8 @@ use unicode_width::UnicodeWidthChar as _;
 
 use crate::boxes::{self, Shape, Step};
 use crate::emulator::{
-    CellSize, Copied, Cursor, Deeds, Emulator, Frame, Ink, Link, Mark, Press, Row, Run, Scroll, Spot, UnsafePaste,
+    CellSize, Copied, Cursor, Deeds, Emulator, Frame, Ink, Link, MOST_MATCHES, Mark, Press, Row, Run, Scroll, Spot,
+    UnsafePaste,
 };
 use crate::ghostty::{Adjust, Color, CopyOnSelect, CursorShape, FONT_SIZE, Settings};
 use crate::links::Target;
@@ -520,6 +521,9 @@ impl TerminalView {
             Some(Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             None => {}
         }
+        if let Some(pointer) = self.pointer.filter(|_| self.link.is_some()) {
+            self.look_for_link(pointer, Modifiers::secondary_key(cx), cx);
+        }
         cx.notify();
     }
 
@@ -720,9 +724,15 @@ impl TerminalView {
         if event.button == MouseButton::Left && self.take_bar(event.position) {
             return cx.notify();
         }
+        let shown = self.link.take();
         self.look_for_link(event.position, event.modifiers, cx);
         if let Some(link) = self.link.take_if(|_| event.button == MouseButton::Left) {
-            cx.emit(TerminalSignal::Open(link.target));
+            // The program may have put another link there since. That one is shown first.
+            if shown.is_some_and(|shown| shown.target == link.target) {
+                cx.emit(TerminalSignal::Open(link.target));
+            } else {
+                self.link = Some(link);
+            }
             return cx.notify();
         }
         let spot = self.spot(event.position);
@@ -1081,12 +1091,23 @@ struct FindBar {
 
 /// A name as one word of a shell.
 fn escaped(name: &str) -> String {
+    if name.contains(char::is_control) {
+        // A backslash before a line break would take it away, and without one the rest of the name is a command.
+        let sign = |letter: char| match letter {
+            '\'' | '\\' => format!("\\{letter}"),
+            letter if letter.is_control() => {
+                letter.encode_utf8(&mut [0; 4]).bytes().map(|byte| format!("\\{byte:03o}")).collect()
+            }
+            letter => letter.to_string(),
+        };
+        return format!("$'{}'", name.chars().map(sign).collect::<String>());
+    }
     let is_plain = |letter: char| {
         letter.is_alphanumeric() || matches!(letter, '/' | '.' | '-' | '_' | '+' | ':' | '@' | '%' | ',')
     };
     let mut text = String::with_capacity(name.len());
     for letter in name.chars() {
-        if !is_plain(letter) && !letter.is_control() {
+        if !is_plain(letter) {
             text.push('\\');
         }
         text.push(letter);
@@ -1266,6 +1287,7 @@ impl TerminalView {
         let is_empty = find.input.read(cx).value().is_empty();
         let count = match found.chosen {
             _ if is_empty => String::new(),
+            _ if found.count >= MOST_MATCHES => "Too many".to_owned(),
             Some(chosen) => format!("{} of {}", chosen + 1, found.count),
             None if found.count == 0 => "None".to_owned(),
             None => found.count.to_string(),

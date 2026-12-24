@@ -43,9 +43,13 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Value>> {
 }
 
 pub fn write(output: &mut impl Write, message: &Value) -> Result<()> {
-    let body = serde_json::to_vec(message)?;
+    write_body(output, &serde_json::to_vec(message)?)
+}
+
+/// One that is JSON already.
+pub fn write_body(output: &mut impl Write, body: &[u8]) -> Result<()> {
     write!(output, "Content-Length: {}\r\n\r\n", body.len())?;
-    output.write_all(&body)?;
+    output.write_all(body)?;
     output.flush()
 }
 

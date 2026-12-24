@@ -312,6 +312,40 @@ fn given_text_that_was_scrolled_away_when_stepping_to_older_matches_then_each_on
     assert_eq!((oldest.0, oldest.1.len(), oldest.1[0].cells.1.clone()), (Some(1), 1, 2..5));
 }
 
+#[rstest]
+#[case::at_the_end_of_a_match("\u{ac00}\u{b098} fox", "\u{b098}", 2..4)]
+#[case::between_others("ab\u{ac00}\u{b098}cd", "\u{ac00}\u{b098}", 2..6)]
+#[case::only_at_the_beginning("\u{ac00}b c", "\u{ac00}b", 0..3)]
+fn given_wide_letters_when_looking_for_them_then_the_mark_covers_all_of_them(
+    #[case] output: &str,
+    #[case] text: &str,
+    #[case] columns: std::ops::Range<u16>,
+) {
+    // Given
+    let mut emulator = emulator(output);
+
+    // When
+    found(&mut emulator, text);
+
+    // Then
+    assert_eq!(emulator.marks().unwrap(), [mark(0, columns, false)]);
+}
+
+#[test]
+fn given_letter_that_is_everywhere_when_looking_for_it_then_the_search_gives_up_until_the_text_is_another_one() {
+    // Given
+    let mut emulator = emulator(&format!("{}fox", "e".repeat(60_000)));
+
+    // When
+    let all = found(&mut emulator, "e");
+    let marks = emulator.marks().unwrap();
+    let longer = found(&mut emulator, "fox");
+
+    // Then
+    assert_eq!((all, marks), (Matches { count: 50_000, chosen: None }, Vec::new()));
+    assert_eq!(longer.count, 1);
+}
+
 #[test]
 fn given_open_search_when_more_output_comes_then_it_is_found_too_and_closing_forgets_all() {
     // Given
@@ -412,6 +446,7 @@ fn copied(text: &str, is_primary: bool) -> Deeds {
 #[case::nothing("\x1b]52;c;\x07", Deeds::default())]
 #[case::not_text("\x1b]52;c;//79\x07", Deeds::default())]
 #[case::bell("a\x07b", Deeds { rang: true, copied: None })]
+#[case::copy_with_hidden_signs("\x1b]52;c;YQAbWzIwMX4IYgpj\x07", copied("a[201~b\nc", false))]
 #[case::end_of_a_title("\x1b]2;name\x07", Deeds::default())]
 fn given_program_when_it_rings_or_copies_then_it_is_told_once(#[case] output: &str, #[case] expected: Deeds) {
     // Given
@@ -422,6 +457,19 @@ fn given_program_when_it_rings_or_copies_then_it_is_told_once(#[case] output: &s
 
     // Then
     assert_eq!(told, [expected, Deeds::default()]);
+}
+
+#[test]
+fn given_program_that_copies_far_too_much_when_it_does_then_nothing_is_told() {
+    // Given
+    let mut emulator = emulator("");
+    let output = format!("\x1b]52;c;{}\x07", "YWFh".repeat(1_400_000));
+
+    // When
+    let told = emulator.feed(output.as_bytes());
+
+    // Then
+    assert_eq!(told, Deeds::default());
 }
 
 #[test]

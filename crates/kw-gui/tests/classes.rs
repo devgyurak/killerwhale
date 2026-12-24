@@ -120,6 +120,7 @@ fn window(report: ClassReport) -> Desk {
         submodule: None,
         lines: None,
         stamp: 1,
+        on_disk: 0,
     };
     let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
     let ui = Ui { review: ReviewStyle { shows_classes: true, ..ReviewStyle::default() }, ..selected("ws_2") };

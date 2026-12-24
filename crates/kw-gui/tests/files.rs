@@ -6,7 +6,8 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::Entity;
 use kw_app::api::{
@@ -16,12 +17,14 @@ use kw_core::buffer::News;
 use kw_core::files::{Entry, EntryKind, Found, FoundFile, FoundLine, Names, sort};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
+use kw_core::notes::Note;
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, EditStyle, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal};
 use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
+use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
 use support::{shot, wait_for};
 
@@ -35,6 +38,8 @@ struct Disk {
     has_trash: bool,
     /// Somebody has put something else than text into every file.
     is_binary: bool,
+    /// No file is UTF-8.
+    is_lossy: bool,
     refuses: bool,
 }
 
@@ -77,7 +82,7 @@ impl Disk {
         if self.is_binary {
             return FileState::Binary { mark: mark + 1 };
         }
-        let document = Document { text: text.clone(), form: Form::default(), stamp, is_lossy: false };
+        let document = Document { text: text.clone(), form: Form::default(), stamp, is_lossy: self.is_lossy };
         FileState::Text { mark, document: Box::new(document) }
     }
 
@@ -167,6 +172,7 @@ fn desk(ui: Ui) -> (Desk, Shared) {
         submodule: None,
         lines: None,
         stamp: 1,
+        on_disk: 0,
     };
     let tree = WorkingTree { files: vec![changed], ..WorkingTree::default() };
     let mut desk = desk_with(ui, busy(), move |request| match request {
@@ -311,6 +317,232 @@ fn given_unsaved_text_when_somebody_else_writes_the_file_then_neither_is_lost() 
 fn wait_until(desk: &mut Desk, view: &Entity<FileView>, is_so: impl Fn(&FileView) -> bool) {
     let own = view.clone();
     wait_for(&mut desk.cx, "the view", |cx| own.read_with(cx, |view, _| is_so(view)));
+}
+
+#[test]
+fn given_file_that_can_only_be_read_when_somebody_makes_text_of_it_then_that_is_shown_and_not_overwritten() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().is_lossy = true;
+    let view = open(&mut desk, "README.md");
+    shot(&mut desk.cx, desk.window.into(), "editor-lossy");
+
+    // When
+    disk.lock().unwrap().is_lossy = false;
+    others_write(&mut desk, &disk, "README.md", "# Theirs\n");
+    let shown = (text(&desk, &view), is_dirty(&desk, &view));
+    desk.does(SaveAll);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "editor-lossy-no-more");
+    desk.write("x");
+
+    // Then
+    assert_eq!(shown, ("# Theirs\n".to_owned(), false));
+    assert_eq!((on_disk(&disk, "README.md").as_deref(), saves(&desk)), (Some("# Theirs\n"), 0));
+    assert!(is_dirty(&desk, &view), "it can be edited now");
+}
+
+#[test]
+fn given_file_that_became_text_when_undoing_then_the_letters_from_before_do_not_come_back() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().is_lossy = true;
+    let view = open(&mut desk, "README.md");
+    disk.lock().unwrap().is_lossy = false;
+    others_write(&mut desk, &disk, "README.md", "# Theirs\n");
+
+    // When
+    desk.press("cmd-z", "ctrl-z");
+    let undone = (text(&desk, &view), is_dirty(&desk, &view));
+    desk.write("mine ");
+    desk.press("cmd-z", "ctrl-z");
+
+    // Then
+    assert_eq!(undone, ("# Theirs\n".to_owned(), false));
+    assert_eq!(text(&desk, &view), "# Theirs\n");
+}
+
+/// The daemon keeps how the window looks only while it is told to. Returns the unsaved text it has kept last.
+fn forgetful(desk: &Desk, disk: &Shared, is_down: &Arc<AtomicBool>) -> Arc<Mutex<Vec<String>>> {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (own, down, keeps) = (disk.clone(), is_down.clone(), kept.clone());
+    desk.answers(move |request| match request {
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        Request::SaveUi { .. } if down.load(Ordering::SeqCst) => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "the disk is full")))
+        }
+        Request::SaveUi { ui } => {
+            let drafts = ui.files.values().flat_map(|files| &files.drafts).map(|draft| draft.text.clone());
+            *keeps.lock().unwrap() = drafts.collect();
+            None
+        }
+        _ => None,
+    });
+    kept
+}
+
+fn may_leave(desk: &mut Desk) -> bool {
+    let shell = desk.shell();
+    let ask = |window: &mut gpui::Window, cx: &mut gpui::App| shell.update(cx, |shell, cx| shell.may_leave(window, cx));
+    desk.cx.update_window(desk.window.into(), |_, window, cx| ask(window, cx)).unwrap()
+}
+
+#[test]
+fn given_unsaved_text_that_the_daemon_did_not_take_when_it_can_again_then_it_gets_it_without_another_letter() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let is_down = Arc::new(AtomicBool::new(true));
+    let kept = forgetful(&desk, &disk, &is_down);
+    open(&mut desk, "README.md");
+    desk.write("mine ");
+    desk.pass(600);
+    desk.pass(600);
+    let before = kept.lock().unwrap().clone();
+
+    // When
+    is_down.store(false, Ordering::SeqCst);
+    desk.pass(1100);
+
+    // Then
+    assert_eq!((before, kept.lock().unwrap().clone()), (Vec::new(), vec!["mine # Shop\n".to_owned()]));
+}
+
+#[test]
+fn given_unsaved_text_when_the_daemon_does_not_take_it_then_the_window_asks_before_it_goes() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let is_down = Arc::new(AtomicBool::new(true));
+    let kept = forgetful(&desk, &disk, &is_down);
+    open(&mut desk, "README.md");
+    desk.write("mine ");
+
+    // When
+    let refused = may_leave(&mut desk);
+    desk.press("escape", "escape");
+    is_down.store(false, Ordering::SeqCst);
+    let taken = may_leave(&mut desk);
+
+    // Then
+    assert_eq!((refused, taken), (false, true));
+    assert_eq!(kept.lock().unwrap().clone(), ["mine # Shop\n"]);
+}
+
+#[rstest]
+#[case::commit_message(|ui: &mut Ui, id| drop(ui.messages.insert(id, "fix: it".into())))]
+#[case::remark(|ui: &mut Ui, id| {
+    let note = Note { path: "a.rs".into(), first: 1, last: 1, text: "why?".into() };
+    ui.notes.insert(id, vec![note]);
+})]
+fn given_words_that_the_daemon_does_not_take_when_the_window_goes_then_it_asks_only_until_they_are_kept(
+    #[case] write: fn(&mut Ui, WorkspaceId),
+) {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let is_down = Arc::new(AtomicBool::new(true));
+    forgetful(&desk, &disk, &is_down);
+    let before = may_leave(&mut desk);
+    let store = desk.store.clone();
+    desk.cx.update(|cx| {
+        store.update(cx, |store, cx| {
+            write(&mut store.ui, WorkspaceId::new("ws_2"));
+            store.save(cx);
+        });
+    });
+
+    // When
+    let refused = may_leave(&mut desk);
+    desk.press("escape", "escape");
+    is_down.store(false, Ordering::SeqCst);
+    let taken = may_leave(&mut desk);
+
+    // Then
+    assert_eq!((before, refused, taken), (true, false, true));
+}
+
+/// Somebody who never stops for half a second.
+fn write_without_a_pause(desk: &mut Desk, letters: &str) {
+    for letter in letters.chars() {
+        desk.write(&letter.to_string());
+        desk.pass(400);
+    }
+}
+
+#[test]
+fn given_somebody_who_types_without_a_pause_when_some_seconds_pass_then_the_daemon_has_the_text() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let kept = forgetful(&desk, &disk, &Arc::new(AtomicBool::new(false)));
+    open(&mut desk, "README.md");
+
+    // When
+    write_without_a_pause(&mut desk, "abcdefghijkl");
+
+    // Then
+    let kept = kept.lock().unwrap().clone();
+    assert!(kept.iter().any(|text| text.starts_with("abcdefgh")), "{kept:?}");
+}
+
+#[test]
+fn given_slow_save_when_the_user_goes_on_typing_and_closes_again_then_the_second_question_stays() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    desk.write("one ");
+    let slow = disk.lock().unwrap();
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.press("enter", "enter");
+    desk.press("escape", "escape");
+    desk.write("two ");
+    desk.press("cmd-w", "ctrl-shift-w");
+
+    // When
+    drop(slow);
+    wait_until(&mut desk, &view, |view| view.news().is_some() && !view.is_saving());
+    desk.settle();
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert_eq!((text(&desk, &view), is_dirty(&desk, &view)), ("one two # Shop\n".to_owned(), true));
+    assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("one # Shop\n"));
+}
+
+/// The trash fails, but not before the test says so. Everything else works meanwhile.
+fn slow_failing_trash(desk: &Desk, disk: &Shared) -> mpsc::Sender<()> {
+    let (own, (fail, failed)) = (disk.clone(), mpsc::channel::<()>());
+    let failed = Mutex::new(failed);
+    desk.answers(move |request| match request {
+        Request::Files { ask: FileAsk::Trash { .. }, .. } => {
+            failed.lock().unwrap().recv().unwrap();
+            Some(Err(Failure::new(FailureKind::Unavailable, "no space left on the disk")))
+        }
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        _ => None,
+    });
+    fail
+}
+
+#[test]
+fn given_file_that_changes_while_it_is_thrown_away_when_that_fails_then_the_new_text_is_shown() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let fail = slow_failing_trash(&desk, &disk);
+    let view = open(&mut desk, "README.md");
+    let (shell, window) = (desk.shell(), desk.window.into());
+    let trash = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        shell.update(cx, |shell, cx| shell.trash_file("README.md".into(), window, cx));
+    };
+    desk.cx.update_window(window, |_, window, cx| trash(window, cx)).unwrap();
+    desk.asked("the trash", |request| matches!(request, Request::Files { ask: FileAsk::Trash { .. }, .. }));
+
+    // When
+    others_write(&mut desk, &disk, "README.md", "# Theirs\n");
+    let meanwhile = text(&desk, &view);
+    fail.send(()).unwrap();
+    wait_until(&mut desk, &view, |view| !view.is_busy());
+    desk.settle();
+
+    // Then
+    assert_eq!((meanwhile.as_str(), text(&desk, &view).as_str()), ("# Shop\n", "# Theirs\n"));
 }
 
 #[test]

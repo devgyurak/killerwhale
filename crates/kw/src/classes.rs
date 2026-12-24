@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use kw_app::api::{Look, Reply, Request};
 use kw_app::ports::ClassReader;
-use kw_classes::{File, LARGEST_FILE, Language, Projects, link, read};
+use kw_classes::{File, LARGEST_FILE, Language, Patient, Projects, link};
 use kw_core::classes::{
     Change, Class, ClassAnswer, ClassChange, ClassMap, ClassName, ClassQuery, ClassReport, MOST_CLASSES, MemberChange,
     Relation, RelationChange, RelationKind, around, compare,
@@ -59,7 +59,8 @@ impl ClassProcess {
 
 fn end(child: &mut Child) {
     if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-        // It has not been waited for, so the number is still its own. Its git ends with it.
+        // It has not been waited for, so the number is still its own. Its git ends as soon as
+        // nobody reads what it writes.
         let _ = kill_process_group(pid, Signal::KILL);
     }
     let _ = child.wait();
@@ -141,16 +142,16 @@ enum Text {
 
 /// Reads and parses these versions on several threads. The places are those of the list.
 fn parsed(git: &SystemGit, worktree: &CanonicalPath, versions: &[(&Path, &Version)]) -> Result<Vec<Option<Text>>> {
-    let text = |path: &Path, bytes: Option<Vec<u8>>| {
+    let text = |patient: &mut Patient, path: &Path, bytes: Option<Vec<u8>>| {
         let (path, bytes) = (path.to_str()?, bytes?);
         if Projects::is_manifest(path) {
             return Some(Text::Manifest(path.to_owned(), String::from_utf8_lossy(&bytes).into_owned()));
         }
-        read(path, &bytes).map(|file| Text::Source(Box::new(file)))
+        patient.read(path, bytes).map(|file| Text::Source(Box::new(file)))
     };
     let next = AtomicUsize::new(0);
     let work = || {
-        let mut done = Vec::new();
+        let (mut done, mut patient) = (Vec::new(), Patient::default());
         loop {
             let at = next.fetch_add(BATCH, Ordering::Relaxed);
             let Some(batch) = versions.get(at..).map(|rest| &rest[..rest.len().min(BATCH)]).filter(|it| !it.is_empty())
@@ -158,7 +159,7 @@ fn parsed(git: &SystemGit, worktree: &CanonicalPath, versions: &[(&Path, &Versio
                 return Ok(done);
             };
             let contents = git.contents(worktree, batch, LARGEST_FILE as u64).map_err(|e| e.to_string())?;
-            let texts = batch.iter().zip(contents).map(|((path, _), bytes)| text(path, bytes));
+            let texts = batch.iter().zip(contents).map(|((path, _), bytes)| text(&mut patient, path, bytes));
             done.extend(texts.enumerate().map(|(index, text)| (at + index, text)));
         }
     };
@@ -235,7 +236,9 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         .iter()
         .flatten()
         .filter_map(|text| match text {
-            Text::Source(file) if file.has_errors() && shown.contains(file.path()) => Some(file.path().to_owned()),
+            Text::Source(file) if file.is_given_up() || file.has_errors() && shown.contains(file.path()) => {
+                Some(file.path().to_owned())
+            }
             _ => None,
         })
         .collect();

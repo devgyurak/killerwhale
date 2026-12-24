@@ -160,6 +160,8 @@ pub struct Places {
     pub configs: Vec<PathBuf>,
     /// Folders with one file per theme. Earlier ones win.
     pub themes: Vec<PathBuf>,
+    /// What `~` stands for.
+    pub home: PathBuf,
 }
 
 impl Places {
@@ -176,7 +178,7 @@ impl Places {
             let shared = [home.join(".local/share"), "/usr/local/share".into(), "/usr/share".into()];
             themes.extend(shared.map(|folder| folder.join("ghostty/themes")));
         }
-        Self { configs, themes }
+        Self { configs, themes, home: home.into() }
     }
 }
 
@@ -200,14 +202,23 @@ impl Places {
     }
 }
 
+/// Ghostty reads bytes, so one that is no UTF-8 spoils only its own line.
 fn read(path: &Path) -> Option<String> {
     // A pipe would make us wait for a writer.
     if !path.metadata().ok()?.is_file() {
         return None;
     }
-    let mut text = String::new();
-    File::open(path).ok()?.take(LARGEST_FILE).read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut bytes = Vec::new();
+    File::open(path).ok()?.take(LARGEST_FILE).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// There is something that we have not read, or not all of it.
+fn is_unclear(path: &Path) -> bool {
+    match path.metadata() {
+        Ok(meta) => !meta.is_file() || meta.len() > LARGEST_FILE || File::open(path).is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn color(value: &str) -> Option<Color> {
@@ -345,9 +356,12 @@ impl Settings {
     pub fn load(places: &Places, is_dark: bool) -> Self {
         let mut settings = Self::default();
         let mut includes = Vec::new();
+        let mut is_partial = false;
         for folder in &places.configs {
             for name in ["config", "config.ghostty"] {
-                settings.read_file(&folder.join(name), &mut includes);
+                let path = folder.join(name);
+                settings.read_file(&path, &places.home, &mut includes);
+                is_partial |= is_unclear(&path);
             }
         }
         // Ghostty reads included files after all others, and the ones they include after those.
@@ -355,10 +369,13 @@ impl Settings {
         let mut next = 0;
         while let Some(path) = includes.get(next).cloned().filter(|_| next < MOST_FILES) {
             if seen.insert(path.clone()) {
-                settings.read_file(&path, &mut includes);
+                settings.read_file(&path, &places.home, &mut includes);
+                is_partial |= is_unclear(&path);
             }
             next += 1;
         }
+        // What we could not read may be a no.
+        settings.keeps_clipboard |= is_partial || next < includes.len();
         match settings.theme_file(places, is_dark).and_then(|path| read(&path)) {
             Some(text) => settings.over_theme(&text),
             None => settings,
@@ -401,7 +418,7 @@ impl Settings {
         self
     }
 
-    fn read_file(&mut self, path: &Path, includes: &mut Vec<PathBuf>) {
+    fn read_file(&mut self, path: &Path, home: &Path, includes: &mut Vec<PathBuf>) {
         let Some(text) = read(path) else { return };
         for (key, value) in lines(&text) {
             if key != "config-file" {
@@ -411,7 +428,9 @@ impl Settings {
             // A question mark says that the file may be missing, which is no error here either way.
             let value = value.strip_prefix('?').unwrap_or(value).trim_matches('"');
             match path.parent() {
-                Some(folder) if !value.is_empty() => includes.push(folder.join(value)),
+                Some(folder) if !value.is_empty() => {
+                    includes.push(value.strip_prefix("~/").map_or_else(|| folder.join(value), |rest| home.join(rest)));
+                }
                 _ => includes.clear(),
             }
         }
@@ -453,7 +472,7 @@ mod tests {
             std::fs::write(path, text).unwrap();
         });
         let folder = home.path().join(".config/ghostty");
-        let places = Places { themes: vec![folder.join("themes")], configs: vec![folder] };
+        let places = Places { themes: vec![folder.join("themes")], configs: vec![folder], home: home.path().into() };
         (home, places)
     }
 
@@ -498,6 +517,41 @@ mod tests {
         assert_eq!(settings.background, Some(Color(1, 2, 3)));
         assert_eq!(settings.foreground, Some(Color(0x11, 0x11, 0x11)));
         assert_eq!(settings.palette, BTreeMap::from([(2, Color(0x22, 0x22, 0x22)), (3, Color(0x33, 0x33, 0x33))]));
+    }
+
+    #[test]
+    fn given_no_to_the_clipboard_when_part_of_the_settings_cannot_be_read_then_it_stays_a_no() {
+        // Given
+        let config = ".config/ghostty/config";
+        let deny = "clipboard-write = deny\n";
+        let long = format!("{}{deny}", "# long\n".repeat(200_000));
+        let homes = [
+            home(&[(config, "config-file = ~/own\n"), ("own", deny)]),
+            home(&[(config, &long)]),
+            home(&[(config, "config-file = folder\n"), (".config/ghostty/folder/a", "")]),
+            home(&[(config, "config-file = ?gone\n")]),
+            home(&[]),
+        ];
+
+        // When
+        let kept = homes.each_ref().map(|(_, places)| Settings::load(places, true).keeps_clipboard);
+
+        // Then
+        assert_eq!(kept, [true, true, true, false, false]);
+    }
+
+    #[test]
+    fn given_settings_with_a_byte_that_is_no_text_when_loading_then_only_its_line_is_lost() {
+        // Given
+        let (home, places) = home(&[(".config/ghostty/config", "")]);
+        let text = b"# caf\xe9\nfont-size = 15\nclipboard-write = deny\n";
+        std::fs::write(home.path().join(".config/ghostty/config"), text).unwrap();
+
+        // When
+        let settings = Settings::load(&places, true);
+
+        // Then
+        assert_eq!((settings.font_size, settings.keeps_clipboard), (Some(15.0), true));
     }
 
     #[test]

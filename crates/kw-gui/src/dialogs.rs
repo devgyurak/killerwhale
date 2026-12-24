@@ -331,7 +331,7 @@ impl Shell {
         self.asked
     }
 
-    fn is_open(&self, asked: u64) -> bool {
+    pub(crate) fn is_open(&self, asked: u64) -> bool {
         self.modal.is_some() && self.asked == asked
     }
 
@@ -880,7 +880,7 @@ impl Shell {
                 self.question("Delete", text, "Delete", cx)
             }
             Modal::Leave => {
-                let text = "Some files have unsaved text. The daemon keeps it, but there is no connection to it now, so the text would be lost.";
+                let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)
             }
             Modal::Decision(open) => self.decision_question(open, cx),

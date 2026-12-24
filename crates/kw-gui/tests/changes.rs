@@ -34,6 +34,7 @@ fn file(path: &str, area: Area, kind: ChangeKind, added: u32, removed: u32) -> C
         submodule: None,
         lines: Some(LineCount { added, removed }),
         stamp: 1,
+        on_disk: 7,
     }
 }
 
@@ -200,7 +201,7 @@ fn given_changes_when_throwing_them_away_then_nothing_happens_before_the_user_co
     desk.asked("the discard", |request| matches!(request, Request::Edit { .. }));
 
     // Then
-    let discard = |path: &str, kind| Discard { path: path.into(), kind };
+    let discard = |path: &str, kind| Discard { path: path.into(), kind, on_disk: 7 };
     let files =
         vec![discard("crates/web/src/login.rs", ChangeKind::Modified), discard("docs/login.md", ChangeKind::Untracked)];
     assert_eq!((before, edits(&desk)), (vec![], vec![Edit::Discard { files }]));
