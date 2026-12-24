@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
 use kw_core::id::{AgentId, SessionId};
-use kw_core::session::{Draft, paste};
+use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
 use crate::sessions::{Sessions, TerminalInput};
@@ -139,11 +139,11 @@ impl Prompts {
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
-        let pasted = paste(text);
+        let bytes = paste(text);
         let mut own = Draft::default();
-        own.type_in(&pasted);
+        own.type_in(&bytes);
         // A queue that is full means that the program does not read, so there is no waiting for it.
-        input.write_whole(&pasted).map_err(not_typed)?;
+        input.write_whole(&bytes).map_err(not_typed)?;
         sessions.wait(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
         let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
@@ -159,7 +159,7 @@ impl Prompts {
         }
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
-        let may_be_lost = agent.status.activity != Activity::Working && !text.trim_start().starts_with('/');
+        let may_be_lost = agent.status.activity != Activity::Working && !pasted(text).trim_start().starts_with('/');
         let Some(wait) = agent.kind.submits_again_after().filter(|_| may_be_lost) else { return Ok(()) };
         let is_silent = || sessions.agents().get(id).is_ok_and(|now| now.status == agent.status);
         let until = Instant::now() + wait;

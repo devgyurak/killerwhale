@@ -319,11 +319,12 @@ impl Crew {
         changed
     }
 
-    /// Notes in which folder a subagent works, and whose folder that is.
-    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<WorkspaceId>) {
-        if let Some(member) = self.find(id) {
-            (member.cwd, member.workspace) = (Some(cwd), workspace);
-        }
+    /// Notes in which folder a subagent works, and whose folder that is. True when that is new.
+    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<WorkspaceId>) -> bool {
+        let Some(member) = self.find(id) else { return false };
+        let changed = member.cwd.as_ref() != Some(&cwd) || member.workspace != workspace;
+        (member.cwd, member.workspace) = (Some(cwd), workspace);
+        changed
     }
 
     /// Workspaces were moved. `rebased` tells the new place of a folder in one of them.
@@ -334,10 +335,11 @@ impl Crew {
         }
     }
 
-    /// Applies the current owners of those folders. `owner` returns None when it cannot tell.
-    pub fn assign(&mut self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    /// Applies the current owners of those folders. `owner` gets the subagent and its folder, and returns None when it
+    /// cannot tell.
+    pub fn assign(&mut self, owner: impl Fn(&str, &Path) -> Option<Option<WorkspaceId>>) {
         for member in &mut self.members {
-            if let Some(workspace) = member.cwd.as_deref().and_then(&owner) {
+            if let Some(workspace) = member.cwd.as_deref().and_then(|cwd| owner(&member.id, cwd)) {
                 member.workspace = workspace;
             }
         }

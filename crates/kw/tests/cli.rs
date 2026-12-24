@@ -772,6 +772,32 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     world.until_listed("idle");
 }
 
+/// The terminal itself was started elsewhere, so its own folder is still there.
+#[test]
+fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
+ {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("app", &["project", "refresh", "app"]);
+    let (web, agent) = (world.path("app/trees/fix/packages/web"), world.path("tools/claude"));
+    let start = format!("cd '{}' && exec '{}'", web.display(), agent.display());
+    let terminal = world.id("", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
+    world.until_placed(&terminal);
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
 #[test]
 fn given_no_daemon_or_nonsense_when_a_hook_runs_then_it_succeeds_and_starts_nothing() {
     // Given

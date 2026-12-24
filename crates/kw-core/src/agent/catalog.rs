@@ -375,6 +375,14 @@ pub fn recognize(arguments: &[String]) -> Option<AgentKind> {
     (!is_service).then_some(kind)
 }
 
+/// Is it started by an interpreter? Agents installed that way, and scripts of the user around them, start the real one.
+pub fn is_script(arguments: &[String]) -> bool {
+    arguments
+        .first()
+        .map(|first| base_name(first))
+        .is_some_and(|name| INTERPRETERS.contains(&name) || SHELLS.contains(&name))
+}
+
 /// Is this a run that prints one answer and ends? It has no place for another prompt. From Orca,
 /// `print-mode-headless-command.ts`.
 pub fn runs_once(kind: AgentKind, arguments: &[String]) -> bool {

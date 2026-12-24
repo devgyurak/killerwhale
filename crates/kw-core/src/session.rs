@@ -59,12 +59,14 @@ pub struct Session {
     pub state: SessionState,
 }
 
+/// What of a text is pasted. Without control characters nothing in it can end the paste early and be taken for typing.
+pub fn pasted(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 /// Text as a terminal program receives it when the user pastes it: line breaks do not submit it.
 pub fn paste(text: &str) -> Vec<u8> {
-    // Without control characters nothing in the text can end the paste early and be taken for typing.
-    let plain = text.replace("\r\n", "\n");
-    let plain = plain.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
-    format!("\x1b[200~{}\x1b[201~", plain.collect::<String>()).into_bytes()
+    format!("\x1b[200~{}\x1b[201~", pasted(text)).into_bytes()
 }
 
 impl Session {
@@ -179,6 +181,20 @@ pub struct Draft {
     back: usize,
 }
 
+/// Does this key go to an earlier input, or back from it? None for other keys, and for a key that is let go. The keyboard
+/// protocol of kitty adds which others are held, also Caps Lock.
+fn goes_back(key: &[u8]) -> Option<bool> {
+    let ([0x1b, b'[' | b'O', held @ .., last], false) = (key, key.ends_with(b":3A") || key.ends_with(b":3B")) else {
+        return None;
+    };
+    let is_arrow = held.iter().all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'));
+    match last {
+        b'A' if is_arrow => Some(true),
+        b'B' if is_arrow => Some(false),
+        _ => None,
+    }
+}
+
 impl Draft {
     pub fn is_empty(&self) -> bool {
         self.blanks.is_empty() && self.back == 0
@@ -227,10 +243,11 @@ impl Draft {
                         Some(b"\x1b[201~") => self.pasting = false,
                         // Alt and Backspace.
                         Some(b"\x1b\x7f") => self.erase_word(),
-                        // Up and down.
-                        Some(b"\x1b[A" | b"\x1bOA") => self.back = self.back.saturating_add(1),
-                        Some(b"\x1b[B" | b"\x1bOB") => self.back = self.back.saturating_sub(1),
-                        _ => {}
+                        key => match key.and_then(goes_back) {
+                            Some(true) => self.back = self.back.saturating_add(1),
+                            Some(false) => self.back = self.back.saturating_sub(1),
+                            None => {}
+                        },
                     }
                 }
                 b'\r' | b'\n' | b'\t' | b' ' if self.pasting => self.add(true),
@@ -387,6 +404,9 @@ mod tests {
     #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
     #[case::up_and_down("\x1b[A\x1bOB", false)]
     #[case::twice_up_and_once_down("\x1b[A|\x1b[A|\x1b[B", true)]
+    #[case::up_with_caps_lock("\x1b[1;65A", true)]
+    #[case::up_held_and_once_down("\x1b[1;1:1A\x1b[1;1:2A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", true)]
+    #[case::up_and_down_and_let_go("\x1b[1;1:1A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", false)]
     #[case::twice_back_and_once_on("\x10\x10\x0e", true)]
     #[case::earlier_input("\x1b[A", true)]
     #[case::earlier_input_changed("\x1bOA|\x7f", true)]

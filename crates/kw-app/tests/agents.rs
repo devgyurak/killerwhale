@@ -318,6 +318,28 @@ fn given_agent_with_a_launcher_that_starts_another_agent_when_looking_then_it_is
     assert_eq!((agent.kind, agent.pid, agent.task), (AgentKind::Codex, Some(200), None));
 }
 
+#[rstest]
+#[case::together(true)]
+#[case::one_after_the_other(false)]
+fn given_script_that_starts_the_agent_in_another_worktree_when_looking_then_the_agent_belongs_there(
+    #[case] is_quick: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /opt/bin/codex", "/w/app");
+    if_else(is_quick, None, Some(())).into_iter().for_each(|()| s.scan());
+
+    // When
+    s.processes.run(201, 200, LEADER, "/opt/lib/codex", "/w/fix/packages/web");
+    s.processes.join(201, 200);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.cwd.to_str()), (Some(200), Some("/w/fix/packages/web")));
+    assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
 #[test]
 fn given_killerwhale_started_from_an_agent_when_looking_then_agents_in_its_terminals_count() {
     // Given
@@ -653,6 +675,51 @@ fn given_agent_that_starts_another_one_in_a_subfolder_of_another_project_when_lo
     let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
     let owners: Vec<_> = node.children.iter().map(|child| child.workspace.as_ref().map(ToString::to_string)).collect();
     assert_eq!(owners, [Some("ws_fix".to_owned()), None, Some("ws_app".to_owned())]);
+}
+
+/// git may need a minute to say that it cannot tell, and the next events of the agent wait for this one.
+#[test]
+fn given_owner_that_cannot_be_told_when_an_agent_reports_first_then_it_is_asked_only_once() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let asked = std::cell::Cell::new(0);
+    let cannot_tell = |_: &Path| {
+        asked.set(asked.get() + 1);
+        // Meanwhile the owners are applied again, as after every look.
+        s.agents.assign(|_| None, |_| true, |_| true);
+        None
+    };
+
+    // When
+    s.agents.report(AgentKind::Claude, 200, &json!({"hook_event_name": "Stop"}), &places, &cannot_tell);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((asked.get(), agent.workspace, agent.status.activity), (1, None, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_started_agent_whose_owner_cannot_be_told_yet_when_looking_again_then_it_belongs_to_nobody_until_then() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "codex exec check", "/w/fix/packages/web");
+    let shown = || {
+        let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
+        node.children[0].workspace.as_ref().map(ToString::to_string)
+    };
+
+    // When
+    s.agents.scan(&places, &|dir| owner(dir).filter(|_| dir.starts_with("/w/app")));
+    let first = shown();
+    // git has not answered, and the folder is below one that is known.
+    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_app"))), |_| true, |dir| dir.starts_with("/w/fix"));
+    let guessed = shown();
+    s.scan();
+
+    // Then
+    assert_eq!((first, guessed, shown()), (None, None, Some("ws_fix".to_owned())));
 }
 
 #[rstest]
