@@ -5,6 +5,7 @@
 //! with the root of a workspace, so an agent started in any subfolder, by any shell, is recognized.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -83,10 +84,17 @@ enum Met {
 struct Body {
     pid: u32,
     started: Option<u64>,
-    /// Is the process it is known by still a script? One can become the agent, with `exec`.
-    is_script: bool,
+    /// Stands for its command line, which is another one after an `exec`.
+    command: u64,
     /// It has shown that it is the agent, so what it starts is something else.
     is_settled: bool,
+}
+
+impl Body {
+    /// Is it still that process?
+    fn is_there(&self, processes: &dyn Processes) -> bool {
+        processes.started(self.pid) == self.started
+    }
 }
 
 #[derive(Default)]
@@ -370,7 +378,10 @@ impl Agents {
         if !self.is_known(pid) && !self.look_up(kind, pid, event, places, owner) {
             return;
         }
-        self.is_itself(pid, owner);
+        // Which of the processes speaks does not matter once that is settled.
+        if self.is_open(pid) {
+            self.look_up(kind, pid, event, places, owner);
+        }
         let now = self.ports.clock.now();
         let mut table = self.table();
         let Some(agent) = table.by_pid(pid) else { return };
@@ -408,6 +419,13 @@ impl Agents {
         self.table().by_pid(pid).is_some()
     }
 
+    /// Is it not sure yet which process is the agent that this one belongs to?
+    fn is_open(&self, pid: u32) -> bool {
+        let mut table = self.table();
+        let root = table.by_pid(pid).and_then(|agent| agent.pid);
+        root.and_then(|root| table.itself.get(&root)).is_some_and(|body| !body.is_settled)
+    }
+
     /// Finds the agent a hook speaks for. False when it is none of ours.
     fn look_up(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) -> bool {
         if self.table().seen.get(&pid).is_some_and(|seen| seen.root.is_none()) {
@@ -431,18 +449,14 @@ impl Agents {
         };
         let Some(process) = by_pid.get(&root) else { return false };
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        let own = itself(self.ports.processes.as_ref(), &by_pid, process, kind).pid;
-        let met = if self.is_known(root) {
-            self.went_on(process, own, owner);
-            Met::Yes
-        } else {
-            self.meet(process, own, kind, said, &places, owner)
-        };
-        // A shell of the agent may run the hook.
+        // A shell of the agent may run the hook. Whoever speaks is the agent, and no script that starts one.
         let mut line = std::iter::successors(by_pid.get(&pid), |process| by_pid.get(&process.parent)).take(ANCESTORS);
         let speaker = line.find(|process| process.pid == root || recognize(&process.arguments) == Some(kind));
-        if speaker.is_some_and(|speaker| speaker.pid == root) {
-            self.is_itself(root, owner);
+        let speaker = speaker.copied().unwrap_or(process);
+        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, speaker, kind, said, &places, owner) };
+        if self.is_open(root) {
+            let known = self.table().itself.get(&root).copied();
+            self.take_folder(root, known, Body { is_settled: true, ..self.body(process, speaker) }, owner);
         }
         self.remember(pid, started, met, root);
         met == Met::Yes
@@ -486,36 +500,31 @@ impl Agents {
         (self.table(), None)
     }
 
-    fn body(&self, root: &Process, own: u32) -> Body {
-        let is_script = is_script(&root.arguments);
-        Body { pid: own, started: self.ports.processes.started(own), is_script, is_settled: !is_script }
+    fn body(&self, root: &Process, own: &Process) -> Body {
+        let mut command = DefaultHasher::new();
+        own.arguments.hash(&mut command);
+        let started = self.ports.processes.started(own.pid);
+        Body { pid: own.pid, started, command: command.finish(), is_settled: !is_script(&root.arguments) }
     }
 
     /// The script `root` may have started the agent itself by now, may be between two of them, or may have become it.
-    fn went_on(&self, root: &Process, own: u32, owner: Owner<'_>) {
+    fn went_on(&self, root: &Process, own: &Process, owner: Owner<'_>) {
+        let Some(known) = self.table().itself.get(&root.pid).copied() else { return };
         let body = self.body(root, own);
-        let is_news = |known: &Body| !known.is_settled && *known != body;
-        if self.table().itself.get(&root.pid).is_some_and(is_news) {
-            self.take_folder(root.pid, body, owner);
+        let is_over = !known.is_there(self.ports.processes.as_ref());
+        if known != body && (!known.is_settled || is_over) {
+            self.take_folder(root.pid, Some(known), body, owner);
         }
     }
 
-    /// The agent with this number has said something itself, so it is no script that starts one.
-    fn is_itself(&self, root: u32, owner: Owner<'_>) {
-        let known = self.table().itself.get(&root).copied();
-        let Some(body) = known.filter(|body| !body.is_settled) else { return };
-        let settled = Body { pid: root, started: self.ports.processes.started(root), is_settled: true, ..body };
-        if body.pid == root {
-            self.table().itself.insert(root, settled);
-        } else {
-            self.take_folder(root, settled, owner);
-        }
-    }
-
-    /// The agent belongs to the folder this process is in. Without an answer it is asked again at the next look.
-    fn take_folder(&self, root: u32, body: Body, owner: Owner<'_>) {
+    /// The agent belongs to the folder this process is in. Without an answer it is asked again at the next look. `known` is
+    /// what was known before. When something else has been found out since then, that counts.
+    fn take_folder(&self, root: u32, known: Option<Body>, body: Body, owner: Owner<'_>) {
         let Some(cwd) = self.ports.processes.cwd(body.pid) else { return };
         let (mut table, workspace) = self.table_with_owner(&cwd, owner);
+        if table.itself.get(&root).copied() != known {
+            return;
+        }
         table.itself.insert(root, body);
         let Some(agent) = table.by_pid(root).filter(|agent| agent.cwd != cwd) else { return };
         agent.cwd = cwd;
@@ -538,7 +547,7 @@ impl Agents {
     fn meet(
         &self,
         process: &Process,
-        own: u32,
+        own: &Process,
         kind: AgentKind,
         said: Option<PathBuf>,
         places: &[Place],
@@ -554,7 +563,7 @@ impl Agents {
         if place.is_none() && !process.interactive {
             return Met::No;
         }
-        let Some(cwd) = self.ports.processes.cwd(own).or(said) else { return Met::Later };
+        let Some(cwd) = self.ports.processes.cwd(own.pid).or(said) else { return Met::Later };
         let now = self.ports.clock.now();
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -668,7 +677,7 @@ impl Agents {
 
         for (pid, kind) in self.known_scripts() {
             if let Some(root) = by_pid.get(&pid) {
-                self.went_on(root, itself(self.ports.processes.as_ref(), &by_pid, root, kind).pid, owner);
+                self.went_on(root, itself(self.ports.processes.as_ref(), &by_pid, root, kind), owner);
             }
         }
 
@@ -692,7 +701,7 @@ impl Agents {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
                 Some((root, kind)) => self.meet(
                     root,
-                    itself(self.ports.processes.as_ref(), &by_pid, root, kind).pid,
+                    itself(self.ports.processes.as_ref(), &by_pid, root, kind),
                     kind,
                     None,
                     &places,
@@ -802,15 +811,15 @@ impl Agents {
     /// Agents that are known by a script, which may start another process at any time.
     fn known_scripts(&self) -> Vec<(u32, AgentKind)> {
         let table = self.table();
-        let is_open = |pid: &u32| table.itself.get(pid).is_some_and(|body| !body.is_settled);
+        let is_open = |pid: &u32| table.itself.get(pid).is_some_and(|body| !body.is_settled || body.pid != *pid);
         table.alive().filter_map(|agent| Some((agent.pid.filter(is_open)?, agent.kind))).collect()
     }
 
     /// Where the agent runs that is known by this process.
     fn folder_of(&self, itself: &HashMap<u32, Body>, root: u32) -> Option<PathBuf> {
-        let processes = &self.ports.processes;
+        let processes = self.ports.processes.as_ref();
         // Another process may have the number of one that ended.
-        let own = itself.get(&root).filter(|body| processes.started(body.pid) == body.started);
+        let own = itself.get(&root).filter(|body| body.is_there(processes));
         processes.cwd(own.map_or(root, |body| body.pid))
     }
 
