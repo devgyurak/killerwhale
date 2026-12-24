@@ -225,11 +225,13 @@ impl Engine {
             now.is_some() && w.identity.is_some() && now != w.identity
         };
         let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
-        let is_replaced = |w: &Workspace| w.path == top && (is_of_other(w) || is_other_folder(w));
+        let is_replaced =
+            |w: &Workspace| w.path.may_have_been(&top, w.ignores_case) && (is_of_other(w) || is_other_folder(w));
         let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
         let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;
-        let stale: Vec<_> = view.workspaces.iter().filter(|w| w.path.contains(&real)).filter(is_stale).collect();
+        let was_here = |w: &&Workspace| w.path.may_have_contained(&real, w.ignores_case);
+        let stale: Vec<_> = view.workspaces.iter().filter(was_here).filter(is_stale).collect();
         // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
@@ -249,8 +251,13 @@ impl Engine {
 
     /// For a folder outside of every repository. It may still be listed as a worktree that was deleted in the meantime.
     fn owner_without_git(&self, dir: &Path, known: Option<Workspace>) -> Result<Option<Workspace>, Failure> {
-        let is_git = |id: &ProjectId| self.view().projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
-        let Some(stale) = known.as_ref().filter(|w| w.present && is_git(&w.project)) else { return Ok(known) };
+        let (view, real) = (self.view(), self.canonical(dir)?);
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        // The folder may have been made again with its name written differently, which is the same name on macOS.
+        let was_here =
+            |w: &&Workspace| w.present && is_git(&w.project) && w.path.may_have_contained(&real, w.ignores_case);
+        let deepest = view.workspaces.iter().filter(was_here).max_by_key(|w| w.path.as_path().components().count());
+        let Some(stale) = deepest else { return Ok(known) };
         if !self.files.is_dir(dir) || self.change(|w| w.refresh(&stale.project)).is_err() {
             return Ok(known);
         }

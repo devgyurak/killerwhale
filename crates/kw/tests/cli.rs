@@ -1059,6 +1059,33 @@ fn given_terminal_in_a_renamed_folder_when_a_link_to_a_worktree_takes_its_place_
     assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
 }
 
+/// macOS takes both spellings for one name, and lists the folder with the new one.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::unicode_form("caf\u{e9}", "cafe\u{301}")]
+#[case::letter_case("Fix", "fix")]
+fn given_worktree_whose_folder_was_made_again_in_another_spelling_when_asking_there_then_it_is_that_worktree(
+    #[case] before: &str,
+    #[case] after: &str,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let linked = world.path("linked").join(before);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
+    world.kw("", &["project", "refresh", &project]);
+    let known = world.kw(&format!("linked/{before}/packages/web"), &["worktree", "current"]);
+    std::fs::remove_dir_all(&linked).unwrap();
+    std::fs::create_dir_all(world.path("linked").join(after).join("packages/web")).unwrap();
+
+    // When
+    let found = world.kw(&format!("linked/{after}/packages/web"), &["worktree", "current"]);
+
+    // Then
+    let name = |line: &str| line.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(name(&found), name(&known), "{found} {known}");
+}
+
 #[test]
 fn given_deleted_worktree_whose_folder_was_made_again_when_starting_there_then_the_repository_around_it_owns_it() {
     // Given
