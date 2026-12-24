@@ -196,4 +196,16 @@ Agents implement the recommended option first and record it here. Report them to
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Clipboard | A program in an attached terminal may write the clipboard (OSC 52), as in Ghostty, but not read it |
+| Look of the window | An instrument panel: warm graphite or paper white, thin rules, no cards, and one orange that only means "needs you". The layout follows Orca, so that its users find their way |
+| Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
+| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
+| Shortcuts on Linux | Ctrl+Shift and Ctrl+Alt, because the terminal needs Ctrl alone |
+| Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
+| Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
+| Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
+| Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
+| Branch of a deleted worktree | Deleted with it when it is merged, as Orca does, and kept otherwise |
+| `--lose running` | Ends the terminals of the worktree. Programs outside of killerwhale are never ended, and block the removal |
+| Private files in an archive | `.env` and other ignored files stay on disk next to the old place, and are never written into git |
+| Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |

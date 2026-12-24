@@ -620,7 +620,7 @@ impl Shell {
         let store = self.store.read(cx);
         let is_lost = matches!(store.connection, Connection::Lost(_));
         let text = match (&store.connection, &self.trouble) {
-            (Connection::Lost(why), _) => format!("The daemon is not there: {why}").into(),
+            (Connection::Lost(why), _) => format!("Not connected: {why}").into(),
             (_, Some(trouble)) => trouble.clone(),
             _ => return None,
         };
