@@ -1318,6 +1318,49 @@ fn given_worktree_in_its_repository_made_again_in_other_letter_case_when_asking_
     assert_eq!(find(&state["workspaces"], |w| w["is_main"] == false)["present"], false);
 }
 
+/// The worktree of the first repository lies in the second one, whose folder has got another spelling in the meantime.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_plain_folder_in_place_of_a_worktree_of_another_repository_when_asking_there_then_the_one_around_it_owns_it() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("Lib/src")).unwrap();
+    world.git("Lib", &["init", "-q", "-b", "main"]);
+    world.git("Lib", &["commit", "-q", "--allow-empty", "-m", "first"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../Lib/wt"]);
+    world.kw("app", &["project", "add", "."]);
+    world.kw("Lib", &["project", "add", "."]);
+    std::fs::rename(world.path("Lib"), world.path("lib")).unwrap();
+    world.kw("lib/src", &["worktree", "current"]);
+    std::fs::rename(world.path("lib/wt"), world.path("elsewhere")).unwrap();
+    std::fs::create_dir_all(world.path("lib/wt/notes")).unwrap();
+
+    // When
+    let terminal = world.id("lib/wt/notes", &["terminal", "create", "--", "sleep", "60"]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("lib"));
+}
+
+/// Somebody added a worktree as a plain folder, and changed the letter case of its name later.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_plain_folder_that_is_a_worktree_under_another_spelling_when_adding_its_repository_then_it_is_listed_once() {
+    // Given
+    let world = World::new();
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "../linked/Fix"]);
+    world.kw("linked/Fix", &["project", "add", "--folder", "."]);
+    std::fs::rename(world.path("linked/Fix"), world.path("linked/fix")).unwrap();
+
+    // When
+    world.kw("app", &["project", "add", "."]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let count = |kind: &str| state[kind].as_array().unwrap().len();
+    assert_eq!((count("projects"), count("workspaces")), (1, 2), "{state}");
+}
+
 /// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
 fn terminal_in_worktree(world: &World, repo: &str) -> (String, String) {
     let project = world.id(repo, &["project", "add", "."]);
@@ -1479,6 +1522,36 @@ fn given_worktree_inside_another_whose_folder_is_gone_when_removing_it_by_its_pa
 
     // Then
     assert!(refusal.contains("--lose missing-folder"), "{refusal}");
+}
+
+/// Only the project of the folder has looked since then, so the other one still has the old name in its paths.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_of_another_project_inside_when_a_renamed_one_is_removed_then_it_is_still_in_the_way() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.args(["clone", "-q"]).arg(world.path("app")).arg(world.path("library")).status().unwrap();
+    world.git("library", &["worktree", "add", "-q", "-b", "fix", "../trees/Fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "inner", "../trees/Fix/vendor/inner"]);
+    let library = world.id("library", &["project", "add", "."]);
+    world.kw("app/packages/web", &["worktree", "current"]);
+    world.kw("app", &["project", "add", "."]);
+    std::fs::rename(world.path("trees/Fix"), world.path("trees/fix")).unwrap();
+    world.kw("", &["project", "refresh", &library]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let paths: Vec<_> = state["workspaces"].as_array().unwrap().iter().map(|w| w["path"].as_str().unwrap()).collect();
+    let ends = |end: &str| paths.iter().any(|path| path.ends_with(end));
+    assert!(ends("trees/fix") && ends("trees/Fix/vendor/inner"), "{paths:?}");
+    let outer = find(&state["workspaces"], |w| w["path"].as_str().unwrap().ends_with("trees/fix"));
+
+    // When
+    let refusal = world.refusal("", &["worktree", "rm", outer["id"].as_str().unwrap()]);
+
+    // Then
+    assert!(refusal.contains("ContainsOtherWorktree"), "{refusal}");
 }
 
 #[test]

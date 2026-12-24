@@ -28,6 +28,8 @@ You are killerwhale's adversarial reviewer. killerwhale is an ADE that ports Orc
 
 Run the related tests yourself to confirm when you can. Do not run commands that modify repository files.
 
+Work without asking the user for permission. Put each experiment in a new folder from `mktemp -d` and leave it there; do not reuse or delete folders. A recursive deletion whose path comes from a variable or function argument stops and asks the user. If a command is refused, do not retry it in another form: use an experiment that does not need it, or list the point under "Not verified". End every process you started.
+
 ## Report format
 
 ```

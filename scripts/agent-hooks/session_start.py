@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "agentic")]
 
 import doc_sync  # noqa: E402
-from _hookio import context, hand_over, read_payload  # noqa: E402
+from _hookio import OWN_ROOT, context, emit, read_payload, repo_root, run_twin  # noqa: E402
 
 REMINDER = (
     "killerwhale conventions: follow the `feature` skill for features and bugs, `port-orca` for porting Orca features. "
@@ -19,7 +19,9 @@ REMINDER = (
 
 
 def main() -> None:
-    hand_over(read_payload())
+    payload = read_payload()
+    if (root := repo_root(payload)) != OWN_ROOT:
+        emit(run_twin(root, payload))
     try:
         report = doc_sync.working_report()
         debt = "" if report.ok else "\n\nProblems left from earlier work:\n" + report.render()[:4000]

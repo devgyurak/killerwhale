@@ -274,7 +274,10 @@ impl Engine {
         let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
         let is_replaced =
             |w: &Workspace| w.path.may_have_been(&top, w.ignores_case) && (is_of_other(w) || is_other_folder(w));
-        let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
+        // The folder around it may have another spelling by now, which the workspace has not.
+        let is_part = |w: &Workspace| {
+            top.may_have_contained(&w.path, w.ignores_case) && !w.path.may_have_been(&top, w.ignores_case)
+        };
         let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;
         let was_here = |w: &&Workspace| w.path.may_have_contained(&real, w.ignores_case);
