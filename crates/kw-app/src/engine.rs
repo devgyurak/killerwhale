@@ -522,12 +522,17 @@ impl Engine {
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
                 let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
-                let (dir, first) = again.map_or((dir, None), |(agent, command)| (agent.cwd.clone(), Some(command)));
+                // A folder that had no links on its way, and whose it was.
+                let mut known = (last.start_dir, last.workspace);
+                let (dir, first) = again.map_or((dir, None), |(agent, command)| {
+                    known = (agent.cwd.clone(), agent.workspace.clone());
+                    (agent.cwd.clone(), Some(command))
+                });
                 let dir = self.real(&dir)?;
                 let workspace = self.current_owner_of(&dir)?;
-                // It has no links, so one that is there now has the place of a folder that is gone.
-                let is_replaced = self.unmoved(&last.start_dir).is_none();
-                if is_replaced && workspace.as_ref().map(|w| &w.id) != last.workspace.as_ref() {
+                // A link that is there now has the place of a folder that is gone.
+                let is_replaced = self.unmoved(&known.0).is_none();
+                if is_replaced && workspace.as_ref().map(|w| &w.id) != known.1.as_ref() {
                     let message = "the folder of this terminal is gone, and a link to another worktree has its place. Start \
                                    a new terminal where you want it";
                     return Err(Failure::new(FailureKind::Conflict, message));

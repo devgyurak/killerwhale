@@ -276,13 +276,15 @@ fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_questi
     assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
 }
 
-#[test]
-fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated() {
+#[rstest]
+#[case::plain("/model")]
+#[case::behind_a_letter_that_is_not_pasted("\0/model")]
+fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated(#[case] text: &str) {
     // Given
     let s = setup("codex", Some("SessionStart"));
 
     // When
-    let sent = Prompts::default().send(&s.sessions, &s.agent, "/model", false);
+    let sent = Prompts::default().send(&s.sessions, &s.agent, text, false);
 
     // Then
     assert!(sent.is_ok());

@@ -285,6 +285,27 @@ fn given_agent_with_a_launcher_that_starts_another_agent_when_looking_then_it_is
     assert_eq!((agent.kind, agent.pid, agent.task), (AgentKind::Codex, Some(200), None));
 }
 
+#[rstest]
+#[case::together(true)]
+#[case::one_after_the_other(false)]
+fn given_script_that_starts_the_agent_in_another_worktree_when_looking_then_the_agent_belongs_there(
+    #[case] is_quick: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /opt/bin/codex", "/w/app");
+    if_else(is_quick, None, Some(())).into_iter().for_each(|()| s.scan());
+
+    // When
+    s.processes.run(201, 200, LEADER, "/opt/lib/codex", "/w/fix/packages/web");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.cwd.to_str()), (Some(200), Some("/w/fix/packages/web")));
+    assert_eq!(agent.workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
 #[test]
 fn given_killerwhale_started_from_an_agent_when_looking_then_agents_in_its_terminals_count() {
     // Given
