@@ -11,6 +11,7 @@ pub mod id;
 pub mod layout;
 pub mod limits;
 pub mod name;
+pub mod notes;
 pub mod orchestration;
 pub mod path;
 pub mod project;

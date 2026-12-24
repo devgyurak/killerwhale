@@ -12,6 +12,7 @@ use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::notes::Note;
 use kw_core::project::ProjectKind;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
@@ -55,6 +56,8 @@ pub(crate) enum Modal {
         kinds: Vec<AgentKind>,
         chosen: usize,
         prompt: Field,
+        /// What it is told as well.
+        notes: Vec<Note>,
     },
     Palette {
         query: Field,
@@ -227,13 +230,13 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.read(cx).selected().is_none() {
             return;
         }
         let prompt = self.field("What should it do? (optional)", window, cx, |_, _, _| {});
         prompt.input.update(cx, |input, cx| input.focus(window, cx));
-        self.modal = Some(Modal::Agent { kinds: Vec::new(), chosen: 0, prompt });
+        self.modal = Some(Modal::Agent { kinds: Vec::new(), chosen: 0, prompt, notes });
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
@@ -377,11 +380,12 @@ impl Shell {
                     shell.dismiss(window, cx);
                 });
             }
-            Some(Modal::Agent { kinds, chosen, prompt }) => {
+            Some(Modal::Agent { kinds, chosen, prompt, notes }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
+                let notes = notes.clone();
                 self.modal = None;
-                self.start_agent(kind, Some(text).filter(|text| !text.is_empty()), window, cx);
+                self.start_agent(kind, Some(text).filter(|text| !text.is_empty()), notes, window, cx);
             }
             Some(Modal::Palette { entries, found, at, .. }) => {
                 let Some(does) = found.get(*at).and_then(|at| entries.get(*at)).map(|entry| entry.does.clone()) else {
@@ -519,7 +523,9 @@ impl Shell {
                 let place = (workspace, path.as_path());
                 self.removal_question(place, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)
             }
-            Modal::Agent { kinds, chosen, prompt } => self.agent_question(kinds, *chosen, prompt, cx),
+            Modal::Agent { kinds, chosen, prompt, notes } => {
+                self.agent_question(kinds, *chosen, prompt, notes.len(), cx)
+            }
             Modal::Palette { query, entries, found, at } => self.palette_list(query, entries, found, *at, cx),
             Modal::Archives => self.archives_list(cx),
             Modal::Stop(session) => {
@@ -731,7 +737,14 @@ impl Shell {
             .into_any_element()
     }
 
-    fn agent_question(&self, kinds: &[AgentKind], chosen: usize, prompt: &Field, cx: &Context<Self>) -> AnyElement {
+    fn agent_question(
+        &self,
+        kinds: &[AgentKind],
+        chosen: usize,
+        prompt: &Field,
+        notes: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let palette = Palette::get(cx);
         let rows = kinds.iter().enumerate().map(|(at, kind)| {
             div()
@@ -755,6 +768,10 @@ impl Shell {
         Self::sheet(format!("Start an agent in {place}"))
             .child(rows)
             .child(self.labelled("Prompt", prompt, cx))
+            .children((notes > 0).then(|| {
+                let notes = if notes == 1 { "your note".to_owned() } else { format!("your {notes} notes") };
+                div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
+            }))
             .child(self.buttons("Start", !kinds.is_empty(), cx))
             .into_any_element()
     }

@@ -87,7 +87,7 @@ impl Shell {
         let terminal = self.button("empty-terminal", "New terminal", true, cx);
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
         let agent = self.button("empty-agent", "Start agent\u{2026}", false, cx);
-        let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(window, cx)));
+        let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx)));
         let buttons = div().flex().gap(px(8.0)).child(terminal).child(agent).into_any_element();
         self.message("Nothing runs here", vec![buttons], cx)
     }

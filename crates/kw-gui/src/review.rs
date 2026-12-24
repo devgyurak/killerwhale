@@ -8,8 +8,9 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
-    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, ScrollEvent, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions, div, list, px,
+    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseMoveEvent, ParentElement, Pixels, Render,
+    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions,
+    div, list, px,
 };
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::diff::{Pair, Row, Whitespace};
@@ -20,7 +21,9 @@ use kw_core::ui::ReviewStyle;
 
 use crate::classes::{ClassSignal, ClassView};
 use crate::link::{Shared, off_thread};
+use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
+use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::Palette;
 
@@ -33,7 +36,7 @@ const MOST_AT_ONCE: usize = 3;
 /// Items that are drawn beyond what is visible.
 const BEYOND: f32 = 300.0;
 
-actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses]);
+actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses, AddNote]);
 
 /// What another part of the window has to do.
 pub enum ReviewSignal {
@@ -62,6 +65,8 @@ pub struct Review {
     wanted: Option<(Key, u32, bool)>,
     /// Made when somebody looks at it for the first time.
     classes: Option<(Entity<ClassView>, Subscription)>,
+    notes: Entity<Notes>,
+    _noted: Subscription,
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
@@ -74,6 +79,13 @@ pub struct Review {
     is_outdated: bool,
     is_dark: bool,
     focus: FocusHandle,
+}
+
+/// A line of one version.
+struct Half {
+    line: Option<u32>,
+    is_after: bool,
+    is_change: bool,
 }
 
 pub fn name_of(scope: &Scope) -> String {
@@ -130,13 +142,23 @@ impl Review {
     pub fn new(
         workspace: WorkspaceId,
         scope: Scope,
-        backend: Shared,
+        store: Entity<Store>,
         style: ReviewStyle,
         font: Font,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut sheet = Sheet::default();
         sheet.split(style.is_split);
+        let backend = store.read(cx).backend().clone();
+        let focus = cx.focus_handle();
+        let notes = cx.new(|cx| Notes::new(workspace.clone(), store, focus.clone(), cx));
+        let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
+            NotesSignal::Resized => {
+                review.list.remeasure();
+                cx.notify();
+            }
+            NotesSignal::Go(path, line) => review.show_line(path, line.saturating_sub(1), false, cx),
+        });
         let mut review = Self {
             workspace,
             scope,
@@ -151,6 +173,8 @@ impl Review {
             goal: None,
             wanted: None,
             classes: None,
+            notes,
+            _noted: noted,
             is_listed: false,
             error: None,
             left_out: 0,
@@ -159,7 +183,7 @@ impl Review {
             is_listing: false,
             is_outdated: false,
             is_dark: Palette::get(cx).is_dark,
-            focus: cx.focus_handle(),
+            focus,
         };
         if review.scope != Scope::Uncommitted {
             review.ask_files(cx);
@@ -308,6 +332,42 @@ impl Review {
         self.show_wanted();
     }
 
+    /// Notes are about the files as they are now, so an older version of one takes none.
+    fn takes_notes(&self, section: usize) -> bool {
+        let file = &self.sheet.sections()[section].file;
+        !matches!(self.scope, Scope::Commit(_))
+            && (file.area != Area::Staged || self.sheet.find(&(Area::Changes, file.path.clone())).is_none())
+    }
+
+    /// The window is about to close.
+    pub fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
+    }
+
+    /// Is a file still on its way?
+    pub fn is_loading(&self) -> bool {
+        !self.is_listed
+            || self.sheet.sections().iter().any(|section| matches!(section.load, Load::Waiting | Load::Loading))
+    }
+
+    fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notes.update(cx, |notes, cx| notes.picked(window, cx));
+    }
+
+    /// Writes a note about the line the user stepped to, or the first one below it.
+    fn add_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
+        let mut lines = (from..self.sheet.len()).filter_map(|at| match self.sheet.item(at)? {
+            Item::Line(section, line) if self.takes_notes(section) => Some((at, section, line.after()?)),
+            _ => None,
+        });
+        let Some((at, section, line)) = lines.next() else { return };
+        drop(lines);
+        let path = self.sheet.sections()[section].file.path.clone();
+        self.cursor = Some(at);
+        self.notes.update(cx, |notes, cx| notes.write_at(&path, line + 1, window, cx));
+    }
+
     fn show_wanted(&mut self) {
         let Some((key, line, is_gone)) = &self.wanted else { return };
         let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at].load);
@@ -432,7 +492,11 @@ impl Review {
             Item::Line(section, line) => {
                 let Load::Ready(body) = &self.sheet.sections()[section].load else { return div().into_any_element() };
                 let is_current = self.cursor == Some(at);
-                self.line(section, &body.clone(), line, is_current, window, cx)
+                let row = self.line(section, &body.clone(), line, is_current, window, cx);
+                let Some(after) = line.after().filter(|_| self.takes_notes(section)) else { return row };
+                let path = &self.sheet.sections()[section].file.path;
+                let below = self.notes.update(cx, |notes, cx| notes.below(path, after + 1, cx));
+                if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }
     }
@@ -544,8 +608,9 @@ impl Review {
         let gutter = self.letter(window) * (digits.max(3) as f32 + 1.0);
         let row = div().flex().w_full().min_h(px(LINE)).font(self.font.clone()).text_size(px(TEXT));
         let row = row.line_height(px(LINE)).when(is_current, |row| row.border_l_2().border_color(palette.text));
+        let path = self.takes_notes(section).then_some(self.sheet.sections()[section].file.path.as_path());
         let half = |line: Option<u32>, is_after: bool, is_change: bool| {
-            self.half(body, line, is_after, is_change, gutter, palette)
+            self.half(body, Half { line, is_after, is_change }, gutter, path.filter(|_| is_after), cx)
         };
         match line {
             Line::Inline(Row::Folded { after, lines, .. }) | Line::Sides(Pair::Folded { after, lines, .. }) => {
@@ -588,12 +653,13 @@ impl Review {
     fn half(
         &self,
         body: &Body,
-        line: Option<u32>,
-        is_after: bool,
-        is_change: bool,
+        Half { line, is_after, is_change }: Half,
         gutter: Pixels,
-        palette: Palette,
+        // The file, when notes can be made about this side.
+        path: Option<&Path>,
+        cx: &Context<Self>,
     ) -> Div {
+        let palette = Palette::get(cx);
         let half = div().flex().flex_1().min_w_0().min_h(px(LINE)).overflow_hidden();
         let Some(line) = line else { return half.bg(palette.panel) };
         let (text, inks) = if is_after { (&body.after, &body.after_inks) } else { (&body.before, &body.before_inks) };
@@ -608,18 +674,43 @@ impl Review {
         let content = div().text_color(palette.text).child(content);
         let content =
             if self.style.wraps { content.w_full() } else { content.flex_none().whitespace_nowrap().ml(-self.left) };
+        let number = div().w(gutter).flex_none().pr(px(6.0)).text_right().text_color(palette.faint);
+        let number = number.child((line + 1).to_string());
+        let number = match path {
+            Some(path) => self.pickable(number, path, line + 1, cx),
+            None => number.into_any_element(),
+        };
+        let half = half.when_some(path.map(Path::to_owned), |half, path| {
+            half.on_mouse_move(cx.listener(move |review, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    review.notes.update(cx, |notes, cx| notes.extend(&path, line + 1, cx));
+                }
+            }))
+        });
         half.when_some(ground, |half, ground| half.bg(ground))
-            .child(
-                div()
-                    .w(gutter)
-                    .flex_none()
-                    .pr(px(6.0))
-                    .text_right()
-                    .text_color(palette.faint)
-                    .child((line + 1).to_string()),
-            )
+            .child(number)
             .child(div().w(px(16.0)).flex_none().text_color(color).child(sign))
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+    }
+
+    /// The number of a line, where a note begins with a click or a drag.
+    fn pickable(&self, number: Div, path: &Path, line: u32, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let is_marked = self.notes.read(cx).marks(path, line);
+        let path = path.to_owned();
+        let plus = div().absolute().left(px(3.0)).top_0().text_color(palette.text).child("+");
+        number
+            .relative()
+            .group("number")
+            .cursor_pointer()
+            .when(is_marked, |number| number.text_color(palette.text).bg(palette.selected))
+            .hover(|style| style.text_color(palette.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |review, _, _, cx| review.notes.update(cx, |notes, cx| notes.pick(&path, line, cx))),
+            )
+            .child(plus.invisible().group_hover("number", |style| style.visible()))
+            .into_any_element()
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -702,6 +793,7 @@ impl Render for Review {
             div().flex_1().flex().items_center().justify_center().text_color(palette.dim).child(text).into_any_element()
         };
         let classes = self.style.shows_classes.then(|| self.class_view(cx));
+        let classes_shown = classes.is_some();
         let content = match (&self.error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(format!("The changes could not be read: {why}")),
@@ -727,6 +819,7 @@ impl Render for Review {
                     .into_any_element()
             }
         };
+        let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
         let stale = self.error.as_ref().filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(format!("This may be out of date: {why}"), palette));
         let conflicts = (self.conflicts > 0).then(|| {
@@ -743,6 +836,9 @@ impl Render for Review {
             .on_action(
                 cx.listener(|review, _: &ToggleWrap, _, cx| review.style(|style| style.wraps = !style.wraps, cx)),
             )
+            .on_action(cx.listener(|review, _: &AddNote, window, cx| review.add_note(window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
             .on_action(cx.listener(|review, _: &ToggleSplit, _, cx| {
                 review.style(|style| style.is_split = !style.is_split, cx);
             }))
@@ -760,6 +856,7 @@ impl Render for Review {
             .children(stale)
             .children(conflicts)
             .children(left_out)
+            .children(shelf)
             .child(content)
     }
 }

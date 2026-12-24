@@ -2,15 +2,16 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::agent::{Activity, Agent, Outcome};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
+use kw_core::notes::Note;
 use kw_core::project::{Millis, Workspace};
 use kw_core::ui::Ui;
 
@@ -21,6 +22,8 @@ pub const HISTORY: Millis = 30 * 60 * 1000;
 /// Changes of one agent that are kept. One that changes all the time would fill the memory.
 const MOST_CHANGES: usize = 500;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// How long the end of the application waits for the daemon to take the last changes.
+const LAST_SAVE: Duration = Duration::from_millis(300);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 pub fn now() -> Millis {
@@ -53,6 +56,8 @@ pub struct Store {
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
+    is_unsaved: bool,
+    _release: Subscription,
     _following: Task<()>,
 }
 
@@ -113,6 +118,8 @@ impl Store {
             history: HashMap::new(),
             may_start,
             saving: None,
+            is_unsaved: false,
+            _release: cx.on_release(|store, _| store.save_now()),
             _following: following,
         }
     }
@@ -232,20 +239,56 @@ impl Store {
         self.save(cx);
     }
 
+    pub fn notes(&self, workspace: &WorkspaceId) -> &[Note] {
+        self.ui.notes.get(workspace).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn change_notes(
+        &mut self,
+        workspace: &WorkspaceId,
+        change: impl FnOnce(&mut Vec<Note>),
+        cx: &mut Context<Self>,
+    ) {
+        let notes = self.ui.notes.entry(workspace.clone()).or_default();
+        change(notes);
+        if notes.is_empty() {
+            self.ui.notes.remove(workspace);
+        }
+        self.save(cx);
+    }
+
     /// Stores how the window looks, once it has been left alone for a moment.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if !self.is_ready {
             return;
         }
+        self.is_unsaved = true;
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = store.update(cx, |store, _| {
-                let (backend, ui) = (store.backend.clone(), Box::new(store.ui.clone()));
-                // The next change saves it again.
-                std::thread::spawn(move || drop(backend.request(Request::SaveUi { ui })));
+                drop(store.send_ui());
             });
         }));
+    }
+
+    fn send_ui(&mut self) -> mpsc::Receiver<()> {
+        self.is_unsaved = false;
+        let (backend, ui) = (self.backend.clone(), Box::new(self.ui.clone()));
+        let (done, is_done) = mpsc::channel();
+        std::thread::spawn(move || {
+            // The next change saves it again.
+            drop(backend.request(Request::SaveUi { ui }));
+            let _ = done.send(());
+        });
+        is_done
+    }
+
+    /// Stores what has not been stored yet, before the application ends.
+    pub fn save_now(&mut self) {
+        if self.is_ready && self.is_unsaved {
+            let _ = self.send_ui().recv_timeout(LAST_SAVE);
+        }
     }
 
     /// Asks for something and tells the user when it fails.

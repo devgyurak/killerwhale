@@ -7,15 +7,19 @@ mod support;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
 use kw_app::api::{Edit, Failure, FailureKind, FileName, Look, Reply, Request};
+use kw_core::agent::AgentKind;
 use kw_core::git::ChangeKind;
+use kw_core::id::WorkspaceId;
+use kw_core::notes::Note;
+use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Content, Discard, LineCount, Versions, WorkingTree};
 use kw_core::ui::{ReviewStyle, Ui};
 use kw_gui::shell::ReviewChanges;
 use rstest::rstest;
-use support::desk::{Desk, busy, desk_with, selected};
-use support::shot;
+use support::desk::{Desk, busy, desk_with, selected, session};
+use support::{shot, wait_for};
 
 const BEFORE: &str = "use crate::session::Session;\n\n/// Where to go after signing in.\npub fn redirect(session: &Session, wanted: Option<&str>) -> String {\n    match wanted {\n        Some(url) => url.to_owned(),\n        None => \"/\".to_owned(),\n    }\n}\n\npub fn sign_out(session: Session) {\n    drop(session);\n}\n";
 const AFTER: &str = "use crate::session::Session;\n\n/// Where to go after signing in. Never to another site.\npub fn redirect(session: &Session, wanted: Option<&str>) -> String {\n    match wanted.filter(|url| url.starts_with('/')) {\n        Some(path) => path.to_owned(),\n        None => \"/\".to_owned(),\n    }\n}\n\npub fn sign_out(session: Session) {\n    drop(session);\n}\n";
@@ -112,11 +116,11 @@ fn compared(desk: &Desk) -> Vec<String> {
 fn review(desk: &mut Desk) {
     let window = desk.window.into();
     desk.cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while compared(desk).len() < several().len() && std::time::Instant::now() < until {
-        desk.settle();
-    }
-    desk.settle();
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the files", |cx| {
+        let review = shell.update(cx, |shell, cx| shell.review_shown(cx));
+        review.is_some_and(|review| !review.read_with(cx, |review, _| review.is_loading()))
+    });
 }
 
 #[test]
@@ -211,4 +215,178 @@ fn given_changes_when_staging_all_then_only_those_that_are_not_staged_are_sent()
     // Then
     let files = ["crates/web/src/login.rs", "docs/login.md"].map(|path| FileName(path.into())).to_vec();
     assert_eq!(edits(&desk), [Edit::Stage { files }]);
+}
+
+fn notes(desk: &Desk) -> Vec<Note> {
+    desk.store.read_with(&desk.cx, |store, _| store.notes(&WorkspaceId::new("ws_2")).to_vec())
+}
+
+fn note(first: u32, last: u32, text: &str) -> Note {
+    Note { path: "crates/web/src/login.rs".into(), first, last, text: text.into() }
+}
+
+/// Moves the mouse from one place to another with its button down.
+fn drag(desk: &mut Desk, from: (f32, f32), to: (f32, f32)) {
+    let window = desk.window.into();
+    let place = |(x, y): (f32, f32)| point(px(x), px(y));
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let down = MouseDownEvent { button, position: place(from), modifiers, click_count: 1, first_mouse: false };
+    let over = MouseMoveEvent { position: place(to), pressed_button: Some(button), modifiers };
+    let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
+    let events = [PlatformInput::MouseDown(down), PlatformInput::MouseMove(over), PlatformInput::MouseUp(up)];
+    for event in events {
+        desk.cx.update_window(window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        desk.cx.run_until_parked();
+    }
+}
+
+/// The changes, with a note about the first changed line.
+fn noted(text: &str) -> Desk {
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.press("f7", "f7");
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write(text);
+    shot(&mut desk.cx, desk.window.into(), "note-draft");
+    desk.press("enter", "enter");
+    desk.settle();
+    desk
+}
+
+/// Numbers of the lines 5 and 6 of the new version.
+const LINE_5: (f32, f32) = (300.0, 266.0);
+const LINE_6: (f32, f32) = (300.0, 285.0);
+/// From the right and from the top.
+const SEND: (f32, f32) = (700.0, 112.0);
+const START: (f32, f32) = (512.0, 112.0);
+
+#[test]
+fn given_line_of_a_change_when_writing_a_note_then_it_belongs_to_that_line() {
+    // Given
+    let text = "Say why";
+
+    // When
+    let mut desk = noted(text);
+    shot(&mut desk.cx, desk.window.into(), "note");
+
+    // Then
+    assert_eq!(notes(&desk), [note(3, 3, "Say why")]);
+}
+
+#[test]
+fn given_text_in_the_field_when_dragging_over_other_lines_then_it_is_kept_and_the_next_note_is_about_those() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    drag(&mut desk, LINE_6, LINE_6);
+    desk.write("First");
+
+    // When
+    drag(&mut desk, LINE_6, LINE_5);
+    shot(&mut desk.cx, desk.window.into(), "note-range");
+    desk.write("Second");
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(notes(&desk), [note(6, 6, "First"), note(5, 6, "Second")]);
+}
+
+#[test]
+fn given_note_that_is_being_written_when_its_view_is_closed_then_it_is_kept() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Half a");
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(1, 1, "Half a")]);
+}
+
+#[test]
+fn given_note_that_is_being_written_when_the_application_quits_then_the_daemon_has_it() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Half a");
+
+    // When
+    desk.cx.update(|cx| cx.shutdown());
+
+    // Then
+    assert!(desk.daemon.asked(|request| stores(request, &note(1, 1, "Half a"))));
+}
+
+fn stores(request: &Request, note: &Note) -> bool {
+    matches!(request, Request::SaveUi { ui } if ui.notes.values().any(|notes| notes.contains(note)))
+}
+
+#[rstest]
+#[case::it_has_them("note-sent", Ok(()), 0)]
+#[case::it_asks_something("note-refused", Err("the agent waits for an answer"), 1)]
+fn given_note_when_sending_it_then_it_stays_until_the_agent_has_it(
+    #[case] picture: &str,
+    #[case] result: Result<(), &'static str>,
+    #[case] left: usize,
+) {
+    // Given
+    let mut desk = noted("Say why");
+    desk.answers(move |request| {
+        let is_prompt = matches!(request, Request::PromptAgent { .. });
+        is_prompt.then(|| result.map(|()| Reply::Done).map_err(|why| Failure::new(FailureKind::Conflict, why)))
+    });
+
+    // When
+    click(&mut desk, SEND.0, SEND.1);
+    desk.asked("the prompt", |request| {
+        says(request, "File: crates/web/src/login.rs\nLine: 3\nUser comment: \"Say why\"")
+    });
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), picture);
+
+    // Then
+    assert_eq!(notes(&desk).len(), left);
+}
+
+#[test]
+fn given_note_when_starting_an_agent_for_it_then_it_is_told_and_the_note_is_gone() {
+    // Given
+    let mut desk = noted("Say why");
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    desk.answers(move |request| starting(request, &new));
+
+    // When
+    click(&mut desk, START.0, START.1);
+    desk.settle();
+    desk.write("Look at this");
+    shot(&mut desk.cx, desk.window.into(), "note-start");
+    desk.press("enter", "enter");
+    desk.asked("the agent", |request| {
+        starts(request, "Look at this\n\nFile: crates/web/src/login.rs\nLine: 3\nUser comment: \"Say why\"")
+    });
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), []);
+}
+
+fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
+        Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
+        _ => None,
+    }
+}
+
+fn starts(request: &Request, wanted: &str) -> bool {
+    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some(wanted))
+}
+
+fn says(request: &Request, wanted: &str) -> bool {
+    matches!(request, Request::PromptAgent { agent, text, unsure: false } if agent.as_str() == "ag_1" && text == wanted)
 }

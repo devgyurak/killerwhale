@@ -112,6 +112,17 @@ impl Line {
         matches!(self, Self::Inline(Row::Removed(_)) | Self::Sides(Pair::Changed { after: None, .. }))
     }
 
+    /// Its number in the new version, if it is there and shown.
+    pub fn after(self) -> Option<u32> {
+        match self {
+            Self::Inline(Row::Same { after, .. } | Row::Added(after)) | Self::Sides(Pair::Same { after, .. }) => {
+                Some(after)
+            }
+            Self::Sides(Pair::Changed { after, .. }) => after,
+            Self::Inline(Row::Removed(_) | Row::Folded { .. }) | Self::Sides(Pair::Folded { .. }) => None,
+        }
+    }
+
     /// Its number in the new version, or in the old one if it is gone.
     fn number(self) -> u32 {
         match self {

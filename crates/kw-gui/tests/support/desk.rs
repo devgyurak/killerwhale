@@ -124,6 +124,10 @@ pub fn desk_with(
 }
 
 impl Desk {
+    pub fn shell(&self) -> Entity<Shell> {
+        self.window.read_with(&self.cx, |root, _| root.view().clone().downcast::<Shell>().unwrap()).unwrap()
+    }
+
     /// The keys differ between macOS and the others.
     pub fn press(&mut self, mac: &'static str, other: &'static str) {
         let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { mac } else { other }).unwrap();

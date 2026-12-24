@@ -10,6 +10,7 @@ pub mod ghostty;
 pub mod graph;
 pub mod keys;
 pub mod link;
+pub mod notes;
 pub mod palette;
 pub mod pane;
 pub mod panes;

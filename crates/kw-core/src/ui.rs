@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
+use crate::notes::Note;
 
 /// In logical pixels. The window may be on a screen that is gone by now, so whoever opens it has to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,8 @@ pub struct Ui {
     pub changes_width: Option<u32>,
     /// Commit messages that are not finished.
     pub messages: BTreeMap<WorkspaceId, String>,
+    /// Remarks that no agent has got yet.
+    pub notes: BTreeMap<WorkspaceId, Vec<Note>>,
 }
 
 impl Ui {
@@ -65,6 +68,7 @@ impl Ui {
     pub fn keep(&mut self, known: &BTreeSet<WorkspaceId>) {
         self.layouts.retain(|id, _| known.contains(id));
         self.messages.retain(|id, _| known.contains(id));
+        self.notes.retain(|id, _| known.contains(id));
         self.selected.take_if(|id| !known.contains(id));
     }
 }

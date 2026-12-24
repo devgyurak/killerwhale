@@ -14,6 +14,7 @@ use kw_core::agent::{Agent, AgentKind};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
 use kw_core::layout::{Content, Edge, Layout, Step};
+use kw_core::notes::{Note, describe};
 use kw_core::source_control::Scope;
 use kw_core::ui::Bounds as WindowPlace;
 
@@ -48,6 +49,7 @@ actions!(
         RemoveWorktree,
         NewTerminal,
         StartAgent,
+        StartWithNotes,
         CloseTab,
         SplitRight,
         SplitDown,
@@ -128,6 +130,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
         KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
         KeyBinding::new("alt-c", review::ToggleClasses, Some(review::CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-alt-a" },
+            review::AddNote,
+            Some(review::CONTEXT),
+        ),
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
@@ -223,6 +230,13 @@ impl Shell {
                 shell.notice(window, cx);
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
+            cx.on_app_quit(|shell, cx| {
+                for open in &shell.reviews {
+                    open.view.update(cx, Review::keep_draft);
+                }
+                shell.store.update(cx, |store, _| store.save_now());
+                std::future::ready(())
+            }),
         ];
         Self {
             store,
@@ -266,6 +280,13 @@ impl Shell {
                 pane.view.update(cx, TerminalPane::open);
             }
         }
+        // A view without a tab is not kept in memory.
+        let layouts = &self.store.read(cx).ui.layouts;
+        let has_tab = |open: &OpenReview| {
+            let tabs = layouts.get(&open.workspace).into_iter().flat_map(Layout::tabs);
+            tabs.into_iter().any(|tab| matches!(&tab.content, Content::Review(scope) if *scope == open.scope))
+        };
+        self.reviews.retain(has_tab);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -342,9 +363,9 @@ impl Shell {
             self.reviews.push(open);
             return Some(view);
         }
-        let (backend, style) = (self.store.read(cx).backend().clone(), self.store.read(cx).ui.review);
+        let (store, style) = (self.store.clone(), self.store.read(cx).ui.review);
         let font = terminal::font(&self.settings, cx);
-        let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), backend, style, font, cx));
+        let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| {
                 store.ui.review = *style;
@@ -428,7 +449,7 @@ impl Shell {
         }
     }
 
-    fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
+    pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
         let content = self.store.read(cx).layout()?.current()?.content.clone();
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
     }
@@ -552,17 +573,21 @@ impl Shell {
 
     pub(crate) fn new_terminal(&mut self, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.place(cx) else { return };
-        self.open_new(Request::CreateSession(new), edge, window, cx);
+        self.open_new(Request::CreateSession(new), edge, Vec::new(), window, cx);
     }
 
     pub(crate) fn start_agent(
         &mut self,
         kind: AgentKind,
         prompt: Option<String>,
+        notes: Vec<Note>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(place) = self.place(cx) else { return };
+        let said = (!notes.is_empty()).then(|| describe(&notes));
+        let prompt =
+            Some(prompt.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
         let new = NewAgent {
             kind,
             dir: None,
@@ -573,10 +598,18 @@ impl Shell {
             name: None,
             size: None,
         };
-        self.open_new(Request::StartAgent(new), None, window, cx);
+        self.open_new(Request::StartAgent(new), None, notes, window, cx);
     }
 
-    fn open_new(&mut self, request: Request, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `notes` are forgotten once somebody has them.
+    fn open_new(
+        &mut self,
+        request: Request,
+        edge: Option<Edge>,
+        notes: Vec<Note>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
         self.store.update(cx, |store, cx| {
             store.ask_then(request, cx, move |store, reply, cx| {
@@ -587,6 +620,7 @@ impl Shell {
                     store.state.sessions.push(session);
                 }
                 let Some(workspace) = workspace else { return };
+                store.change_notes(&workspace, |all| all.retain(|note| !notes.contains(note)), cx);
                 store.select(&workspace, cx);
                 store.change_layout(
                     |layout| {
@@ -660,7 +694,7 @@ impl Shell {
                 shell.open_tab(Content::Agents, window, cx);
             })))
             .child(button("start-agent", "+ Agent").on_click(cx.listener(|shell, _, window, cx| {
-                shell.ask_agent(window, cx);
+                shell.ask_agent(Vec::new(), window, cx);
             })))
             .child(button("new-terminal", "+ Terminal").on_click(cx.listener(|shell, _, window, cx| {
                 shell.new_terminal(None, window, cx);
@@ -812,7 +846,12 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|shell, _: &NewTerminal, window, cx| shell.new_terminal(None, window, cx)))
-            .on_action(cx.listener(|shell, _: &StartAgent, window, cx| shell.ask_agent(window, cx)))
+            .on_action(cx.listener(|shell, _: &StartAgent, window, cx| shell.ask_agent(Vec::new(), window, cx)))
+            .on_action(cx.listener(|shell, _: &StartWithNotes, window, cx| {
+                let store = shell.store.read(cx);
+                let notes = store.selected().map(|workspace| store.notes(&workspace.id).to_vec()).unwrap_or_default();
+                shell.ask_agent(notes, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| {
                 let current = shell.store.read(cx).layout().and_then(|l| l.current()).map(|tab| tab.id);
                 if let Some(tab) = current {
