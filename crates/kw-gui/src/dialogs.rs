@@ -12,7 +12,9 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::project::ProjectKind;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
+use kw_core::source_control::Discard;
 
+use crate::changes::describe_discard;
 use crate::link::off_thread;
 use crate::palette::search;
 use crate::shell::{self, Shell};
@@ -63,6 +65,8 @@ pub(crate) enum Modal {
         session: SessionId,
         text: String,
     },
+    /// Throws changes away.
+    Discard(WorkspaceId, Vec<Discard>),
 }
 
 /// What a removal would lose, for both ways to do it.
@@ -138,6 +142,9 @@ fn commands() -> Vec<Entry> {
         command("Start agent\u{2026}", || Box::new(shell::StartAgent)),
         command("Split right", || Box::new(shell::SplitRight)),
         command("Split down", || Box::new(shell::SplitDown)),
+        command("Review changes", || Box::new(shell::ReviewChanges)),
+        command("Review the whole branch", || Box::new(shell::ReviewBranch)),
+        command("Show or hide changes", || Box::new(shell::ToggleChanges)),
         command("Close tab", || Box::new(shell::CloseTab)),
         command("Zoom", || Box::new(shell::Zoom)),
         command("Show agents", || Box::new(shell::ShowAgents)),
@@ -184,6 +191,16 @@ impl Shell {
 
     pub(crate) fn ask_paste(&mut self, session: SessionId, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_plain(Modal::Paste { session, text }, window, cx);
+    }
+
+    pub(crate) fn ask_discard(
+        &mut self,
+        workspace: WorkspaceId,
+        files: Vec<Discard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_plain(Modal::Discard(workspace, files), window, cx);
     }
 
     pub(crate) fn show_archives(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -385,6 +402,11 @@ impl Shell {
                     view.update(cx, |view, cx| view.paste(&text, true, cx));
                 }
             }
+            Some(Modal::Discard(workspace, files)) => {
+                let (workspace, files) = (workspace.clone(), files.clone());
+                self.dismiss(window, cx);
+                self.changes.update(cx, |panel, cx| panel.discard(&workspace, files, cx));
+            }
             Some(Modal::Archives) | None => {}
         }
     }
@@ -503,6 +525,10 @@ impl Shell {
                 };
                 self.question("Close this terminal?", text, "End it", cx)
             }
+            Modal::Discard(_, files) => {
+                let (title, text) = describe_discard(files);
+                self.question(title, text, "Discard", cx)
+            }
             Modal::Paste { text, .. } => {
                 let lines = text.lines().count();
                 let text = format!("It has {lines} lines and could run commands as soon as it is pasted.");
@@ -559,7 +585,13 @@ impl Shell {
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))))
     }
 
-    fn question(&self, title: &'static str, text: String, accept: &'static str, cx: &Context<Self>) -> AnyElement {
+    fn question(
+        &self,
+        title: impl Into<SharedString>,
+        text: String,
+        accept: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
         Self::sheet(title).child(text).child(self.buttons(accept, true, cx)).into_any_element()

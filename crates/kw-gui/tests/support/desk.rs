@@ -1,0 +1,194 @@
+//! The main window with a daemon that the test plays.
+
+use std::sync::{Arc, mpsc};
+
+use gpui::{AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
+use gpui_component::Root;
+use kw_app::api::{Failure, Reply, Request, State};
+use kw_core::layout::{Content, Tab};
+use kw_core::session::Session;
+use kw_core::ui::Ui;
+use kw_gui::ghostty::{Color, Settings};
+use kw_gui::shell::{Shell, bindings};
+use kw_gui::store::{Store, now};
+use serde_json::{Value, json};
+
+use super::{FakeDaemon, application, wait_for};
+
+pub struct Desk {
+    pub cx: HeadlessAppContext,
+    pub window: WindowHandle<Root>,
+    pub store: Entity<Store>,
+    pub daemon: Arc<FakeDaemon>,
+    pub states: mpsc::Sender<State>,
+}
+
+pub fn session(id: &str, workspace: &str, dir: &str, title: &str) -> Value {
+    json!({
+        "id": id, "workspace": workspace, "start_dir": dir, "cwd": dir, "command": [], "name": null, "title": title,
+        "size": {"cols": 60, "rows": 12}, "started_at": now(), "state": "running",
+    })
+}
+
+pub fn state(value: Value) -> State {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Two projects with worktrees, agents in several states, and an agent with subagents.
+pub fn busy() -> Value {
+    let agent = |id: &str, kind: &str, session: &str, workspace: &str, task: &str, activity: Value, crew: Value| {
+        json!({
+            "id": id, "kind": kind, "session": session, "workspace": workspace, "cwd": "/code/shop/packages/web",
+            "conversation": null, "pid": 1, "task": task, "started_at": now() - 600_000, "ended_at": null, "crew": crew,
+            "status": {"activity": activity, "source": "hook", "since": now() - 120_000, "seen": false, "updated": now()},
+        })
+    };
+    let member = |id: &str, parent: Value, kind: &str, task: &str| {
+        json!({
+            "id": id, "parent": parent, "kind": kind, "task": task, "workspace": null, "cwd": null,
+            "started_at": now() - 90_000, "ended_at": null,
+        })
+    };
+    let workspace = |id: &str, project: &str, path: &str, name: &str, is_main: bool| {
+        json!({
+            "id": id, "project": project, "path": path, "name": name, "branch": name, "head": null, "is_main": is_main,
+            "locked": false, "present": true, "ignores_case": true, "created_by_us": true, "base_ref": null,
+            "port_base": 41000, "pinned": false, "note": "", "created_at": now(),
+        })
+    };
+    json!({
+        "projects": [
+            {"id": "pr_1", "name": "shop", "root": "/code/shop", "kind": "git", "start_dir": null, "added_at": now()},
+            {"id": "pr_2", "name": "notes", "root": "/code/notes", "kind": "git", "start_dir": null, "added_at": now()},
+        ],
+        "workspaces": [
+            workspace("ws_1", "pr_1", "/code/shop", "main", true),
+            workspace("ws_2", "pr_1", "/code/shop-fix-login", "fix-login", false),
+            workspace("ws_3", "pr_1", "/code/shop-checkout", "checkout", false),
+            workspace("ws_4", "pr_2", "/code/notes", "main", true),
+        ],
+        "archives": [],
+        "sessions": [
+            session("se_1", "ws_2", "/code/shop-fix-login/packages/web", "zsh"),
+            session("se_2", "ws_2", "/code/shop-fix-login", "npm run dev"),
+            session("se_3", "ws_3", "/code/shop-checkout", "codex"),
+            session("se_4", "ws_4", "/code/notes", "claude"),
+        ],
+        "agents": [
+            agent("ag_1", "claude", "se_1", "ws_2", "Fix the login redirect", json!("working"), json!([
+                member("a", json!("agent"), "Explore", "Find the redirect"),
+                member("b", json!({"subagent": "a"}), "Explore", "Read the router"),
+                member("c", json!("unknown"), "code-reviewer", "Check the change"),
+            ])),
+            agent("ag_2", "codex", "se_3", "ws_3", "Port the checkout", json!({"needs_you": "permission"}), json!([])),
+            agent("ag_3", "claude", "se_4", "ws_4", "Sort the notes", json!({"done": "completed"}), json!([])),
+        ],
+    })
+}
+
+pub fn desk(ui: Ui, value: Value) -> Desk {
+    desk_with(ui, value, |_| None)
+}
+
+/// A daemon that answers this way from the beginning.
+pub fn desk_with(
+    ui: Ui,
+    value: Value,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> Desk {
+    let (daemon, states) = FakeDaemon::new();
+    let reply = move |request: &Request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => answer(request),
+    };
+    *daemon.answer.lock().unwrap() = Some(Box::new(reply));
+    let screen =
+        "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
+    daemon.screens.lock().unwrap().insert(kw_core::id::SessionId::new("se_1"), screen.to_owned());
+    let mut cx = application();
+    let backend = daemon.clone();
+    let mut store = None;
+    let settings = Settings { background: Some(Color(23, 22, 20)), ..Settings::default() };
+    let window = cx.open_window(size(px(1180.0), px(720.0)), |window, cx| {
+        gpui_component::init(cx);
+        cx.bind_keys(bindings());
+        let own = cx.new(|cx| Store::new(backend, cx));
+        store = Some(own.clone());
+        let shell = cx.new(|cx| Shell::new(own, settings, window, cx));
+        cx.new(|cx| Root::new(shell, window, cx))
+    });
+    let (window, store) = (window.unwrap(), store.unwrap());
+    states.send(state(value)).unwrap();
+    wait_for(&mut cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    Desk { cx, window, store, daemon, states }
+}
+
+impl Desk {
+    /// The keys differ between macOS and the others.
+    pub fn press(&mut self, mac: &'static str, other: &'static str) {
+        let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { mac } else { other }).unwrap();
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    pub fn write(&mut self, text: &str) {
+        for letter in text.chars() {
+            let text = letter.to_string();
+            let keystroke = Keystroke { key: text.clone(), key_char: Some(text), ..Keystroke::default() };
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+                .unwrap();
+        }
+        self.cx.run_until_parked();
+    }
+
+    pub fn opened(&mut self, session: &str) {
+        let daemon = self.daemon.clone();
+        wait_for(&mut self.cx, session, |_| daemon.times_opened(session) > 0);
+        self.cx.run_until_parked();
+    }
+
+    /// The daemon answers this way. What it does not say is done without an answer.
+    pub fn answers(&self, answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static) {
+        *self.daemon.answer.lock().unwrap() = Some(Box::new(answer));
+    }
+
+    /// The next terminal gets this id.
+    pub fn starts(&self, id: &'static str) {
+        let new: Session = serde_json::from_value(session(id, "ws_2", "/code/shop", id)).unwrap();
+        self.answers(move |request| {
+            matches!(request, Request::CreateSession(_)).then(|| Ok(Reply::Session(new.clone())))
+        });
+    }
+
+    /// Lets other threads hand over what they have.
+    pub fn settle(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
+    }
+
+    pub fn selected(&self) -> String {
+        self.store.read_with(&self.cx, |store, _| store.selected().unwrap().id.to_string())
+    }
+
+    pub fn tabs(&self) -> Vec<String> {
+        let name = |tab: &Tab| match &tab.content {
+            Content::Terminal(session) => session.to_string(),
+            Content::Agents => "agents".to_owned(),
+            Content::Review(_) => "review".to_owned(),
+        };
+        let mut tabs: Vec<_> =
+            self.store.read_with(&self.cx, |store, _| store.layout().unwrap().tabs().map(name).collect());
+        tabs.sort();
+        tabs
+    }
+
+    pub fn asked(&mut self, what: &str, wanted: impl Fn(&Request) -> bool) {
+        let daemon = self.daemon.clone();
+        wait_for(&mut self.cx, what, |_| daemon.asked(&wanted));
+    }
+}
+
+pub fn selected(id: &str) -> Ui {
+    Ui { selected: Some(kw_core::id::WorkspaceId::new(id)), ..Ui::default() }
+}

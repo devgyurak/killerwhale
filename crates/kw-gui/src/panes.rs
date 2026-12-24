@@ -12,6 +12,7 @@ use kw_core::layout::{Axis, Content, Group, GroupId, Node, TabId};
 use kw_core::session::Session;
 
 use crate::pane::Link;
+use crate::review::name_of;
 use crate::shell::Shell;
 use crate::store::state_of;
 use crate::theme::Palette;
@@ -200,6 +201,7 @@ impl Shell {
                 div().size_full().flex().flex_col().child(div().flex_1().min_h_0().child(pane)).children(ending)
             }
             Some(Content::Agents) => div().size_full().child(self.agents(cx)),
+            Some(Content::Review(scope)) => div().size_full().children(self.review_of(&scope, cx)),
             None => div(),
         };
         div()
@@ -242,6 +244,7 @@ impl Shell {
         let is_shown = at == group.active;
         let (label, state) = match content {
             Content::Agents => ("Agents".to_owned(), None),
+            Content::Review(scope) => (name_of(scope), None),
             Content::Terminal(session) => {
                 let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
                 let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
@@ -341,7 +344,7 @@ impl Shell {
         let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
         let session = match content {
             Some(Content::Terminal(session)) => session,
-            Some(Content::Agents) => {
+            Some(Content::Agents | Content::Review(_)) => {
                 self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
                 self.focus_tab(window, cx);
                 return;

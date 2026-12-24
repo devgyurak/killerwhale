@@ -1,0 +1,532 @@
+//! The panel beside the terminals: what is not committed, and what to do with it.
+
+use std::collections::HashMap;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use kw_app::api::{Edit, FileName};
+use kw_core::git::ChangeKind;
+use kw_core::id::WorkspaceId;
+use kw_core::source_control::{Area, ChangedFile, Discard, Exchange, Primary, WorkingTree, primary};
+
+use crate::review::{color_of, counts, letter};
+use crate::sheet::Key;
+use crate::store::Store;
+use crate::theme::Palette;
+use crate::trees::Trees;
+
+const ROW: f32 = 24.0;
+
+pub enum ChangesSignal {
+    /// Show all changes, beginning with this file.
+    Review(Option<Key>),
+    /// Throw these changes away, once the user has confirmed it.
+    Discard(WorkspaceId, Vec<Discard>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Area(Area),
+    /// Position in the files of the tree.
+    File(usize),
+}
+
+/// Headings of areas that have files, each before its own.
+fn entries(tree: &WorkingTree) -> Vec<Entry> {
+    let mut entries = Vec::with_capacity(tree.files.len() + 3);
+    let mut last = None;
+    for (at, file) in tree.files.iter().enumerate() {
+        if last != Some(file.area) {
+            last = Some(file.area);
+            entries.push(Entry::Area(file.area));
+        }
+        entries.push(Entry::File(at));
+    }
+    entries
+}
+
+fn paths<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> Vec<FileName> {
+    // The old name of a renamed file belongs to the same change.
+    let old = |file: &'a ChangedFile| file.original.as_ref().filter(|_| file.area == Area::Staged);
+    files.flat_map(|file| [Some(&file.path), old(file)]).flatten().map(|path| FileName(path.clone())).collect()
+}
+
+fn discards<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> Vec<Discard> {
+    files.filter(|file| file.can_discard()).map(|file| Discard { path: file.path.clone(), kind: file.kind }).collect()
+}
+
+/// What happens to files whose changes are thrown away, for the question before it.
+pub fn describe_discard(files: &[Discard]) -> (String, String) {
+    let is_deleted = |file: &&Discard| matches!(file.kind, ChangeKind::Untracked | ChangeKind::Added);
+    let deleted = files.iter().filter(is_deleted).count();
+    let name = |file: &Discard| file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match files {
+        [file] if deleted == 1 => {
+            (format!("Delete {}?", name(file)), "No commit has this file. Deleting it cannot be undone.".to_owned())
+        }
+        [file] if file.kind == ChangeKind::Deleted => {
+            (format!("Restore {}?", name(file)), "The last staged version comes back.".to_owned())
+        }
+        [file] => (
+            format!("Discard changes to {}?", name(file)),
+            "It goes back to the last staged version. This cannot be undone.".to_owned(),
+        ),
+        _ if deleted == 0 => (
+            format!("Discard changes to {} files?", files.len()),
+            "They go back to their last staged version. This cannot be undone.".to_owned(),
+        ),
+        _ => {
+            let part = if deleted == 1 { "One of them is" } else { &format!("{deleted} of them are") };
+            (
+                format!("Discard changes to {} files?", files.len()),
+                format!("{part} in no commit and will be deleted. This cannot be undone."),
+            )
+        }
+    }
+}
+
+pub struct ChangesPanel {
+    store: Entity<Store>,
+    trees: Entity<Trees>,
+    message: Entity<TextareaState>,
+    /// Whose message is in the field.
+    shown: Option<WorkspaceId>,
+    /// What is being done in each workspace right now.
+    busy: HashMap<WorkspaceId, &'static str>,
+    errors: HashMap<WorkspaceId, String>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ChangesSignal> for ChangesPanel {}
+
+impl Focusable for ChangesPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ChangesPanel {
+    pub fn new(store: Entity<Store>, trees: Entity<Trees>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Commit message"));
+        let subscriptions = vec![
+            cx.observe_in(&store, window, |panel, _, window, cx| panel.follow(window, cx)),
+            cx.observe(&trees, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&message, window, |panel, _, event, window, cx| match event {
+                InputEvent::PressEnter { secondary: true, .. } => panel.act(window, cx),
+                InputEvent::Change => panel.keep_message(cx),
+                _ => {}
+            }),
+        ];
+        let mut panel = Self {
+            store,
+            trees,
+            message,
+            shown: None,
+            busy: HashMap::new(),
+            errors: HashMap::new(),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        panel.follow(window, cx);
+        panel
+    }
+
+    /// Shows the message of the workspace that is selected now.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let selected = store.selected().map(|workspace| workspace.id.clone());
+        if self.shown != selected {
+            let message = selected.as_ref().and_then(|id| store.ui.messages.get(id)).cloned().unwrap_or_default();
+            self.shown = selected;
+            self.message.update(cx, |input, cx| input.set_value(message, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn keep_message(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.shown.clone() else { return };
+        let message = self.message.read(cx).value().to_string();
+        self.store.update(cx, |store, cx| {
+            if message.is_empty() {
+                store.ui.messages.remove(&workspace);
+            } else {
+                store.ui.messages.insert(workspace, message);
+            }
+            store.save(cx);
+        });
+        cx.notify();
+    }
+
+    fn tree(&self, cx: &App) -> Option<std::sync::Arc<WorkingTree>> {
+        self.trees.read(cx).of(self.shown.as_ref()?)?.tree.clone()
+    }
+
+    fn edit(
+        &mut self,
+        name: &'static str,
+        edit: Edit,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let Some(workspace) = self.shown.clone() else { return };
+        // The daemon would refuse a second one.
+        if self.busy.contains_key(&workspace) {
+            return;
+        }
+        self.busy.insert(workspace.clone(), name);
+        self.errors.remove(&workspace);
+        let panel = cx.weak_entity();
+        self.trees.update(cx, |trees, cx| {
+            trees.edit(workspace.clone(), edit, cx, move |_, result, cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.busy.remove(&workspace);
+                    match result {
+                        Ok(()) => then(panel, cx),
+                        Err(why) => drop(panel.errors.insert(workspace, why)),
+                    }
+                    cx.notify();
+                });
+            });
+        });
+        cx.notify();
+    }
+
+    /// Throws changes away. The user has confirmed it.
+    pub fn discard(&mut self, workspace: &WorkspaceId, files: Vec<Discard>, cx: &mut Context<Self>) {
+        // The question was about the one that was shown then.
+        if self.shown.as_ref() != Some(workspace) {
+            return;
+        }
+        self.edit("Discarding\u{2026}", Edit::Discard { files }, cx, |_, _| {});
+    }
+
+    fn exchange(&mut self, name: &'static str, exchange: Exchange, cx: &mut Context<Self>) {
+        self.edit(name, Edit::Exchange { exchange }, cx, |_, _| {});
+    }
+
+    fn primary(&self, cx: &App) -> Primary {
+        let has_message = !self.message.read(cx).value().trim().is_empty();
+        self.tree(cx).map_or(Primary::Blocked("Looking for changes\u{2026}"), |tree| primary(&tree, has_message))
+    }
+
+    /// Does what the big button says.
+    fn act(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree(cx) else { return };
+        match self.primary(cx) {
+            Primary::Commit => {
+                let message = self.message.read(cx).value().trim().to_owned();
+                let (workspace, sent) = (self.shown.clone(), self.message.read(cx).value());
+                let window = window.window_handle();
+                self.edit("Committing\u{2026}", Edit::Commit { message }, cx, move |panel, cx| {
+                    let Some(workspace) = workspace else { return };
+                    // What was typed meanwhile is for the next commit.
+                    panel.store.update(cx, |store, cx| {
+                        if store.ui.messages.get(&workspace).is_some_and(|message| *message == *sent) {
+                            store.ui.messages.remove(&workspace);
+                            store.save(cx);
+                        }
+                    });
+                    let (input, shown) = (panel.message.clone(), panel.shown == Some(workspace));
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            input.update(cx, |input, cx| {
+                                if shown && input.value() == sent {
+                                    input.set_value("", window, cx);
+                                }
+                            });
+                        });
+                    });
+                });
+            }
+            Primary::StageAll => {
+                let files = paths(tree.files.iter().filter(|file| file.can_stage()));
+                self.edit("Staging\u{2026}", Edit::Stage { files }, cx, |_, _| {});
+            }
+            Primary::Publish | Primary::Push => self.exchange("Pushing\u{2026}", Exchange::Push, cx),
+            Primary::Pull => self.exchange("Pulling\u{2026}", Exchange::Pull, cx),
+            Primary::Sync => {
+                self.edit("Pulling\u{2026}", Edit::Exchange { exchange: Exchange::Pull }, cx, |panel, cx| {
+                    panel.exchange("Pushing\u{2026}", Exchange::Push, cx);
+                })
+            }
+            Primary::Blocked(_) => {}
+        }
+    }
+
+    fn small(id: impl Into<SharedString>, label: &'static str, hint: &'static str, palette: Palette) -> Stateful<Div> {
+        div()
+            .id(id.into())
+            .flex()
+            .flex_none()
+            .justify_center()
+            .min_w(px(20.0))
+            .cursor_pointer()
+            .text_color(palette.dim)
+            .hover(|style| style.text_color(palette.text))
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint).build(window, cx))
+            .child(label)
+    }
+
+    fn heading(&self, area: Area, tree: &WorkingTree, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let name = match area {
+            Area::Conflicts => "Conflicts",
+            Area::Changes => "Changes",
+            Area::Staged => "Staged",
+        };
+        let row =
+            div().id(name).w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).px(px(12.0)).text_size(px(11.0));
+        let row = row.text_color(palette.dim).child(div().font_weight(FontWeight::SEMIBOLD).child(name));
+        let row = row.child(tree.of(area).count().to_string()).child(div().flex_1());
+        let row = match area {
+            Area::Conflicts => row,
+            Area::Changes => {
+                let (thrown, staged) = (discards(tree.of(area)), paths(tree.of(area).filter(|file| file.can_stage())));
+                let discard = Self::small("discard-all", "\u{21ba}", "Discard all changes", palette);
+                let stage = Self::small("stage-all", "+", "Stage all changes", palette);
+                row.child(discard.on_click(cx.listener(move |panel, _, _, cx| {
+                    if let Some(workspace) = panel.shown.clone().filter(|_| !thrown.is_empty()) {
+                        cx.emit(ChangesSignal::Discard(workspace, thrown.clone()));
+                    }
+                })))
+                .child(stage.on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.edit("Staging\u{2026}", Edit::Stage { files: staged.clone() }, cx, |_, _| {});
+                })))
+            }
+            Area::Staged => {
+                let files = paths(tree.of(area));
+                let unstage = Self::small("unstage-all", "\u{2212}", "Unstage everything", palette);
+                row.child(unstage.on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.edit("Unstaging\u{2026}", Edit::Unstage { files: files.clone() }, cx, |_, _| {});
+                })))
+            }
+        };
+        row.into_any_element()
+    }
+
+    fn file(&self, at: usize, file: &ChangedFile, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let name = file.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = file.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
+        let (key, own) = ((file.area, file.path.clone()), paths(std::iter::once(file)));
+        let group = SharedString::from(format!("change-{at}"));
+        let mut actions = div().flex_none().flex().invisible().group_hover(group.clone(), |style| style.visible());
+        if file.can_discard() {
+            let files = discards(std::iter::once(file));
+            let button = Self::small(format!("discard-{at}"), "\u{21ba}", "Discard changes", palette);
+            actions = actions.child(button.on_click(cx.listener(move |panel, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(workspace) = panel.shown.clone() {
+                    cx.emit(ChangesSignal::Discard(workspace, files.clone()));
+                }
+            })));
+        }
+        let action = match file.area {
+            Area::Conflicts => Some(("\u{2713}", "Take the file as it is now for the solution", "Resolving\u{2026}")),
+            Area::Changes => file.can_stage().then_some(("+", "Stage", "Staging\u{2026}")),
+            Area::Staged => Some(("\u{2212}", "Unstage", "Unstaging\u{2026}")),
+        };
+        if let Some((sign, hint, name)) = action {
+            let area = file.area;
+            let button = Self::small(format!("act-{at}"), sign, hint, palette);
+            actions = actions.child(button.on_click(cx.listener(move |panel, _, _, cx| {
+                cx.stop_propagation();
+                let files = own.clone();
+                let edit = match area {
+                    Area::Conflicts => Edit::Resolve { files },
+                    Area::Changes => Edit::Stage { files },
+                    Area::Staged => Edit::Unstage { files },
+                };
+                panel.edit(name, edit, cx, |_, _| {});
+            })));
+        }
+        div()
+            .id(SharedString::from(format!("file-{at}")))
+            .group(group)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .h(px(ROW))
+            .px(px(12.0))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if key.0 != Area::Conflicts {
+                    cx.emit(ChangesSignal::Review(Some(key.clone())));
+                }
+            }))
+            .child(div().w(px(10.0)).flex_none().text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(div().flex_none().max_w(px(200.0)).truncate().child(name))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(folder))
+            .child(actions)
+            .children(counts(file.lines, &palette))
+            .into_any_element()
+    }
+
+    fn footer(&self, tree: Option<&WorkingTree>, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let workspace = self.shown.as_ref();
+        let busy = workspace.and_then(|id| self.busy.get(id)).copied();
+        let error = workspace.and_then(|id| self.errors.get(id)).cloned();
+        let primary = self.primary(cx);
+        let (label, why) = match primary {
+            Primary::Commit => ("Commit", None),
+            Primary::StageAll => ("Stage all", None),
+            Primary::Publish => ("Publish branch", None),
+            Primary::Push => ("Push", None),
+            Primary::Pull => ("Pull", None),
+            Primary::Sync => ("Pull and push", None),
+            Primary::Blocked(why) => ("Commit", Some(why)),
+        };
+        let is_ready = busy.is_none() && why.is_none();
+        let button = div()
+            .id("commit")
+            .flex_none()
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(palette.text)
+            .text_color(palette.ground)
+            .when(!is_ready, |button| button.opacity(0.35))
+            .when(is_ready, |button| {
+                button.cursor_pointer().on_click(cx.listener(|panel, _, window, cx| panel.act(window, cx)))
+            })
+            .child(label);
+        let branch = tree.map(|tree| {
+            let name = tree.branch.clone().unwrap_or_else(|| "no branch".to_owned());
+            let far = |count: u32, sign: &str| (count > 0).then(|| div().child(format!("{sign}{count}")));
+            let fetch = Self::small("fetch", "Fetch", "Look what is new on the remote", palette);
+            let fetch = fetch.on_click(cx.listener(|panel, _, _, cx| {
+                panel.exchange("Fetching\u{2026}", Exchange::Fetch, cx);
+            }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(div().min_w_0().truncate().child(name))
+                .children(far(tree.ahead, "\u{2191}"))
+                .children(far(tree.behind, "\u{2193}"))
+                .children(tree.operation.map(|operation| div().child(format!("{} in progress", operation.label()))))
+                .child(div().flex_1())
+                .child(fetch)
+        });
+        let message = div().border_1().border_color(palette.line).bg(palette.ground);
+        let message = message.child(Textarea::new(&self.message).appearance(false).bordered(false));
+        let hint = busy.or(why).unwrap_or_default();
+        let hint = div().flex_1().min_w_0().text_size(px(11.0)).text_color(palette.dim).child(hint);
+        let error = error.map(|why| {
+            let text = div().id("changes-error").max_h(px(120.0)).overflow_y_scroll().text_size(px(11.0));
+            text.text_color(palette.danger).child(why)
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(12.0))
+            .border_t_1()
+            .border_color(palette.line)
+            .children(branch)
+            .child(message)
+            .children(error)
+            .child(div().flex().items_center().gap(px(8.0)).child(hint).child(button))
+    }
+}
+
+impl Render for ChangesPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let tree = self.tree(cx);
+        let error = self.shown.as_ref().and_then(|id| self.trees.read(cx).of(id)).and_then(|known| known.error.clone());
+        let title = div().flex().flex_none().items_center().h(px(30.0)).px(px(12.0));
+        let title = title.border_b_1().border_color(palette.line).text_size(px(12.0));
+        let title = title.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes")).child(div().flex_1());
+        let all = Self::small("review-all", "Review all", "Every change in one view", palette);
+        let title = title.child(all.on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesSignal::Review(None)))));
+        let quiet = |text: String| div().flex_1().p(px(12.0)).text_color(palette.dim).child(text).into_any_element();
+        let problem = error.as_ref().filter(|_| tree.is_some()).map(|why| {
+            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0)).text_color(palette.danger);
+            row.child(format!("This may be out of date: {why}"))
+        });
+        let content = match (&tree, error) {
+            (None, Some(why)) => quiet(format!("The changes could not be read: {why}")),
+            (None, None) => quiet("Looking for changes\u{2026}".to_owned()),
+            (Some(tree), _) if tree.files.is_empty() => quiet("Nothing to commit".to_owned()),
+            (Some(tree), _) => {
+                let (entries, tree) = (entries(tree), tree.clone());
+                let panel = cx.entity();
+                let rows = uniform_list("changes", entries.len(), move |range, _, cx| {
+                    panel.update(cx, |panel, cx| {
+                        let row = |entry: &Entry| match *entry {
+                            Entry::Area(area) => panel.heading(area, &tree, cx),
+                            Entry::File(at) => panel.file(at, &tree.files[at], cx),
+                        };
+                        entries[range].iter().map(row).collect::<Vec<_>>()
+                    })
+                });
+                div().flex_1().min_h_0().child(rows.track_scroll(&self.scroll).size_full()).into_any_element()
+            }
+        };
+        let left_out = tree.as_ref().filter(|tree| tree.left_out > 0).map(|tree| {
+            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0)).text_color(palette.dim);
+            row.child(format!("{} more files are not listed", tree.left_out))
+        });
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(title)
+            .children(problem)
+            .child(content)
+            .children(left_out)
+            .child(self.footer(tree.as_deref(), cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn file(path: &str, kind: ChangeKind) -> Discard {
+        Discard { path: path.into(), kind }
+    }
+
+    #[rstest]
+    #[case::new_file(vec![file("a/new.rs", ChangeKind::Untracked)], "Delete new.rs?", "cannot be undone")]
+    #[case::changed_file(vec![file("a/b.rs", ChangeKind::Modified)], "Discard changes to b.rs?", "cannot be undone")]
+    #[case::deleted_file(vec![file("a/b.rs", ChangeKind::Deleted)], "Restore b.rs?", "comes back")]
+    #[case::several(
+        vec![file("a", ChangeKind::Modified), file("b", ChangeKind::Untracked)],
+        "Discard changes to 2 files?",
+        "One of them is in no commit and will be deleted"
+    )]
+    fn given_changes_to_throw_away_when_asking_then_the_question_says_what_is_lost(
+        #[case] files: Vec<Discard>,
+        #[case] title: &str,
+        #[case] part: &str,
+    ) {
+        // Given
+        let files = files.as_slice();
+
+        // When
+        let (question, text) = describe_discard(files);
+
+        // Then
+        assert_eq!(question, title);
+        assert!(text.contains(part), "{text}");
+    }
+}

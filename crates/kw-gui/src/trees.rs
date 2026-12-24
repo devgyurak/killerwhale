@@ -1,0 +1,157 @@
+//! What is not committed in the workspace the user looks at. Nobody asks git about the others.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Task};
+use kw_app::api::{Edit, Failure, FailureKind, Look, Reply, Request};
+use kw_core::id::WorkspaceId;
+use kw_core::source_control::WorkingTree;
+
+use crate::link::{Shared, off_thread};
+
+/// Pause between two looks. Slow repositories get longer ones, so that git never works all the time.
+const PAUSE: Duration = Duration::from_secs(2);
+const PAUSE_IN_BACKGROUND: Duration = Duration::from_secs(15);
+const TIMES_SLOWER: u32 = 20;
+const LONGEST_PAUSE: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub struct Known {
+    /// None until git has answered once.
+    pub tree: Option<Arc<WorkingTree>>,
+    /// Why the last look failed. `tree` is older then.
+    pub error: Option<String>,
+}
+
+pub struct Trees {
+    backend: Shared,
+    known: HashMap<WorkspaceId, Known>,
+    watched: Option<WorkspaceId>,
+    is_window_active: bool,
+    looking: Option<Task<()>>,
+}
+
+fn pause(took: Duration, is_window_active: bool) -> Duration {
+    let least = if is_window_active { PAUSE } else { PAUSE_IN_BACKGROUND };
+    least.max((took * TIMES_SLOWER).min(LONGEST_PAUSE))
+}
+
+impl Trees {
+    pub fn new(backend: Shared) -> Self {
+        Self { backend, known: HashMap::new(), watched: None, is_window_active: true, looking: None }
+    }
+
+    pub fn of(&self, workspace: &WorkspaceId) -> Option<&Known> {
+        self.known.get(workspace)
+    }
+
+    /// Follows this workspace from now on, or none.
+    pub fn watch(&mut self, workspace: Option<WorkspaceId>, cx: &mut Context<Self>) {
+        if self.watched == workspace {
+            return;
+        }
+        self.watched = workspace;
+        self.look(cx);
+    }
+
+    pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
+        if self.is_window_active != is_window_active {
+            self.is_window_active = is_window_active;
+            if is_window_active {
+                self.look(cx);
+            }
+        }
+    }
+
+    /// Looks now, and again and again.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.watched.clone() else {
+            self.looking = None;
+            return;
+        };
+        self.looking = Some(cx.spawn(async move |trees, cx| {
+            loop {
+                let started = Instant::now();
+                let Ok(backend) = trees.read_with(cx, |trees, _| trees.backend.clone()) else { return };
+                let request = Request::Look { workspace: workspace.clone(), look: Look::Changes };
+                let reply = off_thread(move || backend.request(request)).recv().await;
+                let took = started.elapsed();
+                let Ok(pause) = trees.update(cx, |trees, cx| {
+                    trees.receive(&workspace, reply.ok(), cx);
+                    pause(took, trees.is_window_active)
+                }) else {
+                    return;
+                };
+                cx.background_executor().timer(pause).await;
+            }
+        }));
+    }
+
+    fn receive(&mut self, workspace: &WorkspaceId, reply: Option<Result<Reply, Failure>>, cx: &mut Context<Self>) {
+        let known = self.known.entry(workspace.clone()).or_default();
+        let (tree, error) = match reply {
+            Some(Ok(Reply::WorkingTree(tree))) => (Some(tree), None),
+            Some(Err(failure)) => (None, Some(failure.message)),
+            _ => (None, Some("the daemon did not answer".to_owned())),
+        };
+        let is_new = tree.as_deref().is_some_and(|tree| known.tree.as_deref() != Some(tree));
+        if is_new {
+            known.tree = tree.map(|tree| Arc::new(*tree));
+        }
+        if is_new || known.error != error {
+            known.error = error;
+            cx.notify();
+        }
+    }
+
+    /// Changes something and looks again. `then` hears how it went.
+    pub fn edit(
+        &self,
+        workspace: WorkspaceId,
+        edit: Edit,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
+    ) {
+        let backend = self.backend.clone();
+        let reply = off_thread(move || backend.request(Request::Edit { workspace, edit }));
+        cx.spawn(async move |trees, cx| {
+            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let reply = reply.recv().await.unwrap_or_else(|_| gone());
+            trees.update(cx, |trees, cx| {
+                then(trees, reply.map(drop).map_err(|failure| failure.message), cx);
+                trees.look(cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::fast(20, true, 2)]
+    #[case::slow(1000, true, 20)]
+    #[case::very_slow(60_000, true, 120)]
+    #[case::in_the_background(20, false, 15)]
+    fn given_time_git_took_when_pausing_then_it_rests_far_longer_than_it_works(
+        #[case] took: u64,
+        #[case] is_active: bool,
+        #[case] expected: u64,
+    ) {
+        // Given
+        let took = Duration::from_millis(took);
+
+        // When
+        let pause = pause(took, is_active);
+
+        // Then
+        assert_eq!(pause, Duration::from_secs(expected));
+    }
+}

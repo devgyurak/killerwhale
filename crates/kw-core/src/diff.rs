@@ -49,6 +49,11 @@ impl Text {
         self.starts.is_empty()
     }
 
+    /// Where a line begins in the content.
+    pub fn start(&self, line: u32) -> usize {
+        self.starts.get(line as usize).map_or(self.content.len(), |start| *start as usize)
+    }
+
     /// With what ends the line. Empty when there is no such line.
     fn whole_line(&self, line: u32) -> &str {
         let at = |line: usize| self.starts.get(line).map(|start| *start as usize);

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::id::SessionId;
+use crate::source_control::Scope;
 
 /// Shares of a split add up to roughly this. Integers, so that a layout is the same after it was stored.
 const WHOLE: u32 = 1000;
@@ -19,6 +20,8 @@ pub enum Content {
     Terminal(SessionId),
     /// Who works for whom in this project.
     Agents,
+    /// Changed files, before and after.
+    Review(Scope),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,16 @@ pub struct ChangedFile {
     pub submodule: Option<Submodule>,
     /// None when they were not counted, as for binary files.
     pub lines: Option<LineCount>,
+    /// Another number means that the content may be another one.
+    #[serde(default)]
+    pub stamp: u64,
+}
+
+/// One number for whatever tells contents apart.
+pub fn stamp(of: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    of.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl ChangedFile {
@@ -68,6 +79,16 @@ impl ChangedFile {
     pub fn is_deleted_by_discarding(&self) -> bool {
         matches!(self.kind, ChangeKind::Untracked | ChangeKind::Added)
     }
+}
+
+/// What a view of all changes shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Uncommitted,
+    /// Since the branch left this one. None means the one the worktree was made from.
+    Since(Option<String>),
+    Commit(String),
 }
 
 /// What git was doing when it stopped to let somebody decide.
@@ -197,7 +218,7 @@ pub fn parse_raw_diff(output: &[u8], counts: &HashMap<PathBuf, LineCount>) -> Op
     let mut records = output.split(|byte| *byte == 0).filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
         let fields: Vec<_> = record.strip_prefix(b":")?.split(|byte| *byte == b' ').collect();
-        let &[_, mode, _, _, state] = &fields[..] else { return None };
+        let &[_, mode, before, after, state] = &fields[..] else { return None };
         let kind = ChangeKind::from_code(*state.first()?)?;
         let mut path = crate::git::bytes_to_path(records.next()?);
         let mut original = None;
@@ -206,6 +227,7 @@ pub fn parse_raw_diff(output: &[u8], counts: &HashMap<PathBuf, LineCount>) -> Op
         }
         files.push(ChangedFile {
             lines: counts.get(&path).copied(),
+            stamp: stamp((before, after)),
             path,
             original,
             area: Area::Changes,
@@ -277,6 +299,7 @@ fn listed(change: FileChange, counts: &Counts) -> Vec<ChangedFile> {
         conflict: change.conflict,
         submodule: change.submodule,
         lines: lines.copied(),
+        stamp: stamp(&change.content),
     };
     if change.conflict.is_some() {
         return vec![file(Area::Conflicts, ChangeKind::Conflicted, None, None)];

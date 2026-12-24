@@ -502,3 +502,25 @@ fn given_linked_worktree_when_staging_a_file_in_a_subfolder_then_the_main_one_is
     assert_eq!((tree.branch.as_deref(), tree.files[0].area), (Some("fix"), Area::Staged));
     assert_eq!(repo.list(), Vec::<String>::new());
 }
+
+/// Whoever shows a comparison asks for it again when the stamp is another one.
+#[rstest]
+#[case::changed("first text\n", "other text\n", true)]
+#[case::untouched("first text\n", "", false)]
+fn given_changed_file_when_it_is_written_again_then_its_stamp_tells_even_if_the_counts_stay(
+    #[case] first: &str,
+    #[case] second: &str,
+    #[case] is_other: bool,
+) {
+    // Given
+    let repo = repo();
+    repo.write(FILE, first);
+    let before = repo.git.working_tree(&repo.dir()).unwrap().files.remove(0);
+
+    // When
+    Some(second).filter(|text| !text.is_empty()).into_iter().for_each(|text| repo.write(FILE, text));
+    let after = repo.git.working_tree(&repo.dir()).unwrap().files.remove(0);
+
+    // Then
+    assert_eq!((before.lines, before.stamp != after.stamp), (after.lines, is_other));
+}

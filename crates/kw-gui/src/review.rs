@@ -1,0 +1,693 @@
+//! All changes of a workspace in one view.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, Context, Div, FocusHandle, Focusable, Font, Hsla, InteractiveElement, IntoElement, ListAlignment,
+    ListOffset, ListState, ParentElement, Pixels, Render, ScrollEvent, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Window, actions, div, list, px,
+};
+use kw_app::api::{Failure, Look, Reply, Request};
+use kw_core::diff::{Pair, Row, Whitespace};
+use kw_core::git::ChangeKind;
+use kw_core::id::WorkspaceId;
+use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree};
+use kw_core::ui::ReviewStyle;
+
+use crate::link::{Shared, off_thread};
+use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
+use crate::syntax::draw;
+use crate::theme::Palette;
+
+pub const CONTEXT: &str = "Review";
+const LINE: f32 = 19.0;
+const HEADING: f32 = 30.0;
+const TEXT: f32 = 12.5;
+/// Files that are compared at once.
+const MOST_AT_ONCE: usize = 3;
+/// Items that are drawn beyond what is visible.
+const BEYOND: f32 = 300.0;
+
+actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace]);
+
+/// What another part of the window has to do.
+pub enum ReviewSignal {
+    Styled(ReviewStyle),
+}
+
+impl gpui::EventEmitter<ReviewSignal> for Review {}
+
+pub struct Review {
+    workspace: WorkspaceId,
+    scope: Scope,
+    backend: Shared,
+    pub sheet: Sheet,
+    list: ListState,
+    style: ReviewStyle,
+    font: Font,
+    /// Files whose versions are on their way.
+    loading: HashSet<Key>,
+    /// How far long lines are pushed to the left.
+    left: Pixels,
+    /// The change the user stepped to last.
+    cursor: Option<usize>,
+    /// Shown as soon as it is in the list.
+    goal: Option<Key>,
+    /// False until the files are known.
+    is_listed: bool,
+    error: Option<String>,
+    left_out: u32,
+    conflicts: usize,
+    /// The tree the list belongs to.
+    tree: Option<Arc<WorkingTree>>,
+    is_listing: bool,
+    /// Something changed while the list was on its way.
+    is_outdated: bool,
+    is_dark: bool,
+    focus: FocusHandle,
+}
+
+pub fn name_of(scope: &Scope) -> String {
+    match scope {
+        Scope::Uncommitted => "Changes".to_owned(),
+        Scope::Since(None) => "Branch".to_owned(),
+        Scope::Since(Some(base)) => format!("Since {base}"),
+        Scope::Commit(id) => format!("Commit {}", id.get(..7).unwrap_or(id)),
+    }
+}
+
+/// The letter of a kind of change, as in git.
+pub fn letter(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "A",
+        ChangeKind::Modified => "M",
+        ChangeKind::Deleted => "D",
+        ChangeKind::Renamed => "R",
+        ChangeKind::TypeChanged => "T",
+        ChangeKind::Conflicted => "!",
+        ChangeKind::Untracked => "U",
+        ChangeKind::Ignored => "I",
+    }
+}
+
+pub fn color_of(kind: ChangeKind, palette: &Palette) -> Hsla {
+    match kind {
+        ChangeKind::Added | ChangeKind::Untracked => palette.added,
+        ChangeKind::Deleted => palette.removed,
+        ChangeKind::Conflicted => palette.signal,
+        _ => palette.dim,
+    }
+}
+
+pub fn counts(lines: Option<LineCount>, palette: &Palette) -> Option<Div> {
+    let lines = lines.filter(|lines| lines.added + lines.removed > 0)?;
+    let part =
+        |count: u32, sign: &str, color| (count > 0).then(|| div().text_color(color).child(format!("{sign}{count}")));
+    let counts = div().flex().flex_none().gap(px(5.0)).text_size(px(11.0));
+    Some(counts.children(part(lines.added, "+", palette.added)).children(part(
+        lines.removed,
+        "\u{2212}",
+        palette.removed,
+    )))
+}
+
+impl Focusable for Review {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Review {
+    pub fn new(
+        workspace: WorkspaceId,
+        scope: Scope,
+        backend: Shared,
+        style: ReviewStyle,
+        font: Font,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut sheet = Sheet::default();
+        sheet.split(style.is_split);
+        let mut review = Self {
+            workspace,
+            scope,
+            backend,
+            sheet,
+            list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
+            style,
+            font,
+            loading: HashSet::new(),
+            left: px(0.0),
+            cursor: None,
+            goal: None,
+            is_listed: false,
+            error: None,
+            left_out: 0,
+            conflicts: 0,
+            tree: None,
+            is_listing: false,
+            is_outdated: false,
+            is_dark: Palette::get(cx).is_dark,
+            focus: cx.focus_handle(),
+        };
+        if review.scope != Scope::Uncommitted {
+            review.ask_files(cx);
+        }
+        review
+    }
+
+    /// The working tree is like this now.
+    pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
+        if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
+            return;
+        }
+        let is_first = self.tree.replace(tree.clone()).is_none();
+        match self.scope {
+            Scope::Uncommitted => {
+                let comparison = |area| if area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                let own = tree.files.iter().filter(|file| file.area != Area::Conflicts);
+                let files = own.map(|file| (file.clone(), comparison(file.area))).collect();
+                self.conflicts = tree.of(Area::Conflicts).count();
+                self.left_out = tree.left_out;
+                self.receive(files, cx);
+            }
+            // The first tree arrives together with the list that `new` asked for.
+            Scope::Since(_) if !is_first => self.ask_files(cx),
+            Scope::Since(_) | Scope::Commit(_) => {}
+        }
+    }
+
+    fn ask_files(&mut self, cx: &mut Context<Self>) {
+        // One that is under way may have missed the last change, so it is followed by another.
+        if std::mem::replace(&mut self.is_listing, true) {
+            self.is_outdated = true;
+            return;
+        }
+        let look = match &self.scope {
+            Scope::Commit(id) => Look::Commit { id: id.clone() },
+            Scope::Since(base) => Look::Since { base: base.clone() },
+            Scope::Uncommitted => return,
+        };
+        self.ask(look, cx, |review, reply, cx| {
+            review.is_listing = false;
+            match reply {
+                Ok(Reply::ChangeSet(set)) => {
+                    let set = *set;
+                    review.left_out = set.left_out;
+                    let files = set.files.into_iter().map(|file| (file, set.comparison.clone())).collect();
+                    review.receive(files, cx);
+                }
+                Ok(_) => {}
+                Err(failure) => {
+                    review.error = Some(failure.message);
+                    cx.notify();
+                }
+            }
+            if std::mem::take(&mut review.is_outdated) {
+                review.ask_files(cx);
+            }
+        });
+    }
+
+    fn ask(
+        &self,
+        look: Look,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Reply, Failure>, &mut Context<Self>) + 'static,
+    ) {
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else { return };
+            let _ = review.update(cx, |review, cx| then(review, reply, cx));
+        })
+        .detach();
+    }
+
+    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
+        self.error = None;
+        self.is_listed = true;
+        self.keep_place(|sheet| {
+            sheet.update(files);
+        });
+        if let Some(goal) = self.goal.take() {
+            self.show(goal, cx);
+        }
+        cx.notify();
+    }
+
+    /// Changes the list without moving what the user looks at.
+    fn keep_place(&mut self, change: impl FnOnce(&mut Sheet)) {
+        let top = self.list.logical_scroll_top();
+        let place = self.sheet.place_of(top.item_ix);
+        change(&mut self.sheet);
+        self.cursor = None;
+        self.list.reset(self.sheet.len());
+        if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
+            self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });
+        }
+    }
+
+    /// Goes to a file, now or when it is listed.
+    pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        match self.sheet.find(&file) {
+            Some(section) => {
+                if self.sheet.sections()[section].is_folded {
+                    self.splice(|sheet| sheet.change(section, |section| section.is_folded = false));
+                }
+                let at = self.sheet.items(section).start;
+                self.cursor = Some(at);
+                self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.0) });
+            }
+            None => self.goal = Some(file),
+        }
+        cx.notify();
+    }
+
+    fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
+        let (before, now) = change(&mut self.sheet);
+        self.cursor = None;
+        self.list.splice(before, now);
+    }
+
+    fn load(&mut self, section: usize, cx: &mut Context<Self>) {
+        let file = &self.sheet.sections()[section];
+        let (key, comparison) = ((file.file.area, file.file.path.clone()), file.comparison.clone());
+        if self.loading.len() >= MOST_AT_ONCE || !self.loading.insert(key.clone()) {
+            return;
+        }
+        let look = Look::Versions { path: key.1.clone(), original: file.file.original.clone(), comparison };
+        let _ = self.sheet.change(section, |section| {
+            section.is_stale = false;
+            if matches!(section.load, Load::Waiting | Load::OnDemand(_)) {
+                section.load = Load::Loading;
+            }
+        });
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let whitespace = if self.style.shows_whitespace { Whitespace::Shown } else { Whitespace::Ignored };
+        let (is_dark, path) = (self.is_dark, key.1.clone());
+        let loaded = off_thread(move || match backend.request(Request::Look { workspace, look }) {
+            Ok(Reply::Versions(versions)) => load(*versions, &path, whitespace, is_dark),
+            Ok(_) => Load::Failed("the daemon gave another answer".to_owned()),
+            Err(failure) => Load::Failed(failure.message),
+        });
+        cx.spawn(async move |review, cx| {
+            let gone = || Load::Failed("the comparison was cut off".to_owned());
+            let loaded = loaded.recv().await.unwrap_or_else(|_| gone());
+            let _ = review.update(cx, |review, cx| {
+                review.loading.remove(&key);
+                if let Some(section) = review.sheet.find(&key) {
+                    review.splice(|sheet| sheet.change(section, |section| section.load = loaded));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Other colors, or another way to compare.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.sheet.reload();
+        cx.notify();
+    }
+
+    pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {
+        let before = self.style;
+        change(&mut self.style);
+        if self.style.is_split != before.is_split {
+            let is_split = self.style.is_split;
+            self.keep_place(|sheet| sheet.split(is_split));
+        }
+        if self.style.wraps != before.wraps {
+            self.left = px(0.0);
+            self.list.remeasure();
+        }
+        if self.style.shows_whitespace != before.shows_whitespace {
+            self.reload(cx);
+        }
+        cx.emit(ReviewSignal::Styled(self.style));
+        cx.notify();
+    }
+
+    fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
+        let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
+        let next = if is_forward { self.sheet.next_change(Some(from)) } else { self.sheet.previous_change(from) };
+        if let Some(at) = next {
+            self.cursor = Some(at);
+            // With some lines above it, which tell where it is.
+            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(4), offset_in_item: px(0.0) });
+            cx.notify();
+        }
+    }
+
+    fn scroll_sideways(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(LINE));
+        if self.style.wraps || delta.x.abs() <= delta.y.abs() {
+            return;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "lines are far shorter")]
+        let widest = self.letter(window) * self.sheet.widest() as f32;
+        self.left = (self.left - delta.x).clamp(px(0.0), (widest - px(200.0)).max(px(0.0)));
+        cx.notify();
+    }
+
+    fn letter(&self, window: &Window) -> Pixels {
+        let text = window.text_system();
+        let font = text.resolve_font(&self.font);
+        text.advance(font, px(TEXT), '0').map_or(px(TEXT * 0.6), |advance| advance.width)
+    }
+
+    fn item(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.sheet.item(at) else { return div().into_any_element() };
+        let section = item.section();
+        if !self.sheet.sections()[section].is_folded && self.sheet.sections()[section].wants_loading() {
+            self.load(section, cx);
+        }
+        match item {
+            Item::Heading(section) => self.heading(section, "heading", cx).into_any_element(),
+            Item::Notice(section) => self.notice(section, cx),
+            Item::Line(section, line) => {
+                let Load::Ready(body) = &self.sheet.sections()[section].load else { return div().into_any_element() };
+                let is_current = self.cursor == Some(at);
+                self.line(section, &body.clone(), line, is_current, window, cx)
+            }
+        }
+    }
+
+    fn heading(&self, at: usize, id: &str, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = Palette::get(cx);
+        let section = &self.sheet.sections()[at];
+        let (file, path) = (&section.file, &section.file.path);
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
+        let original = file.original.as_ref().map(|original| format!("from {}", original.display()));
+        let copied = path.display().to_string();
+        div()
+            .id(SharedString::from(format!("{id}-{at}")))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(HEADING))
+            .w_full()
+            .px(px(12.0))
+            .bg(palette.panel)
+            .border_b_1()
+            .border_t_1()
+            .border_color(palette.line)
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |review, _, _, cx| {
+                review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
+                cx.notify();
+            }))
+            .child(div().w(px(8.0)).text_color(palette.faint).child(if section.is_folded {
+                "\u{25b8}"
+            } else {
+                "\u{25be}"
+            }))
+            .child(div().w(px(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+            .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
+            .when(file.area == Area::Staged, |row| {
+                row.child(div().flex_none().text_size(px(11.0)).text_color(palette.dim).child("staged"))
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-copy-{at}")))
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(palette.faint)
+                    .hover(|style| style.text_color(palette.text))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                    })
+                    .child("copy path"),
+            )
+            .children(counts(file.lines, &palette))
+    }
+
+    fn notice(&self, at: usize, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let section = &self.sheet.sections()[at];
+        // About as high as what will be there, so that the list does not jump.
+        #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
+        let height = section.file.lines.map_or(1, |lines| (lines.added + lines.removed + 6).min(40)) as f32 * LINE;
+        let (text, action) = match &section.load {
+            Load::Waiting | Load::Loading | Load::Ready(_) => {
+                return div()
+                    .h(px(height))
+                    .p(px(12.0))
+                    .text_color(palette.faint)
+                    .child("Comparing\u{2026}")
+                    .into_any_element();
+            }
+            Load::Nothing(why) => ((*why).to_owned(), None),
+            Load::Failed(why) => (format!("This file could not be compared: {why}"), Some("Try again")),
+            Load::OnDemand(why) => (why.clone(), Some("Compare")),
+        };
+        let action = action.map(|label| {
+            div()
+                .id(SharedString::from(format!("load-{at}")))
+                .px(px(8.0))
+                .border_1()
+                .border_color(palette.line)
+                .text_color(palette.text)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .on_click(cx.listener(move |review, _, _, cx| {
+                    review.splice(|sheet| sheet.change(at, |section| section.load = Load::Waiting));
+                    cx.notify();
+                }))
+                .child(label)
+        });
+        let row = div().flex().items_center().gap(px(10.0)).p(px(12.0)).text_color(palette.dim);
+        row.child(div().min_w_0().child(text)).children(action).into_any_element()
+    }
+
+    fn line(
+        &self,
+        section: usize,
+        body: &Body,
+        line: Line,
+        is_current: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        let digits = (body.before.len().max(body.after.len()) + 1).ilog10() + 1;
+        #[expect(clippy::cast_precision_loss, reason = "at most ten digits")]
+        let gutter = self.letter(window) * (digits.max(3) as f32 + 1.0);
+        let row = div().flex().w_full().min_h(px(LINE)).font(self.font.clone()).text_size(px(TEXT));
+        let row = row.line_height(px(LINE)).when(is_current, |row| row.border_l_2().border_color(palette.text));
+        let half = |line: Option<u32>, is_after: bool, is_change: bool| {
+            self.half(body, line, is_after, is_change, gutter, palette)
+        };
+        match line {
+            Line::Inline(Row::Folded { after, lines, .. }) | Line::Sides(Pair::Folded { after, lines, .. }) => {
+                let text = format!("\u{22ef}  {lines} unchanged lines");
+                div()
+                    .id(SharedString::from(format!("fold-{section}-{after}")))
+                    .h(px(LINE + 5.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(gutter + px(12.0))
+                    .bg(palette.panel)
+                    .text_size(px(11.0))
+                    .text_color(palette.faint)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.text))
+                    .on_click(cx.listener(move |review, _, _, cx| {
+                        review.splice(|sheet| sheet.unfold(section, after));
+                        cx.notify();
+                    }))
+                    .child(text)
+                    .into_any_element()
+            }
+            Line::Inline(Row::Same { after, .. }) => row.child(half(Some(after), true, false)).into_any_element(),
+            Line::Inline(Row::Added(line)) => row.child(half(Some(line), true, true)).into_any_element(),
+            Line::Inline(Row::Removed(line)) => row.child(half(Some(line), false, true)).into_any_element(),
+            Line::Sides(pair) => {
+                let (before, after, is_change) = match pair {
+                    Pair::Same { before, after } => (Some(before), Some(after), false),
+                    Pair::Changed { before, after } => (before, after, true),
+                    Pair::Folded { .. } => (None, None, false),
+                };
+                let left = half(before, false, is_change).border_r_1().border_color(palette.line);
+                row.child(left).child(half(after, true, is_change)).into_any_element()
+            }
+        }
+    }
+
+    /// One side of a line, or the whole line when both versions are in one column.
+    fn half(
+        &self,
+        body: &Body,
+        line: Option<u32>,
+        is_after: bool,
+        is_change: bool,
+        gutter: Pixels,
+        palette: Palette,
+    ) -> Div {
+        let half = div().flex().flex_1().min_w_0().min_h(px(LINE)).overflow_hidden();
+        let Some(line) = line else { return half.bg(palette.panel) };
+        let (text, inks) = if is_after { (&body.after, &body.after_inks) } else { (&body.before, &body.before_inks) };
+        let (ground, word, sign, color) = match (is_change, is_after) {
+            (false, _) => (None, palette.hover, " ", palette.faint),
+            (true, true) => (Some(palette.added_ground), palette.added_word, "+", palette.added),
+            (true, false) => (Some(palette.removed_ground), palette.removed_word, "\u{2212}", palette.removed),
+        };
+        let marks = if is_change { body.marked(line, is_after) } else { &[] };
+        let drawn = draw(text.line(line), text.start(line), inks, marks, word);
+        let content = StyledText::new(drawn.text).with_highlights(drawn.styles);
+        let content = div().text_color(palette.text).child(content);
+        let content =
+            if self.style.wraps { content.w_full() } else { content.flex_none().whitespace_nowrap().ml(-self.left) };
+        half.when_some(ground, |half, ground| half.bg(ground))
+            .child(
+                div()
+                    .w(gutter)
+                    .flex_none()
+                    .pr(px(6.0))
+                    .text_right()
+                    .text_color(palette.faint)
+                    .child((line + 1).to_string()),
+            )
+            .child(div().w(px(16.0)).flex_none().text_color(color).child(sign))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let files = self.sheet.sections().len();
+        let sum = |count: fn(LineCount) -> u32| {
+            let lines = self.sheet.sections().iter().filter_map(|section| section.file.lines);
+            lines.map(count).fold(0, u32::saturating_add)
+        };
+        let lines = LineCount { added: sum(|lines| lines.added), removed: sum(|lines| lines.removed) };
+        let toggle = |id: &'static str, label: &'static str, is_on: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(7.0))
+                .py(px(2.0))
+                .cursor_pointer()
+                .text_color(if is_on { palette.text } else { palette.dim })
+                .when(is_on, |button| button.bg(palette.selected))
+                .hover(|style| style.text_color(palette.text))
+                .child(label)
+        };
+        let ReviewStyle { is_split, wraps, shows_whitespace } = self.style;
+        let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(12.0))
+            .text_size(px(11.5))
+            .border_b_1()
+            .border_color(palette.line)
+            .child(div().flex_none().child(if files == 1 { "1 file".to_owned() } else { format!("{files} files") }))
+            .children(counts(Some(lines), &palette))
+            .child(div().flex_1())
+            .child(
+                toggle("previous", "\u{2191}", false).on_click(cx.listener(|review, _, _, cx| review.step(false, cx))),
+            )
+            .child(toggle("next", "\u{2193}", false).on_click(cx.listener(|review, _, _, cx| review.step(true, cx))))
+            .child(toggle("fold", if is_folded { "Unfold all" } else { "Fold all" }, false).on_click(cx.listener(
+                move |review, _, _, cx| {
+                    review.keep_place(|sheet| sheet.fold_all(!is_folded));
+                    cx.notify();
+                },
+            )))
+            .child(toggle("split", "Side by side", is_split).on_click(cx.listener(|review, _, _, cx| {
+                review.style(|style| style.is_split = !style.is_split, cx);
+            })))
+            .child(toggle("wrap", "Wrap", wraps).on_click(cx.listener(|review, _, _, cx| {
+                review.style(|style| style.wraps = !style.wraps, cx);
+            })))
+            .child(toggle("whitespace", "Whitespace", shows_whitespace).on_click(cx.listener(|review, _, _, cx| {
+                review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+            })))
+    }
+
+    fn strip(text: String, palette: Palette) -> Div {
+        let strip = div().flex_none().px(px(12.0)).py(px(5.0)).text_size(px(12.0)).text_color(palette.dim);
+        strip.border_b_1().border_color(palette.line).child(text)
+    }
+}
+
+impl Render for Review {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        if self.is_dark != palette.is_dark {
+            self.is_dark = palette.is_dark;
+            self.reload(cx);
+        }
+        let centered = |text: String| {
+            div().flex_1().flex().items_center().justify_center().text_color(palette.dim).child(text).into_any_element()
+        };
+        let content = match (&self.error, self.is_listed) {
+            (Some(why), false) => centered(format!("The changes could not be read: {why}")),
+            (None, false) => centered("Looking for changes\u{2026}".to_owned()),
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered("Nothing changed".to_owned()),
+            _ => {
+                let review = cx.entity();
+                let items = list(self.list.clone(), move |at, window, cx| {
+                    review.update(cx, |review, cx| review.item(at, window, cx))
+                });
+                let top = self.list.logical_scroll_top();
+                // The heading of the file on top stays while its lines go by.
+                let at = self
+                    .sheet
+                    .item(top.item_ix)
+                    .filter(|item| !matches!(item, Item::Heading(_)) || top.offset_in_item > px(0.0));
+                let pinned = at.map(|item| {
+                    div().absolute().top_0().left_0().w_full().child(self.heading(item.section(), "pinned", cx))
+                });
+                let content = div().relative().flex_1().min_h_0().child(items.size_full()).children(pinned);
+                content
+                    .on_scroll(cx.listener(|review, event, window, cx| review.scroll_sideways(event, window, cx)))
+                    .into_any_element()
+            }
+        };
+        let stale = self.error.as_ref().filter(|_| self.is_listed);
+        let stale = stale.map(|why| Self::strip(format!("This may be out of date: {why}"), palette));
+        let conflicts = (self.conflicts > 0).then(|| {
+            let text = format!("{} with conflicts are not shown here. Resolve them first.", self.conflicts);
+            Self::strip(text, palette)
+        });
+        let left_out = (self.left_out > 0)
+            .then(|| Self::strip(format!("{} more files changed and are not shown.", self.left_out), palette));
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|review, _: &NextChange, _, cx| review.step(true, cx)))
+            .on_action(cx.listener(|review, _: &PreviousChange, _, cx| review.step(false, cx)))
+            .on_action(
+                cx.listener(|review, _: &ToggleWrap, _, cx| review.style(|style| style.wraps = !style.wraps, cx)),
+            )
+            .on_action(cx.listener(|review, _: &ToggleSplit, _, cx| {
+                review.style(|style| style.is_split = !style.is_split, cx);
+            }))
+            .on_action(cx.listener(|review, _: &ToggleWhitespace, _, cx| {
+                review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(palette.ground)
+            .child(self.toolbar(cx))
+            .children(stale)
+            .children(conflicts)
+            .children(left_out)
+            .child(content)
+    }
+}

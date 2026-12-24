@@ -48,6 +48,11 @@ pub fn hsla(color: Color) -> Hsla {
     Rgba { r: part(color.0), g: part(color.1), b: part(color.2), a: 1.0 }.into()
 }
 
+/// The font of the terminals, for other text in which every letter is as wide as the next.
+pub fn font(settings: &Settings, cx: &App) -> Font {
+    Type::new(settings, cx).font
+}
+
 /// Fonts and measures, the same for all terminals.
 #[derive(Clone)]
 struct Type {

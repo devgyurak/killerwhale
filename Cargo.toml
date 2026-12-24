@@ -23,7 +23,30 @@ clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
 # gpui-component accepts only this version of gpui.
 gpui = "=0.3.0"
-gpui-component = "1.1.0"
+gpui-component = { version = "1.1.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-make",
+    "tree-sitter-markdown",
+    "tree-sitter-php",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 # Shaders are compiled when the window opens. Doing it earlier needs a part of Xcode that is a separate download.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui_platform_apple = "=0.3.0"

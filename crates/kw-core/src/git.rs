@@ -110,6 +110,9 @@ pub struct FileChange {
     /// Set for submodules, also when nothing changed inside.
     pub submodule: Option<Submodule>,
     pub conflict: Option<Conflict>,
+    /// Ids of its content in the last commit and in the index, as git wrote them. Empty for a file git does not know.
+    #[serde(default)]
+    pub content: String,
 }
 
 /// Result of `git status --porcelain=v2 -z --branch`.
@@ -147,8 +150,9 @@ pub fn parse_status(output: &[u8]) -> Result<Status, BadStatus> {
                 let [_, [ours, theirs], sub, .., path] = fields[..] else { return Err(bad()) };
                 let conflict = Some(Conflict { ours: (*ours).into(), theirs: (*theirs).into() });
                 let submodule = submodule(sub);
+                let content = String::from_utf8_lossy(&fields[7..10].join(&b' ')).into_owned();
                 let change = simple_change(path, ChangeKind::Conflicted);
-                status.changes.push(FileChange { conflict, submodule, ..change });
+                status.changes.push(FileChange { conflict, submodule, content, ..change });
             }
             b'?' => status.changes.push(simple_change(&record[2..], ChangeKind::Untracked)),
             b'!' => status.changes.push(simple_change(&record[2..], ChangeKind::Ignored)),
@@ -183,6 +187,7 @@ fn parse_entry(record: &[u8], path_at: usize, original: Option<PathBuf>) -> Opti
         unstaged: ChangeKind::from_code(*xy.get(1)?),
         submodule: submodule(sub),
         conflict: None,
+        content: String::from_utf8_lossy(&fields.get(6..8)?.join(&b' ')).into_owned(),
     })
 }
 
@@ -215,6 +220,7 @@ fn simple_change(path: &[u8], kind: ChangeKind) -> FileChange {
         unstaged: Some(kind),
         submodule: None,
         conflict: None,
+        content: String::new(),
     }
 }
 

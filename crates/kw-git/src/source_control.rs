@@ -1,6 +1,7 @@
 //! Lists, compares, stages, and discards the changes of a working tree.
 
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use kw_core::git::ChangeKind;
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
     Area, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Discard, Exchange, Operation, Versions,
-    WorkingTree, parse_line_counts, parse_log, parse_raw_diff,
+    WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
 };
 
 use crate::run::Invocation;
@@ -337,6 +338,8 @@ impl SourceControl for SystemGit {
         };
         let mut tree = WorkingTree::new(status, self.operation(dir)?, &counts);
         self.count_new_lines(worktree, &mut tree.files);
+        // What is staged does not change with the file.
+        stamp_disk(worktree, tree.files.iter_mut().filter(|file| file.area != Area::Staged));
         Ok(tree)
     }
 
@@ -464,6 +467,7 @@ impl SourceControl for SystemGit {
         let status = self.status_of_new(worktree)?;
         let mut files: Vec<_> = files.into_iter().chain(status).collect();
         self.count_new_lines(worktree, &mut files);
+        stamp_disk(worktree, files.iter_mut());
         Ok(ChangeSet::new(Comparison::Since(from), files))
     }
 
@@ -508,7 +512,17 @@ impl SystemGit {
             conflict: None,
             submodule: None,
             lines: None,
+            stamp: 0,
         });
         Ok(new.collect())
+    }
+}
+
+/// Adds the state of the file on disk to the stamps, without reading it.
+fn stamp_disk<'a>(worktree: &CanonicalPath, files: impl Iterator<Item = &'a mut ChangedFile>) {
+    for file in files {
+        let meta = worktree.as_path().join(&file.path).symlink_metadata().ok();
+        let state = meta.map(|meta| (meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(), meta.ctime_nsec()));
+        file.stamp = stamp((file.stamp, state));
     }
 }

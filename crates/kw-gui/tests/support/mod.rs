@@ -2,6 +2,8 @@
 
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of this")]
 
+pub mod desk;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;

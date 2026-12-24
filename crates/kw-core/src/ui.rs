@@ -16,6 +16,17 @@ pub struct Bounds {
     pub height: u32,
 }
 
+/// How changes are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewStyle {
+    /// Both versions next to each other, and not in one column.
+    pub is_split: bool,
+    pub wraps: bool,
+    /// Also lines that differ only in the space around them.
+    pub shows_whitespace: bool,
+}
+
 /// Every field may be missing: an older or newer version may have written it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +37,11 @@ pub struct Ui {
     pub collapsed: BTreeSet<ProjectId>,
     pub sidebar_width: Option<u32>,
     pub bounds: Option<Bounds>,
+    pub review: ReviewStyle,
+    pub has_changes_panel: bool,
+    pub changes_width: Option<u32>,
+    /// Commit messages that are not finished.
+    pub messages: BTreeMap<WorkspaceId, String>,
 }
 
 impl Ui {
@@ -46,6 +62,7 @@ impl Ui {
     /// Forgets the layouts of workspaces that nothing can bring back.
     pub fn keep(&mut self, known: &BTreeSet<WorkspaceId>) {
         self.layouts.retain(|id, _| known.contains(id));
+        self.messages.retain(|id, _| known.contains(id));
         self.selected.take_if(|id| !known.contains(id));
     }
 }
