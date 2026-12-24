@@ -242,9 +242,14 @@ impl Engine {
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found = project_of(&*self.git, &view.projects, &place);
-        // A worktree that was deleted, and its folder made again as a part of the one around it, or as a worktree of
-        // another project.
-        let is_replaced = |w: &Workspace| w.path == top && found.is_some_and(|project| project.id != w.project);
+        // A worktree that was deleted or moved, and its folder made again as a part of the one around it, or as another
+        // worktree, maybe of another project.
+        let is_other_folder = |w: &Workspace| {
+            let now = self.files.identity(w.path.as_path());
+            now.is_some() && w.identity.is_some() && now != w.identity
+        };
+        let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
+        let is_replaced = |w: &Workspace| w.path == top && (is_of_other(w) || is_other_folder(w));
         let is_part = |w: &Workspace| w.path != top && top.contains(&w.path);
         let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
         let real = self.canonical(dir)?;

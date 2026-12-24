@@ -580,11 +580,11 @@ impl Sessions {
             let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
             let here = processes.cwd(process.pid).map(is_inside);
             match (terminal, here) {
+                // It has ended since they were listed. A terminal where something is built starts many short ones.
+                (_, None) if processes.session_of(process.pid).is_none() => {}
                 (Some(terminal), Some(true)) => drop(inside.terminals.insert(terminal.clone())),
-                // Of another user. It may be anywhere, unless it is gone already.
-                (Some(terminal), None) if processes.session_of(process.pid).is_some() => {
-                    inside.unclear.insert(terminal.clone());
-                }
+                // Of another user. It may be anywhere.
+                (Some(terminal), None) => drop(inside.unclear.insert(terminal.clone())),
                 (None, here)
                     if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
                         && !is_harmless(process, parent) =>
