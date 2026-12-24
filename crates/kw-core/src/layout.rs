@@ -1,10 +1,13 @@
 //! Tabs of a workspace, and how they share the window.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::moved;
 use crate::id::SessionId;
+use crate::path::FileName;
 use crate::source_control::Scope;
 
 /// Shares of a split add up to roughly this. Integers, so that a layout is the same after it was stored.
@@ -22,6 +25,8 @@ pub enum Content {
     Agents,
     /// Changed files, before and after.
     Review(Scope),
+    /// A file to read and write.
+    File(FileName),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,6 +41,9 @@ pub struct GroupId(u32);
 pub struct Tab {
     pub id: TabId,
     pub content: Content,
+    /// Only to have a look. The next file that is looked at takes its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_preview: bool,
 }
 
 /// Tabs of which one is visible.
@@ -250,7 +258,7 @@ impl Layout {
         let focus = self.focus;
         if let Some(group) = self.group(focus) {
             let place = if shown { group.active + 1 } else { group.tabs.len() }.min(group.tabs.len());
-            group.tabs.insert(place, Tab { id, content });
+            group.tabs.insert(place, Tab { id, content, is_preview: false });
             if shown {
                 group.active = place;
             }
@@ -269,6 +277,49 @@ impl Layout {
         }
     }
 
+    /// Shows this only to have a look, in the place of what was looked at before.
+    pub fn peek(&mut self, content: Content) -> TabId {
+        if let Some(tab) = self.find(&content) {
+            self.show(tab);
+            return tab;
+        }
+        let looked_at = self.focused().and_then(|group| group.tabs.iter().find(|tab| tab.is_preview)).map(|tab| tab.id);
+        if let Some(tab) = looked_at {
+            self.show(tab);
+        }
+        let new = self.add(content, true);
+        if let Some(tab) = looked_at {
+            self.close(tab);
+        }
+        self.each_tab(&mut |tab| tab.is_preview |= tab.id == new);
+        new
+    }
+
+    /// The user wants to keep what they only looked at.
+    pub fn pin(&mut self, tab: TabId) {
+        self.each_tab(&mut |own| own.is_preview &= own.id != tab);
+    }
+
+    /// Files that were moved are shown where they are now.
+    pub fn follow_move(&mut self, from: &Path, to: &Path) {
+        let is_in_the_way =
+            |tab: &&Tab| matches!(&tab.content, Content::File(file) if moved(&file.0, to, to).is_some());
+        // Nothing was there, so these files are gone.
+        let gone: Vec<_> = self.tabs().filter(is_in_the_way).map(|tab| tab.id).collect();
+        gone.into_iter().for_each(|tab| self.close(tab));
+        self.each_tab(&mut |tab| {
+            if let Content::File(file) = &mut tab.content
+                && let Some(path) = moved(&file.0, from, to)
+            {
+                file.0 = path;
+            }
+        });
+    }
+
+    fn each_tab(&mut self, change: &mut dyn FnMut(&mut Tab)) {
+        self.root.each_group(&mut |group| group.tabs.iter_mut().for_each(&mut *change));
+    }
+
     pub fn show(&mut self, tab: TabId) {
         let Some(group) = self.group_of(tab) else { return };
         group.active = group.tabs.iter().position(|own| own.id == tab).unwrap_or_default();
@@ -283,7 +334,7 @@ impl Layout {
 
     /// Opens this beside the focused group.
     pub fn split(&mut self, edge: Edge, content: Content) -> TabId {
-        let tab = Tab { id: TabId(self.id()), content };
+        let tab = Tab { id: TabId(self.id()), content, is_preview: false };
         let id = tab.id;
         self.place(tab, self.focus, edge);
         id
@@ -489,6 +540,52 @@ mod tests {
 
         // Then
         assert_eq!(drawn(&layout), "([a],b* [c])");
+    }
+
+    fn file(path: &str) -> Content {
+        Content::File(FileName(path.into()))
+    }
+
+    /// Names of the files that have tabs, with a question mark where they are only looked at.
+    fn files(layout: &Layout) -> Vec<String> {
+        let name = |tab: &Tab| match &tab.content {
+            Content::File(file) => Some(format!("{}{}", file.0.display(), if tab.is_preview { "?" } else { "" })),
+            _ => None,
+        };
+        layout.tabs().filter_map(name).collect()
+    }
+
+    #[test]
+    fn given_file_that_is_looked_at_when_looking_at_others_then_only_a_kept_one_stays() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.peek(file("1"));
+
+        // When
+        let second = layout.peek(file("2"));
+        let after_two = files(&layout);
+        layout.pin(second);
+        layout.peek(file("3"));
+        layout.peek(file("2"));
+        layout.peek(file("4"));
+
+        // Then
+        assert_eq!(after_two, ["2?"]);
+        assert_eq!(files(&layout), ["2", "4?"]);
+        assert_eq!(layout.current().map(|tab| &tab.content), Some(&file("4")));
+    }
+
+    #[test]
+    fn given_tabs_of_files_when_a_folder_is_moved_then_they_show_the_files_where_they_are() {
+        // Given
+        let mut layout = Layout::default();
+        let _ = ["src/a", "src/web/b", "srcs/c", "lib/a"].map(|path| layout.open(file(path)));
+
+        // When
+        layout.follow_move(Path::new("src"), Path::new("lib"));
+
+        // Then
+        assert_eq!(files(&layout), ["lib/a", "lib/web/b", "srcs/c"]);
     }
 
     #[rstest]

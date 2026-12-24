@@ -2,15 +2,16 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, AppContext, ClickEvent, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use kw_app::api::Request;
 use kw_core::graph::NodeState;
 use kw_core::id::SessionId;
-use kw_core::layout::{Axis, Content, Group, GroupId, Node, TabId};
+use kw_core::layout::{Axis, Content, Group, GroupId, Layout, Node, Tab, TabId};
 use kw_core::session::Session;
 
+use crate::editor;
 use crate::pane::Link;
 use crate::review::name_of;
 use crate::shell::Shell;
@@ -169,12 +170,8 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let id = group.id;
-        let tabs: Vec<_> = group
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(at, tab)| self.tab(group, at, tab.id, &tab.content, is_focused, cx))
-            .collect();
+        let tabs: Vec<_> =
+            group.tabs.iter().enumerate().map(|(at, tab)| self.tab(group, at, tab, is_focused, cx)).collect();
         let bar = div()
             .id(SharedString::from(format!("tabs-{id:?}")))
             .flex()
@@ -202,6 +199,11 @@ impl Shell {
             }
             Some(Content::Agents) => div().size_full().child(self.agents(cx)),
             Some(Content::Review(scope)) => div().size_full().children(self.review_of(&scope, cx)),
+            Some(Content::File(file)) => {
+                let workspace = self.store.read(cx).selected().map(|workspace| workspace.id.clone());
+                let view = workspace.map(|workspace| self.file_view(&workspace, &file.0, window, cx));
+                div().size_full().children(view)
+            }
             None => div(),
         };
         div()
@@ -234,8 +236,7 @@ impl Shell {
         &self,
         group: &Group,
         at: usize,
-        id: TabId,
-        content: &Content,
+        &Tab { id, ref content, is_preview }: &Tab,
         is_focused: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -245,6 +246,7 @@ impl Shell {
         let (label, state) = match content {
             Content::Agents => ("Agents".to_owned(), None),
             Content::Review(scope) => (name_of(scope), None),
+            Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
                 let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
                 let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
@@ -256,6 +258,10 @@ impl Shell {
                 });
                 (label, agent.map(state_of))
             }
+        };
+        let (is_gone, is_unsaved) = match content {
+            Content::File(file) => self.look_of(file, cx),
+            _ => (false, false),
         };
         let label: SharedString = label.into();
         let group_id = group.id;
@@ -290,8 +296,15 @@ impl Shell {
                 tab.child(div().absolute().top_0().left_0().w_full().h(px(2.0)).bg(palette.text))
             })
             .hover(|style| style.text_color(palette.text))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.show(id), cx));
+            .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
+                let is_kept = event.click_count() > 1;
+                let show = |layout: &mut Layout| {
+                    layout.show(id);
+                    if is_kept {
+                        layout.pin(id);
+                    }
+                };
+                shell.store.update(cx, |store, cx| store.change_layout(show, cx));
                 shell.focus_tab(window, cx);
             }))
             .on_mouse_down(
@@ -310,7 +323,15 @@ impl Shell {
                 shell.focus_tab(window, cx);
             }))
             .children(state.map(|state| palette.mark(state)))
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(is_preview, |label| label.italic())
+                    .when(is_gone, |label| label.line_through().text_color(palette.faint))
+                    .child(label),
+            )
+            .children(is_unsaved.then(|| div().flex_none().size(px(7.0)).rounded_full().bg(palette.text)))
             .child(close)
     }
 
@@ -344,6 +365,7 @@ impl Shell {
         let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
         let session = match content {
             Some(Content::Terminal(session)) => session,
+            Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
             Some(Content::Agents | Content::Review(_)) => {
                 self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
                 self.focus_tab(window, cx);

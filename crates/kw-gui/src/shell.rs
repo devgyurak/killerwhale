@@ -1,6 +1,7 @@
 //! The main window.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -16,12 +17,17 @@ use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
 use kw_core::layout::{Content, Edge, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::source_control::Scope;
-use kw_core::ui::Bounds as WindowPlace;
+use kw_core::ui::{Bounds as WindowPlace, Side};
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::Modal;
+use crate::editor::{self, FileView};
 use crate::emulator::BACKGROUND;
+use crate::explorer::Explorer;
+use crate::files::Files;
+use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::Settings;
+use crate::open_files::{KnownNames, OpenFile};
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{self, Review, ReviewSignal};
 use crate::sheet::Key;
@@ -33,7 +39,7 @@ use crate::trees::Trees;
 const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
 const WIDEST: u32 = 560;
-const CHANGES: u32 = 320;
+const SIDE: u32 = 320;
 /// Views of changes that stay ready. Each keeps the text of the files somebody has looked at.
 const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
@@ -70,6 +76,11 @@ actions!(
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
+        ShowFiles,
+        SearchFiles,
+        OpenFileByName,
+        SaveAll,
+        ToggleSaveAlone,
         Quit,
     ]
 );
@@ -125,7 +136,17 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
         bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
         bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
+        bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
+        bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
+        bind("cmd-p", "ctrl-shift-p", OpenFileByName),
+        bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
         bind("cmd-q", "ctrl-shift-q", Quit),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
+            editor::Save,
+            Some(editor::CONTEXT),
+        ),
+        KeyBinding::new("alt-z", editor::ToggleFileWrap, Some(editor::CONTEXT)),
         KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
         KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
         KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
@@ -150,7 +171,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 struct SidebarEdge;
 
 /// The border of the panel on the right, while it is dragged.
-struct ChangesEdge;
+struct SideEdge;
 
 struct OpenReview {
     workspace: WorkspaceId,
@@ -170,10 +191,18 @@ struct Pane {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
-    settings: Rc<Settings>,
+    pub(crate) settings: Rc<Settings>,
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) changes: Entity<ChangesPanel>,
+    pub(crate) files: Entity<Files>,
+    pub(crate) explorer: Entity<Explorer>,
+    pub(crate) finder: Entity<Finder>,
+    /// Looked at last at the end.
+    pub(crate) files_open: Vec<OpenFile>,
+    pub(crate) names: KnownNames,
+    /// The file that the explorer was opened at.
+    pub(crate) revealed: Option<(WorkspaceId, PathBuf)>,
     /// Looked at last at the end.
     reviews: Vec<OpenReview>,
     /// Shown last at the end.
@@ -205,7 +234,15 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let backend = store.read(cx).backend().clone();
-        let trees = cx.new(|_| Trees::new(backend));
+        let trees = cx.new(|_| Trees::new(backend.clone()));
+        let files = cx.new(|_| Files::new(backend));
+        let explorer = cx.new(|cx| Explorer::new(store.clone(), files.clone(), trees.clone(), cx));
+        let finder = cx.new(|cx| Finder::new(store.clone(), files.clone(), window, cx));
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // A shell that is gone has nothing to lose.
+            shell.update(cx, |shell, cx| shell.may_leave(window, cx)).unwrap_or(true)
+        });
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
@@ -214,6 +251,13 @@ impl Shell {
                 ChangesSignal::Discard(workspace, files) => {
                     shell.ask_discard(workspace.clone(), files.clone(), window, cx);
                 }
+                ChangesSignal::Open(path) => shell.open_file(path.clone(), true, None, window, cx),
+            }),
+            cx.subscribe_in(&explorer, window, |shell, _, signal, window, cx| shell.explored(signal, window, cx)),
+            // Other folders may be open now.
+            cx.observe(&explorer, |shell, _, cx| shell.watch_files(cx)),
+            cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
+                shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
             cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
@@ -227,12 +271,16 @@ impl Shell {
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
+                shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
                 shell.notice(window, cx);
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
             cx.on_app_quit(|shell, cx| {
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
+                }
+                for open in &shell.files_open {
+                    open.view.update(cx, FileView::keep_draft);
                 }
                 shell.store.update(cx, |store, _| store.save_now());
                 std::future::ready(())
@@ -244,6 +292,12 @@ impl Shell {
             panes: HashMap::new(),
             trees,
             changes,
+            files,
+            explorer,
+            finder,
+            files_open: Vec::new(),
+            names: None,
+            revealed: None,
             reviews: Vec::new(),
             recent: VecDeque::new(),
             modal: None,
@@ -287,6 +341,13 @@ impl Shell {
             tabs.into_iter().any(|tab| matches!(&tab.content, Content::Review(scope) if *scope == open.scope))
         };
         self.reviews.retain(has_tab);
+        self.forget_files(cx);
+        self.reveal_shown(cx);
+        if self.store.read(cx).is_ready() {
+            let workspaces = &self.store.read(cx).state.workspaces;
+            let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+            self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
+        }
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -411,7 +472,9 @@ impl Shell {
             let shown = layout.groups().into_iter().filter_map(|group| group.visible());
             shown.into_iter().any(|tab| matches!(tab.content, Content::Review(Scope::Uncommitted | Scope::Since(_))))
         });
-        let is_seen = store.connection == Connection::Live && (store.ui.has_changes_panel || is_reviewed);
+        // The names of files have the colors of their changes.
+        let needs_marks = matches!(store.ui.side, Some(Side::Changes | Side::Files));
+        let is_seen = store.connection == Connection::Live && (needs_marks || is_reviewed);
         let watched = store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone());
         self.trees.update(cx, |trees, cx| trees.watch(watched, cx));
     }
@@ -451,7 +514,7 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents | Content::Review(_) => None,
+            Content::Agents | Content::Review(_) | Content::File(_) => None,
         }
     }
 
@@ -466,7 +529,10 @@ impl Shell {
             Some(session) => self.pane(&session, window, cx).focus_handle(cx),
             None => match self.review_shown(cx) {
                 Some(view) => view.focus_handle(cx),
-                None => self.focus.clone(),
+                None => match self.file_shown(window, cx) {
+                    Some(view) => view.focus_handle(cx),
+                    None => self.focus.clone(),
+                },
             },
         };
         window.focus(&handle, cx);
@@ -608,7 +674,7 @@ impl Shell {
     }
 
     /// `notes` are forgotten once somebody has them.
-    fn open_new(
+    pub(crate) fn open_new(
         &mut self,
         request: Request,
         edge: Option<Edge>,
@@ -695,7 +761,13 @@ impl Shell {
                     .child(div().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(path))
             })
             .child(div().flex_1())
-            .child(button("changes", "Changes").on_click(cx.listener(|shell, _, _, cx| shell.toggle_changes(cx))))
+            .child(
+                button("files", "Files").on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Files, cx))),
+            )
+            .child(
+                button("changes", "Changes")
+                    .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Changes, cx))),
+            )
             .child(button("agents", "Agents").on_click(cx.listener(|shell, _, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             })))
@@ -707,24 +779,62 @@ impl Shell {
             })))
     }
 
-    fn toggle_changes(&self, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            store.ui.has_changes_panel = !store.ui.has_changes_panel;
-            store.save(cx);
-        });
+    /// Whatever the panel shows, a click on the button of what it shows hides it.
+    fn toggle_panel(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.store.read(cx).ui.side == Some(side) {
+            self.store.update(cx, |store, cx| {
+                store.ui.side = None;
+                store.save(cx);
+            });
+        } else {
+            self.show_side(side, cx);
+        }
     }
 
-    fn changes_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// Names of the panels, and what the one that is shown can do.
+    fn side_bar(&self, side: Side, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let tab = |own: Side, id: &'static str, label: &'static str| {
+            let is_shown = own == side;
+            let tab = div().id(id).h_full().flex().items_center().cursor_pointer().text_color(palette.dim);
+            let tab = tab.when(is_shown, |tab| tab.text_color(palette.text).font_weight(gpui::FontWeight::SEMIBOLD));
+            tab.hover(|style| style.text_color(palette.text))
+                .on_click(cx.listener(move |shell, _, _, cx| shell.show_side(own, cx)))
+                .child(label)
+        };
+        let tools = match side {
+            Side::Files => Explorer::tools(&self.explorer, cx).into_any_element(),
+            Side::Search => Empty.into_any_element(),
+            Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
+        };
+        let bar = div().flex().flex_none().items_center().gap(px(14.0)).h(px(30.0)).px(px(12.0));
+        bar.border_b_1()
+            .border_color(palette.line)
+            .text_size(px(12.0))
+            .child(tab(Side::Files, "side-files", "Files"))
+            .child(tab(Side::Search, "side-search", "Search"))
+            .child(tab(Side::Changes, "side-changes", "Changes"))
+            .child(div().flex_1())
+            .child(tools)
+    }
+
+    fn side_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
-        store.selected().filter(|_| store.ui.has_changes_panel)?;
-        let width = store.ui.changes_width.unwrap_or(CHANGES).clamp(NARROWEST, WIDEST);
+        let side = store.ui.side.filter(|_| store.selected().is_some())?;
+        let width = store.ui.side_width.unwrap_or(SIDE).clamp(NARROWEST, WIDEST);
         #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
         let width = px(width as f32);
-        let edge = div().id("changes-edge").absolute().top_0().left(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize();
-        let edge = edge.on_drag(ChangesEdge, |_, _, _, cx| cx.new(|_| Empty));
-        let panel = div().relative().flex_none().w(width).h_full().bg(palette.panel).border_l_1();
-        Some(panel.border_color(palette.line).child(self.changes.clone()).child(edge))
+        let edge = div().id("side-edge").absolute().top_0().left(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize();
+        let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
+        let content = match side {
+            Side::Files => self.explorer.clone().into_any_element(),
+            Side::Search => self.finder.clone().into_any_element(),
+            Side::Changes => self.changes.clone().into_any_element(),
+        };
+        let panel = div().relative().flex_none().w(width).h_full().flex().flex_col().bg(palette.panel).border_l_1();
+        let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
+        Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -823,6 +933,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         self.watch_tree(cx);
+        self.watch_files(cx);
         let shown = self.store.read(cx).layout().map_or(0, |layout| layout.groups().len());
         let content = self.content(window, cx);
         self.forget_hidden(shown);
@@ -906,7 +1017,33 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &ToggleChanges, _, cx| shell.toggle_changes(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleChanges, _, cx| shell.toggle_panel(Side::Changes, cx)))
+            .on_action(cx.listener(|shell, _: &ShowFiles, window, cx| shell.toggle_side(Side::Files, window, cx)))
+            .on_action(cx.listener(|shell, _: &SearchFiles, window, cx| shell.toggle_side(Side::Search, window, cx)))
+            .on_action(cx.listener(|shell, _: &OpenFileByName, window, cx| shell.ask_file(window, cx)))
+            .on_action(cx.listener(|shell, _: &editor::Save, window, cx| shell.save_files(false, window, cx)))
+            .on_action(cx.listener(|shell, _: &SaveAll, window, cx| shell.save_files(true, window, cx)))
+            .on_action(cx.listener(|shell, _: &editor::ToggleFileWrap, window, cx| {
+                let wraps = !shell.store.read(cx).ui.edit.wraps;
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.wraps = wraps;
+                    store.save(cx);
+                });
+                for open in &shell.files_open {
+                    open.view.update(cx, |view, cx| view.set_wraps(wraps, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleSaveAlone, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
+                    store.save(cx);
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &Quit, window, cx| {
+                if shell.may_leave(window, cx) {
+                    cx.quit();
+                }
+            }))
             .on_action(cx.listener(|shell, _: &ReviewChanges, window, cx| {
                 shell.review(Scope::Uncommitted, None, window, cx);
             }))
@@ -924,12 +1061,12 @@ impl Render for Shell {
                     store.save(cx);
                 });
             }))
-            .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<ChangesEdge>, _, cx| {
+            .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
                 let right = f32::from(event.bounds.right() - event.event.position.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (right as u32).clamp(NARROWEST, WIDEST);
                 shell.store.update(cx, |store, cx| {
-                    store.ui.changes_width = Some(width);
+                    store.ui.side_width = Some(width);
                     store.save(cx);
                 });
             }))
@@ -950,7 +1087,7 @@ impl Render for Shell {
                     .min_h_0()
                     .children(sidebar)
                     .child(div().flex_1().min_w_0().h_full().child(content))
-                    .children(self.changes_panel(cx)),
+                    .children(self.side_panel(cx)),
             )
             .child(self.status_bar(cx))
             .children(self.modal(cx))

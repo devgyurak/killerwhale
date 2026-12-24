@@ -29,6 +29,7 @@ kw-core.workspace = true
 kw-ipc.workspace = true
 kw-term.workspace = true
 libghostty-vt.workspace = true
+lsp-types.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

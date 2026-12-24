@@ -171,6 +171,13 @@ impl Desk {
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
     }
 
+    /// The clock of the window only moves here. Whatever waits for it goes on.
+    pub fn pass(&mut self, milliseconds: u64) {
+        self.cx.run_until_parked();
+        self.cx.advance_clock(std::time::Duration::from_millis(milliseconds));
+        self.settle();
+    }
+
     pub fn selected(&self) -> String {
         self.store.read_with(&self.cx, |store, _| store.selected().unwrap().id.to_string())
     }
@@ -180,6 +187,7 @@ impl Desk {
             Content::Terminal(session) => session.to_string(),
             Content::Agents => "agents".to_owned(),
             Content::Review(_) => "review".to_owned(),
+            Content::File(file) => format!("file {}", file.0.display()),
         };
         let mut tabs: Vec<_> =
             self.store.read_with(&self.cx, |store, _| store.layout().unwrap().tabs().map(name).collect());

@@ -72,6 +72,18 @@ impl From<CanonicalPath> for any_path::Path {
     }
 }
 
+/// A file, from the root of its worktree.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FileName(#[serde(with = "any_path")] pub PathBuf);
+
+/// To find one by a path without copying it.
+impl std::borrow::Borrow<Path> for FileName {
+    fn borrow(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// Stores paths that are not UTF-8, which Linux allows. Without it one such folder would keep a whole repository from
 /// being saved. For `#[serde(with = "any_path")]`.
 pub mod any_path {

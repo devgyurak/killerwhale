@@ -7,6 +7,7 @@ use std::path::Path;
 use gpui::{HighlightStyle, Hsla};
 use gpui_component::Rope;
 use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
+use kw_core::text::Indent;
 
 /// Longer texts stay without colors: parsing them takes time and memory, and nobody reads them from end to end.
 const MOST_BYTES: usize = 1024 * 1024;
@@ -52,6 +53,16 @@ pub fn language(path: &Path) -> Option<&'static str> {
         (_, "md" | "markdown") => "markdown",
         _ => return None,
     })
+}
+
+/// How files in this language are usually indented, for one that does not tell.
+pub fn usual_indent(language: &str) -> Indent {
+    let has_tabs = matches!(language, "go" | "make");
+    let is_wide = matches!(
+        language,
+        "rust" | "python" | "java" | "kotlin" | "csharp" | "c" | "cpp" | "swift" | "php" | "go" | "make"
+    );
+    Indent { width: if is_wide { 4 } else { 2 }, has_tabs }
 }
 
 /// Colors of a whole text, in order. Takes long for long texts.

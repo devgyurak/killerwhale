@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 async-channel = "2.5"
+lsp-types = "0.97"
 kw-core = { path = "crates/kw-core" }
 kw-agents = { path = "crates/kw-agents" }
 kw-app = { path = "crates/kw-app" }

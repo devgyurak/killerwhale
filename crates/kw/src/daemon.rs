@@ -84,7 +84,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
-    let window = Window::open(store.clone());
+    let window = Arc::new(Window::open(store.clone()));
     let git = Arc::new(SystemGit::default());
     let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
@@ -97,6 +97,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
         sessions: sessions.clone(),
+        unsaved: window.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
     let version = VERSION.into();

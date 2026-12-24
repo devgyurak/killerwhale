@@ -1,6 +1,7 @@
 //! The panel beside the terminals: what is not committed, and what to do with it.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -27,6 +28,8 @@ pub enum ChangesSignal {
     Review(Option<Key>),
     /// Throw these changes away, once the user has confirmed it.
     Discard(WorkspaceId, Vec<Discard>),
+    /// Show the file as it is now, to edit it.
+    Open(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +332,14 @@ impl ChangesPanel {
                 }
             })));
         }
+        if file.kind != ChangeKind::Deleted && file.submodule.is_none() {
+            let path = file.path.clone();
+            let button = Self::small(format!("open-{at}"), "\u{2197}", "Open the file", palette);
+            actions = actions.child(button.on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ChangesSignal::Open(path.clone()));
+            })));
+        }
         let action = match file.area {
             Area::Conflicts => Some(("\u{2713}", "Take the file as it is now for the solution", "Resolving\u{2026}")),
             Area::Changes => file.can_stage().then_some(("+", "Stage", "Staging\u{2026}")),
@@ -371,6 +382,13 @@ impl ChangesPanel {
             .child(actions)
             .children(counts(file.lines, &palette))
             .into_any_element()
+    }
+
+    /// What can be done with all changes, for the bar above the panel.
+    pub fn tools(panel: &Entity<Self>, cx: &App) -> Stateful<Div> {
+        let (panel, palette) = (panel.clone(), Palette::get(cx));
+        Self::small("review-all", "Review all", "Every change in one view", palette)
+            .on_click(move |_, _, cx| panel.update(cx, |_, cx| cx.emit(ChangesSignal::Review(None))))
     }
 
     fn footer(&self, tree: Option<&WorkingTree>, cx: &Context<Self>) -> Div {
@@ -449,11 +467,6 @@ impl Render for ChangesPanel {
         let palette = Palette::get(cx);
         let tree = self.tree(cx);
         let error = self.shown.as_ref().and_then(|id| self.trees.read(cx).of(id)).and_then(|known| known.error.clone());
-        let title = div().flex().flex_none().items_center().h(px(30.0)).px(px(12.0));
-        let title = title.border_b_1().border_color(palette.line).text_size(px(12.0));
-        let title = title.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes")).child(div().flex_1());
-        let all = Self::small("review-all", "Review all", "Every change in one view", palette);
-        let title = title.child(all.on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesSignal::Review(None)))));
         let quiet = |text: String| div().flex_1().p(px(12.0)).text_color(palette.dim).child(text).into_any_element();
         let problem = error.as_ref().filter(|_| tree.is_some()).map(|why| {
             let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0)).text_color(palette.danger);
@@ -487,7 +500,6 @@ impl Render for ChangesPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(title)
             .children(problem)
             .child(content)
             .children(left_out)

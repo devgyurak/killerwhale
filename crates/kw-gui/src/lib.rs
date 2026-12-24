@@ -5,12 +5,17 @@
 pub mod changes;
 pub mod classes;
 pub mod dialogs;
+pub mod editor;
 pub mod emulator;
+pub mod explorer;
+pub mod files;
+pub mod finder;
 pub mod ghostty;
 pub mod graph;
 pub mod keys;
 pub mod link;
 pub mod notes;
+pub mod open_files;
 pub mod palette;
 pub mod pane;
 pub mod panes;

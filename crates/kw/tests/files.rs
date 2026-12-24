@@ -4,10 +4,11 @@
 
 mod support;
 
-use kw_app::api::{FileAnswer, FileAsk, FileState, FolderState, Reply, Request, Seen};
+use kw_app::api::{FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, Request, Seen};
 use kw_core::files::Search;
 use kw_core::id::WorkspaceId;
 use kw_core::text::{Document, Form};
+use kw_core::ui::{Draft, Ui};
 use support::World;
 
 struct Desk {
@@ -156,4 +157,35 @@ fn given_folder_without_git_when_working_with_its_files_then_everything_but_the_
     // Then
     assert_eq!(copied, FileAnswer::Copied(kw_app::api::FileName("c copy.md".into())));
     assert_eq!(listed(&desk.look(seen("", None), seen("c.md", None)).0).0, ["c copy.md", "c.md"]);
+}
+
+/// Text that somebody typed into a file of this workspace, as the window keeps it.
+fn type_into(desk: &Desk, workspace: &WorkspaceId, path: &str) {
+    let draft = Draft { path: FileName(path.into()), text: "mine\n".to_owned(), form: Form::default(), over: 1 };
+    let mut ui = Ui::default();
+    ui.files.entry(workspace.clone()).or_default().keep_draft(draft);
+    desk.world.client().request(&Request::SaveUi { ui: Box::new(ui) }).unwrap();
+}
+
+fn drafts(desk: &Desk, workspace: &WorkspaceId) -> usize {
+    match desk.world.client().request(&Request::Ui).unwrap() {
+        Reply::Ui(ui) => ui.files.get(workspace).map_or(0, |files| files.drafts.len()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn given_unsaved_text_when_its_worktree_is_deleted_then_the_user_has_to_say_so_and_an_archive_keeps_it() {
+    // Given
+    let desk = desk();
+    let fix = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &fix, "packages/web/main.ts");
+
+    // When
+    let refusal = desk.world.refusal("app", &["worktree", "rm", fix.as_str(), "--delete"]);
+    desk.world.kw("app", &["worktree", "rm", fix.as_str()]);
+
+    // Then
+    assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
+    assert_eq!(drafts(&desk, &fix), 1);
 }

@@ -33,6 +33,7 @@ fn facts() -> RemovalFacts {
         operation_in_progress: no,
         submodules: no,
         hidden_changes: no,
+        unsaved_files: 0,
     }
 }
 

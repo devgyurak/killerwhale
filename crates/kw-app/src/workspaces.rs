@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 
 use crate::ports::{
     Change, Clock, Files, Git, GitError, Ids, LiveSessions, NewWorktree, RepoLocation, Retired, Store, StoreError,
-    WorktreeInspection,
+    Unsaved, WorktreeInspection,
 };
 
 const PROJECT: &str = "project";
@@ -102,6 +102,7 @@ pub struct Ports {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
     pub sessions: Arc<dyn LiveSessions>,
+    pub unsaved: Arc<dyn Unsaved>,
 }
 
 pub struct Workspaces {
@@ -550,6 +551,7 @@ impl Workspaces {
             operation_in_progress: seen.operation_in_progress,
             submodules: seen.submodules,
             hidden_changes: seen.hidden_changes,
+            unsaved_files: self.ports.unsaved.count_in(id),
         };
         let blockers = removal::blockers(&facts, mode);
         Ok(RemovalPlan { facts, blockers, seen })

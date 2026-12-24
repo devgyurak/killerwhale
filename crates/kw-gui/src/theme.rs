@@ -1,7 +1,10 @@
 //! Colors and marks of everything around the terminals: an instrument panel in warm graphite or on paper, with one signal
 //! color that only means "this needs you".
 
+use std::sync::Arc;
+
 use gpui::{App, Global, Hsla, IntoElement, ParentElement, Styled, Window, WindowAppearance, div, px, rgb};
+use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode};
 use kw_core::graph::NodeState;
 
@@ -38,7 +41,10 @@ pub const UI_FONT: &str = ".SystemUIFont";
 
 /// Follows the system between dark and light, also in the text fields and tooltips of the widget library.
 pub fn apply(window: &mut Window, cx: &mut App) {
-    let palette = Palette::of(window.appearance());
+    paint(Palette::of(window.appearance()), window, cx);
+}
+
+pub fn paint(palette: Palette, window: &mut Window, cx: &mut App) {
     cx.set_global(palette);
     let mode = if palette.is_dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
@@ -53,6 +59,13 @@ pub fn apply(window: &mut Window, cx: &mut App) {
     theme.popover_foreground = palette.text;
     theme.caret = palette.text;
     theme.selection = palette.selected;
+    let mut colors = HighlightTheme::clone(&theme.highlight_theme);
+    colors.style.editor_background = Some(palette.ground);
+    colors.style.editor_gutter_background = Some(palette.ground);
+    colors.style.editor_active_line = Some(palette.panel);
+    colors.style.editor_line_number = Some(palette.faint);
+    colors.style.editor_active_line_number = Some(palette.text);
+    theme.highlight_theme = Arc::new(colors);
 }
 
 impl Palette {

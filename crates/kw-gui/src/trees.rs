@@ -33,7 +33,7 @@ pub struct Trees {
     looking: Option<Task<()>>,
 }
 
-fn pause(took: Duration, is_window_active: bool) -> Duration {
+pub(crate) fn pause(took: Duration, is_window_active: bool) -> Duration {
     let least = if is_window_active { PAUSE } else { PAUSE_IN_BACKGROUND };
     least.max((took * TIMES_SLOWER).min(LONGEST_PAUSE))
 }

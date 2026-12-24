@@ -1,12 +1,16 @@
 //! What the window looked like, so that it comes back the same.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
 use crate::notes::Note;
+use crate::path::FileName;
+use crate::text::Form;
 
 /// In logical pixels. The window may be on a screen that is gone by now, so whoever opens it has to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +34,86 @@ pub struct ReviewStyle {
     pub shows_classes: bool,
 }
 
+/// What the panel on the right shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Files,
+    Search,
+    Changes,
+}
+
+/// How files are edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditStyle {
+    /// Long lines go on in the next row.
+    pub wraps: bool,
+    /// Files are saved without being asked, soon after the last key.
+    pub saves_alone: bool,
+}
+
+impl Default for EditStyle {
+    fn default() -> Self {
+        Self { wraps: true, saves_alone: false }
+    }
+}
+
+/// Text that was typed and not saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub path: FileName,
+    pub text: String,
+    pub form: Form,
+    /// Of the file that was changed. Somebody else may have written it since.
+    pub over: u64,
+}
+
+/// What the user does with the files of a workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesUi {
+    /// Folders whose content is shown.
+    pub expanded: BTreeSet<FileName>,
+    /// Files that were opened, the newest first.
+    pub recent: Vec<FileName>,
+    pub drafts: Vec<Draft>,
+}
+
+const MOST_RECENT: usize = 100;
+
+impl FilesUi {
+    pub fn opened(&mut self, file: &FileName) {
+        self.recent.retain(|own| own != file);
+        self.recent.insert(0, file.clone());
+        self.recent.truncate(MOST_RECENT);
+    }
+
+    pub fn draft(&self, path: &Path) -> Option<&Draft> {
+        self.drafts.iter().find(|draft| draft.path.0 == path)
+    }
+
+    /// Keeps this text in the place of an older one of the same file.
+    pub fn keep_draft(&mut self, draft: Draft) {
+        self.drop_draft(&draft.path.0);
+        self.drafts.push(draft);
+    }
+
+    pub fn drop_draft(&mut self, path: &Path) {
+        self.drafts.retain(|draft| draft.path.0 != path);
+    }
+
+    /// Something was moved, and everything that is known about it goes along.
+    pub fn follow_move(&mut self, from: &Path, to: &Path) {
+        let follow = |file: FileName| moved(&file.0, from, to).map_or(file, FileName);
+        self.expanded = std::mem::take(&mut self.expanded).into_iter().map(follow).collect();
+        self.recent = std::mem::take(&mut self.recent).into_iter().map(follow).collect();
+        for draft in &mut self.drafts {
+            draft.path = follow(draft.path.clone());
+        }
+    }
+}
+
 /// Every field may be missing: an older or newer version may have written it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,8 +125,10 @@ pub struct Ui {
     pub sidebar_width: Option<u32>,
     pub bounds: Option<Bounds>,
     pub review: ReviewStyle,
-    pub has_changes_panel: bool,
-    pub changes_width: Option<u32>,
+    pub side: Option<Side>,
+    pub side_width: Option<u32>,
+    pub edit: EditStyle,
+    pub files: BTreeMap<WorkspaceId, FilesUi>,
     /// Commit messages that are not finished.
     pub messages: BTreeMap<WorkspaceId, String>,
     /// Remarks that no agent has got yet.
@@ -69,6 +155,7 @@ impl Ui {
         self.layouts.retain(|id, _| known.contains(id));
         self.messages.retain(|id, _| known.contains(id));
         self.notes.retain(|id, _| known.contains(id));
+        self.files.retain(|id, _| known.contains(id));
         self.selected.take_if(|id| !known.contains(id));
     }
 }
@@ -118,6 +205,47 @@ mod tests {
         // Then
         assert_eq!((count, layout.tabs().count()), (layouts, 3));
         assert_eq!(layout.current().map(|tab| &tab.content), Some(&Content::Agents));
+    }
+
+    #[test]
+    fn given_files_in_use_when_their_folder_is_moved_then_everything_goes_along() {
+        // Given
+        let name = |path: &str| FileName(path.into());
+        let draft = |path: &str| Draft { path: name(path), text: "x".into(), form: Form::default(), over: 1 };
+        let mut files = FilesUi {
+            expanded: BTreeSet::from([name("src"), name("src/web"), name("srcs")]),
+            recent: vec![name("src/web/a.ts"), name("b.ts")],
+            drafts: vec![draft("src/web/a.ts"), draft("srcs/c.ts")],
+        };
+
+        // When
+        files.follow_move(Path::new("src"), Path::new("lib/src"));
+
+        // Then
+        let expected = FilesUi {
+            expanded: BTreeSet::from([name("lib/src"), name("lib/src/web"), name("srcs")]),
+            recent: vec![name("lib/src/web/a.ts"), name("b.ts")],
+            drafts: vec![draft("lib/src/web/a.ts"), draft("srcs/c.ts")],
+        };
+        assert_eq!(files, expected);
+    }
+
+    #[test]
+    fn given_drafts_when_storing_and_reading_the_window_then_not_one_letter_is_lost() {
+        // Given
+        let (id, path) = (WorkspaceId::new("ws_1"), FileName("src/a b.rs".into()));
+        let form = Form { bom: true, crlf: true };
+        let mut ui = Ui::default();
+        let files = ui.files.entry(id).or_default();
+        files.keep_draft(Draft { path: path.clone(), text: "old".into(), form, over: 0 });
+        files.keep_draft(Draft { path, text: "\tone\n\u{0}\u{1f40b}\n".into(), form, over: u64::MAX });
+
+        // When
+        let read = Ui::read(&serde_json::to_string(&ui).unwrap());
+
+        // Then
+        assert_eq!(read, ui);
+        assert_eq!(read.files.values().map(|files| files.drafts.len()).collect::<Vec<_>>(), [1]);
     }
 
     #[test]

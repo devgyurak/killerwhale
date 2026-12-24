@@ -9,6 +9,7 @@ use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
+pub use kw_core::path::FileName;
 use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
@@ -105,11 +106,6 @@ pub enum Recipient {
     /// Every worker of the run that has a task, except the sender.
     Workers,
 }
-
-/// A file, from the root of its worktree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct FileName(#[serde(with = "any_path")] pub PathBuf);
 
 /// What to see of the source control of a worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

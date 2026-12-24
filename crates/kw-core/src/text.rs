@@ -64,6 +64,44 @@ impl Form {
     }
 }
 
+/// What a step to the right is in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Indent {
+    pub width: usize,
+    pub has_tabs: bool,
+}
+
+/// Lines that are looked at to find out how a file is indented.
+const LINES_TO_SEE: usize = 2000;
+const WIDEST_INDENT: usize = 8;
+
+impl Indent {
+    /// The way the lines of this text are indented. None when no line tells.
+    pub fn of(text: &str) -> Option<Self> {
+        let (mut tabs, mut spaces, mut last) = (0, 0, 0);
+        let mut steps = [0_u32; WIDEST_INDENT + 1];
+        for line in text.lines().take(LINES_TO_SEE).filter(|line| !line.trim().is_empty()) {
+            if line.starts_with('\t') {
+                tabs += 1;
+                continue;
+            }
+            let width = line.len() - line.trim_start_matches(' ').len();
+            // One space more is the star of a comment.
+            if width > last + 1 && width - last <= WIDEST_INDENT {
+                steps[width - last] += 1;
+            }
+            spaces += usize::from(width > 1);
+            last = width;
+        }
+        if tabs > spaces {
+            return Some(Self { width: 4, has_tabs: true });
+        }
+        // The smaller one of two that are as frequent: the wider is often two steps at once.
+        let (width, count) = steps.iter().enumerate().rev().max_by_key(|(_, count)| **count)?;
+        (*count > 0).then_some(Self { width, has_tabs: false })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -91,6 +129,26 @@ mod tests {
         // Then
         assert_eq!((document.text.as_str(), document.form, document.is_lossy), (text, form, false));
         assert_eq!(written, bytes);
+    }
+
+    #[rstest]
+    #[case::two("a:\n  b:\n    c\n  d:\n    e\n", Some((2, false)))]
+    #[case::four("fn a() {\n    b();\n}\n\nfn c() {\n    d(\n        e,\n    );\n}\n", Some((4, false)))]
+    #[case::tabs("func a() {\n\tb()\n}\n", Some((4, true)))]
+    #[case::comment("/**\n * text\n */\nif (a) {\n  b();\n}\n", Some((2, false)))]
+    #[case::flat("a\nb\n", None)]
+    fn given_text_when_asking_for_its_indentation_then_the_usual_step_is_found(
+        #[case] text: &str,
+        #[case] expected: Option<(usize, bool)>,
+    ) {
+        // Given
+        let expected = expected.map(|(width, has_tabs)| Indent { width, has_tabs });
+
+        // When
+        let indent = Indent::of(text);
+
+        // Then
+        assert_eq!(indent, expected);
     }
 
     #[rstest]

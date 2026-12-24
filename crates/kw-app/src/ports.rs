@@ -12,7 +12,7 @@ use kw_core::archive::Snapshot;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::git::{ListedWorktree, Status};
-use kw_core::id::SessionId;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
 use kw_core::project::{Millis, Workspace};
@@ -313,6 +313,12 @@ pub trait HeldFolder: Send + Sync {
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
     fn count_in(&self, workspace: &Workspace) -> Known<Working>;
+}
+
+/// Text that the user has typed into files and not saved.
+pub trait Unsaved: Send + Sync {
+    /// In how many files.
+    fn count_in(&self, workspace: &WorkspaceId) -> u32;
 }
 
 /// What to run in a new terminal.

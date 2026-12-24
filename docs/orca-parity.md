@@ -72,6 +72,10 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |
 | Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
+| Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
+| Files cannot be dropped into the explorer from other applications | Not yet done |
+| The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
+| Deleting a worktree asks about unsaved text also on the command line | The daemon keeps that text, and would lose it with the worktree |
 | A link that leads outside of the workspace can be opened but not written through; Orca writes it when the user opened it | Another worktree or the user's settings may be at its other end |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
@@ -123,7 +127,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | `libghostty` terminal | User decision | in progress |
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
-| VSCode-style code editor and per-language linting | User decision | planned |
+| VSCode-style code editor and per-language linting | User decision | in progress |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 

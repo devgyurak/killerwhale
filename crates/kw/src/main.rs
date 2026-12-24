@@ -148,6 +148,8 @@ enum Loss {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
+    /// Text that was typed into the editor and not saved.
+    UnsavedFiles,
     /// The folder is gone, and with it what git knew about its index.
     MissingFolder,
     /// Programs that work in the folder. Its terminals are ended.
@@ -163,6 +165,7 @@ impl From<Loss> for Blocker {
             Loss::Submodules => Self::Submodules,
             Loss::HiddenChanges => Self::HiddenChanges,
             Loss::IgnoredFiles => Self::IgnoredFiles,
+            Loss::UnsavedFiles => Self::UnsavedFiles,
             Loss::MissingFolder => Self::MissingFolder,
             Loss::Running => Self::LiveSessions,
         }

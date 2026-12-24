@@ -3706,6 +3706,7 @@ dependencies = [
  "kw-ipc",
  "kw-term",
  "libghostty-vt",
+ "lsp-types",
  "rstest",
  "serde_json",
  "tempfile",

@@ -48,6 +48,13 @@ pub fn is_inside(path: &Path) -> bool {
     parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
+/// Where something is after `from` was moved to `to`. None when it was neither that nor in it.
+pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    // Joining nothing would add a slash at the end.
+    Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+}
+
 /// Why a name cannot be given to a file. It may have folders in front.
 pub fn check_name(name: &str) -> Result<PathBuf, &'static str> {
     let name = name.trim();

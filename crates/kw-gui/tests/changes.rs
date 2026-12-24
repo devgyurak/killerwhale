@@ -15,7 +15,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::notes::Note;
 use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Content, Discard, LineCount, Versions, WorkingTree};
-use kw_core::ui::{ReviewStyle, Ui};
+use kw_core::ui::{ReviewStyle, Side, Ui};
 use kw_gui::shell::ReviewChanges;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected, session};
@@ -57,7 +57,7 @@ type Edits = Arc<Mutex<Result<(), Failure>>>;
 fn changed(ui: Ui, files: Vec<ChangedFile>) -> (Desk, Edits) {
     let (result, tree): (Edits, _) = (Arc::new(Mutex::new(Ok(()))), tree(files));
     let edits = result.clone();
-    let mut desk = desk_with(Ui { has_changes_panel: true, ..ui }, busy(), move |request| match request {
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..ui }, busy(), move |request| match request {
         Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(tree.clone())))),
         Request::Look { look: Look::Versions { path, .. }, .. } => Some(Ok(Reply::Versions(Box::new(versions(path))))),
         Request::Edit { .. } => Some(edits.lock().unwrap().clone().map(|()| Reply::Done)),
