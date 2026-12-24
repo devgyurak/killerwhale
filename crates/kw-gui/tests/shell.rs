@@ -1546,6 +1546,36 @@ fn given_folder_outside_of_a_repository_when_adding_it_first_then_it_is_offered_
     assert_eq!((is_open, steps(&desk).are_over), (true, false));
 }
 
+#[rstest]
+#[case::in_no_repository(FailureKind::Invalid, true)]
+#[case::something_else(FailureKind::Unavailable, false)]
+fn given_first_project_that_fails_when_clicking_below_the_reason_then_only_one_without_git_is_added_as_a_folder(
+    #[case] kind: FailureKind,
+    #[case] expected: bool,
+) {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    // As long as the reason for a plain folder, so that a button would be at the same place.
+    let reason = "The daemon could not read what is in this folder, because the disk that it is on does not answer any more, and will not for a while.";
+    desk.answers(move |request| {
+        let is_first = matches!(request, Request::AddProject { as_folder: false, .. });
+        is_first.then(|| Err(Failure::new(kind, reason)))
+    });
+    desk.adds_first("/code/letters");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), &format!("welcome-failed-{expected}"));
+
+    // When
+    desk.click(MouseButton::Left, 350.0, 350.0);
+    desk.settle();
+
+    // Then
+    let is_added = desk.daemon.asked(|request| matches!(request, Request::AddProject { as_folder: true, .. }));
+    assert_eq!(is_added, expected);
+}
+
 #[test]
 fn given_last_question_when_a_project_came_from_elsewhere_then_going_on_ends_the_questions() {
     // Given
