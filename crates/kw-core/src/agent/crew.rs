@@ -319,9 +319,13 @@ impl Crew {
         changed
     }
 
-    /// Notes in which folder a subagent works, and whose folder that is. True when that is new.
-    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<WorkspaceId>) -> bool {
+    /// Notes in which folder a subagent works, and whose folder that is, or None when that cannot be told. True when that
+    /// is new.
+    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<Option<WorkspaceId>>) -> bool {
         let Some(member) = self.find(id) else { return false };
+        // What was found out about the same folder before is still the best guess.
+        let is_same_place = member.cwd.as_ref() == Some(&cwd);
+        let workspace = workspace.unwrap_or_else(|| member.workspace.clone().filter(|_| is_same_place));
         let changed = member.cwd.as_ref() != Some(&cwd) || member.workspace != workspace;
         (member.cwd, member.workspace) = (Some(cwd), workspace);
         changed
@@ -407,8 +411,8 @@ mod tests {
     fn given_subagents_in_two_workspaces_when_one_is_moved_then_only_those_in_it_follow() {
         // Given
         let mut crew = after([started("a1", "Explore"), started("a2", "Explore"), started("a3", "Explore")]);
-        crew.place("a1", "/w/fix/web".into(), Some(WorkspaceId::new("ws_fix")));
-        crew.place("a2", "/w/app/web".into(), Some(WorkspaceId::new("ws_app")));
+        crew.place("a1", "/w/fix/web".into(), Some(Some(WorkspaceId::new("ws_fix"))));
+        crew.place("a2", "/w/app/web".into(), Some(Some(WorkspaceId::new("ws_app"))));
         let rebased = |workspace: &WorkspaceId, dir: &Path| {
             let rest = dir.strip_prefix("/w/fix").ok().filter(|_| *workspace == WorkspaceId::new("ws_fix"))?;
             Some(Path::new("/w/moved").join(rest))

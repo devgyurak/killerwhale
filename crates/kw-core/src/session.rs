@@ -181,16 +181,24 @@ pub struct Draft {
     back: usize,
 }
 
+/// Caps Lock and Num Lock in the numbers of the keyboard protocol.
+const LOCKS: u32 = 64 | 128;
+
 /// Does this key go to an earlier input, or back from it? None for other keys, and for a key that is let go. The keyboard
-/// protocol of kitty adds which others are held, also Caps Lock.
+/// protocol of kitty adds which others are held, also Caps Lock. A program may ignore an arrow with others, so that one
+/// may have gone back, but is not sure to have returned.
 fn goes_back(key: &[u8]) -> Option<bool> {
     let ([0x1b, b'[' | b'O', held @ .., last], false) = (key, key.ends_with(b":3A") || key.ends_with(b":3B")) else {
         return None;
     };
     let is_arrow = held.iter().all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'));
+    let others = held.split(|byte| *byte == b';').nth(1).and_then(|part| part.split(|byte| *byte == b':').next());
+    let others = others.and_then(|number| std::str::from_utf8(number).ok()?.parse::<u32>().ok()).unwrap_or(1);
+    // One more than a bit for each. The locks are not held.
+    let is_alone = others.saturating_sub(1) & !(LOCKS) == 0;
     match last {
         b'A' if is_arrow => Some(true),
-        b'B' if is_arrow => Some(false),
+        b'B' if is_arrow && is_alone => Some(false),
         _ => None,
     }
 }
@@ -405,6 +413,8 @@ mod tests {
     #[case::up_and_down("\x1b[A\x1bOB", false)]
     #[case::twice_up_and_once_down("\x1b[A|\x1b[A|\x1b[B", true)]
     #[case::up_with_caps_lock("\x1b[1;65A", true)]
+    #[case::down_with_shift("\x1b[A\x1b[1;2B", true)]
+    #[case::down_with_caps_lock("\x1b[A\x1b[1;65B", false)]
     #[case::up_held_and_once_down("\x1b[1;1:1A\x1b[1;1:2A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", true)]
     #[case::up_and_down_and_let_go("\x1b[1;1:1A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", false)]
     #[case::twice_back_and_once_on("\x10\x10\x0e", true)]
