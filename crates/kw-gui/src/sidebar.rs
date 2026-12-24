@@ -12,7 +12,6 @@ use kw_app::api::Request;
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId};
-use kw_core::limits::LimitWindow;
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 
 use crate::assets::{FOLDER, arrow, icon, icon_of};
@@ -161,15 +160,15 @@ impl Shell {
         let palette = Palette::get(cx);
         let all = &self.store.read(cx).state.limits;
         let rows = all.iter().map(|limits| {
-            let left = |window: &LimitWindow| Some(format!("resets in {}", window.left(now())?));
-            let windows = limits.windows.iter().map(|window| {
+            let (now, known) = (now(), limits.current(now()));
+            let windows = known.iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
                 // Only what is nearly used up needs somebody.
                 let is_urgent = window.used_percent >= 90;
                 let color = if is_urgent { palette.signal } else { palette.dim };
                 let gauge = div().w(px(26.0)).h(px(3.0)).bg(palette.line);
                 let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                let reset = is_urgent.then(|| left(window)).flatten();
+                let left = window.left(now).map(|left| format!("{left} left"));
                 div()
                     .flex()
                     .items_center()
@@ -177,10 +176,10 @@ impl Shell {
                     .child(window.label())
                     .child(gauge)
                     .child(div().text_color(color).child(format!("{}%", window.used_percent)))
-                    .children(reset.map(|reset| div().text_color(palette.faint).child(reset)))
+                    .children(left.map(|left| div().text_color(palette.faint).child(left)))
             });
-            let about = limits.windows.iter().map(|window| {
-                let reset = left(window).map(|left| format!(", {left}")).unwrap_or_default();
+            let about = known.iter().map(|window| {
+                let reset = window.left(now).map(|left| format!(", resets in {left}")).unwrap_or_default();
                 format!("{} {}%{reset}", window.label(), window.used_percent)
             });
             let about = format!("{}: {}", limits.kind.label(), about.collect::<Vec<_>>().join(" \u{b7} "));
