@@ -1,5 +1,7 @@
 //! Questions in front of the window: new worktrees, their removal, starting agents, and the palette.
 
+use std::path::{Path, PathBuf};
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -40,6 +42,8 @@ pub(crate) enum Modal {
     },
     Removal {
         workspace: WorkspaceId,
+        /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
+        path: PathBuf,
         /// None while the daemon looks.
         plans: Option<Box<Plans>>,
         mode: RemovalMode,
@@ -250,6 +254,7 @@ impl Shell {
         let mode = RemovalMode::Archive;
         let modal = Modal::Removal {
             workspace: workspace.clone(),
+            path: PathBuf::new(),
             plans: None,
             mode,
             confirmed: Vec::new(),
@@ -261,8 +266,13 @@ impl Shell {
     }
 
     /// Asks what a removal would lose.
-    fn plan(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        let backend = self.store.read(cx).backend().clone();
+    fn plan(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let backend = store.backend().clone();
+        let known = store.state.workspaces.iter().find(|known| known.id == workspace);
+        if let (Some(known), Some(Modal::Removal { path, .. })) = (known, &mut self.modal) {
+            *path = known.path.as_path().to_path_buf();
+        }
         let id = workspace.clone();
         let plans = off_thread(move || {
             let plan = |mode| match backend.request(Request::PlanRemoval { workspace: id.clone(), mode })? {
@@ -350,15 +360,15 @@ impl Shell {
                     }
                 });
             }
-            Some(Modal::Removal { workspace, plans, mode, confirmed, is_busy, error }) => {
+            Some(Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error }) => {
                 let Some(plans) = plans else { return };
                 let blockers = if *mode == RemovalMode::Archive { &plans.archive } else { &plans.delete };
                 if *is_busy || blockers.iter().any(|blocker| !confirmed.contains(blocker)) {
                     return;
                 }
                 (*is_busy, *error) = (true, None);
-                let (workspace, mode, confirmed) = (workspace.clone(), *mode, confirmed.clone());
-                let request = Request::RemoveWorktree { workspace, mode, confirmed };
+                let (workspace, path) = (workspace.clone(), path.clone());
+                let request = Request::RemoveWorktree { workspace, path, mode: *mode, confirmed: confirmed.clone() };
                 self.run_modal(request, window, cx, |shell, reply, window, cx| {
                     if let Reply::Removed { leftover: Some(place), .. } = reply {
                         let place = place.display();
@@ -505,8 +515,9 @@ impl Shell {
             Modal::Worktree { name, base, is_busy, error, .. } => {
                 self.worktree_question(name, base, *is_busy, error.as_deref(), cx)
             }
-            Modal::Removal { workspace, plans, mode, confirmed, is_busy, error } => {
-                self.removal_question(workspace, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)
+            Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error } => {
+                let place = (workspace, path.as_path());
+                self.removal_question(place, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)
             }
             Modal::Agent { kinds, chosen, prompt } => self.agent_question(kinds, *chosen, prompt, cx),
             Modal::Palette { query, entries, found, at } => self.palette_list(query, entries, found, *at, cx),
@@ -631,7 +642,7 @@ impl Shell {
     #[expect(clippy::too_many_arguments, reason = "the fields of one question")]
     fn removal_question(
         &self,
-        workspace: &WorkspaceId,
+        (workspace, path): (&WorkspaceId, &Path),
         plans: Option<&Plans>,
         mode: RemovalMode,
         confirmed: &[Blocker],
@@ -643,6 +654,7 @@ impl Shell {
         let store = self.store.read(cx);
         let name = store.state.workspaces.iter().find(|w| w.id == *workspace).map(|w| w.name.clone());
         let sheet = Self::sheet(format!("Remove {}", name.unwrap_or_default()));
+        let sheet = sheet.child(div().truncate().text_color(palette.faint).child(path.display().to_string()));
         let Some(plans) = plans else {
             let text = div().text_color(palette.dim).child("Looking what would be lost\u{2026}");
             let cancel = self.button("cancel", "Cancel", false, cx);

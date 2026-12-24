@@ -18,6 +18,9 @@ use kw_store::SqliteStore;
 const ISOLATED: &[(&str, &str)] = &[
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    // Nothing is there, so nothing of the user is read.
+    ("HOME", "/dev/null"),
+    ("XDG_CONFIG_HOME", "/dev/null"),
     ("GIT_AUTHOR_NAME", "t"),
     ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
     ("GIT_COMMITTER_NAME", "t"),
@@ -53,15 +56,19 @@ pub struct FakeSessions {
     count: Mutex<Known<u32>>,
     /// Runs when the service asks for the count, which it does right after inspecting the worktree.
     then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Programs outside killerwhale that are found once the worktree was moved aside.
+    late: std::sync::atomic::AtomicU32,
 }
 
 impl LiveSessions for FakeSessions {
-    fn count_in(&self, _: &Workspace) -> Known<Working> {
+    fn count_in(&self, workspace: &Workspace) -> Known<Working> {
         if let Some(then) = self.then.lock().unwrap().take() {
             then();
         }
+        let is_moved = workspace.path.as_path().file_name().unwrap().to_string_lossy().starts_with('.');
+        let outside = if is_moved { self.late.load(std::sync::atomic::Ordering::SeqCst) } else { 0 };
         match *self.count.lock().unwrap() {
-            Known::Yes(terminals) => Known::Yes(Working { terminals, outside: 0 }),
+            Known::Yes(terminals) => Known::Yes(Working { terminals, outside }),
             Known::Unknown => Known::Unknown,
         }
     }
@@ -74,12 +81,18 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
-        let sessions = Arc::new(FakeSessions { count: Mutex::new(Known::Yes(0)), then: Mutex::default() });
+        let sessions =
+            Arc::new(FakeSessions { count: Mutex::new(Known::Yes(0)), then: Mutex::default(), late: 0.into() });
         Self { dir: tempfile::tempdir().unwrap(), sessions }
     }
 
     pub fn set_sessions(&self, count: Known<u32>) {
         *self.sessions.count.lock().unwrap() = count;
+    }
+
+    /// A program that starts in the worktree after the last look at it.
+    pub fn start_late(&self) {
+        self.sessions.late.store(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Something that happens between looking at a worktree and removing it.

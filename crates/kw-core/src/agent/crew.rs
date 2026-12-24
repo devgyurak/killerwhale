@@ -319,17 +319,31 @@ impl Crew {
         changed
     }
 
-    /// Notes in which folder a subagent works, and whose folder that is.
-    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<WorkspaceId>) {
-        if let Some(member) = self.find(id) {
-            (member.cwd, member.workspace) = (Some(cwd), workspace);
+    /// Notes in which folder a subagent works, and whose folder that is, or None when that cannot be told. True when that
+    /// is new.
+    pub fn place(&mut self, id: &str, cwd: PathBuf, workspace: Option<Option<WorkspaceId>>) -> bool {
+        let Some(member) = self.find(id) else { return false };
+        // What was found out about the same folder before is still the best guess.
+        let is_same_place = member.cwd.as_ref() == Some(&cwd);
+        let workspace = workspace.unwrap_or_else(|| member.workspace.clone().filter(|_| is_same_place));
+        let changed = member.cwd.as_ref() != Some(&cwd) || member.workspace != workspace;
+        (member.cwd, member.workspace) = (Some(cwd), workspace);
+        changed
+    }
+
+    /// Workspaces were moved. `rebased` tells the new place of a folder in one of them.
+    pub fn follow(&mut self, rebased: impl Fn(&WorkspaceId, &Path) -> Option<PathBuf>) {
+        for member in &mut self.members {
+            let (Some(workspace), Some(cwd)) = (&member.workspace, &member.cwd) else { continue };
+            member.cwd = rebased(workspace, cwd).or_else(|| member.cwd.take());
         }
     }
 
-    /// Applies the current owners of those folders. `owner` returns None when it cannot tell.
-    pub fn assign(&mut self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>) {
+    /// Applies the current owners of those folders. `owner` gets the subagent and its folder, and returns None when it
+    /// cannot tell.
+    pub fn assign(&mut self, owner: impl Fn(&str, &Path) -> Option<Option<WorkspaceId>>) {
         for member in &mut self.members {
-            if let Some(workspace) = member.cwd.as_deref().and_then(&owner) {
+            if let Some(workspace) = member.cwd.as_deref().and_then(|cwd| owner(&member.id, cwd)) {
                 member.workspace = workspace;
             }
         }
@@ -391,6 +405,25 @@ mod tests {
                 ("a3", Parent::Subagent("a2".into()), Some("look deeper")),
             ]
         );
+    }
+
+    #[test]
+    fn given_subagents_in_two_workspaces_when_one_is_moved_then_only_those_in_it_follow() {
+        // Given
+        let mut crew = after([started("a1", "Explore"), started("a2", "Explore"), started("a3", "Explore")]);
+        crew.place("a1", "/w/fix/web".into(), Some(Some(WorkspaceId::new("ws_fix"))));
+        crew.place("a2", "/w/app/web".into(), Some(Some(WorkspaceId::new("ws_app"))));
+        let rebased = |workspace: &WorkspaceId, dir: &Path| {
+            let rest = dir.strip_prefix("/w/fix").ok().filter(|_| *workspace == WorkspaceId::new("ws_fix"))?;
+            Some(Path::new("/w/moved").join(rest))
+        };
+
+        // When
+        crew.follow(rebased);
+
+        // Then
+        let folders: Vec<_> = crew.members().iter().map(|member| member.cwd.as_deref()).collect();
+        assert_eq!(folders, [Some(Path::new("/w/moved/web")), Some(Path::new("/w/app/web")), None]);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! less than what was on disk, so an archive keeps the files themselves.
 
 use std::collections::BTreeSet;
+use std::fs::{DirEntry, Permissions};
 use std::io::Result;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::GitError;
@@ -57,6 +58,44 @@ pub(crate) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|record| !record.is_empty())
 }
 
+/// Can others not open this file, although they could open a new one? `usual` is the mode of a new one.
+fn is_closed(worktree: &Path, path: &Path, usual: u32) -> bool {
+    let lacks = |path: &Path, wanted: u32| path.symlink_metadata().is_ok_and(|meta| wanted & !meta.mode() & 0o077 != 0);
+    let folders = path.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
+    // Whoever may read files may enter folders. For the worktree itself see `private`.
+    lacks(&worktree.join(path), usual)
+        || folders.into_iter().any(|dir| lacks(&worktree.join(dir), (usual & 0o044) >> 2))
+}
+
+/// Permissions of a folder.
+pub(crate) fn mode_of(folder: &Path) -> std::result::Result<u32, GitError> {
+    let meta = folder.symlink_metadata().map_err(|e| io_failed("read the folder", e))?;
+    Ok(meta.mode() & 0o7777)
+}
+
+/// Closes a folder to everybody the kept one is closed to.
+pub(crate) fn close_like(kept: &Path, folder: &Path) -> Result<()> {
+    let (wanted, now) = (kept.symlink_metadata()?.mode(), folder.symlink_metadata()?.mode());
+    let mode = now & (wanted | 0o700) & 0o7777;
+    if mode == now & 0o7777 { Ok(()) } else { std::fs::set_permissions(folder, Permissions::from_mode(mode)) }
+}
+
+/// Same for all folders in it that are in both.
+fn close_folders(kept: &Path, folder: &Path) -> Result<()> {
+    let is_folder = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    for entry in std::fs::read_dir(kept)? {
+        let (own, there) = (entry.as_ref().map(DirEntry::path), entry.as_ref().map(|e| folder.join(e.file_name())));
+        if let (Ok(own), Ok(there)) = (own, there)
+            && is_folder(&own)
+            && is_folder(&there)
+        {
+            close_like(&own, &there)?;
+            close_folders(&own, &there)?;
+        }
+    }
+    Ok(())
+}
+
 /// Permissions a new file gets here.
 fn usual_mode(folder: &Path) -> Result<u32> {
     let file = folder.join("mode");
@@ -67,7 +106,33 @@ fn usual_mode(folder: &Path) -> Result<u32> {
 }
 
 impl SystemGit {
-    /// Files of the snapshot that git may not bring back as they were: byte for byte, and closed to others.
+    /// Files whose content git does not have yet and that are closed to others. What git stores can be read by everybody
+    /// who can read the repository, so they are left out of the snapshot. `index` is a copy of the index. `mode` is that of
+    /// the worktree, which is closed for a while when it is being restored. Folders above it do not count: ours are in
+    /// the data folder of killerwhale, which is closed for other reasons.
+    pub(crate) fn private(
+        &self,
+        worktree: &Path,
+        index: &Path,
+        mode: u32,
+    ) -> std::result::Result<BTreeSet<PathBuf>, GitError> {
+        let folder = index.parent().unwrap_or(worktree);
+        let usual = usual_mode(folder).map_err(|e| io_failed("temporary file", e))?;
+        let changed = ["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", ":/"];
+        let changed = self.ok(Invocation::read(worktree, &changed).env("GIT_INDEX_FILE", index))?;
+        // git does not look at files outside of a sparse checkout, but `add --sparse` does.
+        let hidden = if self.flag(worktree, "core.sparseCheckout")? == Some(true) {
+            self.ok(Invocation::read(worktree, &["ls-files", "-z", "-t", "--", ":/"]).env("GIT_INDEX_FILE", index))?
+        } else {
+            Vec::new()
+        };
+        let hidden = records(&hidden).filter_map(|record| record.strip_prefix(b"S "));
+        let files = records(&changed).chain(hidden).map(record_path).filter(|path| is_file(&worktree.join(path)));
+        let is_all_closed = (usual & 0o044) >> 2 & !mode != 0;
+        Ok(files.filter(|path| is_all_closed || is_closed(worktree, path, usual)).collect())
+    }
+
+    /// Files that git may not bring back as they were: byte for byte, and closed to others.
     pub(crate) fn converted(
         &self,
         worktree: &Path,
@@ -75,10 +140,12 @@ impl SystemGit {
     ) -> std::result::Result<Vec<PathBuf>, GitError> {
         let (scratch, index) = self.scratch(&self.git_dir(worktree)?)?;
         let usual = usual_mode(scratch.path()).map_err(|e| io_failed("temporary file", e))?;
-        let is_closed = |path: &Path| path.symlink_metadata().is_ok_and(|meta| usual & !meta.mode() & 0o077 != 0);
         self.ok(Invocation::write(worktree, &["read-tree", &snapshot.work]).env("GIT_INDEX_FILE", index.path()))?;
         let list = |args: &[&str]| self.ok(Invocation::read(worktree, args).env("GIT_INDEX_FILE", index.path()));
-        let mut found = BTreeSet::new();
+        let mut found = {
+            let (_scratch, index) = self.scratch_index(worktree)?;
+            self.private(worktree, index.path(), mode_of(worktree)?)?
+        };
         for attribute in ATTRIBUTES {
             let without = format!(":(top,exclude,attr:!{attribute})");
             found.extend(records(&list(&["ls-files", "-z", "--", ":/", &without])?).map(record_path));
@@ -94,7 +161,7 @@ impl SystemGit {
                 return Err(GitError::Failed { command: "ls-files".into(), message: "unexpected output".into() });
             };
             let path = record_path(&record[tab + 1..]);
-            if may_change(&String::from_utf8_lossy(&record[..tab]), writes_crlf) || is_closed(&worktree.join(&path)) {
+            if may_change(&String::from_utf8_lossy(&record[..tab]), writes_crlf) || is_closed(worktree, &path, usual) {
                 found.insert(path);
             }
         }
@@ -161,7 +228,7 @@ impl SystemGit {
         for path in records(&tracked).map(record_path).filter(|path| is_file(&aside.join(path))) {
             put(&aside.join(&path), &worktree.join(&path)).map_err(|e| io_failed("bring back a file", e))?;
         }
-        Ok(())
+        close_folders(aside, worktree).map_err(|e| io_failed("close a folder", e))
     }
 }
 

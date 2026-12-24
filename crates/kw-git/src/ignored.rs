@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kw_core::git::{ChangeKind, Status};
 
-use crate::converted::is_same_inode;
+use crate::converted::{close_like, is_same_inode};
 
 /// Folders that building and testing brings back, when they have the tag of a cache. Everything else stays, also
 /// `node_modules`: nothing tells whether somebody has patched a package, and keeping it costs nothing but space.
@@ -92,7 +92,11 @@ impl Kept {
 
 /// How every file was when the last look at a folder began. A program that has a file open can still save into it after
 /// the folder was moved, and nobody else has that version.
-pub(crate) struct Seen(HashMap<(u64, u64), (i64, i64, u64)>);
+pub(crate) struct Seen(HashMap<(u64, u64), Version>);
+
+/// Time of the last change of the content, the same of anything else about the file, and its size. A program can set the
+/// first one back, as some formatters do, but not the second one.
+type Version = ([i64; 2], [i64; 2], u64);
 
 impl Seen {
     pub(crate) fn of(folder: &Path) -> Self {
@@ -111,8 +115,8 @@ impl Seen {
     }
 }
 
-fn version(meta: &Metadata) -> (i64, i64, u64) {
-    (meta.mtime(), meta.mtime_nsec(), meta.len())
+fn version(meta: &Metadata) -> Version {
+    ([meta.mtime(), meta.mtime_nsec()], [meta.ctime(), meta.ctime_nsec()], meta.len())
 }
 
 /// Deletes a folder except what is kept, and what has changed since `seen`. False when anything else than what is kept
@@ -156,7 +160,10 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
         match target.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(entry.path(), target)?,
             Err(e) => return Err(e),
-            Ok(there) if there.is_dir() && entry.file_type()?.is_dir() => merge(&entry.path(), &target)?,
+            Ok(there) if there.is_dir() && entry.file_type()?.is_dir() => {
+                close_like(&entry.path(), &target)?;
+                merge(&entry.path(), &target)?;
+            }
             Ok(_) => {
                 if is_same_file(&entry.path(), &target) {
                     std::fs::remove_file(entry.path())?;
@@ -179,6 +186,21 @@ pub(crate) fn merge(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn given_link_that_leads_out_of_a_folder_when_looking_at_its_files_then_nothing_outside_is_visited() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("fix")).unwrap();
+        std::fs::write(home.path().join("outside"), "x").unwrap();
+        std::os::unix::fs::symlink("..", home.path().join("fix/up")).unwrap();
+
+        // When
+        let seen = Seen::of(&home.path().join("fix"));
+
+        // Then
+        assert_eq!(seen.0.keys().copied().collect::<Vec<_>>(), [identity(&home.path().join("fix/up")).unwrap()]);
+    }
+
     /// A program that has a file open saves into it also after the folder was moved.
     #[test]
     fn given_files_saved_after_the_last_look_when_deleting_then_only_they_stay() {
@@ -187,13 +209,18 @@ mod tests {
         let folder = home.path().join("fix");
         std::fs::create_dir_all(folder.join("packages/web")).unwrap();
         std::fs::create_dir_all(folder.join("target")).unwrap();
-        let names = ["packages/web/saved.ts", "packages/web/same.ts", "target/cache", "README.md"];
+        let names =
+            ["packages/web/saved.ts", "packages/web/same.ts", "packages/web/formatted.ts", "target/cache", "README.md"];
         names.iter().for_each(|name| std::fs::write(folder.join(name), "before").unwrap());
         let seen = Seen::of(&folder);
         let kept = Kept::find(&folder, &[], &[PathBuf::from("target/")]).unwrap();
         std::fs::write(folder.join("packages/web/saved.ts"), "after!").unwrap();
         std::fs::write(folder.join("packages/web/new.ts"), "new").unwrap();
         std::fs::write(folder.join("target/cache"), "after!").unwrap();
+        let formatted = folder.join("packages/web/formatted.ts");
+        let time = formatted.metadata().unwrap().modified().unwrap();
+        std::fs::write(&formatted, "AFTER!").unwrap();
+        File::options().write(true).open(&formatted).unwrap().set_modified(time).unwrap();
 
         // When
         let clean = delete_except(&folder, &kept, &seen);
@@ -206,6 +233,6 @@ mod tests {
         };
         assert!(!clean);
         assert_eq!(left(&folder), ["packages"]);
-        assert_eq!(left(&folder.join("packages/web")), ["new.ts", "saved.ts"]);
+        assert_eq!(left(&folder.join("packages/web")), ["formatted.ts", "new.ts", "saved.ts"]);
     }
 }

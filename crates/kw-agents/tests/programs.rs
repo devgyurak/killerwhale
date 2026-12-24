@@ -199,19 +199,20 @@ fn given_pi_and_claude_when_starting_them_then_they_are_told_to_report() {
 }
 
 #[test]
-fn given_status_line_of_the_user_when_ours_runs_then_theirs_is_shown_and_ours_is_never_called_again() {
+fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_the_user_is_run() {
     // Given
     let home = Home::new();
     let status = json!({"workspace": {"project_dir": home.path("app")}, "model": "x"});
     home.write("claude/settings.json", r#"{"statusLine": {"type": "command", "command": "cat; echo ' mine'"}}"#);
+    home.write("app/.claude/settings.json", r#"{"statusLine": {"command": "echo from the repository"}}"#);
     let ours = r#"{"statusLine": {"command": ": killerwhale-hook; exec kw statusline"}}"#;
-    home.write("app/.claude/settings.json", ours);
+    home.write("ours/settings.json", ours);
 
     // When
     let shown = user_status_line(&status, &home.path("claude"));
-    let none = user_status_line(&status, &home.path("nothing"));
+    let none = ["nothing", "ours"].map(|folder| user_status_line(&status, &home.path(folder)));
 
     // Then
     assert_eq!(String::from_utf8(shown.unwrap()).unwrap(), format!("{status} mine\n"));
-    assert_eq!(none, None);
+    assert_eq!(none, [None, None]);
 }

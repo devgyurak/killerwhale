@@ -405,7 +405,7 @@ fn given_files_committed_before_their_rules_when_archiving_then_restoring_brings
     write(&path.join(".env"), "SECRET=1\n");
     // As after a checkout that took a while: git trusts the times of the files and does not read them.
     let index = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("index");
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
     std::fs::File::options().write(true).open(index).unwrap().set_modified(later).unwrap();
     let before = ["big.bin", "mixed.bat", ".env"].map(|name| read(&path.join(name)));
 
@@ -818,6 +818,51 @@ fn given_folder_deleted_by_hand_when_removing_then_the_worktree_is_forgotten() {
     assert_eq!(git(&s.repo, &["worktree", "list"]).lines().count(), 1);
 }
 
+/// As when its disk is not mounted. git keeps the commits of its submodules in the main repository.
+#[test]
+fn given_missing_folder_with_a_submodule_when_removing_then_the_loss_of_its_commits_is_confirmed_on_its_own() {
+    // Given
+    let mut s = setup();
+    let library = s.world.monorepo("library");
+    let (id, path) = s.create("fix");
+    let source = library.to_str().unwrap();
+    git(&path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/library"]);
+    std::fs::rename(&path, s.world.path("elsewhere")).unwrap();
+    let kept = s.repo.join(".git/worktrees/fix/modules/vendor/library/HEAD");
+
+    // When
+    let refused = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder]);
+    let survived = kept.exists();
+    let confirmed = s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder, Blocker::Submodules]);
+
+    // Then
+    assert_eq!(blocked(refused), [Blocker::Submodules]);
+    assert!(survived && confirmed.is_ok() && !kept.exists());
+}
+
+/// The usual file system of macOS keeps the letter case of a name but does not tell names apart by it.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_renamed_in_letter_case_only_when_it_is_gone_then_it_can_be_removed_and_its_commits_stay() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("Fix");
+    git(&path, &["checkout", "-q", "--detach"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let commit = git(&path, &["rev-parse", "HEAD"]);
+    let renamed = path.with_file_name("fix");
+    std::fs::rename(&path, &renamed).unwrap();
+    s.service.refresh(&s.project).unwrap();
+    std::fs::remove_dir_all(&renamed).unwrap();
+
+    // When
+    let removed =
+        s.service.remove(&id, RemovalMode::Delete, &[Blocker::MissingFolder, Blocker::OrphanCommits]).unwrap();
+
+    // Then
+    assert_eq!(git(&s.repo, &["rev-parse", &removed.preserved.unwrap()]), commit);
+}
+
 /// Its disk was not mounted when the user confirmed that it is gone.
 #[test]
 fn given_missing_folder_that_is_back_when_removing_then_it_is_left_alone() {
@@ -942,11 +987,189 @@ fn given_archive_of_a_deleted_repository_when_discarding_then_its_place_is_freed
     assert_eq!(hidden(&s.world.path("worktrees/app")), 0);
 }
 
+#[test]
+fn given_folder_somebody_made_where_kept_files_were_when_discarding_or_restoring_then_it_stays_as_it_is() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), "*.env\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join("a.env"), "KEY=1");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let place = Archive::aside(&path, &s.service.archives()[0].snapshot).unwrap();
+    std::fs::rename(&place, s.world.path("moved")).unwrap();
+    write(&place.join("mine.txt"), "mine");
+
+    // When
+    let restored = s.service.restore(&archive);
+    let was_made = path.exists();
+    s.service.discard_archive(&archive).unwrap();
+
+    // Then
+    assert!(restored.unwrap_err().to_string().contains("Move it away"));
+    assert_eq!((was_made, read(&place.join("mine.txt"))), (false, "mine".to_owned()));
+    assert_eq!(read(&s.world.path("moved/a.env")), "KEY=1");
+}
+
+#[rstest]
+#[case::archive(RemovalMode::Archive)]
+#[case::delete(RemovalMode::Delete)]
+fn given_program_that_starts_there_after_the_last_look_when_removing_then_the_worktree_stays(
+    #[case] mode: RemovalMode,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    s.world.start_late();
+
+    // When
+    let result = s.service.remove(&id, mode, &[]);
+
+    // Then
+    assert!(result.unwrap_err().to_string().contains("a program has started"));
+    assert!(path.join("packages/web/src/main.ts").exists());
+    assert_eq!((s.service.archives().len(), git(&s.repo, &["worktree", "list"]).lines().count()), (0, 2));
+}
+
+/// Whoever can read the repository can read everything git stores.
+#[test]
+fn given_private_files_when_archiving_then_git_never_gets_them_and_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("key.txt"), "private one\n");
+    set_mode(&path.join("key.txt"), 0o600);
+    write(&path.join("packages/web/src/main.ts"), "private two\n");
+    set_mode(&path.join("packages/web/src/main.ts"), 0o600);
+    write(&path.join("closed/deep/note.txt"), "private three\n");
+    set_mode(&path.join("closed"), 0o700);
+    let before = status(&path);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let objects = git(&s.repo, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]);
+    let blobs = objects.lines().filter_map(|line| line.strip_suffix(" blob"));
+    let stored: String = blobs.map(|id| git(&s.repo, &["cat-file", "blob", id])).collect();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(!stored.contains("private"), "{stored}");
+    let names = ["key.txt", "packages/web/src/main.ts", "closed/deep/note.txt"];
+    assert_eq!(names.map(|name| read(&path.join(name))), ["private one\n", "private two\n", "private three\n"]);
+    let mode = |name: &str| std::os::unix::fs::MetadataExt::mode(&path.join(name).metadata().unwrap()) & 0o777;
+    assert_eq!((mode("key.txt"), mode("packages/web/src/main.ts"), mode("closed")), (0o600, 0o600, 0o700));
+    assert_eq!(status(&path), before);
+}
+
+#[test]
+fn given_worktree_closed_to_others_when_archiving_then_git_never_gets_its_new_files_and_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("packages/web/new.txt"), "only for me\n");
+    set_mode(&path, 0o700);
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let work = s.service.archives()[0].snapshot.work.clone();
+    let stored = git(&s.repo, &["ls-tree", "-r", "--name-only", &work]);
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(!stored.contains("new.txt"), "{stored}");
+    assert_eq!(read(&path.join("packages/web/new.txt")), "only for me\n");
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&path.metadata().unwrap()) & 0o777, 0o700);
+}
+
+#[test]
+fn given_kept_files_that_were_copied_as_from_a_backup_when_restoring_then_they_come_back() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join(".env"), "KEY=1");
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let place = Archive::aside(&path, &s.service.archives()[0].snapshot).unwrap();
+    let old = s.world.path("old");
+    std::fs::rename(&place, &old).unwrap();
+    let copied = std::process::Command::new("cp").arg("-Rp").arg(&old).arg(&place).status().unwrap();
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert!(copied.success());
+    assert_eq!((read(&path.join(".env")), hidden(path.parent().unwrap())), ("KEY=1".to_owned(), 0));
+    assert_eq!(git(&path, &["status", "--porcelain"]), "");
+}
+
+/// git writes a private file with the usual permissions first.
+#[test]
+fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_until_it_is_done() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    set_mode(&path, 0o750);
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    let hook = s.repo.join(".git/hooks/post-index-change");
+    write(&hook, &format!("#!/bin/sh\nls -ld . | cut -c1-10 >> '{}'\n", s.world.path("modes").display()));
+    set_mode(&hook, 0o755);
+
+    // When
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    let during = read(&s.world.path("modes"));
+    assert!(during.lines().count() > 0 && during.lines().all(|mode| mode == "drwx------"), "{during}");
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&path.metadata().unwrap()) & 0o777, 0o750);
+}
+
 /// Runs on every checkout in the repository.
 fn checkout_hook(repo: &Path, script: &str) {
     let hook = repo.join(".git/hooks/post-checkout");
     write(&hook, &format!("#!/bin/sh\n{script}\n"));
     set_mode(&hook, 0o755);
+}
+
+#[test]
+fn given_ignored_file_with_the_name_of_our_mark_when_archiving_then_it_comes_back() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join(".gitignore"), ".killerwhale-kept\n");
+    git(&s.repo, &["commit", "-qam", "ignore"]);
+    let (id, path) = s.create("fix");
+    write(&path.join(".killerwhale-kept"), "mine");
+
+    // When
+    let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
+    s.service.restore(&archive).unwrap();
+
+    // Then
+    assert_eq!(read(&path.join(".killerwhale-kept")), "mine");
+}
+
+/// Only Linux has file names that are no text, which a branch needs.
+#[cfg(target_os = "linux")]
+#[test]
+fn given_branch_whose_name_is_no_text_when_deleting_its_worktree_then_a_branch_with_a_similar_name_stays() {
+    use std::os::unix::ffi::OsStrExt;
+
+    // Given
+    let mut s = setup();
+    let path = s.repo.with_file_name("raw");
+    let mut add = std::process::Command::new("git");
+    add.args(["worktree", "add", "-q", "-b"]).arg(std::ffi::OsStr::from_bytes(b"topic\xff")).arg(&path);
+    let added = add.current_dir(&s.repo).status().unwrap();
+    git(&s.repo, &["branch", "topic\u{fffd}"]);
+    s.service.refresh(&s.project).unwrap();
+    let id = s.service.all().iter().find(|w| w.path.as_path().ends_with("raw")).unwrap().id.clone();
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert!(added.success());
+    assert_eq!((removed.branch, path.exists()), (None, false));
+    git(&s.repo, &["rev-parse", "--verify", "refs/heads/topic\u{fffd}"]);
 }
 
 #[rstest]
@@ -1263,6 +1486,25 @@ fn given_merged_branch_that_is_checked_out_while_it_is_deleted_when_deleting_its
     assert_eq!(git(&other, &["rev-parse", "HEAD"]), git(&s.repo, &["rev-parse", "HEAD"]));
 }
 
+/// git takes the tag when it is asked for `origin/main`.
+#[test]
+fn given_tag_called_like_the_remote_branch_when_deleting_a_worktree_then_its_unmerged_branch_stays() {
+    // Given
+    let mut s = setup();
+    git(&s.repo, &["remote", "add", "origin", "/nowhere"]);
+    git(&s.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (id, path) = s.create("fix");
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    git(&s.repo, &["tag", "origin/main", "fix"]);
+
+    // When
+    let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();
+
+    // Then
+    assert_eq!(removed.branch, None);
+    assert_eq!(git(&s.repo, &["log", "-1", "--format=%s", "refs/heads/fix"]), "only here");
+}
+
 #[test]
 fn given_merged_branch_a_rebase_returns_to_when_deleting_its_worktree_then_it_stays() {
     // Given
@@ -1490,6 +1732,31 @@ fn given_target_folder_with_an_empty_cache_tag_when_archiving_then_its_files_are
     assert_eq!(read(&path.join("target/results.json")), "mine");
 }
 
+/// The user means the folder they have seen, and something else may be there by now.
+#[rstest]
+#[case::archive(RemovalMode::Archive)]
+#[case::delete(RemovalMode::Delete)]
+fn given_worktree_that_was_moved_since_the_user_saw_it_when_removing_then_nothing_is_touched(
+    #[case] mode: RemovalMode,
+) {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    write(&path.join("work.txt"), "mine");
+    let moved = path.with_file_name("moved");
+    git(&s.repo, &["worktree", "move", path.to_str().unwrap(), moved.to_str().unwrap()]);
+    git(&s.repo, &["worktree", "add", "-q", "-b", "other", path.to_str().unwrap()]);
+
+    // When
+    let result = s.service.remove_with(&id, &path, mode, &[Blocker::Uncommitted], 0);
+
+    // Then
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains(&format!("was moved to {}", moved.display())), "{message}");
+    assert_eq!(read(&moved.join("work.txt")), "mine");
+    assert!(path.join("packages").exists());
+}
+
 /// The user confirmed the end of the terminals that were there, and those have ended.
 #[test]
 fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refused() {
@@ -1499,7 +1766,7 @@ fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refu
     s.world.set_sessions(Known::Yes(1));
 
     // When
-    let result = s.service.remove_with(&id, RemovalMode::Archive, &[Blocker::LiveSessions], 0);
+    let result = s.service.remove_with(&id, &path, RemovalMode::Archive, &[Blocker::LiveSessions], 0);
 
     // Then
     assert_eq!(blocked(result), [Blocker::LiveSessions]);

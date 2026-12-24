@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -11,25 +12,27 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
-use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{GridSize, SessionState};
 use rstest::rstest;
-use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
 struct Setup {
     sessions: Arc<Sessions>,
     terminals: Arc<FakeTerminals>,
     processes: Arc<FakeProcesses>,
+    files: Arc<MovedFolders>,
 }
 
 fn setup() -> Setup {
     let terminals = Arc::new(FakeTerminals::default());
     let processes = Arc::new(FakeProcesses::default());
     processes.clear();
+    let files = Arc::new(MovedFolders::default());
     let ports = SessionPorts {
         store: Arc::new(MemoryStore::default()),
         screens: Arc::new(MemoryScreens::default()),
@@ -37,6 +40,7 @@ fn setup() -> Setup {
         clock: Arc::new(SetClock::default()),
         ids: Arc::new(Counter::default()),
         processes: processes.clone(),
+        files: files.clone(),
     };
     let agents = AgentPorts {
         store: ports.store.clone(),
@@ -47,7 +51,7 @@ fn setup() -> Setup {
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
     sessions.agents().scan(&Vec::new, &|_| None);
-    Setup { sessions, terminals, processes }
+    Setup { sessions, terminals, processes, files }
 }
 
 fn place(id: &WorkspaceId, path: &str) -> Workspace {
@@ -62,6 +66,7 @@ fn place(id: &WorkspaceId, path: &str) -> Workspace {
         locked: false,
         present: true,
         ignores_case: false,
+        identity: None,
         created_by_us: true,
         base_ref: None,
         port_base: None,
@@ -112,7 +117,7 @@ fn given_project_added_while_a_terminal_starts_when_counting_then_the_terminal_b
     let s = setup();
     let id = WorkspaceId::new("ws_1");
     let (sessions, owner) = (s.sessions.clone(), id.clone());
-    let assign = move || sessions.assign(|_| Some(Some(owner.clone())));
+    let assign = move || sessions.assign(|_| Some(Some(owner.clone())), |_| Some(Some(owner.clone())));
     *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| assign()));
 
     // When
@@ -140,10 +145,11 @@ fn given_terminal_that_says_it_moved_when_counting_then_it_counts_where_its_prog
     s.processes.run(LEADER, 1, LEADER, "-zsh", folder);
 
     // When
-    s.sessions.assign(|dir| {
+    let owner = |dir: &Path| {
         let moved = dir.starts_with("/w/fix").then(|| second.clone());
         Some(moved.or_else(|| Some(first.clone())))
-    });
+    };
+    s.sessions.assign(owner, owner);
 
     // Then
     assert_eq!(s.sessions.count_in(&place(&first, "/w/app")), working(1, 0));
@@ -156,7 +162,8 @@ fn given_terminal_that_comes_while_others_end_when_ending_all_of_a_workspace_the
     // Given
     let s = setup();
     let id = WorkspaceId::new("ws_1");
-    let assign = |sessions: &Sessions| sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))));
+    let owner = |_: &Path| Some(Some(WorkspaceId::new("ws_1")));
+    let assign = move |sessions: &Sessions| sessions.assign(owner, owner);
     s.sessions.create(terminal()).unwrap();
     assign(&s.sessions);
     let (sessions, terminated) = (s.sessions.clone(), s.terminals.terminated.clone());
@@ -288,6 +295,109 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
+/// A build starts many short programs. One of them counted as a program outside of our terminals.
+#[test]
+fn given_program_that_ends_while_we_look_when_counting_then_only_its_terminal_counts() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "sh build.sh", "/w/fix/packages");
+    s.processes.run(401, LEADER, LEADER, "cc main.c", "/w/fix/packages");
+    s.processes.end_once_listed(401);
+
+    // When
+    let counted = s.sessions.count_in(&place(&WorkspaceId::new("ws_fix"), "/w/fix"));
+
+    // Then
+    assert_eq!(counted, working(1, 0));
+}
+
+/// It may be anywhere, so the user has to confirm. It probably does something else, so it goes on.
+#[test]
+fn given_terminal_with_a_program_of_another_user_when_removing_an_unrelated_workspace_then_it_counts_and_goes_on() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run_unreadable(401, LEADER, LEADER, "sudo sleep 600");
+    let other = place(&WorkspaceId::new("ws_other"), "/w/other");
+
+    // When
+    let counted = s.sessions.count_in(&other);
+    let ended = s.sessions.end_all_in(&other, std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!((counted, ended), (working(1, 0), Ok(1)));
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_no_room_for_input_when_writing_it_whole_then_nothing_of_it_arrives() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    let text = vec![b'x'; 200 * 1024];
+    let input = s.sessions.input(&id).unwrap();
+    s.terminals.refuse_input.store(1, Ordering::SeqCst);
+
+    // When
+    let refused = input.write_whole(&text);
+    let between = s.terminals.typed.lock().unwrap().len();
+    let accepted = input.write_whole(&text);
+
+    // Then
+    assert!(refused.is_err() && accepted.is_ok());
+    assert_eq!((between, s.terminals.typed.lock().unwrap().len()), (0, text.len()));
+}
+
+#[rstest]
+#[case::inside_a_workspace("/w/new/web", "/w/new/web", Some("ws_1"))]
+#[case::to_a_place_of_nobody("/elsewhere/web", "/w/app/packages/web", Some("ws_2"))]
+fn given_running_terminal_whose_folder_was_moved_when_assigning_then_it_goes_along_if_a_workspace_has_it(
+    #[case] to: &str,
+    #[case] folder: &str,
+    #[case] owner: Option<&str>,
+) {
+    // Given
+    let s = setup();
+    let session = s.sessions.create(terminal()).unwrap();
+    s.files.0.lock().unwrap().insert(session.start_dir.clone(), to.into());
+    let owner_of = |dir: &Path| {
+        let mut all = [("/w/new", "ws_1"), ("/w/app", "ws_2")].into_iter();
+        Some(all.find(|(place, _)| dir.starts_with(place)).map(|(_, id)| WorkspaceId::new(id)))
+    };
+
+    // When
+    s.sessions.assign(owner_of, owner_of);
+
+    // Then
+    let session = s.sessions.get(&session.id).unwrap();
+    assert_eq!((session.start_dir.as_path(), session.cwd.as_path()), (Path::new(folder), Path::new(folder)));
+    assert_eq!(session.workspace, owner.map(WorkspaceId::new));
+}
+
+#[test]
+fn given_ended_terminal_that_went_to_another_folder_when_its_workspace_is_moved_then_both_folders_follow() {
+    // Given
+    let s = setup();
+    let id = s.sessions.create(terminal()).unwrap().id;
+    let tell = s.terminals.sinks.lock().unwrap().remove(0);
+    tell(TerminalNotice::Cwd("/w/app/packages".into()));
+    tell(exit("last"));
+    s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_1"))), |_| None);
+
+    // When
+    let moved = |id: &str, from: &str, to: &str| {
+        let [from, to] = [from, to].map(|path| CanonicalPath::new(path).unwrap());
+        Move { workspace: WorkspaceId::new(id), from, to }
+    };
+    s.sessions.follow(&[moved("ws_1", "/w/app", "/w/new"), moved("ws_2", "/w/new", "/w/app")]);
+
+    // Then
+    let session = s.sessions.get(&id).unwrap();
+    assert_eq!((session.start_dir, session.cwd), ("/w/new/packages/web".into(), "/w/new/packages".into()));
+}
+
 #[test]
 fn given_full_input_queue_when_pasting_then_it_waits_until_there_is_room_and_nothing_is_missing() {
     // Given
@@ -313,7 +423,7 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     let (sessions, owner) = (s.sessions.clone(), id.clone());
     let (sender, all_gone) = std::sync::mpsc::channel();
     let end_all = move || {
-        sessions.assign(|_| Some(Some(owner.clone())));
+        sessions.assign(|_| Some(Some(owner.clone())), |_| Some(Some(owner.clone())));
         sender.send(sessions.end_all_in(&place(&owner, "/w/app"), std::time::Duration::ZERO).is_ok()).unwrap();
     };
     *s.terminals.while_starting.lock().unwrap() = Some(Box::new(move |_| end_all()));
@@ -348,12 +458,37 @@ fn given_agent_that_works_in_another_folder_for_now_when_ending_all_of_its_works
     assert_eq!((left, s.terminals.terminated.load(Ordering::SeqCst)), (Err(vec![LEADER]), 1));
 }
 
+/// A shell runs loops and `source` itself, so no other process shows that it works.
+#[rstest]
+#[case::at_its_prompt(None, 0)]
+#[case::runs_a_script_itself(Some(301), 1)]
+#[case::waits_for_a_program_elsewhere(Some(302), 1)]
+#[case::waits_for_the_kw_that_asks(Some(303), 0)]
+fn given_shell_in_another_application_when_counting_then_it_counts_unless_it_waits(
+    #[case] foreground: Option<u32>,
+    #[case] expected: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(301, 1, 301, "-zsh", "/w/fix/packages");
+    s.processes.run(302, 301, 301, "ssh server", "/elsewhere");
+    s.processes.run(303, 301, 301, "kw worktree rm fix", "/w/fix/packages");
+    foreground.iter().for_each(|group| s.processes.use_terminal(301, *group));
+
+    // When
+    let count = s.sessions.count_in(&place(&WorkspaceId::new("ws_fix"), "/w/fix"));
+
+    // Then
+    assert_eq!(count, working(0, expected));
+}
+
 #[test]
 fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_end_and_the_rest_is_named() {
     // Given
     let s = setup();
     s.sessions.create(terminal()).unwrap();
-    s.sessions.assign(|_| Some(Some(WorkspaceId::new("ws_other"))));
+    let owner = |_: &Path| Some(Some(WorkspaceId::new("ws_other")));
+    s.sessions.assign(owner, owner);
     s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
     s.processes.run(101, LEADER, LEADER, "sh build.sh", "/w/fix/packages");
     s.processes.run(300, 1, 300, "claude", "/w/fix/packages/web");

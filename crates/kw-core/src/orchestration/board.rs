@@ -228,6 +228,10 @@ impl Board {
     /// Workers may not decide about what is not theirs: a mistake of one would undo the work of the others. Everybody
     /// else acts for the user.
     pub fn check_in_charge(&self, session: Option<&SessionId>, run: &RunId, of: Charge<'_>) -> Result<(), BoardError> {
+        // Whoever took the run over leads it, also after a task of its own.
+        if session.is_some() && self.run(run)?.coordinator.as_ref() == session {
+            return Ok(());
+        }
         let own: Vec<_> = session.into_iter().flat_map(|session| self.workers_in(session, run)).collect();
         let Some(last) = own.iter().max_by_key(|worker| (worker.state.is_active(), worker.started_at)) else {
             return Ok(());

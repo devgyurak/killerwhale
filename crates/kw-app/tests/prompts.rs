@@ -18,7 +18,7 @@ use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::session::GridSize;
 use rstest::rstest;
 use serde_json::json;
-use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, SetClock};
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
 const TYPED: &str = "\x1b[200~fix `it`\x1b[201~";
 const AGENT: u32 = 200;
@@ -55,6 +55,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
         clock: clock.clone(),
         ids: ids.clone(),
         processes: processes.clone(),
+        files: Arc::new(MovedFolders::default()),
     };
     let agents = AgentPorts { store, clock: clock.clone(), ids, processes: processes.clone() };
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
@@ -89,7 +90,7 @@ impl Setup {
     }
 
     fn after_typing(&self, run: impl FnOnce() + Send + 'static) {
-        *self.terminals.after_typing.lock().unwrap() = Some(Box::new(run));
+        *self.clock.1.lock().unwrap() = Some(Box::new(run));
     }
 }
 
@@ -200,7 +201,7 @@ fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_n
     let (sessions, typed) = (s.sessions.clone(), s.terminals.typed.clone());
     let somebody = std::thread::spawn(move || {
         support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
-        sessions.write(&sessions.all()[0].id, b"rm").unwrap();
+        sessions.input(&sessions.all()[0].id).unwrap().write_whole(b"rm").unwrap();
     });
 
     // When
@@ -209,6 +210,21 @@ fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_n
 
     // Then
     assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\rrm")));
+}
+
+#[test]
+fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submitted() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let sessions = s.sessions.clone();
+    s.after_typing(move || sessions.input(&sessions.all()[0].id).unwrap().write_whole(b" and rm -r").unwrap());
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
 }
 
 /// The new program may be anything, also a shell.
@@ -266,13 +282,15 @@ fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_questi
     assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
 }
 
-#[test]
-fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated() {
+#[rstest]
+#[case::plain("/model")]
+#[case::behind_a_letter_that_is_not_pasted("\0/model")]
+fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated(#[case] text: &str) {
     // Given
     let s = setup("codex", Some("SessionStart"));
 
     // When
-    let sent = Prompts::default().send(&s.sessions, &s.agent, "/model", Manner::Careful);
+    let sent = Prompts::default().send(&s.sessions, &s.agent, text, Manner::Careful);
 
     // Then
     assert!(sent.is_ok());

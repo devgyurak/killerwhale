@@ -36,6 +36,8 @@ const PENDING_OUTPUT: usize = 64;
 /// Chunks a client may lag behind before it is cut off and has to attach again.
 const CLIENT_BACKLOG: usize = 512;
 const MAX_PENDING_INPUT: usize = 16 * 1024 * 1024;
+/// Requests that may wait for a terminal that does not come to them.
+const MOST_WAITING: usize = 32;
 /// How long to keep reading after the program ended, for output still in the kernel.
 const DRAIN: Duration = Duration::from_millis(200);
 /// How long the reader may take for the next piece after that.
@@ -58,7 +60,8 @@ pub fn wait_for_terminations(timeout: Duration) {
 
 enum Request {
     Output(Vec<u8>),
-    Resize(GridSize),
+    /// To the size that is wanted by then.
+    Resize,
     Attach(SyncSender<Result<Attachment, TerminalError>>),
     Text(SyncSender<Result<String, TerminalError>>),
     Snapshot(SyncSender<Result<Vec<u8>, TerminalError>>),
@@ -80,13 +83,21 @@ impl Input {
             return Err(TerminalError::InputFull);
         }
         let queue = lock(&self.queue);
-        queue.as_ref().and_then(|queue| queue.send(bytes).ok()).ok_or(TerminalError::Ended)
+        let sent = queue.as_ref().and_then(|queue| queue.send(bytes).ok());
+        if sent.is_none() {
+            self.pending.fetch_sub(size, Ordering::AcqRel);
+        }
+        sent.ok_or(TerminalError::Ended)
     }
 }
 
 struct Shared {
     master: OwnedFd,
     requests: SyncSender<Request>,
+    /// Requests that wait for a place in the queue, each with a thread.
+    waiting: Arc<AtomicUsize>,
+    /// The last one somebody asked for.
+    size: Mutex<GridSize>,
     input: Input,
     /// Present until the program is reaped. A pid may only be signalled while this is held.
     child: Mutex<Option<Pid>>,
@@ -138,12 +149,32 @@ impl Shared {
         if is_reaped && rustix::process::getsid(Some(session)).is_ok() { Vec::new() } else { groups_in(session) }
     }
 
+    /// Never waits. When the queue is full, the request takes its turn among the output.
+    fn post(&self, request: Request) -> Result<(), TerminalError> {
+        match self.requests.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => Err(TerminalError::Ended),
+            Err(TrySendError::Full(request)) => {
+                let (requests, waiting) = (self.requests.clone(), self.waiting.clone());
+                if waiting.fetch_add(1, Ordering::AcqRel) >= MOST_WAITING {
+                    waiting.fetch_sub(1, Ordering::AcqRel);
+                    return Err(TerminalError::Failed("the terminal does not answer".into()));
+                }
+                std::thread::spawn(move || {
+                    let _ = requests.send(request);
+                    waiting.fetch_sub(1, Ordering::AcqRel);
+                });
+                Ok(())
+            }
+        }
+    }
+
     fn ask<T>(
         &self,
         request: impl FnOnce(SyncSender<Result<T, TerminalError>>) -> Request,
     ) -> Result<T, TerminalError> {
         let (reply, answer) = mpsc::sync_channel(1);
-        self.requests.send(request(reply)).map_err(|_| TerminalError::Ended)?;
+        self.post(request(reply))?;
         answer.recv_timeout(REPLY_TIMEOUT).map_err(|e| match e {
             RecvTimeoutError::Timeout => TerminalError::Failed("the terminal did not answer in time".into()),
             RecvTimeoutError::Disconnected => TerminalError::Ended,
@@ -279,7 +310,10 @@ impl ScreenLoop {
                     unread -= usize::from(exited.is_some() && unread > 0);
                     self.output(&bytes);
                 }
-                Ok(Request::Resize(size)) => self.resize(size),
+                Ok(Request::Resize) => {
+                    let size = *lock(&self.shared.size);
+                    self.resize(size);
+                }
                 Ok(Request::Attach(reply)) => drop(reply.send(self.attach())),
                 Ok(Request::Text(reply)) => drop(reply.send(self.screen.text())),
                 Ok(Request::Snapshot(reply)) => drop(reply.send(self.screen.snapshot())),
@@ -317,7 +351,8 @@ impl Terminal for PtyTerminal {
     }
 
     fn resize(&self, size: GridSize) -> Result<(), TerminalError> {
-        self.0.requests.send(Request::Resize(size.clamped())).map_err(|_| TerminalError::Ended)
+        *lock(&self.0.size) = size.clamped();
+        self.0.post(Request::Resize)
     }
 
     fn text(&self) -> Result<String, TerminalError> {
@@ -398,12 +433,21 @@ impl Terminals for PtyTerminals {
         let spec = TerminalSpec { size: spec.size.clamped(), ..spec.clone() };
         let (wake, woken) = UnixStream::pair().map_err(|e| TerminalError::Failed(e.to_string()))?;
         let woken_writer = woken.try_clone().map_err(|e| TerminalError::Failed(e.to_string()))?;
+        // Runs before there is a program to wait for: a program nobody waits for would stay as a zombie.
+        let (hand_over, handed) = mpsc::channel::<(Arc<Shared>, Child)>();
+        thread("waiter", move || {
+            if let Ok((shared, child)) = handed.recv() {
+                wait_child(&shared, child);
+            }
+        })?;
         let pty = pty::start(&spec)?;
         let (requests, inbox) = mpsc::sync_channel(PENDING_OUTPUT);
         let (queue, input) = mpsc::channel();
         let shared = Arc::new(Shared {
             master: pty.master,
             requests,
+            waiting: Arc::default(),
+            size: Mutex::new(spec.size),
             input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
             child: Mutex::new(Some(Pid::from_child(&pty.child))),
             ended: AtomicBool::new(false),
@@ -413,8 +457,8 @@ impl Terminals for PtyTerminals {
         });
         // From here on, dropping the handle ends the program, so an early return leaves nothing behind.
         let handle = Arc::new(PtyTerminal(shared.clone()));
-        let waiter = shared.clone();
-        thread("waiter", move || wait_child(&waiter, pty.child))?;
+        // It waits for exactly this.
+        let _ = hand_over.send((shared.clone(), pty.child));
         let (ready, started) = mpsc::sync_channel(1);
         let owner = shared.clone();
         thread("screen", move || match Screen::new(spec.size, spec.previous.as_deref()) {

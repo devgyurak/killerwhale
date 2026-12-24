@@ -50,6 +50,7 @@ fn open(
         clock: clock.clone(),
         ids: ids.clone(),
         processes: processes.clone(),
+        files: Arc::new(support::MovedFolders::default()),
     };
     let agents =
         AgentPorts { store: store.clone(), clock: clock.clone(), ids: ids.clone(), processes: processes.clone() };
@@ -409,7 +410,7 @@ fn given_resting_agent_when_somebody_types_during_the_delivery_then_their_text_i
     let types = move || input.write_all(keys.as_bytes(), || true).unwrap();
     let looking = s.terminals.while_looking.clone();
     let later = move || *looking.lock().unwrap() = Some(Box::new(types));
-    *s.terminals.after_typing.lock().unwrap() = Some(Box::new(later));
+    *s.clock.1.lock().unwrap() = Some(Box::new(later));
 
     // When
     let prompts = s.prompts();

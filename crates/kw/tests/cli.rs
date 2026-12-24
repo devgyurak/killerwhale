@@ -6,7 +6,7 @@ mod support;
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -465,6 +465,19 @@ impl World {
         world.tool("claude", AGENT);
         world
     }
+
+    /// Workspace of the agent in a terminal, once it has one.
+    fn until_placed(&self, terminal: &str) -> String {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let agents: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "agent", "list"])).unwrap();
+            if let Some(workspace) = find(&agents, |agent| agent["session"] == terminal)["workspace"].as_str() {
+                return workspace.to_owned();
+            }
+            assert!(Instant::now() < until, "the agent never got a workspace");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
 }
 
 #[test]
@@ -488,6 +501,70 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
     let workspace = world.kw("kw/worktrees/app/fix", &["worktree", "current"]);
     let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
     assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+}
+
+#[rstest]
+#[case::by_name("", "fix", "kw/worktrees/app/fix")]
+#[case::by_its_path("", "kw/worktrees/app/fix", "kw/worktrees/app/fix")]
+#[case::by_a_folder_below("", "kw/worktrees/app/fix/packages/web", "kw/worktrees/app/fix/packages/web")]
+#[case::by_a_dot("kw/worktrees/app/fix/packages", ".", "kw/worktrees/app/fix/packages")]
+fn given_worktree_named_in_some_way_when_starting_an_agent_then_it_starts_in_the_folder_that_was_named(
+    #[case] from: &str,
+    #[case] named: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let named = if_path(&world, named);
+
+    // When
+    let terminal = world.id(from, &["agent", "start", "claude", "--worktree", &named]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let real = world.path(expected).canonicalize().unwrap();
+    let session = find(&state["sessions"], |s| s["id"] == terminal.as_str());
+    assert_eq!(session["start_dir"].as_str(), real.to_str());
+    assert_eq!(session["workspace"], find(&state["workspaces"], |w| w["is_main"] == false)["id"]);
+}
+
+/// A failure tells nothing about the folder, so it must not be remembered. The worktree around it is not the answer
+/// either.
+#[rstest]
+#[case::next_to_the_repository("../wt", "wt")]
+#[case::inside_the_repository("trees/wt", "app/trees/wt")]
+fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then_it_belongs_there(
+    #[case] tree: &str,
+    #[case] place: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let (path, broken) = (std::env::var("PATH").unwrap(), world.path("git-is-broken"));
+    let git = format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nPATH='{path}' exec git \"$@\"\n", broken.display());
+    std::fs::write(world.path("tools/git"), git).unwrap();
+    std::fs::set_permissions(world.path("tools/git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut add = world.command(&world.path("app"), &["project", "add"]);
+    let added = add.env("PATH", format!("{}:{path}", world.path("tools").display())).status().unwrap();
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", tree]).status().unwrap();
+    std::fs::write(&broken, "").unwrap();
+    let start = format!("cd {tree}/packages/web && exec '{}'", world.path("tools/claude").display());
+    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
+    world.until_listed("wt/packages/web");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let before = find(&agents, |agent| agent["session"] == terminal.as_str())["workspace"].clone();
+
+    // When
+    std::fs::remove_file(&broken).unwrap();
+    let workspace = world.until_placed(&terminal);
+
+    // Then
+    assert!(added.success());
+    assert!(before.is_null(), "{before}");
+    assert_eq!(Some(workspace.as_str()), world.kw(place, &["worktree", "current"]).split_whitespace().next());
 }
 
 /// Nothing has told killerwhale about the worktree, so finding the agent also has to find the worktree.
@@ -614,6 +691,47 @@ fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
+/// Another worktree is where the agent was started, and removing that one must not end the agent.
+#[test]
+fn given_agent_in_a_moved_worktree_when_another_takes_the_old_place_then_the_agent_stays_with_its_own() {
+    // Given
+    let world = World::with_agent();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("trees/fix/packages/web");
+    world.git("app", &["worktree", "move", "trees/fix", "trees/moved"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "new", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let placed = world.until_placed(&terminal);
+    let other = world.id("app/trees/fix", &["worktree", "current"]);
+
+    // When
+    world.kw("", &["worktree", "rm", &other, "--lose", "running"]);
+
+    // Then
+    assert_eq!(Some(&*placed), world.kw("app/trees/moved", &["worktree", "current"]).split_whitespace().next());
+    world.until_listed("trees/moved/packages/web");
+}
+
+#[test]
+fn given_agent_in_a_worktree_when_removing_it_with_what_runs_there_then_one_command_is_enough() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let web = world.path("kw/worktrees/app/fix/packages/web");
+    let terminal = world.id(web.to_str().unwrap(), &["agent", "start", "claude"]);
+    world.until_placed(&terminal);
+
+    // When
+    world.kw("", &["worktree", "rm", "fix", "--lose", "running"]);
+
+    // Then
+    assert!(!web.exists());
+}
+
 /// Codex has no hooks unless the user installs them.
 #[test]
 fn given_agent_that_never_told_its_conversation_when_restarting_its_terminal_then_it_starts_again() {
@@ -652,6 +770,32 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     assert!(kill.success() && listed.contains("cut off"), "{listed}");
     world.until_shown(&terminal, "--resume talk-1");
     world.until_listed("idle");
+}
+
+/// The terminal itself was started elsewhere, so its own folder is still there.
+#[test]
+fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
+ {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("app", &["project", "refresh", "app"]);
+    let (web, agent) = (world.path("app/trees/fix/packages/web"), world.path("tools/claude"));
+    let start = format!("cd '{}' && exec '{}'", web.display(), agent.display());
+    let terminal = world.id("", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
+    world.until_placed(&terminal);
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
 }
 
 #[test]
@@ -865,6 +1009,472 @@ fn given_missing_worktree_inside_the_repository_when_it_is_back_then_its_subfold
 }
 
 #[test]
+fn given_plain_folder_in_the_place_of_a_deleted_worktree_when_starting_there_then_no_workspace_owns_it() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        isolated(&mut git, &world.path(""));
+        assert!(git.current_dir(world.path("app")).args(args).status().unwrap().success());
+    };
+    git(&["worktree", "add", "-q", "-b", "fix", "../fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    git(&["worktree", "remove", "../fix"]);
+    std::fs::create_dir_all(world.path("fix/packages/app")).unwrap();
+
+    // When
+    let terminal = world.id("fix/packages/app", &["terminal", "create", "--", "sleep", "60"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].is_null());
+    assert_eq!(state["workspaces"].as_array().unwrap().len(), 1);
+}
+
+/// The usual file system of macOS takes both names for the same folder.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::worktree("app/trees/fix", "app/trees/Fix")]
+#[case::folder_around_the_repository("app", "App")]
+fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_stay(
+    #[case] from: &str,
+    #[case] to: &str,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "-b", "fix", "trees/fix"]).status().unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    let owner = || {
+        let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+        find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].clone()
+    };
+    let before = owner();
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+
+    // When
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    assert!(before.is_string());
+    assert_eq!(owner(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::repository("dev/app", "dev/App", "dev/App/trees/fix")]
+#[case::folder_around_everything("dev", "Dev", "Dev/app/trees/fix")]
+fn given_archive_when_its_repository_was_renamed_in_letter_case_only_then_it_can_be_restored(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] dir: &str,
+) {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("dev")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let project = world.id("dev/app", &["project", "add", "."]);
+    world.git("dev/app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    std::fs::write(world.path("dev/app/trees/fix/unsaved.txt"), "work").unwrap();
+    world.kw("", &["worktree", "rm", "fix"]);
+    let archive = world.id("", &["worktree", "archives"]);
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+
+    // When
+    world.kw("", &["worktree", "restore", &archive]);
+
+    // Then
+    assert_eq!(std::fs::read_to_string(world.path(dir).join("unsaved.txt")).unwrap(), "work");
+    let listed = world.kw(&format!("{dir}/packages/web"), &["worktree", "current"]);
+    assert!(listed.contains(world.path(dir).to_str().unwrap()), "{listed}");
+}
+
+/// Nobody has asked from inside, and something else changes.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_repository_renamed_in_letter_case_only_when_another_project_is_added_then_its_terminals_stay() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add", "."]);
+    std::fs::create_dir(world.path("notes")).unwrap();
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    let owner = || {
+        let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+        find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].clone()
+    };
+    let before = owner();
+    std::fs::rename(world.path("app"), world.path("App")).unwrap();
+
+    // When
+    world.kw("notes", &["project", "add", "--folder", "."]);
+
+    // Then
+    assert!(before.is_string());
+    assert_eq!(owner(), before);
+}
+
+/// Nobody has refreshed anything: whoever asks from inside gets the right answer.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::repository("dev/app", "dev/App", "dev/App/packages/web", &["project", "add", "."])]
+#[case::folder_around_everything("dev", "Dev", "Dev/app/packages/web", &["project", "add", "."])]
+#[case::worktree_outside("dev", "Dev", "Dev/linked/fix/packages/web", &["project", "add", "."])]
+#[case::plain_folder("notes", "Notes", "Notes/deep", &["project", "add", "--folder", "."])]
+fn given_folder_renamed_in_letter_case_only_when_asking_inside_then_it_is_still_known(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] inside: &str,
+    #[case] add: &[&str],
+) {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("dev")).unwrap();
+    std::fs::create_dir_all(world.path("notes/deep")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let project = world.id("dev/app", &["project", "add", "."]);
+    world.git("dev/app", &["worktree", "add", "-q", "-b", "fix", "../linked/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.kw("notes", &["project", "add", "--folder", "."]);
+    let state = || serde_json::from_str::<serde_json::Value>(&world.kw("", &["--json", "status"])).unwrap();
+    let ids = |state: &serde_json::Value| {
+        let of = |kind: &str| state[kind].as_array().unwrap().iter().map(|it| it["id"].to_string()).collect::<Vec<_>>();
+        let mut ids = [of("projects"), of("workspaces")].concat();
+        ids.sort();
+        ids
+    };
+    let terminal = world.id(&inside.replacen(to, from, 1), &["terminal", "create", "--", "sleep", "60"]);
+    let (before, place) = (ids(&state()), place_of(&world, &terminal));
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+
+    // When
+    let found = world.kw(inside, &["worktree", "current"]);
+
+    // Then
+    let name = place.file_name().unwrap().to_str().unwrap().to_lowercase();
+    assert!(found.to_lowercase().contains(&name), "{found}");
+    assert!(place_of(&world, &terminal).to_str().unwrap().contains(to), "{found}");
+    world.kw(place_of(&world, &terminal).to_str().unwrap(), add);
+    assert_eq!(ids(&state()), before, "it was added once more");
+}
+
+/// The entry of the old one stays as a missing one, under the name git has for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_in_its_repository_made_again_in_other_letter_case_when_asking_there_then_the_old_one_is_missing() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/Fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    std::fs::remove_dir_all(world.path("app/trees/Fix")).unwrap();
+    std::fs::create_dir_all(world.path("app/trees/fix/packages/web")).unwrap();
+
+    // When
+    world.kw("app/trees/fix/packages/web", &["worktree", "current"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert_eq!(find(&state["workspaces"], |w| w["is_main"] == false)["present"], false);
+}
+
+/// A worktree `trees/fix` in `repo`, and a terminal in a subfolder of it. Returns the project and the terminal.
+fn terminal_in_worktree(world: &World, repo: &str) -> (String, String) {
+    let project = world.id(repo, &["project", "add", "."]);
+    world.git(repo, &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = format!("{repo}/trees/fix/packages/web");
+    let terminal = world.id(&web, &["terminal", "create", "--", "sleep", "60"]);
+    (project, terminal)
+}
+
+/// The worktree a terminal belongs to.
+fn place_of(world: &World, terminal: &str) -> PathBuf {
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let owner = find(&state["sessions"], |s| s["id"] == terminal)["workspace"].clone();
+    assert!(owner.is_string(), "it belongs to no worktree");
+    find(&state["workspaces"], |w| w["id"] == owner)["path"].as_str().unwrap().into()
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_git_moves_its_worktree_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    let (project, terminal) = terminal_in_worktree(&world, "app");
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+/// Something else may be in the old place by then, and the daemon may have been away.
+#[rstest]
+#[case::old_place_is_empty("app", false, false)]
+#[case::ordinary_folder_in_the_old_place("app", true, false)]
+#[case::moved_while_no_daemon_ran("app", false, true)]
+#[case::moved_while_no_daemon_ran_and_made_again("app", true, true)]
+#[case::reached_through_a_link_and_made_again("link", true, false)]
+fn given_ended_terminal_when_git_moves_its_worktree_then_it_goes_along_and_starts_again_there(
+    #[case] way: &str,
+    #[case] made_again: bool,
+    #[case] is_away: bool,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    std::os::unix::fs::symlink(world.path("app"), world.path("link")).unwrap();
+    let way = world.path(way);
+    let report = format!("d=${{PWD%/web}}; printf '\\033]7;file://%s\\007' \"{}${{d##*/app}}\"", way.display());
+    let script = format!("{report}; echo \"at ${{PWD##*/app/}}.\"");
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+    world.until_ended(&terminal);
+    let before = place_of(&world, &terminal);
+
+    // When
+    is_away.then(|| world.kw("", &["daemon", "stop"]));
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    made_again.then(|| std::fs::create_dir_all(world.path(web)).unwrap());
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+    assert_eq!(before, world.path("app/trees/fix"));
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/renamed"));
+}
+
+/// The shell went up to a folder that a new one takes the place of.
+#[test]
+fn given_running_terminal_when_its_worktree_is_moved_and_the_old_place_made_again_then_it_restarts_in_the_new_one() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/web}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    std::fs::create_dir_all(world.path(web)).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    world.kw("", &["terminal", "stop", &terminal]);
+    world.until_ended(&terminal);
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+}
+
+#[test]
+fn given_new_worktree_in_the_place_of_a_moved_one_when_asking_for_it_from_a_subfolder_then_it_is_the_new_one() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "first", "trees/one"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.git("app", &["worktree", "move", "trees/one", "trees/uno"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "other", "trees/one"]);
+
+    // When
+    let current = world.kw("app/trees/one/packages/web", &["worktree", "current"]);
+
+    // Then
+    world.kw("", &["project", "refresh", &project]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let meant = find(&state["workspaces"], |w| w["id"].as_str() == current.split_whitespace().next());
+    assert_eq!(meant["path"].as_str(), world.path("app/trees/one").canonicalize().unwrap().to_str());
+}
+
+/// kw has not looked since then, so it knows the name and the path for the one that was moved.
+#[rstest]
+#[case::by_path("app/trees/one")]
+#[case::by_name("one")]
+fn given_new_worktree_in_the_place_of_a_moved_one_when_removing_it_then_the_moved_one_stays(#[case] named: &str) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "first", "trees/one"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.git("app", &["worktree", "move", "trees/one", "trees/uno"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "other", "trees/one"]);
+    std::fs::write(world.path("app/trees/uno/work.txt"), "mine").unwrap();
+    let named = if_path(&world, named);
+
+    // When
+    world.kw("", &["worktree", "rm", &named, "--delete", "--lose", "uncommitted"]);
+
+    // Then
+    assert_eq!(std::fs::read_to_string(world.path("app/trees/uno/work.txt")).unwrap(), "mine");
+    assert!(!world.path("app/trees/one").exists());
+}
+
+#[rstest]
+#[case::as_listed("app/trees/fix")]
+#[case::through_a_link("link/trees/fix")]
+#[case::by_a_folder_that_was_below("app/trees/fix/packages")]
+#[cfg_attr(target_os = "macos", case::in_other_letter_case("app/trees/FIX"))]
+fn given_worktree_inside_another_whose_folder_is_gone_when_removing_it_by_its_path_then_it_is_meant(
+    #[case] path: &str,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    std::os::unix::fs::symlink(world.path("app"), world.path("link")).unwrap();
+    std::fs::rename(world.path("app/trees/fix"), world.path("elsewhere")).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    let path = world.path(path);
+
+    // When
+    let refusal = world.refusal("", &["worktree", "rm", path.to_str().unwrap()]);
+
+    // Then
+    assert!(refusal.contains("--lose missing-folder"), "{refusal}");
+}
+
+#[test]
+fn given_terminal_in_a_subfolder_when_a_folder_above_becomes_a_link_to_its_new_place_then_it_goes_along() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("dev")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let (_, terminal) = terminal_in_worktree(&world, "dev/app");
+
+    // When
+    std::fs::rename(world.path("dev"), world.path("moved")).unwrap();
+    std::os::unix::fs::symlink(world.path("moved"), world.path("dev")).unwrap();
+    world.git("moved/app", &["worktree", "repair", "trees/fix"]);
+    world.kw("moved/app", &["project", "add", "."]);
+
+    // Then
+    assert_eq!(place_of(&world, &terminal), world.path("moved/app/trees/fix"));
+}
+
+#[test]
+fn given_link_to_another_worktree_in_the_place_of_a_deleted_one_when_restarting_then_nothing_runs_in_the_other() {
+    // Given
+    let world = World::new();
+    let (_, terminal) = terminal_in_worktree(&world, "app");
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("", &["terminal", "stop", &terminal]);
+    world.until_ended(&terminal);
+    std::fs::remove_dir_all(world.path("app/trees/fix")).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release"), world.path("app/trees/fix")).unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+/// The folder the shell went to is another one than the folder it started in.
+#[test]
+fn given_link_to_another_worktree_where_the_shell_was_last_when_restarting_then_it_starts_where_it_began() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = world.path("app/trees/fix/packages/web");
+    let script = format!("printf '\\033]7;file://localhost{}\\007'; echo \"at ${{PWD##*/app/}}.\"", web.display());
+    let terminal = world.id("app/trees/fix", &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_ended(&terminal);
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/fix.");
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/fix"));
+}
+
+#[test]
+fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both_are_made() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let hook = world.path("app/.git/hooks/post-checkout");
+    let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
+    let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\ncd packages/web && {start}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    // When
+    world.kw("", &["worktree", "create", "fix", "--project", &project]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let fix = find(&state["workspaces"], |w| w["is_main"] == false);
+    assert_eq!((&fix["name"], fix["created_by_us"].as_bool()), (&"fix".into(), Some(true)));
+    assert_eq!(state["sessions"].as_array().unwrap().iter().map(|s| &s["workspace"]).collect::<Vec<_>>(), [&fix["id"]]);
+}
+
+#[test]
+fn given_terminal_in_a_renamed_folder_when_a_link_to_a_worktree_takes_its_place_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    std::fs::rename(world.path("app/packages/web"), world.path("app/packages/web-old")).unwrap();
+    std::os::unix::fs::symlink(world.path("kw/worktrees/app/fix"), world.path("app/packages/web")).unwrap();
+
+    // When
+    world.kw("", &["project", "refresh", &project]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let main = find(&state["workspaces"], |w| w["is_main"] == true);
+    assert_eq!(find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"], main["id"]);
+}
+
+/// macOS takes both spellings for one name, and lists the folder with the new one.
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::unicode_form("caf\u{e9}", "cafe\u{301}")]
+#[case::letter_case("Fix", "fix")]
+fn given_worktree_whose_folder_was_made_again_in_another_spelling_when_asking_there_then_it_is_that_worktree(
+    #[case] before: &str,
+    #[case] after: &str,
+) {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    let linked = world.path("linked").join(before);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
+    world.kw("", &["project", "refresh", &project]);
+    let known = world.kw(&format!("linked/{before}/packages/web"), &["worktree", "current"]);
+    std::fs::remove_dir_all(&linked).unwrap();
+    std::fs::create_dir_all(world.path("linked").join(after).join("packages/web")).unwrap();
+
+    // When
+    let found = world.kw(&format!("linked/{after}/packages/web"), &["worktree", "current"]);
+
+    // Then
+    let name = |line: &str| line.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(name(&found), name(&known), "{found} {known}");
+}
+
+#[test]
 fn given_deleted_worktree_whose_folder_was_made_again_when_starting_there_then_the_repository_around_it_owns_it() {
     // Given
     let world = World::new();
@@ -977,11 +1587,49 @@ fn chosen_modes(modes: &rustix::termios::Termios) -> rustix::termios::LocalModes
     modes.local_modes - rustix::termios::LocalModes::PENDIN
 }
 
-#[test]
-fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before() {
+/// Types this much and returns when nobody takes any more of it.
+fn type_until_stuck(terminal: &std::fs::File, size: usize) {
+    let mut terminal = terminal.try_clone().unwrap();
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = taken.clone();
+    std::thread::spawn(move || {
+        for _ in 0..size / 1024 {
+            terminal.write_all(&[b'x'; 1024]).unwrap();
+            count.fetch_add(1024, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let now = || taken.load(std::sync::atomic::Ordering::SeqCst);
+    let mut before = usize::MAX;
+    while now() < size && now() != before {
+        before = now();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Returns when what waits to be read from the terminal gets no more.
+fn wait_until_full(terminal: &std::fs::File) {
+    let waiting = || rustix::io::ioctl_fionread(terminal).unwrap();
+    let mut before = u64::MAX;
+    while waiting() != before {
+        before = waiting();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// In the second one nobody reads what the program prints, so the command cannot write it. In the third one the command
+/// cannot pass on what is typed, or a new size.
+#[rstest]
+#[case::quiet_program("echo ready; read x", "", 0)]
+#[case::terminal_that_takes_no_more_output("echo ready; read x; yes", "\r", 0)]
+#[case::program_that_takes_no_more_input("stty raw -echo; echo ready; sleep 600", "", 64 * 1024 * 1024)]
+fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_as_before(
+    #[case] script: &str,
+    #[case] answer: &str,
+    #[case] typed: usize,
+) {
     // Given
     let world = World::new();
-    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo ready; read x"]);
+    let id = world.id("app", &["terminal", "create", "--", "sh", "-c", script]);
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
@@ -994,9 +1642,13 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
     let mut output = std::fs::File::from(outer);
     read_until(&mut output, "ready");
     let during = rustix::termios::tcgetattr(&inner).unwrap();
+    output.write_all(answer.as_bytes()).unwrap();
+    type_until_stuck(&output, typed);
+    wait_until_full(&output);
 
     // When
     let pid = rustix::process::Pid::from_child(&attached);
+    rustix::process::kill_process(pid, rustix::process::Signal::WINCH).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let status = attached.wait().unwrap();
 
