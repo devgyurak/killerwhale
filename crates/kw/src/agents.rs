@@ -22,7 +22,7 @@ use crate::{App, Result, TIMED_OUT, attach, select, session_line};
 const START_PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
-pub struct Kind(AgentKind);
+pub struct Kind(pub AgentKind);
 
 impl ValueEnum for Kind {
     fn value_variants<'a>() -> &'a [Self] {
@@ -47,12 +47,19 @@ impl ValueEnum for Kind {
 pub enum AgentCommand {
     /// Agents that run now or can be resumed, also ones you started yourself in another terminal.
     List,
+    /// Who works for whom: runs, coordinators, workers, and subagents.
+    Tree {
+        /// Only what somebody in this project does.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Which agents are installed.
     Kinds,
     /// Start an agent in a new terminal, in the current folder or in a worktree.
     Start {
         kind: Kind,
         /// First prompt. `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
         prompt: Option<String>,
         /// Id, branch, folder name or path of a worktree.
         #[arg(long)]
@@ -72,6 +79,7 @@ pub enum AgentCommand {
     Send {
         /// Id of the agent or its terminal, name of the terminal, or the kind when only one runs.
         agent: String,
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]
@@ -105,7 +113,7 @@ pub enum HooksCommand {
     Remove { agent: Option<Kind> },
 }
 
-fn ago(since: Millis) -> String {
+pub fn ago(since: Millis) -> String {
     let seconds = now().saturating_sub(since) / 1000;
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -142,7 +150,7 @@ fn is_over(agent: &Agent) -> bool {
     !agent.is_alive() || matches!(agent.status.activity, Activity::NeedsYou(_) | Activity::Done(_))
 }
 
-fn piped(text: Option<String>) -> Result<Option<String>> {
+pub fn piped(text: Option<String>) -> Result<Option<String>> {
     if text.as_deref() != Some("-") {
         return Ok(text);
     }
@@ -181,7 +189,7 @@ impl Awaited {
 }
 
 impl App {
-    fn agent_named(&mut self, wanted: &str) -> Result<Agent> {
+    pub fn agent_named(&mut self, wanted: &str) -> Result<Agent> {
         self.ask(&Request::FindAgents)?;
         Ok(select::agent(&self.state()?, wanted)?.clone())
     }
@@ -220,6 +228,7 @@ impl App {
                 let agents = self.state()?.agents;
                 self.show(&agents, || agents.iter().map(agent_line).collect::<Vec<_>>().join("\n"))?;
             }
+            AgentCommand::Tree { project } => self.tree(project.as_deref())?,
             AgentCommand::Kinds => {
                 let Reply::Installed(kinds) = self.ask(&Request::InstalledAgents)? else {
                     return Err("unexpected answer".into());

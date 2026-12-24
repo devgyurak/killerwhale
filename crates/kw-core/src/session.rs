@@ -97,8 +97,25 @@ pub fn is_shell(arguments: &[String]) -> bool {
 }
 
 /// First words after `kw`.
-pub const COMMANDS: &[&str] =
-    &["status", "project", "worktree", "terminal", "agent", "hooks", "hook", "statusline", "limits", "daemon"];
+pub const COMMANDS: &[&str] = &[
+    "status",
+    "project",
+    "worktree",
+    "terminal",
+    "agent",
+    "run",
+    "task",
+    "worker",
+    "mail",
+    "ask",
+    "decision",
+    "guide",
+    "hooks",
+    "hook",
+    "statusline",
+    "limits",
+    "daemon",
+];
 
 /// Is it `kw` itself? Another program may have that name, too.
 pub fn is_ours(arguments: &[String]) -> bool {
@@ -122,9 +139,150 @@ pub fn is_interrupt(typed: &[u8]) -> bool {
     matches!(typed, b"\x1b" | b"\x03" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
 }
 
+/// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
+/// program. None when the rest of it has not arrived.
+fn sequence(typed: &[u8]) -> Option<usize> {
+    let until =
+        |start: usize, is_end: fn(&u8) -> bool| typed.iter().skip(start).position(is_end).map(|at| start + at + 1);
+    let exactly = |length: usize| (typed.len() >= length).then_some(length);
+    match typed.get(1)? {
+        // A click in the oldest form: three more bytes, which can be anything.
+        b'[' if typed.get(2) == Some(&b'M') => exactly(6),
+        b'[' => until(2, |byte| (0x40..=0x7e).contains(byte)),
+        b'O' => exactly(3),
+        // Alone it is a letter with Alt. An answer never has an Enter in it.
+        b']' | b'P' | b'_' if typed.len() > 2 => {
+            let end = until(2, |byte| matches!(byte, 0x07 | b'\\' | b'\r'))?;
+            Some(if typed.get(end - 1) == Some(&b'\r') { end - 1 } else { end })
+        }
+        0x1b => Some(1),
+        _ => Some(2),
+    }
+}
+
+/// Longest start of a sequence that is remembered.
+const MAX_HALF: usize = 4096;
+/// Longest draft whose words are told apart.
+const MAX_DRAFT: usize = 4096;
+
+/// Text on an input line that was not submitted. Only a guess: what a program does with a key is not known. The text
+/// itself is not kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    /// For each character whether it is blank.
+    blanks: Vec<bool>,
+    /// Start of an escape sequence whose rest comes with the next keys.
+    half: Vec<u8>,
+    /// Inside of a paste, where Enter is a part of the text.
+    pasting: bool,
+    /// The last key was a backslash, after which Enter only begins a new line.
+    escaped: bool,
+    /// How many inputs back it is. Nobody knows how long an earlier one is.
+    back: usize,
+}
+
+/// Caps Lock and Num Lock in the numbers of the keyboard protocol.
+const LOCKS: u32 = 64 | 128;
+
+/// Does this key go to an earlier input, or back from it? None for other keys, and for a key that is let go. The keyboard
+/// protocol of kitty adds which others are held, also Caps Lock. A program may ignore an arrow with others, so that one
+/// may have gone back, but is not sure to have returned.
+fn goes_back(key: &[u8]) -> Option<bool> {
+    let ([0x1b, b'[' | b'O', held @ .., last], false) = (key, key.ends_with(b":3A") || key.ends_with(b":3B")) else {
+        return None;
+    };
+    let is_arrow = held.iter().all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'));
+    let others = held.split(|byte| *byte == b';').nth(1).and_then(|part| part.split(|byte| *byte == b':').next());
+    let others = others.and_then(|number| std::str::from_utf8(number).ok()?.parse::<u32>().ok()).unwrap_or(1);
+    // One more than a bit for each. The locks are not held.
+    let is_alone = others.saturating_sub(1) & !(LOCKS) == 0;
+    match last {
+        b'A' if is_arrow => Some(true),
+        b'B' if is_arrow && is_alone => Some(false),
+        _ => None,
+    }
+}
+
+impl Draft {
+    pub fn is_empty(&self) -> bool {
+        self.blanks.is_empty() && self.back == 0
+    }
+
+    /// None when that is not known.
+    pub fn len(&self) -> Option<usize> {
+        (self.back == 0).then_some(self.blanks.len())
+    }
+
+    pub fn forget_text(&mut self) {
+        self.blanks.clear();
+        self.back = 0;
+    }
+
+    fn add(&mut self, is_blank: bool) {
+        if self.blanks.len() < MAX_DRAFT {
+            self.blanks.push(is_blank);
+        }
+    }
+
+    fn erase_word(&mut self) {
+        while self.blanks.pop_if(|is_blank| *is_blank).is_some() {}
+        while self.blanks.pop_if(|is_blank| !*is_blank).is_some() {}
+    }
+
+    pub fn type_in(&mut self, typed: &[u8]) {
+        // A lone Escape is a key. Only what comes at once and looks like the rest of an arrow or a paste goes on.
+        let goes_on = self.half.len() > 1 || matches!(typed, [b'[' | b'O', _, ..]);
+        let mut all = if goes_on { std::mem::take(&mut self.half) } else { Vec::new() };
+        self.half.clear();
+        all.extend_from_slice(typed);
+        let mut rest = all.as_slice();
+        while let Some(first) = rest.first() {
+            let mut length = 1;
+            match first {
+                0x1b => {
+                    let Some(known) = sequence(rest) else {
+                        // Nothing that long is a key or an answer.
+                        self.half = if rest.len() <= MAX_HALF { rest.to_vec() } else { Vec::new() };
+                        return;
+                    };
+                    length = known;
+                    match rest.get(..length) {
+                        Some(b"\x1b[200~") => self.pasting = true,
+                        Some(b"\x1b[201~") => self.pasting = false,
+                        // Alt and Backspace.
+                        Some(b"\x1b\x7f") => self.erase_word(),
+                        key => match key.and_then(goes_back) {
+                            Some(true) => self.back = self.back.saturating_add(1),
+                            Some(false) => self.back = self.back.saturating_sub(1),
+                            None => {}
+                        },
+                    }
+                }
+                b'\r' | b'\n' | b'\t' | b' ' if self.pasting => self.add(true),
+                b'\r' if self.escaped => self.add(true),
+                // Enter, Ctrl-C and Ctrl-U.
+                b'\r' | 0x03 | 0x15 => self.forget_text(),
+                // Ctrl-P and Ctrl-N, as up and down.
+                0x10 => self.back = self.back.saturating_add(1),
+                0x0e => self.back = self.back.saturating_sub(1),
+                0x7f | 0x08 => drop(self.blanks.pop()),
+                0x17 => self.erase_word(),
+                b' ' => self.add(true),
+                // The first byte of a character stands for all of it.
+                0x21..=0x7e | 0xc0.. => self.add(false),
+                _ => {}
+            }
+            self.escaped = *first == b'\\' && !self.pasting;
+            rest = rest.get(length..).unwrap_or_default();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::ffi::OsStringExt;
+
+    use rstest::rstest;
 
     use super::*;
 
@@ -183,7 +341,7 @@ mod tests {
         assert_eq!(after, before);
     }
 
-    #[rstest::rstest]
+    #[rstest]
     #[case("-zsh", true, "login -fp me", true)]
     #[case("/bin/bash -l", true, "tmux", true)]
     #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
@@ -222,7 +380,7 @@ mod tests {
         assert_eq!(String::from_utf8(bytes).unwrap(), "\x1b[200~one\ntwo[201~rm -rf x201~\tend\x1b[201~");
     }
 
-    #[rstest::rstest]
+    #[rstest]
     #[case(b"\x1b", true)]
     #[case(b"\x03", true)]
     #[case(b"\x1b[27u", true)]
@@ -241,5 +399,57 @@ mod tests {
 
         // Then
         assert_eq!(interrupts, expected);
+    }
+
+    /// `|` stands between what comes separately.
+    #[rstest]
+    #[case::text("fix", true)]
+    #[case::submitted("fix it\r", false)]
+    #[case::text_after_enter("\rnext", true)]
+    #[case::other_letters("고", true)] // lang-ok
+    #[case::other_letters_erased("고|\x7f", false)] // lang-ok
+    #[case::paste("\x1b[200~fix\rit\r\x1b[201~", true)]
+    #[case::paste_submitted("\x1b[200~fix\rit\x1b[201~|\r", false)]
+    #[case::up_and_down("\x1b[A\x1bOB", false)]
+    #[case::twice_up_and_once_down("\x1b[A|\x1b[A|\x1b[B", true)]
+    #[case::up_with_caps_lock("\x1b[1;65A", true)]
+    #[case::down_with_shift("\x1b[A\x1b[1;2B", true)]
+    #[case::down_with_caps_lock("\x1b[A\x1b[1;65B", false)]
+    #[case::up_held_and_once_down("\x1b[1;1:1A\x1b[1;1:2A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", true)]
+    #[case::up_and_down_and_let_go("\x1b[1;1:1A\x1b[1;1:3A\x1b[1;1:1B\x1b[1;1:3B", false)]
+    #[case::twice_back_and_once_on("\x10\x10\x0e", true)]
+    #[case::earlier_input("\x1b[A", true)]
+    #[case::earlier_input_changed("\x1bOA|\x7f", true)]
+    #[case::earlier_input_submitted("\x10|\r", false)]
+    #[case::arrow_in_two_pieces("\x1b|[C", false)]
+    #[case::new_line_after_a_backslash("one\\|\r", true)]
+    #[case::pasted_backslash("\x1b[200~one\\\x1b[201~|\r", false)]
+    #[case::text_after_escape_that_looks_like_an_answer("\x1b|Please", true)]
+    #[case::text_after_alt_p("\x1bP|x", true)]
+    #[case::enter_in_half_an_answer("\x1b]11;|\rnext", true)]
+    #[case::answer_in_two_pieces("\x1b]11;rgb|:00/00/00\x07", false)]
+    #[case::arrow_in_three_pieces("\x1b[|1;5|C", false)]
+    #[case::text_after_escape("\x1b|fix", true)]
+    #[case::mouse("\x1b[<0;12;4M\x1b[M !!", false)]
+    #[case::answer_to_the_program("\x1b]11;rgb:00/00/00\x07\x1b[?62c", false)]
+    #[case::escape_after_text("fix|\x1b", true)]
+    #[case::cleared("fix|\x15", false)]
+    #[case::erased("wait|\x7f\x7f\x7f\x7f", false)]
+    #[case::erased_in_part("wait|\x7f", true)]
+    #[case::words_erased("wait for me |\x17\x17\x1b\x7f", false)]
+    #[case::one_word_erased("wait for|\x17", true)]
+    #[case::tab("\t", false)]
+    fn given_keys_when_typed_then_only_text_that_was_not_submitted_is_a_draft(
+        #[case] typed: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let mut draft = Draft::default();
+
+        // When
+        typed.split('|').for_each(|keys| draft.type_in(keys.as_bytes()));
+
+        // Then
+        assert_eq!(!draft.is_empty(), expected);
     }
 }

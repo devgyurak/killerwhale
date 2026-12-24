@@ -5,6 +5,7 @@ mod attach;
 mod daemon;
 mod hook;
 mod select;
+mod team;
 
 use std::error::Error;
 use std::io::{IsTerminal, Read, Write};
@@ -53,6 +54,32 @@ enum Command {
     /// Coding agents.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
+    /// Goals several agents work on together.
+    #[command(subcommand)]
+    Run(team::RunCommand),
+    /// Pieces of a run.
+    #[command(subcommand)]
+    Task(team::TaskCommand),
+    /// Agents that have a task.
+    #[command(subcommand)]
+    Worker(team::WorkerCommand),
+    /// Messages between agents.
+    #[command(subcommand)]
+    Mail(team::MailCommand),
+    /// For workers: ask your coordinator.
+    Ask {
+        /// `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
+        question: String,
+        /// Wait for the answer, at most this many seconds. Exits with 75 when the time is up.
+        #[arg(long, num_args = 0..=1, default_missing_value = "600")]
+        wait: Option<u64>,
+    },
+    /// Questions for the user.
+    #[command(subcommand)]
+    Decision(team::DecisionCommand),
+    /// How agents work together with this program.
+    Guide,
     /// Hooks in the settings of the agents, so that agents you start yourself report as well.
     #[command(subcommand)]
     Hooks(agents::HooksCommand),
@@ -278,14 +305,24 @@ fn workspace_line(workspace: &Workspace) -> String {
     format!("{}  {branch}  {}{missing}", workspace.id, workspace.path)
 }
 
-fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+fn shown<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<String> {
     if json {
-        print(&serde_json::to_string_pretty(value)?);
-    } else {
-        // Folder names and the like come from programs, and could otherwise control this terminal.
-        print(&text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"));
+        return Ok(serde_json::to_string_pretty(value)?);
     }
+    // Folder names and the like come from programs, and could otherwise control this terminal.
+    Ok(text().replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "\u{fffd}"))
+}
+
+fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+    print(&shown(json, value, text)?);
     Ok(())
+}
+
+/// Same, but fails when nobody can have read it.
+fn show_for_sure<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<()> {
+    let mut out = std::io::stdout();
+    writeln!(out, "{}", shown(json, value, text)?)?;
+    Ok(out.flush()?)
 }
 
 impl App {
@@ -633,14 +670,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
         agents::hooks(*command, endpoint.home(), cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Guide = &cli.command {
+        team::guide();
+        return Ok(ExitCode::SUCCESS);
+    }
     let client = match Client::connect(&endpoint, caller()) {
         Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
         other => other?,
     };
     let mut app = App { client, json: cli.json };
     match cli.command {
-        Command::Status | Command::Daemon(_) | Command::Hooks(_) => app.status()?,
+        Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide => app.status()?,
         Command::Agent(command) => return app.agent(command),
+        Command::Run(command) => app.run_command(command)?,
+        Command::Task(command) => app.task_command(command)?,
+        Command::Worker(command) => app.worker_command(command)?,
+        Command::Mail(command) => return app.mail_command(command),
+        Command::Ask { question, wait } => return app.ask_coordinator(question, wait),
+        Command::Decision(command) => app.decision_command(command)?,
         Command::Limits { refresh } => app.limits(refresh)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,

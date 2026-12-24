@@ -7,4 +7,5 @@ pub mod engine;
 pub mod ports;
 pub mod prompts;
 pub mod sessions;
+pub mod teams;
 pub mod workspaces;

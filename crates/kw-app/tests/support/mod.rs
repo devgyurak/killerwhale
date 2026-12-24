@@ -120,6 +120,11 @@ impl FakeProcesses {
         self.0.lock().unwrap().get_or_insert_default().push(made);
     }
 
+    /// Puts a program into the process group of another one, as a script without job control does.
+    pub fn join(&self, pid: u32, group: u32) {
+        self.change(pid, |made| made.group = group);
+    }
+
     fn change(&self, pid: u32, change: impl Fn(&mut Made)) {
         self.0.lock().unwrap().iter_mut().flatten().filter(|made| made.process.pid == pid).for_each(change);
     }
@@ -229,10 +234,13 @@ pub struct FakeTerminals {
     pub typed: Arc<Mutex<Vec<u8>>>,
     /// Process group in front of every terminal.
     pub front: Arc<AtomicU32>,
+    /// Runs the next time somebody asks which program is in front.
+    pub while_looking: Arc<Mutex<Option<Hook>>>,
 }
 
 struct FakeTerminal {
     front: Arc<AtomicU32>,
+    while_looking: Arc<Mutex<Option<Hook>>>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
@@ -252,6 +260,7 @@ impl Terminals for FakeTerminals {
             refuse_input: self.refuse_input.clone(),
             typed: self.typed.clone(),
             front: self.front.clone(),
+            while_looking: self.while_looking.clone(),
         }))
     }
 
@@ -299,6 +308,10 @@ impl Terminal for FakeTerminal {
     }
 
     fn foreground(&self) -> Option<u32> {
+        let hook = self.while_looking.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         Some(self.front.load(Ordering::SeqCst))
     }
 

@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use kw_app::agents::AgentPorts;
+use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::ports::TerminalNotice;
-use kw_app::prompts::Prompts;
+use kw_app::prompts::{Manner, Prompts};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
@@ -59,6 +60,7 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
     let agents = AgentPorts { store, clock: clock.clone(), ids, processes: processes.clone() };
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     let new = NewTerminal {
+        id: None,
         workspace: None,
         dir: "/w/app".into(),
         command: Vec::new(),
@@ -78,7 +80,9 @@ fn setup(command: &str, event: Option<&str>) -> Setup {
 
 impl Setup {
     fn send(&self, unsure: bool) -> Result<(), String> {
-        Prompts::default().send(&self.sessions, &self.agent, "fix `it`", unsure).map_err(|e| e.message)
+        Prompts::default()
+            .send(&self.sessions, &self.agent, "fix `it`", if unsure { Manner::Unsure } else { Manner::Careful })
+            .map_err(|e| Failure::from(e).message)
     }
 
     fn typed(&self) -> String {
@@ -229,7 +233,9 @@ fn given_terminal_restarted_after_the_paste_when_prompting_then_enter_does_not_r
     // Given
     let s = setup("claude", Some("SessionStart"));
     let (sessions, terminals) = (s.sessions.clone(), s.terminals.clone());
-    s.after_typing(move || restart(&sessions, &terminals));
+    // Nobody can restart it while something is being typed, so this happens at the next look at it.
+    let while_looking = s.terminals.while_looking.clone();
+    s.after_typing(move || *while_looking.lock().unwrap() = Some(Box::new(move || restart(&sessions, &terminals))));
 
     // When
     let refused = s.send(false).unwrap_err();
@@ -284,7 +290,7 @@ fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated(#[case] 
     let s = setup("codex", Some("SessionStart"));
 
     // When
-    let sent = Prompts::default().send(&s.sessions, &s.agent, text, false);
+    let sent = Prompts::default().send(&s.sessions, &s.agent, text, Manner::Careful);
 
     // Then
     assert!(sent.is_ok());

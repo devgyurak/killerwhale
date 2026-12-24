@@ -1,6 +1,7 @@
 //! Coding agents: which ones exist, what they say about themselves, and what they are doing.
 
 mod catalog;
+mod crew;
 mod hook;
 mod status;
 mod title;
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
+pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{HookReport, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
 pub use title::{read_title, title_shows_questions, title_shows_rest};
@@ -44,6 +46,9 @@ pub struct Agent {
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.
     #[serde(default)]
     pub cut_off: bool,
+    /// Who works for it. Never stored.
+    #[serde(default)]
+    pub crew: Crew,
 }
 
 impl Agent {

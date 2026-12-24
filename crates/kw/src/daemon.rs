@@ -13,8 +13,9 @@ use kw_agents::{LoginShell, Programs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::changes::Changes;
-use kw_app::engine::Engine;
+use kw_app::engine::{Engine, Parts};
 use kw_app::sessions::{SessionPorts, Sessions};
+use kw_app::teams::{TeamPorts, Teams};
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
@@ -31,6 +32,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+/// How soon a resting agent hears about its mail.
+const MAIL_INTERVAL: Duration = Duration::from_secs(1);
 const LIMITS_INTERVAL: Duration = Duration::from_secs(300);
 /// A new daemon looks at all worktrees before it answers. One that fails is noticed at once.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,6 +77,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         processes: Arc::new(SystemProcesses),
     };
     let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
+    let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
+    let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let git = Arc::new(SystemGit::default());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -86,7 +91,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         sessions: sessions.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
-    Ok(Arc::new(Engine::new(workspaces, sessions, files, git, programs, changes, VERSION.into())))
+    let version = VERSION.into();
+    Ok(Arc::new(Engine::new(Parts { workspaces, sessions, teams, files, git, programs, changes, version })))
 }
 
 /// Ends every terminal in an orderly way and leaves.
@@ -149,6 +155,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             looking.tick();
             std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
+    let telling = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            telling.deliver_mail();
+            std::thread::sleep(MAIL_INTERVAL);
         }
     });
     let asking = engine.clone();

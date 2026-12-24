@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::{AgentPorts, Agents, Place};
 use kw_app::changes::Changes;
 use kw_app::sessions::Move;
-use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome, Signal};
+use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Parent, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
@@ -205,6 +205,38 @@ fn given_agent_whose_folder_is_gone_when_assigning_then_its_process_tells_where_
     assert_eq!(s.only().cwd.to_str(), Some(expected));
 }
 
+/// git may take long to say where the agent is, and the agent does not wait for that.
+#[test]
+fn given_first_event_that_takes_long_when_the_next_one_comes_then_they_count_in_their_order() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let (first, next) = (json!({"hook_event_name": "SessionStart"}), json!({"hook_event_name": "UserPromptSubmit"}));
+    let (done, is_done) = std::sync::mpsc::channel();
+    let is_done = std::sync::Mutex::new(is_done);
+
+    // When
+    std::thread::scope(|scope| {
+        let send_next = std::sync::Once::new();
+        let slow = |dir: &Path| {
+            send_next.call_once(|| {
+                let (s, next, done) = (&s, &next, done.clone());
+                scope.spawn(move || {
+                    s.report(200, next);
+                    done.send(()).unwrap();
+                });
+                // Without an order it is done by then.
+                let _ = is_done.lock().unwrap().recv_timeout(std::time::Duration::from_millis(500));
+            });
+            owner(dir)
+        };
+        s.agents.report(AgentKind::Claude, 200, &first, &places, &slow);
+    });
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Working);
+}
+
 #[test]
 fn given_run_that_only_prints_an_answer_when_it_reports_then_it_is_no_agent() {
     // Given
@@ -235,11 +267,13 @@ fn given_script_that_only_has_an_answer_printed_when_looking_then_it_is_no_agent
 
     // When
     s.processes.run(201, 200, LEADER, once, "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.report(201, &json!({"hook_event_name": "SessionStart"}));
     s.scan();
     let printing = s.agents.all();
     s.processes.end(201);
     s.processes.run(202, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(202, 200);
     s.scan();
 
     // Then
@@ -261,6 +295,7 @@ fn given_agent_that_reports_while_a_look_has_an_older_list_when_the_look_goes_on
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     is_known.then(|| s.scan_unsure(|| {}));
     s.processes.run(201, 200, LEADER, "claude -p prepare", "/w/app");
+    s.processes.join(201, 200);
     (!is_known).then(|| s.scan_unsure(|| {}));
 
     // When
@@ -268,6 +303,7 @@ fn given_agent_that_reports_while_a_look_has_an_older_list_when_the_look_goes_on
         s.processes.end(201);
         s.processes.end(202);
         s.processes.run(202, 200, LEADER, "claude", "/w/app/packages");
+        s.processes.join(202, 200);
         s.report(202, &json!({"hook_event_name": "SessionStart", "session_id": "conversation-1"}));
     });
 
@@ -277,6 +313,170 @@ fn given_agent_that_reports_while_a_look_has_an_older_list_when_the_look_goes_on
     assert_eq!((agent.conversation.as_deref(), agent.ended_at), (Some("conversation-1"), None));
 }
 
+/// All in the process group of the script, as a shell that is not interactive starts them.
+#[rstest]
+#[case::reports_after_a_look(true)]
+#[case::reports_first(false)]
+fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_it_reports_then_it_is_the_agent(
+    #[case] is_seen: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
+    s.processes.run(202, 201, LEADER, "claude", "/w/fix/packages/web");
+    [201, 202].into_iter().for_each(|pid| s.processes.join(pid, 200));
+    is_seen.then(|| s.scan());
+
+    // When
+    s.report(202, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.workspace), (Some(200), Some(WorkspaceId::new("ws_fix"))));
+    assert_eq!((agent.conversation.as_deref(), agent.status.activity), (Some("talk-1"), Activity::Working));
+    assert_eq!(agent.crew, Crew::default());
+}
+
+/// Installed with npm it is a launcher and the program.
+#[rstest]
+#[case::reports_after_a_look(true)]
+#[case::reports_first(false)]
+fn given_script_that_starts_a_launcher_through_a_program_nobody_knows_when_it_reports_then_all_are_one_agent(
+    #[case] is_seen: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i codex", "/w/app");
+    s.processes.run(202, 201, LEADER, "node /opt/bin/codex", "/w/fix/packages/web");
+    s.processes.run(203, 202, LEADER, "/opt/lib/codex-aarch64-apple-darwin", "/w/fix/packages/web");
+    (201..=203).for_each(|pid| s.processes.join(pid, 200));
+    is_seen.then(|| s.scan());
+
+    // When
+    let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"});
+    s.agents.report(AgentKind::Codex, 203, &event, &places, &owner);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.workspace), (Some(200), Some(WorkspaceId::new("ws_fix"))));
+    assert_eq!((agent.conversation.as_deref(), agent.status.activity), (Some("talk-1"), Activity::Working));
+    assert_eq!(agent.crew, Crew::default());
+}
+
+#[test]
+fn given_agent_behind_a_program_nobody_knows_when_it_starts_others_then_only_those_are_below_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
+    s.processes.run(202, 201, LEADER, "claude", "/w/app/packages");
+    s.processes.run(203, 202, LEADER, "claude -p title", "/w/app");
+    (201..=203).for_each(|pid| s.processes.join(pid, 200));
+
+    // When
+    s.processes.run(204, 202, LEADER, "/bin/zsh -c codex", "/w/app");
+    s.processes.run(205, 204, LEADER, "codex", "/w/app");
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    let below: Vec<_> = agent.crew.members().iter().map(|one| (one.id.starts_with("pid:205@"), &one.parent)).collect();
+    assert_eq!(below, [(true, &Parent::Agent)]);
+}
+
+#[test]
+fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_looking_then_the_folder_of_the_agent_counts()
+{
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
+    s.processes.run(202, 201, LEADER, "claude", "/w/fix/packages/web");
+    [201, 202].into_iter().for_each(|pid| s.processes.join(pid, 200));
+
+    // When
+    s.scan();
+
+    // Then
+    assert_eq!(s.only().workspace, Some(WorkspaceId::new("ws_fix")));
+}
+
+/// An agent starts the commands for its tasks in process groups of their own.
+#[rstest]
+#[case::by_the_agent_in_another_group(201, "claude", 203)]
+#[case::by_the_agent_and_only_prints(201, "claude -p title", 200)]
+#[case::by_the_script_in_another_group(200, "claude", 203)]
+#[case::by_the_script_and_only_prints(200, "claude -p title", 200)]
+fn given_agent_below_a_script_when_another_is_started_through_a_shell_then_that_one_does_not_speak_for_it(
+    #[case] parent: u32,
+    #[case] command: &str,
+    #[case] group: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "claude", "/w/app/packages");
+    s.processes.run(203, parent, LEADER, "/bin/zsh -c run", "/w/app");
+    s.processes.run(204, 203, LEADER, command, "/w/fix/packages/web");
+    s.processes.join(201, 200);
+    [203, 204].into_iter().for_each(|pid| s.processes.join(pid, group));
+    s.scan();
+
+    // When
+    s.report(204, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-2", "prompt": "Fix it"}));
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.conversation, agent.cwd.to_str()), (None, Some("/w/app/packages")));
+}
+
+/// Its name says nothing, but only an agent has our hook.
+#[test]
+fn given_agent_with_an_unknown_name_below_a_script_when_an_answer_is_printed_meanwhile_then_it_is_still_heard() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "/opt/agents/current", "/w/fix/packages/web");
+    s.processes.run(202, 201, LEADER, "claude -p title", "/w/app");
+    [201, 202].into_iter().for_each(|pid| s.processes.join(pid, 200));
+
+    // When
+    s.report(201, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+    s.scan();
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.conversation.as_deref(), agent.ended_at), (Some("talk-1"), None));
+    assert_eq!((agent.status.activity, agent.workspace), (Activity::Working, Some(WorkspaceId::new("ws_fix"))));
+}
+
+/// While git hangs, each question takes a minute, and the next events of the agent wait.
+#[rstest]
+#[case::program("claude")]
+#[case::installed_with_node("node /opt/bin/claude")]
+#[case::script_of_a_shell("/bin/sh /home/me/bin/claude")]
+fn given_agent_that_reports_first_when_its_workspace_is_looked_up_then_git_is_asked_only_once(#[case] command: &str) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, command, "/w/app/packages");
+    let asked = std::cell::Cell::new(0);
+    let counting = |dir: &Path| {
+        asked.set(asked.get() + 1);
+        owner(dir)
+    };
+
+    // When
+    s.agents.report(AgentKind::Claude, 200, &json!({"hook_event_name": "SessionStart"}), &places, &counting);
+
+    // Then
+    assert_eq!((asked.get(), s.only().workspace), (1, Some(WorkspaceId::new("ws_app"))));
+}
+
 #[test]
 fn given_agent_behind_a_program_nobody_knows_when_its_script_has_an_answer_printed_then_it_stays() {
     // Given
@@ -284,11 +484,13 @@ fn given_agent_behind_a_program_nobody_knows_when_its_script_has_an_answer_print
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
     s.processes.run(202, 201, LEADER, "claude", "/w/app");
+    [201, 202].iter().for_each(|pid| s.processes.join(*pid, 200));
     s.scan();
     let before = s.only().id;
 
     // When
     s.processes.run(203, 200, LEADER, "claude -p title", "/w/app");
+    s.processes.join(203, 200);
     s.scan();
 
     // Then
@@ -302,6 +504,7 @@ fn given_run_below_a_script_that_only_prints_when_it_reports_often_then_the_proc
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     s.processes.run(201, 200, LEADER, "claude -p review", "/w/app");
+    s.processes.join(201, 200);
     s.scan();
     let before = s.processes.lists();
 
@@ -318,6 +521,7 @@ fn given_agent_below_a_script_when_it_has_an_answer_printed_then_it_stays() {
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     s.processes.run(201, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.scan();
     let before = s.only();
 
@@ -327,7 +531,8 @@ fn given_agent_below_a_script_when_it_has_an_answer_printed_then_it_stays() {
     s.scan();
 
     // Then
-    assert_eq!(s.only(), before);
+    let now = s.only();
+    assert_eq!((now.id, now.workspace, now.ended_at), (before.id, Some(WorkspaceId::new("ws_fix")), None));
 }
 
 /// git never answers in a repository of somebody else.
@@ -395,6 +600,7 @@ fn given_agent_with_a_launcher_that_starts_another_agent_when_looking_then_it_is
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "node /opt/bin/codex", "/w/app/packages");
     s.processes.run(201, 200, LEADER, "/opt/lib/codex-aarch64-apple-darwin", "/w/app/packages");
+    s.processes.join(201, 200);
     s.processes.run(202, 201, LEADER, "/bin/zsh -c claude", "/w/app");
     s.processes.run(203, 202, LEADER, "claude", "/w/app");
 
@@ -420,6 +626,7 @@ fn given_script_that_starts_the_agent_in_another_worktree_when_looking_then_the_
 
     // When
     s.processes.run(201, 200, LEADER, "/opt/lib/codex", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.scan();
 
     // Then
@@ -444,6 +651,7 @@ fn given_agent_that_runs_as_a_script_when_it_starts_another_one_elsewhere_then_i
 
     // When
     s.processes.run(201, 200, LEADER, other, "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.scan();
 
     // Then
@@ -458,6 +666,7 @@ fn given_agent_taken_for_the_one_a_script_started_when_the_script_speaks_itself_
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
     s.processes.run(201, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.scan();
     let before = s.only().workspace;
 
@@ -478,16 +687,19 @@ fn given_agent_below_a_script_that_has_spoken_when_it_starts_another_one_elsewhe
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     s.processes.run(201, 200, LEADER, "node /opt/bin/claude", "/w/app/packages");
+    s.processes.join(201, 200);
     s.scan();
     s.report(201, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}));
 
     // When
     s.processes.run(202, 201, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(202, 200);
     s.scan();
     let with_another = s.only();
     s.processes.end(202);
     s.processes.end(201);
     s.processes.run(203, 200, LEADER, "node /opt/bin/claude", "/w/fix/packages");
+    s.processes.join(203, 200);
     s.scan();
 
     // Then
@@ -511,6 +723,7 @@ fn given_agent_not_known_yet_when_one_it_has_started_speaks_first_then_the_agent
     let of_agent = agent.iter().zip([(200, LEADER), (201, 200)]);
     of_agent.for_each(|(program, (pid, parent))| s.processes.run(pid, parent, LEADER, program, "/w/app/packages"));
     s.processes.run(speaker, speaker - 1, LEADER, other, "/w/fix/packages/web");
+    (201..=speaker).for_each(|pid| s.processes.join(pid, 200));
 
     // When
     s.report(speaker, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Check it"}));
@@ -529,6 +742,7 @@ fn given_agent_that_is_a_script_taken_for_the_one_it_started_when_it_speaks_itse
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "node /opt/bin/claude", "/w/app/packages");
     s.processes.run(201, 200, LEADER, "node /opt/bin/claude", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     let speaks = |pid| s.report(pid, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}));
     speaks(201);
     let before = s.only();
@@ -553,6 +767,7 @@ fn given_script_that_becomes_an_agent_that_is_a_script_when_looking_then_the_age
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
     (pid == 201).then(|| s.processes.run(201, 200, LEADER, "/bin/sh /home/me/bin/claude", "/w/app"));
+    (pid == 201).then(|| s.processes.join(201, 200));
     s.scan();
 
     // When
@@ -572,6 +787,7 @@ fn given_script_whose_agent_ended_when_looking_then_it_is_where_the_script_is() 
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "/bin/sh /opt/bin/codex", "/w/app");
     s.processes.run(201, 200, LEADER, "/opt/lib/codex", "/w/fix/packages/web");
+    s.processes.join(201, 200);
     s.scan();
     let before = s.only().workspace;
 
@@ -905,6 +1121,132 @@ fn given_nobody_has_looked_yet_when_asking_who_works_in_a_workspace_then_it_is_u
 
     // Then
     assert_eq!((before, after), (Known::Unknown, Known::Yes(Vec::new())));
+}
+
+#[test]
+fn given_agent_that_starts_one_of_its_own_kind_for_a_task_when_looking_then_that_is_its_subagent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "claude -p check", "/w/app");
+
+    // When
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    let nested: Vec<_> = agent.crew.members().iter().map(|member| member.id.as_str().to_owned()).collect();
+    assert_eq!(agent.pid, Some(200));
+    assert_eq!(nested.len(), 1);
+    assert!(nested[0].starts_with("pid:201@"), "{nested:?}");
+}
+
+#[test]
+fn given_agent_that_starts_another_one_in_a_subfolder_of_another_project_when_looking_then_that_belongs_there() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "codex exec check", "/w/fix/packages/web");
+    s.processes.run(202, 200, LEADER, "codex exec check", "/elsewhere/lib");
+    s.processes.run(203, 200, LEADER, "codex exec check", "");
+
+    // When
+    s.scan();
+
+    // Then
+    let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
+    let owners: Vec<_> = node.children.iter().map(|child| child.workspace.as_ref().map(ToString::to_string)).collect();
+    assert_eq!(owners, [Some("ws_fix".to_owned()), None, Some("ws_app".to_owned())]);
+}
+
+/// git may need a minute to say that it cannot tell, and the next events of the agent wait for this one.
+#[test]
+fn given_run_that_is_not_shown_when_it_starts_an_agent_then_nobody_asks_for_that_ones_workspace() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude -p check", "/w/app");
+    s.processes.run(201, 200, LEADER, "codex exec test", "/w/fix/packages");
+    let asked = std::cell::Cell::new(0);
+
+    // When
+    (0..20).for_each(|_| {
+        s.agents.scan(&places, &|_| {
+            asked.set(asked.get() + 1);
+            None
+        });
+    });
+
+    // Then
+    assert_eq!((s.agents.all(), asked.get()), (vec![], 0));
+}
+
+/// The workspaces known so far answer in between, and git does not.
+#[test]
+fn given_subagent_placed_by_what_is_known_when_git_cannot_tell_then_it_keeps_its_workspace() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "codex exec test", "/w/fix/packages");
+    s.agents.scan(&places, &|_| None);
+    s.agents.assign(owner, |_| true, |_| false);
+    let own = |agent: Agent| agent.crew.members()[0].workspace.clone();
+    let before = own(s.only());
+
+    // When
+    let seen: Vec<_> = (0..12)
+        .map(|_| {
+            s.agents.scan(&places, &|_| None);
+            own(s.only())
+        })
+        .collect();
+
+    // Then
+    assert_eq!(before, Some(WorkspaceId::new("ws_fix")));
+    assert_eq!(seen, vec![before; 12]);
+}
+
+#[test]
+fn given_owner_that_cannot_be_told_when_an_agent_reports_first_then_it_is_asked_only_once() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    let asked = std::cell::Cell::new(0);
+    let cannot_tell = |_: &Path| {
+        asked.set(asked.get() + 1);
+        // Meanwhile the owners are applied again, as after every look.
+        s.agents.assign(|_| None, |_| true, |_| true);
+        None
+    };
+
+    // When
+    s.agents.report(AgentKind::Claude, 200, &json!({"hook_event_name": "Stop"}), &places, &cannot_tell);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((asked.get(), agent.workspace, agent.status.activity), (1, None, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_started_agent_whose_owner_cannot_be_told_yet_when_looking_again_then_it_belongs_to_nobody_until_then() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, 200, LEADER, "codex exec check", "/w/fix/packages/web");
+    let shown = || {
+        let node = &kw_core::graph::forest(&[s.only()], &kw_core::orchestration::Overview::default())[0];
+        node.children[0].workspace.as_ref().map(ToString::to_string)
+    };
+
+    // When
+    s.agents.scan(&places, &|dir| owner(dir).filter(|_| dir.starts_with("/w/app")));
+    let first = shown();
+    // git has not answered, and the folder is below one that is known.
+    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_app"))), |_| true, |dir| dir.starts_with("/w/fix"));
+    let guessed = shown();
+    s.scan();
+
+    // Then
+    assert_eq!((first, guessed, shown()), (None, None, Some("ws_fix".to_owned())));
 }
 
 #[rstest]

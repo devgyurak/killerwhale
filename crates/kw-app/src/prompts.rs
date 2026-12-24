@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
 use kw_core::id::{AgentId, SessionId};
-use kw_core::session::{paste, pasted};
+use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
 use crate::sessions::{Sessions, TerminalInput};
@@ -20,10 +20,37 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// How long a prompt waits for the one before it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// A prompt that was not submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    pub failure: Failure,
+    /// Its text is in the terminal.
+    pub typed: bool,
+}
+
+impl From<Unsent> for Failure {
+    fn from(unsent: Unsent) -> Self {
+        let Unsent { failure, typed } = unsent;
+        let message = if typed { "the text was typed but not submitted: " } else { "" };
+        Self { message: format!("{message}{}", failure.message), ..failure }
+    }
+}
+
 #[derive(Default)]
 pub struct Prompts {
     /// Terminals a prompt is being typed into.
     busy: Mutex<HashSet<SessionId>>,
+}
+
+/// Whom a prompt may be typed to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manner {
+    /// Only somebody who asks nothing.
+    Careful,
+    /// Also somebody who may be asking something.
+    Unsure,
+    /// Only somebody who rests, and on whose input line nothing is written.
+    Resting,
 }
 
 struct Turn<'a> {
@@ -53,8 +80,8 @@ fn may_be_asking(agent: &Agent) -> bool {
     }
 }
 
-/// The agent and its terminal, if a prompt would reach it now. `unsure` accepts one that may be asking something.
-fn ready(sessions: &Arc<Sessions>, id: &AgentId, unsure: bool) -> Result<(Agent, TerminalInput), Failure> {
+/// The agent and its terminal, if a prompt would reach it now.
+fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
     let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
@@ -65,7 +92,7 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, unsure: bool) -> Result<(Agent,
     match agent.status.activity {
         // Enter would answer the question, and may allow something nobody has read.
         Activity::NeedsYou(_) => return Err(conflict("is waiting for an answer in its terminal")),
-        _ if !unsure && may_be_asking(&agent) => {
+        _ if manner != Manner::Unsure && may_be_asking(&agent) => {
             return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal"));
         }
         _ => {}
@@ -74,6 +101,16 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, unsure: bool) -> Result<(Agent,
     let input = sessions.input(&session)?;
     if !agents.is_in_front(&agent, input.foreground()) {
         return Err(conflict("is not in front in its terminal; it may be suspended"));
+    }
+    Ok((agent, input))
+}
+
+/// Same, before anything is typed.
+fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
+    let (agent, input) = ready(sessions, id, manner)?;
+    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+    if manner == Manner::Resting && (!rests || sessions.has_draft(input.session())) {
+        return Err(Failure::new(FailureKind::Conflict, format!("agent {id} is busy, or somebody is typing there")));
     }
     Ok((agent, input))
 }
@@ -91,25 +128,34 @@ impl Prompts {
         Ok(Turn { prompts: self, session: session.clone() })
     }
 
-    /// Types a prompt and submits it. An error tells whether the text is already in the terminal.
-    pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, unsure: bool) -> Result<(), Failure> {
-        let _turn = self.turn(ready(sessions, id, unsure)?.1.session())?;
-        let (_, input) = ready(sessions, id, unsure)?;
+    /// Would a prompt be typed now?
+    pub fn check(&self, sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(), Failure> {
+        free(sessions, id, manner).map(drop)
+    }
+
+    /// Types a prompt and submits it.
+    pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
+        let not_typed = |failure| Unsent { failure, typed: false };
+        let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
+        let bytes = paste(text);
+        let mut own = Draft::default();
+        own.type_in(&bytes);
         // A queue that is full means that the program does not read, so there is no waiting for it.
-        input.write_whole(&paste(text))?;
+        input.write_whole(&bytes).map_err(not_typed)?;
         sessions.wait(PASTE_PAUSE);
-        let unsent = |failure: Failure| Failure {
-            message: format!("the text was typed but not submitted: {}", failure.message),
-            ..failure
-        };
-        let (agent, now) = ready(sessions, id, unsure).map_err(unsent)?;
+        let typed = |failure| Unsent { failure, typed: true };
+        let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
+        let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
         if !now.is_same_run(&input) {
-            return Err(unsent(Failure::new(FailureKind::Conflict, "the terminal was restarted")));
+            return Err(conflict("the terminal was restarted"));
         }
-        // What somebody typed after the paste is not ours to submit.
-        if !input.submit_untouched(untouched).map_err(unsent)? {
-            return Err(unsent(Failure::new(FailureKind::Conflict, "somebody typed something there")));
+        // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
+        // anything more on it is somebody else's, too.
+        let is_ours = |line: &Draft| manner != Manner::Resting || line.len() == own.len();
+        if !input.submit_untouched(untouched, is_ours).map_err(typed)? {
+            return Err(conflict("somebody is typing there, too"));
         }
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
@@ -121,8 +167,8 @@ impl Prompts {
             std::thread::sleep(LOOK_AGAIN);
         }
         // On an empty input line another Enter does nothing.
-        if is_silent() && ready(sessions, id, unsure).is_ok_and(|(_, now)| now.is_same_run(&input)) {
-            input.submit_untouched(untouched)?;
+        if is_silent() && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input)) {
+            input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(typed)?;
         }
         Ok(())
     }

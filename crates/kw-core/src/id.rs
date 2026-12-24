@@ -38,4 +38,12 @@ ids! {
     SessionId => "ses",
     /// One run of a coding agent.
     AgentId => "agt",
+    /// Work of several agents towards one goal.
+    RunId => "run",
+    TaskId => "tsk",
+    /// One attempt of one agent at one task.
+    WorkerId => "wrk",
+    MailId => "msg",
+    /// A question to the user that holds up a task.
+    DecisionId => "dec",
 }

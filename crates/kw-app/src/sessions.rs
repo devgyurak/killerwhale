@@ -9,7 +9,7 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
+use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -50,6 +50,8 @@ struct Table {
     standing: HashMap<SessionId, WorkspaceId>,
     /// Terminals being started. They have a record and count as live already.
     starting: HashSet<SessionId>,
+    /// Terminals in which somebody has typed text and not submitted it.
+    drafts: HashMap<SessionId, Draft>,
     /// Workspaces being removed. No terminal may start there.
     closing: HashSet<WorkspaceId>,
     /// The daemon is ending. No terminal may start any more.
@@ -112,6 +114,8 @@ impl Drop for Closing<'_> {
 }
 
 pub struct NewTerminal<'a> {
+    /// None makes a new one.
+    pub id: Option<SessionId>,
     pub workspace: Option<&'a Workspace>,
     pub dir: PathBuf,
     pub command: Vec<String>,
@@ -238,10 +242,14 @@ impl Sessions {
         Ok(Closing { sessions: self, workspace: workspace.clone() })
     }
 
+    /// A name for a new terminal.
+    pub fn fresh_id(&self) -> SessionId {
+        SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()))
+    }
+
     pub fn create(self: &Arc<Self>, new: NewTerminal<'_>) -> Result<Session, Failure> {
-        let id = SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()));
         let session = Session {
-            id,
+            id: new.id.unwrap_or_else(|| self.fresh_id()),
             workspace: new.workspace.map(|w| w.id.clone()),
             start_dir: new.dir.clone(),
             cwd: new.dir,
@@ -410,6 +418,7 @@ impl Sessions {
         let session = session.clone();
         if !session.is_running() {
             table.live.remove(id);
+            table.drafts.remove(id);
         }
         // Stored under the lock, so an older state cannot be written over a newer one.
         if keep && let Ok(change) = record(&session) {
@@ -453,14 +462,67 @@ impl Sessions {
         Ok((Attachment { size: session.size, snapshot, events }, None))
     }
 
+    pub fn write(self: &Arc<Self>, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
+        self.input(id)?.write_whole(bytes)
+    }
+
     pub(crate) fn wait(&self, time: std::time::Duration) {
         self.ports.clock.wait(time);
     }
 
-    fn typed(&self, id: &SessionId, bytes: &[u8]) {
+    /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
+    /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
+    /// condition it is our own Enter, which does not count as typing.
+    fn type_in(
+        &self,
+        id: &SessionId,
+        terminal: &Arc<dyn Terminal>,
+        bytes: &[u8],
+        only_if: Option<LineCheck<'_>>,
+    ) -> Result<bool, TerminalError> {
+        // What answers a question is no draft.
+        let is_answer = self.agents.is_asking(id);
+        let mut table = self.table();
+        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
+        // The terminal may have been restarted, and the line of the new one is another.
+        let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+            return Err(TerminalError::Ended);
+        };
+        if only_if.is_some_and(|allows| !allows(live, &draft)) {
+            return Ok(false);
+        }
+        terminal.write(bytes)?;
+        live.typed += u64::from(only_if.is_none());
+        let was_empty = draft.is_empty();
+        draft.type_in(bytes);
+        if was_empty && is_answer {
+            draft.forget_text();
+        }
+        if draft == Draft::default() {
+            table.drafts.remove(id);
+        } else {
+            table.drafts.insert(id.clone(), draft);
+        }
+        drop(table);
         if is_interrupt(bytes) {
             self.agents.interrupted(id);
         }
+        Ok(true)
+    }
+
+    /// Text typed now would be mixed with what somebody is writing.
+    pub fn has_draft(&self, id: &SessionId) -> bool {
+        self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
+    }
+
+    /// The terminal as it runs now. It stays that one when somebody starts the session again.
+    pub(crate) fn running_terminal(&self, id: &SessionId) -> Option<Arc<dyn Terminal>> {
+        self.live(id).ok()
+    }
+
+    /// The daemon is ending, and its terminals end because of that.
+    pub fn is_shut(&self) -> bool {
+        self.table().shut
     }
 
     pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {
@@ -764,6 +826,9 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
     programs.into_iter().chain(agents).collect()
 }
 
+/// Decides by the terminal and what is on its input line.
+type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -774,19 +839,7 @@ pub struct TerminalInput {
 impl TerminalInput {
     /// All of it, or nothing when the program has not read what it got before and there is no room for it.
     pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
-        self.type_in(bytes).map_err(terminal_failure)?;
-        self.sessions.typed(&self.id, bytes);
-        Ok(())
-    }
-
-    /// Counted together with it, so that nobody takes the line for untouched in between.
-    fn type_in(&self, bytes: &[u8]) -> Result<(), TerminalError> {
-        let mut table = self.sessions.table();
-        let live = table.live.get_mut(&self.id).filter(|live| Arc::ptr_eq(&live.terminal, &self.terminal));
-        let live = live.ok_or(TerminalError::Ended)?;
-        live.terminal.write(bytes)?;
-        live.typed += 1;
-        Ok(())
+        self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -794,13 +847,12 @@ impl TerminalInput {
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
-                match self.type_in(piece) {
+                match self.sessions.type_in(&self.id, &self.terminal, piece, None) {
                     Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
-                    other => break other.map_err(terminal_failure)?,
+                    other => break other.map(drop).map_err(terminal_failure)?,
                 }
             }
         }
-        self.sessions.typed(&self.id, bytes);
         Ok(())
     }
 
@@ -822,14 +874,11 @@ impl TerminalInput {
         self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
     }
 
-    /// Presses Enter, unless somebody has typed something since that count. Tells whether it did.
-    pub fn submit_untouched(&self, count: u64) -> Result<bool, Failure> {
-        let table = self.sessions.table();
-        let is_untouched = |live: &&Live| Arc::ptr_eq(&live.terminal, &self.terminal) && live.typed == count;
-        let Some(live) = table.live.get(&self.id).filter(is_untouched) else { return Ok(false) };
-        // Still under the lock, which whoever types next has to wait for.
-        live.terminal.write(b"\r").map_err(terminal_failure)?;
-        Ok(true)
+    /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
+    /// `line` allows. Tells whether it did. It does not count as typing.
+    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, Failure> {
+        let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched)).map_err(terminal_failure)
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

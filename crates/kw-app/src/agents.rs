@@ -4,14 +4,15 @@
 //! workspace it is in from the folder it was started in. Neither comes from an environment variable or from a comparison
 //! with the root of a workspace, so an agent started in any subfolder, by any shell, is recognized.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
-    Agent, AgentKind, Signal, Source, Status, is_script, read_hook, read_title, recognize, runs_once,
+    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, is_script, read_hook, read_title, recognize,
+    runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::Limits;
@@ -104,6 +105,8 @@ struct Table {
     itself: HashMap<u32, Body>,
     /// Agents whose workspace could not be told yet, and how often that was tried.
     unplaced: HashMap<AgentId, u32>,
+    /// The same for programs that agents started, by their names among the subagents.
+    strays: HashMap<String, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
     /// Status a program sent before its agent was found.
@@ -165,6 +168,48 @@ pub struct Agents {
     scanning: Mutex<()>,
     /// How many looks have begun.
     scans: AtomicU64,
+    arrivals: Arrivals,
+}
+
+/// Lets the events of one process through in the order they came. The first one may wait for git, and would otherwise be
+/// applied after what the agent did next.
+#[derive(Default)]
+struct Arrivals {
+    count: AtomicU64,
+    /// By process, the events that are not applied yet.
+    waiting: Mutex<HashMap<u32, VecDeque<u64>>>,
+    changed: Condvar,
+}
+
+struct Turn<'a> {
+    arrivals: &'a Arrivals,
+    pid: u32,
+}
+
+impl Arrivals {
+    fn turn(&self, pid: u32) -> Turn<'_> {
+        let mut waiting = lock(&self.waiting);
+        let own = self.count.fetch_add(1, Ordering::Relaxed);
+        waiting.entry(pid).or_default().push_back(own);
+        let is_later = |waiting: &mut HashMap<u32, VecDeque<u64>>| {
+            waiting.get(&pid).and_then(VecDeque::front).is_some_and(|first| *first != own)
+        };
+        drop(self.changed.wait_while(waiting, is_later).unwrap_or_else(PoisonError::into_inner));
+        Turn { arrivals: self, pid }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut waiting = lock(&self.arrivals.waiting);
+        if let Some(events) = waiting.get_mut(&self.pid) {
+            events.pop_front();
+            if events.is_empty() {
+                waiting.remove(&self.pid);
+            }
+        }
+        self.arrivals.changed.notify_all();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -175,9 +220,16 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
     Some(Change::Put { kind, id: id.to_owned(), json: serde_json::to_string(value).ok()? })
 }
 
-/// Without the prompt, which stays in memory.
+/// Without the prompts, which stay in memory.
 fn record(agent: &Agent) -> Option<Change> {
-    put(AGENT, agent.id.as_str(), &Agent { task: None, ..agent.clone() })
+    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), ..agent.clone() })
+}
+
+/// Counts another try. git may never answer in a folder, as in a repository of somebody else. Then it is asked less and
+/// less.
+fn is_due(tries: &mut u32) -> bool {
+    *tries += 1;
+    *tries <= EAGER_TRIES || (*tries).is_multiple_of(EAGER_TRIES)
 }
 
 /// What only an agent that runs can change.
@@ -201,7 +253,11 @@ enum Family {
     /// It belongs to the agent with this process.
     Of(u32, AgentKind),
     /// It belongs to an agent that another agent started.
-    Nested,
+    Nested {
+        /// The agent at the top.
+        root: u32,
+        program: Program,
+    },
     None,
 }
 
@@ -211,9 +267,34 @@ fn tops(places: &[Place]) -> HashSet<u32> {
     places.iter().map(|place| place.leader).chain([std::process::id()]).collect()
 }
 
+/// Could a process and its parent be one agent? One that an agent starts for a task gets a process group of its own.
+fn is_one_program(host: &dyn Processes, pid: u32, parent: u32) -> bool {
+    host.group_of(pid).zip(host.group_of(parent)).is_none_or(|(own, above)| own == above)
+}
+
+/// Takes out the programs we do not know through which a shell script started its agent, like `caffeinate -i claude`. No
+/// agent is written for a shell. What the agent itself starts for a task has a process group of its own.
+fn drop_wrappers(host: &dyn Processes, processes: &HashMap<u32, &Process>, chain: &mut Vec<(u32, Option<AgentKind>)>) {
+    let mut at = 1;
+    while at < chain.len() {
+        let length = chain[at..].iter().take_while(|(_, kind)| kind.is_none()).count();
+        if length > 0
+            && let ((own, Some(kind)), Some((above, kind_above))) = (chain[at - 1], chain.get(at + length).copied())
+        {
+            let is_shell_script = processes.get(&above).is_some_and(|script| is_shell(&script.arguments));
+            // One that only prints an answer may have been started for the agent as well.
+            let prints = processes.get(&own).is_some_and(|own| runs_once(kind, &own.arguments));
+            if kind_above == Some(kind) && is_shell_script && !prints && is_one_program(host, own, above) {
+                chain.drain(at..at + length);
+            }
+        }
+        at += 1;
+    }
+}
+
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
 /// whoever started killerwhale, which may be an agent too.
-fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
+fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
     let mut chain = Vec::new();
     let mut next = processes.get(&pid);
     while let Some(process) = next.filter(|_| chain.len() < ANCESTORS) {
@@ -221,14 +302,21 @@ fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) 
         next =
             processes.get(&process.parent).filter(|_| !leaders.contains(&process.pid) && process.parent != process.pid);
     }
-    let Some(first) = chain.iter().position(|(_, kind)| kind.is_some()) else { return Family::None };
-    let kind = chain[first].1;
     // Agents installed as a script start their real program as a child, which is the same agent.
-    let same = chain[first..].iter().take_while(|(_, other)| *other == kind).count();
-    let top = first + same - 1;
-    match kind {
-        Some(kind) if chain[top + 1..].iter().all(|(_, other)| other.is_none()) => Family::Of(chain[top].0, kind),
-        _ => Family::Nested,
+    let is_same = |(pid, kind): &(u32, Option<AgentKind>), (above, kind_above): &(u32, Option<AgentKind>)| {
+        kind == kind_above && (kind.is_none() || is_one_program(host, *pid, *above))
+    };
+    drop_wrappers(host, processes, &mut chain);
+    let same = chain.chunk_by(is_same);
+    let agents: Vec<_> = same.filter_map(|same| same.last()).filter_map(|(pid, kind)| Some((*pid, (*kind)?))).collect();
+    match agents.as_slice() {
+        [] => Family::None,
+        [(pid, kind)] => Family::Of(*pid, *kind),
+        [(pid, kind), above @ .., (root, _)] => {
+            let parent = above.first().map(|(pid, _)| (*pid, host.started(*pid)));
+            let program = Program { pid: *pid, started: host.started(*pid), parent, kind: kind.label() };
+            Family::Nested { root: *root, program }
+        }
     }
 }
 
@@ -240,7 +328,12 @@ fn speaking<'a>(processes: &HashMap<u32, &'a Process>, root: u32, pid: u32, kind
     let mut line: Vec<_> = line.copied().collect();
     line.truncate(line.iter().position(|process| process.pid == root)? + 1);
     // A shell of the agent may run the hook.
+    let nearest = line.iter().find(|process| !is_shell(&process.arguments)).copied();
     line.retain(|process| process.pid == root || recognize(&process.arguments) == Some(kind));
+    if line.len() == 1 && nearest.is_some() && is_shell(&line[0].arguments) {
+        // The agent runs under a name that we do not know. Shells have no hooks.
+        return nearest;
+    }
     let is_agent = |process: &&&Process| !runs_once(kind, &process.arguments);
     let program = line.iter().rev().filter(is_agent).find(|process| !is_script(&process.arguments));
     program.or_else(|| line.first().filter(is_agent)).copied()
@@ -253,16 +346,31 @@ fn is_below(processes: &HashMap<u32, &Process>, pid: u32, other: u32) -> bool {
 }
 
 /// The process that is the agent itself, below the scripts that started it. They may have started it in another folder.
-fn itself<'a>(processes: &HashMap<u32, &'a Process>, root: &'a Process, kind: AgentKind) -> &'a Process {
+fn itself<'a>(
+    host: &dyn Processes,
+    processes: &HashMap<u32, &'a Process>,
+    root: &'a Process,
+    kind: AgentKind,
+) -> &'a Process {
     let mut process = root;
+    // Whether `other` comes next below it. A shell script may start it through programs we do not know.
+    let is_started_by = |other: &Process, process: &Process| {
+        if !is_shell(&process.arguments) {
+            return other.parent == process.pid;
+        }
+        let line = std::iter::successors(processes.get(&other.parent), |above| processes.get(&above.parent));
+        let next = line.take(ANCESTORS).find(|above| recognize(&above.arguments).is_some());
+        next.is_some_and(|next| next.pid == process.pid)
+    };
     for _ in 0..ANCESTORS {
         if !is_script(&process.arguments) {
             break;
         }
         let is_next = |other: &&&Process| {
-            other.parent == process.pid
-                && other.interactive
+            other.interactive
                 && recognize(&other.arguments) == Some(kind)
+                && is_started_by(other, process)
+                && is_one_program(host, other.pid, process.pid)
                 // An agent that runs as a script asks others something this way.
                 && !runs_once(kind, &other.arguments)
         };
@@ -312,7 +420,14 @@ impl Agents {
             }
         }
         ports.store.commit(&updates).map_err(failed)?;
-        Ok(Self { ports, changes, table: Mutex::new(table), scanning: Mutex::new(()), scans: AtomicU64::new(0) })
+        Ok(Self {
+            ports,
+            changes,
+            table: Mutex::new(table),
+            scanning: Mutex::new(()),
+            scans: AtomicU64::new(0),
+            arrivals: Arrivals::default(),
+        })
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -340,6 +455,7 @@ impl Agents {
 
     /// An event from a hook of the agent whose process is `pid`.
     pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
+        let _turn = self.arrivals.turn(pid);
         self.forget_reused(pid);
         let is_known = self.is_known(pid);
         // Which of the processes speaks does not matter once that is settled.
@@ -367,6 +483,9 @@ impl Agents {
         }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
+        }
+        if let Some(event) = report.crew {
+            changed |= agent.crew.apply(event, now);
         }
         let update = record(agent).filter(|_| moved);
         self.save(update);
@@ -399,19 +518,21 @@ impl Agents {
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
         let leaders = tops(&places);
-        let (root, kind) = match family(&by_pid, &leaders, pid) {
+        let (root, kind) = match family(self.ports.processes.as_ref(), &by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
             // Somebody tries the hook by hand. The shell may still become an agent.
             Family::None if by_pid.get(&pid).is_some_and(|process| is_shell(&process.arguments)) => return false,
             // Started through a program we do not know. It has our hook, so it is the agent it says it is.
             Family::None => (pid, kind),
-            Family::Nested => {
+            Family::Nested { .. } => {
                 self.table().seen.insert(pid, Seen { started, root: None });
                 return false;
             }
         };
         let Some(process) = by_pid.get(&root) else { return false };
-        if self.left_to_print(&by_pid, process, kind, &before) {
+        let speaker = speaking(&by_pid, root, pid, kind);
+        let is_under_script = speaker.is_some_and(|speaker| speaker.pid != root);
+        if !is_under_script && self.left_to_print(&by_pid, process, kind, &before) {
             if by_pid.get(&pid).is_some_and(|process| runs_once(kind, &process.arguments)) {
                 // It will report more.
                 self.remember(pid, started, Met::No, root);
@@ -419,8 +540,7 @@ impl Agents {
             return false;
         }
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        let speaker = speaking(&by_pid, root, pid, kind);
-        let own = speaker.unwrap_or_else(|| itself(&by_pid, process, kind));
+        let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
         let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
         let known = self.table().itself.get(&root).copied();
         // One that was started by the agent may have spoken before it.
@@ -461,8 +581,9 @@ impl Agents {
             let before = self.table().assigned;
             let found = owner(dir);
             let table = self.table();
-            // An `assign` that comes later sees what is recorded now.
-            if table.assigned == before {
+            // An `assign` that comes later sees what is recorded now. Who cannot tell may need a minute to say so, and
+            // events of the agent wait meanwhile, so it is asked again later.
+            if table.assigned == before || found.is_none() {
                 return (table, found);
             }
         }
@@ -504,6 +625,13 @@ impl Agents {
             return false;
         }
         let mut table = self.table();
+        // The agent that has spoken still runs, under whatever name.
+        let body = table.itself.get(&root.pid).copied();
+        if body
+            .is_some_and(|body| body.is_settled && body.pid != root.pid && body.is_there(self.ports.processes.as_ref()))
+        {
+            return false;
+        }
         if table.by_pid(root.pid).is_some_and(|agent| before.get(&agent.id) != Some(&Sign::of(agent))) {
             return true;
         }
@@ -522,6 +650,13 @@ impl Agents {
     /// what was known before. When something else has been found out since then, that counts.
     fn take_folder(&self, root: u32, known: Option<Body>, body: Body, owner: Owner<'_>) {
         let Some(cwd) = self.ports.processes.cwd(body.pid) else { return };
+        let mut table = self.table();
+        if table.itself.get(&root).copied() == known && table.by_pid(root).is_none_or(|agent| agent.cwd == cwd) {
+            // Nothing to ask git for, which may take a minute.
+            table.itself.insert(root, body);
+            return;
+        }
+        drop(table);
         let (mut table, workspace) = self.table_with_owner(&cwd, owner);
         if table.itself.get(&root).copied() != known {
             return;
@@ -579,6 +714,7 @@ impl Agents {
             started_at: now,
             ended_at: None,
             cut_off: false,
+            crew: Crew::default(),
         };
         let (mut table, workspace) = self.table_with_owner(&agent.cwd, owner);
         if table.by_pid(process.pid).is_some() {
@@ -623,9 +759,7 @@ impl Agents {
         let Table { records, unplaced, .. } = &mut *table;
         let mut wanted = Vec::new();
         for (id, tries) in unplaced {
-            *tries += 1;
-            // git may never answer there, as in a repository of somebody else. Then it is asked less and less.
-            let is_due = *tries <= EAGER_TRIES || *tries % EAGER_TRIES == 0;
+            let is_due = is_due(tries);
             wanted.extend(records.get(id).filter(|_| is_due).map(|agent| (id.clone(), agent.cwd.clone())));
         }
         drop(table);
@@ -680,7 +814,7 @@ impl Agents {
 
         for (pid, kind) in self.known_scripts() {
             if let Some(root) = by_pid.get(&pid).filter(|root| !self.left_to_print(&by_pid, root, kind, &before)) {
-                self.went_on(root, itself(&by_pid, root, kind), owner);
+                self.went_on(root, itself(self.ports.processes.as_ref(), &by_pid, root, kind), owner);
             }
         }
 
@@ -688,9 +822,9 @@ impl Agents {
         self.settle_in(&places);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
-            let found = match family(&by_pid, &leaders, process.pid) {
+            let found = match family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid) {
                 Family::Of(root, kind) => by_pid.get(&root).map(|root| (*root, kind)),
-                Family::Nested | Family::None => None,
+                Family::Nested { .. } | Family::None => None,
             };
             // One that was part of another agent stands alone once that has ended.
             let was_nested = self.table().seen.get(&process.pid).is_some_and(|seen| seen.root.is_none());
@@ -704,25 +838,86 @@ impl Agents {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
                 // It may start an agent afterwards.
                 Some((root, kind)) if prints_only(&by_pid, root, kind) => Met::Later,
-                Some((root, kind)) => self.meet(root, itself(&by_pid, root, kind), kind, None, &places, owner),
+                Some((root, kind)) => self.meet(
+                    root,
+                    itself(self.ports.processes.as_ref(), &by_pid, root, kind),
+                    kind,
+                    None,
+                    &places,
+                    owner,
+                ),
                 None => Met::No,
             };
             self.remember(process.pid, started, met, found.map_or(process.pid, |(root, _)| root.pid));
         }
+
+        let mut nested: HashMap<_, Vec<_>> = HashMap::new();
+        for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
+            if let Family::Nested { root, program } =
+                family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid)
+            {
+                let programs = nested.entry(root).or_default();
+                if !programs.contains(&program) {
+                    programs.push(program);
+                }
+            }
+        }
+
+        // An agent can start another one in any folder, also in another project.
+        let (wanted, before) = self.strays(&nested);
+        let placed: HashMap<_, _> = wanted
+            .into_iter()
+            .filter_map(|(id, pid)| {
+                let cwd = self.ports.processes.cwd(pid)?;
+                let workspace = owner(&cwd);
+                Some((id, (cwd, workspace)))
+            })
+            .collect();
 
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
         table.seen.retain(|pid, _| by_pid.contains_key(pid));
         table.itself.retain(|root, _| by_pid.contains_key(root));
+        // What was found out before the last `assign` may be wrong by now.
+        let is_current = table.assigned == before;
         let mut settled = false;
-        for agent in table.records.values_mut().filter(|agent| agent.is_alive()) {
+        let Table { records, strays, .. } = &mut *table;
+        for agent in records.values_mut().filter(|agent| agent.is_alive()) {
             settled |= agent.status.settle(now, agent.session.is_some());
+            let programs = agent.pid.and_then(|pid| nested.remove(&pid)).unwrap_or_default();
+            settled |= agent.crew.programs(&programs, now);
+            for id in programs.iter().map(Program::id) {
+                if let Some((cwd, workspace)) = placed.get(&id) {
+                    // Until it can be told, it belongs to nobody, and not to the workspace of whoever started it.
+                    settled |= agent.crew.place(&id, cwd.clone(), workspace.clone());
+                    if workspace.is_some() && is_current {
+                        strays.remove(&id);
+                    }
+                }
+            }
         }
         drop(table);
         if settled {
             self.changes.announce();
         }
+    }
+
+    /// Programs whose workspace is not known and has to be asked for now, and how often owners had been applied then.
+    fn strays(&self, nested: &HashMap<u32, Vec<Program>>) -> (Vec<(String, u32)>, u64) {
+        let mut table = self.table();
+        // Of an agent that is not kept, as one that only prints an answer, nobody is shown.
+        let roots: HashSet<_> = table.alive().filter_map(|agent| agent.pid).collect();
+        let shown = nested.iter().filter(|(root, _)| roots.contains(root)).flat_map(|(_, programs)| programs);
+        let programs: HashMap<_, _> = shown.map(|program| (program.id(), program.pid)).collect();
+        let known: HashSet<_> =
+            table.alive().flat_map(|agent| agent.crew.members()).map(|member| member.id.clone()).collect();
+        table.strays.retain(|id, _| programs.contains_key(id));
+        for id in programs.keys().filter(|id| !known.contains(*id)) {
+            table.strays.insert(id.clone(), 0);
+        }
+        let due = table.strays.iter_mut().filter_map(|(id, tries)| is_due(tries).then(|| (id.clone(), programs[id])));
+        (due.collect(), table.assigned)
     }
 
     fn finish(&self, gone: &[AgentId]) {
@@ -736,6 +931,7 @@ impl Agents {
             match table.records.get_mut(id) {
                 Some(agent) if agent.session.is_some() => {
                     agent.ended_at = Some(now);
+                    agent.crew.close(now);
                     changes.extend(record(agent));
                 }
                 // Outside our terminals there is nothing to start again.
@@ -771,8 +967,11 @@ impl Agents {
         let mut table = self.table();
         let mut changes = Vec::new();
         let Table { records, itself, .. } = &mut *table;
+        let move_of = |workspace: Option<&WorkspaceId>| moves.iter().find(|own| workspace == Some(&own.workspace));
         for agent in records.values_mut() {
-            let Some(own) = moves.iter().find(|own| agent.workspace.as_ref() == Some(&own.workspace)) else { continue };
+            // Subagents can work in another worktree than their agent, and have no process that tells where they are.
+            agent.crew.follow(|workspace, dir| move_of(Some(workspace))?.rebased(dir));
+            let Some(own) = move_of(agent.workspace.as_ref()) else { continue };
             // One that was started in the old place since then belongs to what is there now.
             let now = agent.pid.filter(|_| agent.is_alive()).and_then(|pid| self.folder_of(itself, pid));
             if now.is_some_and(|now| now.starts_with(own.from.as_path())) {
@@ -797,7 +996,7 @@ impl Agents {
         let mut table = self.table();
         table.assigned += 1;
         let mut changes = Vec::new();
-        let Table { records, unplaced, itself, .. } = &mut *table;
+        let Table { records, unplaced, itself, strays, .. } = &mut *table;
         for agent in records.values_mut() {
             // Its folder was moved, or a folder above it, and only the process knows where to.
             if agent.is_alive()
@@ -809,6 +1008,10 @@ impl Agents {
                 agent.cwd = now;
                 changes.extend(record(agent));
             }
+            agent.crew.assign(|id, cwd| {
+                let is_guess = strays.contains_key(id) && may_be_other(cwd);
+                if is_guess { None } else { owner(cwd) }
+            });
             let Some(workspace) = owner(&agent.cwd) else { continue };
             if unplaced.contains_key(&agent.id) && may_be_other(&agent.cwd) {
                 continue;
@@ -841,6 +1044,11 @@ impl Agents {
         if changed {
             self.changes.announce();
         }
+    }
+
+    /// Does the agent in this terminal wait for an answer?
+    pub fn is_asking(&self, session: &SessionId) -> bool {
+        self.table().in_session(session).is_some_and(|agent| matches!(agent.status.activity, Activity::NeedsYou(_)))
     }
 
     pub fn titled(&self, session: &SessionId, title: &str) {

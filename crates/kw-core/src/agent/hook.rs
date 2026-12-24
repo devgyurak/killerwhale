@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::{AgentKind, Call, Need, Outcome, Signal};
+use super::{AgentKind, Call, CrewEvent, Listed, Need, Outcome, Signal};
 
 const TASK_CHARS: usize = 200;
 
@@ -18,6 +18,8 @@ pub struct HookReport {
     pub task: Option<String>,
     /// None when the event says nothing about what the agent is doing.
     pub signal: Option<Signal>,
+    /// What it says about subagents.
+    pub crew: Option<CrewEvent>,
     /// What the event is about.
     pub call: Call,
 }
@@ -61,6 +63,10 @@ const ENDED: &[&str] = &[
 /// Connections that Claude Code keeps for the whole session. It does not count them as work either.
 const AMBIENT: &[&str] = &["live updates for artifact ", "presence on artifact "];
 
+fn has_ended(task: &Value) -> bool {
+    text(task, &["status"]).is_some_and(|status| ENDED.contains(&plain(status).as_str()))
+}
+
 /// Work that goes on after the agent has answered. None when the agent does not say.
 fn background_work(payload: &Value) -> Option<bool> {
     let tasks = payload.get("background_tasks").or_else(|| payload.get("backgroundTasks"))?.as_array()?;
@@ -68,8 +74,6 @@ fn background_work(payload: &Value) -> Option<bool> {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
         is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
     };
-    let has_ended =
-        |task: &Value| text(task, &["status"]).is_some_and(|status| ENDED.contains(&plain(status).as_str()));
     // They are listed as running for as long as the team exists, also when they are done.
     let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
@@ -128,6 +132,60 @@ fn task(prompt: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).filter(|_| !is_own(prompt))?;
     let line = line.strip_suffix("</user_query>").unwrap_or(line);
     Some(line.chars().filter(|c| !c.is_control()).take(TASK_CHARS).collect())
+}
+
+/// `Agent`, which was called `Task` before.
+fn starts_a_subagent(tool: &str) -> bool {
+    matches!(plain(tool).as_str(), "agent" | "task" | "spawnagent")
+}
+
+fn line(value: &str) -> String {
+    value.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(TASK_CHARS).collect()
+}
+
+/// Subagents that go on, and whether teammates do. None when the event does not list everything.
+fn running_subagents(payload: &Value) -> Option<(Vec<Listed>, bool)> {
+    let tasks = payload.get("background_tasks")?.as_array()?;
+    let (mut running, mut teammates) = (Vec::new(), false);
+    for task in tasks {
+        match plain(text(task, &["type"])?).as_str() {
+            _ if has_ended(task) => {}
+            "teammate" => teammates = true,
+            "subagent" | "agent" | "localagent" => running.push(Listed {
+                id: text(task, &["id"])?.to_owned(),
+                kind: text(task, &["agent_type"]).map(line),
+                task: text(task, &["description"]).map(line),
+            }),
+            _ => {}
+        }
+    }
+    Some((running, teammates))
+}
+
+fn crew(event: &str, payload: &Value) -> Option<CrewEvent> {
+    let own = || text(payload, &["agent_id", "agentId"]).map(str::to_owned);
+    let kind = || text(payload, &["agent_type", "agentType"]).map(line);
+    match event {
+        "subagentstart" => Some(CrewEvent::Started { id: own()?, kind: kind() }),
+        "subagentstop" => Some(CrewEvent::Ended { id: own()? }),
+        // The only event of a subagent that an error of the service has ended.
+        "stopfailure" if own().is_some() => Some(CrewEvent::Ended { id: own()? }),
+        "pretooluse" if text(payload, &["tool_name", "toolName"]).is_some_and(starts_a_subagent) => {
+            let input = payload.get("tool_input").or_else(|| payload.get("toolInput"));
+            let given = |names: &[&str]| text(input?, names).map(line);
+            Some(CrewEvent::Called {
+                by: own(),
+                kind: given(&["subagent_type", "agent_type"]),
+                task: given(&["description"]),
+            })
+        }
+        "stop" if own().is_none() => {
+            let (running, teammates) = running_subagents(payload).unzip();
+            Some(CrewEvent::TurnEnded { running, teammates: teammates.unwrap_or_default() })
+        }
+        "userpromptsubmit" if own().is_none() => Some(CrewEvent::NewTurn),
+        _ => Some(CrewEvent::Seen { id: own()?, kind: kind() }),
+    }
 }
 
 fn topic(payload: &Value) -> String {
@@ -243,6 +301,8 @@ const FIELDS: &[&str] = &[
     "name",
     "agent_id",
     "agentId",
+    "agent_type",
+    "agentType",
     "tool_use_id",
     "toolUseId",
     "notification_type",
@@ -251,6 +311,14 @@ const FIELDS: &[&str] = &[
     "interrupted",
 ];
 const FIELD_CHARS: usize = 4096;
+/// Most entries of a list of background work passed on.
+const MOST_TASKS: usize = 200;
+
+/// Members of an object that say who works on what, cut to a line.
+fn words(value: &Value, names: &[&str]) -> Value {
+    let word = |name: &&str| Some(((*name).to_owned(), text(value, &[name]).map(line)?.into()));
+    Value::Object(names.iter().filter_map(word).collect())
+}
 
 /// The payload without what tools read and wrote, which can be large and is nobody else's business.
 pub fn shorten(payload: &Value) -> Value {
@@ -261,9 +329,17 @@ pub fn shorten(payload: &Value) -> Value {
     };
     let fields = FIELDS.iter().filter_map(|name| Some(((*name).to_owned(), brief(payload.get(name)?)?)));
     let mut short: serde_json::Map<_, _> = fields.collect();
-    if let Some(goes_on) = background_work(payload) {
-        let tasks = if goes_on { serde_json::json!([{ "status": "running" }]) } else { serde_json::json!([]) };
-        short.insert("background_tasks".into(), tasks);
+    if let Some(tasks) =
+        payload.get("background_tasks").or_else(|| payload.get("backgroundTasks")).and_then(Value::as_array)
+    {
+        let running = tasks.iter().filter(|task| !has_ended(task));
+        let known = running.map(|task| words(task, &["id", "type", "status", "agent_type", "description"]));
+        short.insert("background_tasks".into(), known.take(MOST_TASKS).collect());
+    }
+    if let Some(input) = payload.get("tool_input").or_else(|| payload.get("toolInput"))
+        && text(payload, &["tool_name", "toolName"]).is_some_and(starts_a_subagent)
+    {
+        short.insert("tool_input".into(), words(input, &["subagent_type", "agent_type", "description"]));
     }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
@@ -283,6 +359,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value) -> Option<HookReport> {
         cwd: text(payload, &["cwd", "workspaceRoot"]).filter(|dir| dir.starts_with('/')).map(PathBuf::from),
         task: prompt.and_then(task),
         signal,
+        crew: crew(&event, payload),
         call,
     })
 }
@@ -438,6 +515,53 @@ mod tests {
 
         // Then
         assert_eq!(reports, [None, None, None, None]);
+    }
+
+    #[rstest]
+    #[case::call(
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Agent", "agent_id": "a1", "tool_input": {"subagent_type": "Explore", "description": "find\nit", "prompt": "secret"}}),
+        CrewEvent::Called { by: Some("a1".into()), kind: Some("Explore".into()), task: Some("find it".into()) }
+    )]
+    #[case::start(
+        json!({"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "Explore"}),
+        CrewEvent::Started { id: "a1".into(), kind: Some("Explore".into()) }
+    )]
+    #[case::end(json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}), CrewEvent::Ended { id: "a1".into() })]
+    #[case::failure(json!({"hook_event_name": "StopFailure", "agent_id": "a1"}), CrewEvent::Ended { id: "a1".into() })]
+    #[case::tool(json!({"hook_event_name": "PostToolUse", "agent_id": "a1"}), CrewEvent::Seen { id: "a1".into(), kind: None })]
+    #[case::turn_that_lists_nothing(
+        json!({"hook_event_name": "Stop"}),
+        CrewEvent::TurnEnded { running: None, teammates: false }
+    )]
+    #[case::turn_with_a_task_without_type(
+        json!({"hook_event_name": "Stop", "background_tasks": [{"id": "x", "status": "running"}]}),
+        CrewEvent::TurnEnded { running: None, teammates: false }
+    )]
+    #[case::turn(
+        json!({"hook_event_name": "Stop", "background_tasks": [
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "Plan", "description": "think", "command": "secret"},
+            {"id": "a2", "type": "subagent", "status": "completed"},
+            {"id": "b1", "type": "shell", "status": "running"},
+            {"id": "t1", "type": "teammate", "status": "running"}
+        ]}),
+        CrewEvent::TurnEnded {
+            running: Some(vec![Listed { id: "a1".into(), kind: Some("Plan".into()), task: Some("think".into()) }]),
+            teammates: true,
+        }
+    )]
+    fn given_event_about_subagents_when_it_was_shortened_then_it_still_tells_who_works_for_whom(
+        #[case] payload: Value,
+        #[case] expected: CrewEvent,
+    ) {
+        // Given
+        let sent = shorten(&payload);
+
+        // When
+        let report = read_hook(AgentKind::Claude, &sent).unwrap();
+
+        // Then
+        assert_eq!(report.crew, Some(expected));
+        assert!(!sent.to_string().contains("secret"), "{sent}");
     }
 
     #[test]

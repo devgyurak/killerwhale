@@ -2,11 +2,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 
+mod support;
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -14,128 +15,7 @@ use rstest::rstest;
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
-
-struct World {
-    dir: tempfile::TempDir,
-    /// Waits for a line. When this test is killed, which runs no `drop`, it hears the end of it and ends the daemon. Those
-    /// that were left behind looked for agents all the time, and slowed down the next run until it was killed, too.
-    guard: std::process::Child,
-}
-
-const GUARD: &str = r#"read -r line || exec "$0" daemon stop --force"#;
-
-fn isolated(command: &mut Command, home: &Path) {
-    command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", home)
-        .env("SHELL", "/bin/sh")
-        .env("KILLERWHALE_HOME", home.join("kw"))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null");
-}
-
-impl World {
-    /// A home with one monorepo in it.
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut guard = Command::new("/bin/sh");
-        isolated(&mut guard, dir.path());
-        guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).current_dir(dir.path()).process_group(0);
-        let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let world = Self { dir, guard };
-        let app = world.path("app/packages/web");
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(app.join("main.ts"), "one\n").unwrap();
-        let commands: [&[&str]; 3] = [
-            &["init", "-q", "-b", "main"],
-            &["add", "-A"],
-            &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"],
-        ];
-        for args in commands {
-            let mut git = Command::new("git");
-            isolated(&mut git, &world.path(""));
-            assert!(git.current_dir(world.path("app")).args(args).status().unwrap().success());
-        }
-        world
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(relative)
-    }
-
-    fn git(&self, dir: &str, args: &[&str]) {
-        let mut git = Command::new("git");
-        isolated(&mut git, &self.path(""));
-        assert!(git.current_dir(self.path(dir)).args(args).status().unwrap().success());
-    }
-
-    fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
-        isolated(&mut command, &self.path(""));
-        command.current_dir(dir).args(args);
-        command
-    }
-
-    fn run(&self, dir: &str, args: &[&str]) -> Output {
-        self.command(&self.path(dir), args).output().unwrap()
-    }
-
-    /// Standard output of a command that must succeed.
-    fn kw(&self, dir: &str, args: &[&str]) -> String {
-        let out = self.run(dir, args);
-        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    fn refusal(&self, dir: &str, args: &[&str]) -> String {
-        let out = self.run(dir, args);
-        assert!(!out.status.success(), "kw {args:?} succeeded");
-        String::from_utf8(out.stderr).unwrap()
-    }
-
-    /// Id at the start of the printed line.
-    fn id(&self, dir: &str, args: &[&str]) -> String {
-        self.kw(dir, args).split_whitespace().next().unwrap().to_owned()
-    }
-
-    fn until_ended(&self, terminal: &str) {
-        let until = Instant::now() + Duration::from_secs(60);
-        let is_running = || {
-            let state: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "status"])).unwrap();
-            find(&state["sessions"], |s| s["id"] == terminal)["state"].to_string().contains("running")
-        };
-        while is_running() {
-            assert!(Instant::now() < until, "{terminal} never ended");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-    }
-
-    fn until_shown(&self, terminal: &str, text: &str) {
-        let until = Instant::now() + Duration::from_secs(60);
-        while !self.kw("", &["terminal", "read", terminal]).contains(text) {
-            assert!(Instant::now() < until, "{terminal} never showed {text}");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-    }
-
-    fn client(&self) -> Client {
-        Client::connect(&Endpoint::new(self.path("kw")), Caller { session: None, cwd: None }).unwrap()
-    }
-
-    fn daemon_pid(&self) -> i32 {
-        let text = self.kw("", &["daemon", "status"]);
-        text.rsplit(' ').next().unwrap().parse().unwrap()
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = self.command(&self.path(""), &["daemon", "stop", "--force"]).output();
-        let _ = self.guard.stdin.take().map(|mut input| input.write_all(b"done\n"));
-        let _ = self.guard.wait();
-    }
-}
+use support::{World, isolated};
 
 fn send(socket: &mut UnixStream, json: &[u8]) {
     let length = u32::try_from(json.len()).unwrap().to_le_bytes();
@@ -582,11 +462,7 @@ done
 impl World {
     fn with_agent() -> Self {
         let world = Self::new();
-        std::fs::create_dir_all(world.path("tools")).unwrap();
-        std::fs::write(world.path("tools/claude"), AGENT).unwrap();
-        std::fs::write(world.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
-        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(world.path("tools/claude"), executable).unwrap();
+        world.tool("claude", AGENT);
         world
     }
 
@@ -599,17 +475,6 @@ impl World {
                 return workspace.to_owned();
             }
             assert!(Instant::now() < until, "the agent never got a workspace");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-    }
-
-    /// Whoever runs the tests may have agents of their own.
-    fn until_listed(&self, text: &str) {
-        let until = Instant::now() + Duration::from_secs(20);
-        let home = self.path("").display().to_string();
-        let is_ours = |line: &str| line.contains(&home) && line.contains(text);
-        while !self.kw("", &["agent", "list"]).lines().any(is_ours) {
-            assert!(Instant::now() < until, "no agent was ever {text}");
             std::thread::sleep(Duration::from_millis(30));
         }
     }
