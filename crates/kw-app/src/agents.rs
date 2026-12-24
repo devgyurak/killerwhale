@@ -259,6 +259,21 @@ fn itself<'a>(processes: &HashMap<u32, &'a Process>, root: &'a Process, kind: Ag
     process
 }
 
+/// Does this script of a shell only have an answer printed right now? No agent is written for a shell, so there is nobody to
+/// talk to until it starts one. Of a script for another interpreter this is not known: it may be the agent.
+fn prints_only(processes: &HashMap<u32, &Process>, root: &Process, kind: AgentKind) -> bool {
+    let is_from_root = |process: &Process| {
+        let line = std::iter::successors(processes.get(&process.parent), |parent| processes.get(&parent.parent));
+        let mut shells = line.take(ANCESTORS).take_while(|parent| is_shell(&parent.arguments));
+        shells.any(|parent| parent.pid == root.pid)
+    };
+    let is_started = |process: &&Process| {
+        recognize(&process.arguments) == Some(kind) && !is_shell(&process.arguments) && is_from_root(process)
+    };
+    let mut started = processes.values().copied().filter(is_started).peekable();
+    is_shell(&root.arguments) && started.peek().is_some() && started.all(|process| runs_once(kind, &process.arguments))
+}
+
 impl Agents {
     /// `sessions` are the terminals that still have a record.
     pub fn open(ports: AgentPorts, changes: Arc<Changes>, sessions: &HashSet<SessionId>) -> Result<Self, Failure> {
@@ -383,6 +398,9 @@ impl Agents {
             }
         };
         let Some(process) = by_pid.get(&root) else { return false };
+        if self.left_to_print(&by_pid, process, kind) {
+            return false;
+        }
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let speaker = speaking(&by_pid, root, pid, kind);
         let own = speaker.unwrap_or_else(|| itself(&by_pid, process, kind));
@@ -449,6 +467,23 @@ impl Agents {
         if known != body && (!known.is_settled || is_over) {
             self.take_folder(root.pid, Some(known), body, owner);
         }
+    }
+
+    /// A script that only prints an answer now is no agent, also when it was taken for one before.
+    fn left_to_print(&self, processes: &HashMap<u32, &Process>, root: &Process, kind: AgentKind) -> bool {
+        if !prints_only(processes, root, kind) {
+            return false;
+        }
+        let mut table = self.table();
+        table.seen.remove(&root.pid);
+        let known = table.by_pid(root.pid).map(|agent| (agent.id.clone(), agent.conversation.is_some()));
+        if let Some((id, false)) = &known {
+            // There never was an agent that could be resumed.
+            table.records.remove(id);
+        }
+        drop(table);
+        self.finish(known.map(|(id, _)| id).as_slice());
+        true
     }
 
     /// The agent belongs to the folder this process is in. Without an answer it is asked again at the next look. `known` is
@@ -611,7 +646,7 @@ impl Agents {
         self.place(owner);
 
         for (pid, kind) in self.known_scripts() {
-            if let Some(root) = by_pid.get(&pid) {
+            if let Some(root) = by_pid.get(&pid).filter(|root| !self.left_to_print(&by_pid, root, kind)) {
                 self.went_on(root, itself(&by_pid, root, kind), owner);
             }
         }
@@ -634,6 +669,8 @@ impl Agents {
             let started = self.ports.processes.started(process.pid);
             let met = match found {
                 Some((root, _)) if self.is_known(root.pid) => Met::Yes,
+                // It may start an agent afterwards.
+                Some((root, kind)) if prints_only(&by_pid, root, kind) => Met::Later,
                 Some((root, kind)) => self.meet(root, itself(&by_pid, root, kind), kind, None, &places, owner),
                 None => Met::No,
             };
