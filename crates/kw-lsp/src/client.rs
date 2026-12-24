@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ use crate::wire;
 
 /// Messages that wait for a server. One that does not read for so long will not begin to.
 const MOST_WAITING: usize = 4096;
+/// The same in bytes. A server that takes only whole texts gets one with every letter that is typed.
+const MOST_WAITING_BYTES: usize = 64 * 1024 * 1024;
 /// Bytes of what a server complains about.
 const LAST_WORDS: usize = 2048;
 /// Of one file. Nobody reads more of them.
@@ -120,7 +123,9 @@ enum Stage {
 struct State {
     stage: Stage,
     /// None when nothing is sent any more.
-    out: Option<SyncSender<Value>>,
+    out: Option<SyncSender<Vec<u8>>>,
+    /// Bytes that are on their way to it.
+    waiting: Arc<AtomicUsize>,
     next: u64,
     asked: HashMap<u64, Asked>,
     documents: HashMap<PathBuf, Document>,
@@ -187,7 +192,12 @@ fn introduction(launch: &Launch) -> Value {
 impl State {
     /// False when the server cannot take it any more.
     fn send(&mut self, message: Value) -> bool {
-        let is_sent = self.out.as_ref().is_some_and(|out| out.try_send(message).is_ok());
+        let body = message.to_string().into_bytes();
+        let size = body.len();
+        let before = self.waiting.fetch_add(size, Ordering::Relaxed);
+        // A single one always fits.
+        let fits = before == 0 || before + size <= MOST_WAITING_BYTES;
+        let is_sent = fits && self.out.as_ref().is_some_and(|out| out.try_send(body).is_ok());
         if !is_sent {
             self.give_up();
         }
@@ -465,9 +475,11 @@ impl Client {
         hear: impl Fn(Event) + Send + Sync + 'static,
     ) -> Self {
         let (out, messages) = sync_channel(MOST_WAITING);
+        let waiting = Arc::new(AtomicUsize::new(0));
         let state = State {
             stage: Stage::Starting,
             out: Some(out),
+            waiting: waiting.clone(),
             next: 0,
             asked: HashMap::new(),
             documents: HashMap::new(),
@@ -490,7 +502,7 @@ impl Client {
             }
         });
         shared.state().ask("initialize", introduction(launch), Path::new(""), begin);
-        std::thread::spawn(move || write_all(input, &messages));
+        std::thread::spawn(move || write_all(input, &messages, &waiting));
         let reader = Arc::downgrade(&shared);
         std::thread::spawn(move || read_all(output, &reader));
         Self { shared }
@@ -693,9 +705,13 @@ impl Drop for Client {
     }
 }
 
-fn write_all(mut input: impl Write, messages: &Receiver<Value>) {
+fn write_all(mut input: impl Write, messages: &Receiver<Vec<u8>>, waiting: &AtomicUsize) {
     // The input of the server is closed when this ends.
-    messages.iter().all(|message| wire::write(&mut input, &message).is_ok());
+    messages.iter().all(|body| {
+        let is_written = wire::write_body(&mut input, &body).is_ok();
+        waiting.fetch_sub(body.len(), Ordering::Relaxed);
+        is_written
+    });
 }
 
 fn read_all(mut output: impl BufRead, shared: &Weak<Shared>) {

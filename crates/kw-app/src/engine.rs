@@ -701,9 +701,9 @@ impl Engine {
                 let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
                 Reply::Project(Box::new(self.change(added)?))
             }
-            Request::ForgetProject { project } => {
+            Request::ForgetProject { project, confirmed } => {
                 // Its terminals keep running and are shown as unregistered.
-                self.change(|w| w.forget_project(&project))?;
+                self.change(|w| w.forget_project(&project, &confirmed))?;
                 Reply::Done
             }
             Request::RefreshProject { project } => {

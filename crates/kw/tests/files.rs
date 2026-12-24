@@ -205,3 +205,62 @@ fn given_unsaved_text_when_its_worktree_is_deleted_then_the_user_has_to_say_so_a
     assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
     assert_eq!(drafts(&desk, &fix), 1);
 }
+
+#[test]
+fn given_unsaved_text_when_its_project_is_taken_off_the_list_then_the_user_has_to_say_so() {
+    // Given
+    let desk = desk();
+    let fix = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &fix, "packages/web/main.ts");
+
+    // When
+    let refusal = desk.world.refusal("app", &["project", "rm", "app"]);
+    let kept = drafts(&desk, &fix);
+    desk.world.kw("app", &["project", "rm", "app", "--lose", "unsaved-files"]);
+
+    // Then
+    assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
+    assert_eq!(kept, 1);
+    assert!(!desk.world.kw("app", &["project", "list"]).contains("app"));
+}
+
+#[test]
+fn given_unsaved_text_when_git_removes_its_worktree_then_it_stays_until_the_user_gives_it_up() {
+    // Given
+    let desk = desk();
+    let fix = owner(&desk.world, "app/.worktrees/fix");
+    type_into(&desk, &fix, "packages/web/main.ts");
+    desk.world.git("app", &["worktree", "remove", "--force", ".worktrees/fix"]);
+
+    // When
+    desk.world.kw("app", &["project", "refresh", "app"]);
+    let refusal = desk.world.refusal("app", &["worktree", "rm", fix.as_str()]);
+    let kept = drafts(&desk, &fix);
+    desk.world.kw("app", &["worktree", "rm", fix.as_str(), "--lose", "unsaved-files"]);
+
+    // Then
+    assert!(refusal.contains("--lose unsaved-files"), "{refusal}");
+    assert_eq!(kept, 1);
+    assert!(!desk.world.kw("app", &["worktree", "list"]).contains(fix.as_str()));
+}
+
+#[test]
+fn given_links_to_the_data_of_git_and_to_worktrees_when_changing_files_there_then_it_is_refused() {
+    // Given
+    let desk = desk();
+    std::os::unix::fs::symlink(".git", desk.world.path("app/data")).unwrap();
+    std::os::unix::fs::symlink(".worktrees", desk.world.path("app/trees")).unwrap();
+
+    // When
+    let results = [
+        desk.save("data/config", "", None).map(|_| FileAnswer::Done),
+        desk.ask(FileAsk::Delete { path: "data/config".into() }),
+        desk.ask(FileAsk::Delete { path: "trees/fix".into() }),
+        desk.ask(FileAsk::Move { from: "trees/fix".into(), to: "elsewhere".into() }),
+    ];
+
+    // Then
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert!(desk.world.path("app/.worktrees/fix/packages/web/main.ts").exists());
+    assert!(desk.world.path("app/.git/config").exists());
+}

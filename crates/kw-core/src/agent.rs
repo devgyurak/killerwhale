@@ -36,6 +36,9 @@ pub struct Agent {
     /// The agent's own id of the conversation, for resuming it.
     pub conversation: Option<String>,
     pub pid: Option<u32>,
+    /// When that process began, in a unit of the system. The number alone may belong to another agent by now.
+    #[serde(default)]
+    pub pid_since: Option<u64>,
     /// Beginning of the latest prompt. Never stored.
     #[serde(default)]
     pub task: Option<String>,

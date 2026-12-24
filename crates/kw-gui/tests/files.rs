@@ -170,6 +170,7 @@ fn desk(ui: Ui) -> (Desk, Shared) {
         submodule: None,
         lines: None,
         stamp: 1,
+        on_disk: 0,
     };
     let tree = WorkingTree { files: vec![changed], ..WorkingTree::default() };
     let mut desk = desk_with(ui, busy(), move |request| match request {

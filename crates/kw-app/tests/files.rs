@@ -43,13 +43,13 @@ impl FileTree for Disk {
     fn copy(&self, _: &CanonicalPath, _: &Path) -> Done<PathBuf> {
         nothing()
     }
-    fn rename(&self, _: &CanonicalPath, _: &Path, _: &Path) -> Done<()> {
+    fn rename(&self, _: &CanonicalPath, _: &Path, _: &Path, _: &[CanonicalPath]) -> Done<()> {
         nothing()
     }
-    fn trash(&self, _: &CanonicalPath, path: &Path) -> Done<()> {
+    fn trash(&self, _: &CanonicalPath, path: &Path, _: &[CanonicalPath]) -> Done<()> {
         Err(FileError::Failed(path.into(), "this volume has no trash".into()))
     }
-    fn delete(&self, _: &CanonicalPath, _: &Path) -> Done<()> {
+    fn delete(&self, _: &CanonicalPath, _: &Path, _: &[CanonicalPath]) -> Done<()> {
         nothing()
     }
     fn names(&self, _: &CanonicalPath, _: &[CanonicalPath], _: usize) -> Done<(Vec<PathBuf>, bool)> {

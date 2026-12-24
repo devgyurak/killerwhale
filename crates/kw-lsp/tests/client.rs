@@ -397,6 +397,13 @@ fn stubborn(dir: &Path) -> Launch {
     Launch { args: vec!["-c".into(), script.into()], root: dir.to_path_buf(), env, ..launch() }
 }
 
+/// Answers the introduction, wants whole texts, and never reads again.
+const DEAF: &str = r#"
+body='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1}}}'
+printf 'Content-Length: %s\r\n\r\n%s' "${#body}" "$body"
+sleep 1000
+"#;
+
 fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + PATIENCE;
     loop {
@@ -458,4 +465,24 @@ fn given_program_that_is_not_there_when_starting_it_then_it_is_an_error() {
 
     // Then
     assert!(client.is_err());
+}
+
+#[test]
+fn given_server_that_reads_nothing_when_large_texts_pile_up_then_it_is_given_up() {
+    // Given
+    let (sender, events) = channel();
+    let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    let dir = tempfile::tempdir().unwrap();
+    let deaf = Launch { args: vec!["-c".into(), DEAF.into()], root: dir.path().into(), env, ..launch() };
+    let client = Client::start(&deaf, move |event| drop(sender.send(event))).unwrap();
+    wait_for("its answer", || events.try_iter().find(|event| *event == Event::Ready));
+    let text = "x".repeat(4 * 1024 * 1024);
+    let file = Path::new("/w/app/a.txt");
+
+    // When
+    (0..30).for_each(|number| client.show(file, "text", &format!("{number}{text}")));
+    let ended = wait_for("its end", || events.try_iter().find(|event| matches!(event, Event::Ended(_))));
+
+    // Then
+    assert!(matches!(ended, Event::Ended(_)));
 }

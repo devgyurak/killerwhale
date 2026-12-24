@@ -46,6 +46,9 @@ pub struct ChangedFile {
     /// Another number means that the content may be another one.
     #[serde(default)]
     pub stamp: u64,
+    /// The same for the file on the disk alone, whatever the index has.
+    #[serde(default)]
+    pub on_disk: u64,
 }
 
 /// One number for whatever tells contents apart.
@@ -170,6 +173,14 @@ pub struct Discard {
     #[serde(with = "any_path")]
     pub path: PathBuf,
     pub kind: ChangeKind,
+    /// As in [`ChangedFile::on_disk`]. Somebody may have written more into the file since.
+    pub on_disk: u64,
+}
+
+impl From<&ChangedFile> for Discard {
+    fn from(file: &ChangedFile) -> Self {
+        Self { path: file.path.clone(), kind: file.kind, on_disk: file.on_disk }
+    }
 }
 
 /// Files that differ from a commit.
@@ -228,6 +239,7 @@ pub fn parse_raw_diff(output: &[u8], counts: &HashMap<PathBuf, LineCount>) -> Op
         files.push(ChangedFile {
             lines: counts.get(&path).copied(),
             stamp: stamp((before, after)),
+            on_disk: 0,
             path,
             original,
             area: Area::Changes,
@@ -300,6 +312,7 @@ fn listed(change: FileChange, counts: &Counts) -> Vec<ChangedFile> {
         submodule: change.submodule,
         lines: lines.copied(),
         stamp: stamp(&change.content),
+        on_disk: 0,
     };
     if change.conflict.is_some() {
         return vec![file(Area::Conflicts, ChangeKind::Conflicted, None, None)];

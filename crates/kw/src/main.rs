@@ -143,6 +143,9 @@ enum ProjectCommand {
     /// Take a project off the list. Its files stay.
     Rm {
         project: String,
+        /// Something that may be lost with it. Only unsaved text can be.
+        #[arg(long, value_enum)]
+        lose: Vec<Loss>,
     },
     /// Put a project under a name such as "work", together with others of that name.
     Group {
@@ -403,6 +406,16 @@ impl App {
     }
 
     /// Sends a request and prints the answer in words.
+    /// Something may be lost with it, for which the user has to say so.
+    fn perform_removal(&mut self, request: &Request) -> Result<()> {
+        self.perform(request).map_err(|error| match error.downcast_ref() {
+            Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
+                format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
+            }
+            _ => error,
+        })
+    }
+
     fn perform(&mut self, request: &Request) -> Result<()> {
         let reply = self.ask(request)?;
         self.show(&reply, || match &reply {
@@ -534,10 +547,11 @@ impl App {
                 };
                 self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
             }
-            ProjectCommand::Rm { project } => {
+            ProjectCommand::Rm { project, lose } => {
                 // Somebody who names a folder in it may not expect that all of it goes.
                 let project = self.project_itself(&project)?;
-                self.perform(&Request::ForgetProject { project })
+                let confirmed = lose.into_iter().map(Blocker::from).collect();
+                self.perform_removal(&Request::ForgetProject { project, confirmed })
             }
             ProjectCommand::Group { project, name } => {
                 let project = self.project_named(&project)?;
@@ -600,13 +614,7 @@ impl App {
                 let path = path.as_path().to_path_buf();
                 let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
                 let confirmed = lose.into_iter().map(Blocker::from).collect();
-                let result = self.perform(&Request::RemoveWorktree { workspace, path, mode, confirmed });
-                result.map_err(|error| match error.downcast_ref() {
-                    Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
-                        format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
-                    }
-                    _ => error,
-                })
+                self.perform_removal(&Request::RemoveWorktree { workspace, path, mode, confirmed })
             }
             WorktreeCommand::Archives => {
                 let archives = self.state()?.archives;

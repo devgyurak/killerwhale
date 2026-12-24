@@ -242,6 +242,9 @@ pub enum Written {
 
 /// The files of a worktree. Paths are relative to its root, and nothing outside of it is changed, not through links
 /// either.
+///
+/// `keep`: folders that nobody may move or delete, not even with one around them. Links may lead into them under another
+/// name, so whoever follows the links compares. The same goes for the data of git, which nothing here changes.
 pub trait FileTree: Send + Sync {
     /// Without the names nobody edits (`kw_core::files::HIDDEN`). An empty path is the root.
     fn list(&self, root: &CanonicalPath, folder: &Path) -> Result<Vec<Entry>, FileError>;
@@ -262,11 +265,11 @@ pub trait FileTree: Send + Sync {
     /// Copies a file next to itself, under a new name.
     fn copy(&self, root: &CanonicalPath, file: &Path) -> Result<PathBuf, FileError>;
     /// Never replaces anything.
-    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path) -> Result<(), FileError>;
+    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
     /// `Failed` when there is no trash for it.
-    fn trash(&self, root: &CanonicalPath, path: &Path) -> Result<(), FileError>;
+    fn trash(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
     /// Cannot be undone.
-    fn delete(&self, root: &CanonicalPath, path: &Path) -> Result<(), FileError>;
+    fn delete(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
     /// The files that git does not ignore, at most so many, and whether there are more. Nothing below `skip`.
     fn names(
         &self,
