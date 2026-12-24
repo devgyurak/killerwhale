@@ -284,30 +284,71 @@ impl SystemGit {
         Ok(())
     }
 
-    /// Where to push the current branch: remote, name there, and whether it is configured already.
+    /// Where to push the current branch: remote, name there, and whether it already follows a branch. One that follows
+    /// the branch it was made from never writes into that. Source: Orca
+    /// src/shared/git/remotes/git-push-target-resolution.ts
     fn push_target(&self, worktree: &Path, branch: &str) -> Result<(String, String, bool), GitError> {
+        let own = format!("refs/heads/{branch}");
         let format = "--format=%(push:remotename)%09%(push:remoteref)%09%(upstream:remotename)%09%(upstream:remoteref)";
-        let query = format!("refs/heads/{branch}");
-        let output = text(&self.ok(Invocation::read(worktree, &["for-each-ref", format, &query]))?);
+        let output = text(&self.ok(Invocation::read(worktree, &["for-each-ref", format, &own]))?);
         // A pattern also finds the branches below it.
-        let line = output.lines().next().unwrap_or_default();
-        let fields: Vec<_> = line.split('\t').collect();
-        if let [push, there, upstream, followed] = fields[..] {
-            for (remote, name) in [(push, there), (upstream, followed)] {
-                if !remote.is_empty() && !name.is_empty() {
-                    return Ok((remote.to_owned(), name.to_owned(), !upstream.is_empty()));
-                }
-            }
-        }
+        let fields: Vec<_> = output.lines().next().unwrap_or_default().split('\t').collect();
+        let [push, there, upstream, followed] = fields[..] else {
+            return refused(format!("the branch {branch} has no commit yet"));
+        };
+        // A dot stands for this repository.
+        let named = |remote: &str| Some(remote.to_owned()).filter(|remote| !remote.is_empty() && remote != ".");
+        let (push, upstream) = (named(push), named(upstream));
+        let is_following = upstream.is_some();
         let remotes = text(&self.ok(Invocation::read(worktree, &["remote"]))?);
         let remotes: Vec<_> = remotes.lines().collect();
+        // The settings of the remote may give it another name there.
+        let there = if there.is_empty() { &own } else { there };
+        match push {
+            Some(push) if there != own => return Ok((push, there.to_owned(), is_following)),
+            Some(push) if upstream.as_ref() == Some(&push) => {
+                if followed != own {
+                    self.check_publish(worktree, branch, &push, followed, &remotes)?;
+                    return Ok(("origin".to_owned(), own, false));
+                }
+                return Ok((push, own, true));
+            }
+            Some(push) => return Ok((push, own, is_following)),
+            // Nothing is configured.
+            None => {}
+        }
         let remote = match remotes[..] {
             [] => return refused("the repository has no remote to push to"),
             [only] => only,
             _ if remotes.contains(&"origin") => "origin",
             _ => return refused("there are several remotes; push once with git to choose one"),
         };
-        Ok((remote.to_owned(), query, false))
+        Ok((remote.to_owned(), there.to_owned(), false))
+    }
+
+    /// May a branch that follows one with another name get a branch of its own on `origin`? Only when it clearly was
+    /// made from the main one, and when there is none of that name.
+    fn check_publish(
+        &self,
+        worktree: &Path,
+        branch: &str,
+        remote: &str,
+        followed: &str,
+        remotes: &[&str],
+    ) -> Result<(), GitError> {
+        let name = followed.trim_start_matches("refs/heads/");
+        let is_main = |remote: &str, name: &str| -> Result<bool, GitError> {
+            let head = self.symbolic_ref(worktree, &format!("refs/remotes/{remote}/HEAD"))?;
+            Ok(matches!(name, "main" | "master") || head == Some(format!("refs/remotes/{remote}/{name}")))
+        };
+        let is_made_from_main = matches!(remote, "origin" | "upstream") && is_main(remote, name)?;
+        let is_free = self.commit_of(worktree, &format!("refs/remotes/origin/{branch}"))?.is_none();
+        if is_made_from_main && is_free && remotes.contains(&"origin") && !is_main("origin", branch)? {
+            return Ok(());
+        }
+        refused(format!(
+            "{branch} follows {remote}/{name}, which has another name; push it with git, or change what it follows"
+        ))
     }
 
     fn is_set(&self, worktree: &Path, name: &str) -> Result<bool, GitError> {
@@ -470,8 +511,8 @@ impl SourceControl for SystemGit {
             let how: &[&str] = if is_decided { &[] } else { &["--no-rebase"] };
             return self.ok(Invocation::write(dir, &["pull", "--quiet", "--no-edit"]).args(how)).map(drop);
         }
-        let (remote, there, is_followed) = self.push_target(dir, branch)?;
-        let follow: &[&str] = if is_followed { &[] } else { &["--set-upstream"] };
+        let (remote, there, is_following) = self.push_target(dir, branch)?;
+        let follow: &[&str] = if is_following { &[] } else { &["--set-upstream"] };
         let call = Invocation::write(dir, &["push", "--quiet"]).args(follow);
         self.ok(call.args(&["--end-of-options", &remote, &format!("refs/heads/{branch}:{there}")])).map(drop)
     }
