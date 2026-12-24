@@ -80,4 +80,4 @@ The main session, which has the context, does test writing, doc updates, and imp
 
 ## Commits
 
-Conventional Commits. Work on a `feature/<name>` branch for each large feature, and merge into `develop` only after both Fable's and another model's adversarial reviews return `SHIP`. Push to the remote and merge into `main` only when the user asks. If there are mapped docs you did not change, append `Docs-Ack: <doc>: <reason>` to the end of the message.
+Conventional Commits. Work on a `feature/<name>` branch for each large feature, and merge into `develop` with `--no-ff` (the stop gate takes any other commit there for unreviewed work) only after both Fable's and another model's adversarial reviews return `SHIP`. Push to the remote and merge into `main` only when the user asks. If there are mapped docs you did not change, append `Docs-Ack: <doc>: <reason>` to the end of the message.

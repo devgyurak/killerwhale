@@ -19,9 +19,9 @@ Grok reads `.claude/` directly through its Claude compatibility feature. Adding 
 ## First-time setup
 
 ```bash
-pre-commit install                             # git hooks (pre-commit, commit-msg)
-scripts/setup_zig.sh                           # Zig for libghostty, per checkout (docs/architecture.md#workspace-settings)
-python3 scripts/agentic/sync_agent_assets.py   # check generated files
+pre-commit install                                     # git hooks (pre-commit, commit-msg)
+scripts/setup_zig.sh                                   # Zig for libghostty, per checkout (docs/architecture.md#workspace-settings)
+python3 scripts/agentic/sync_agent_assets.py --check   # generated files match their sources
 ```
 
 **Start agents at the repository root.** Claude Code and Pi do not read this repository's hooks when started in a subfolder ([findings](orca-parity.md#subfolder-recognition)). pre-commit and CI still run then.
@@ -33,18 +33,40 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 | When | Script | What it does |
 | --- | --- | --- |
 | Session start | `session_start.py` | Reports the working conventions and remaining doc debt |
-| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings, git hook bypass, force push, git commands that discard uncommitted work, killing processes by name, and `cargo publish` |
+| Before a tool runs | `guard.py` | Blocks access to secrets and credentials, edits to generated files and the Orca reference copy, edits to the user's real agent and Ghostty settings (credentials and settings also under the name of the file that a link in the home folder leads to), git hook bypass, force push and deletion of remote branches, git commands that discard uncommitted work (also what is staged, as `checkout --merge` can) or branches, deleting the current folder, a work tree or `.git` of this repository, or home, killing processes by name, and `cargo publish` |
 | After an edit | `post_edit.py` | Checks test rules, crate layers, and doc markers, and regenerates generated files. Does not rewrite the edited file or run slow checks |
-| Before stopping | `stop_gate.py` | If there are changes, checks docs, test rules, layers, language, and generated files. If Rust changed, also runs fmt, clippy, and tests |
+| Before stopping | `stop_gate.py` | If there are changes, commits that are not in `develop`, or commits made right on `develop` since its last merge (also on another branch or without one, at the same commit), checks docs, test rules, layers, language, and generated files. In a clone without a local `develop`, `origin/develop` counts; without either it says that the docs of committed changes were not checked. If the Rust code is not what last passed in this worktree, committed or not, also runs fmt, clippy, and tests |
 
 - The guard prevents mistakes; it is not a security boundary. A shell can get around it. A heredoc body written to a file is not treated as a command. Folder-wide searches are not blocked and rely on `.gitignore` filtering out `.env`.
-- The stop gate warns and lets go after blocking 3 times in a row for the same problem. The same problem is caught again by pre-commit and CI. clippy and tests are not in pre-commit.
+- The stop gate warns and lets go after blocking 3 times in a row for the same problem, or 12 times in a row for any. Failing tests are compared by name. Once it let go over Rust checks, it does not run them again in that session until the code changes. The same problem is caught again by pre-commit and CI. clippy and tests are not in pre-commit.
 - For a file in another worktree of this repository, the edit hook hands the check to that worktree's scripts. The stop gate does the same for the worktree of the current folder. A worktree that was only edited through absolute paths is checked when its changes are committed. If that branch has no hooks, they report that the check was not done. Consecutive block counts are kept per session.
-- A checker that crashes counts as a failure. When a commit without the hook scripts is checked out, the hooks do nothing.
-- The stop gate runs cargo with a temporary `HOME` and without the user's git config, and ends the whole process group on a timeout.
-- If a hook script exits abnormally, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it.
-- Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error.
+- A hook started by the hook of another worktree hands nothing on, so branches with different hooks cannot call each other forever.
+- A checker that crashes or cannot be loaded counts as a failure; the stop gate lets go after 3 of those as well, for the rest of the session. When a commit without the hook scripts is checked out, the hooks do nothing.
+- The stop gate runs cargo with a temporary `HOME` and without the user's git config, but with the user's `CARGO_HOME`: cargo is the same as in any build, and its downloads are not repeated. It ends the whole process group on a timeout, when the hook itself is told to end, and when the agent that waits for it is gone. Pi tells its hooks to end when the session shuts down.
+- If a hook script exits abnormally or takes longer than its 10 seconds, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it. The guard therefore answers by itself after 7 seconds, and refuses the command. It also refuses when git cannot tell it what a switch or the removal of a worktree would delete.
+- Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error, and cancelling while it runs ends it without a follow-up.
 - After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
+
+### Known limits
+
+These are accepted and not findings of a review. Reopen one when there is a new way to solve it.
+
+- Claude Code and Pi do not load the hooks of the repository when they are started in a subfolder. Only the tools can change that. The instructions, pre-commit, and CI still apply, and killerwhale's own hooks do not depend on it because they are installed per user.
+- A session on an unmerged branch is asked to repair what an earlier session committed there.
+- Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it. A file inside them counts when a Rust source has its path in a string.
+- pre-commit sets changes that are not staged aside while its hooks run, so they check what is committed. Running `doc_sync.py check --staged` by hand checks links in the files on disk.
+- The guard and the reviewers' isolation prevent mistakes. They do not stop a hostile branch.
+- The hashes of generated files are written down before the first one changes, so the output of a run that was killed is not taken for a hand edit.
+- When a generated file is replaced, the old one is kept in `.git/agentic/replaced/` for 30 days, for a program that was still writing to it. When `.git` is on another file system it stays next to the new one in a `.replaced-*` folder, which nobody deletes: a folder of that name may be somebody else's. A `.replacing-*` folder is left by a run that was killed. Its content is never deleted by age, and the next run puts it back. Folders of that name without the mark of the generator are left alone.
+- `git checkout <name>` is stopped when a file has that name and no branch does, in the folder that `-C` or `cd` leads to. The text of `sh -c`, `eval`, and `$(…)` is read like the command itself, without messages and other text, here and for `git worktree remove`. A link counts also when its target is missing. When only the shell knows the folder (`-C "$x"`), it is stopped unless the name is a branch here. `git switch` never takes a name for a file. Both are stopped when the branch has a file that is ignored on disk, because git replaces it without asking. When only the shell knows the branch (`"$x"`), each of the 30 newest branches counts; `--no-overwrite-ignore` makes git refuse instead. In a temporary folder (`/var/folders`, or `/tmp/` with `tmp`, `claude`, `codex`, or `killerwhale` in front) a repository that is not this one is taken for scratch, and work in it is not protected.
+- Deleting a whole folder of work is stopped when the command names the folder itself, or everything in it: by its path, `.`, `*`, `$PWD`, `pwd`, `realpath`, or `git rev-parse`, also inside `$(…)` or piped to `xargs`, and by `find` or `ls`. A path that is put together in another way, such as from a variable or by a script, is let through: only the shell knows what it is.
+- Commits that a rebase or `git reset` without `--hard` leaves out are not protected: they stay in the reflog for weeks, and git refuses a rebase while changes are not committed. The same goes for `.upstream/orca`, which `orca_ref.sh get` fetches again.
+- What was committed right on `develop` is checked while the work stands at that commit. It is not looked for again once another branch has a commit on top of it.
+- Codex finds the hooks in the folders above the real place of a session. When `.upstream` is a link to another disk, a session in there has none.
+- Overwriting a file is not judged, whatever writes it: `git show HEAD:a > a`, `git apply -R`, `cp`, or an editor. Every program can do that, and it is also how files are changed on purpose. The guard stops the git commands whose purpose is to throw edits away.
+- `git worktree remove` is stopped when no branch or tag has the commits of the worktree, when git ignores a file in it that no tool makes again (build output and caches are fine), or when a program of this user runs in it. A program whose folder the system does not tell is not seen: on Linux there are always some, and stopping for those would stop every removal. What only the shell knows is let through, as with other deletions.
+- The guard judges a deletion by the folder it names, after `~`, `$HOME`, `$PWD`, `cd`, and the folder a tool names for its command. The folder the command starts in counts as work, also a subfolder. `_shell.py` reads the command for that as a shell would, with quotes, subshells, pipes, wrappers such as `sudo`, and each `cd` in its place. When a `cd` may not have happened, as in `make && cd docs; rm …`, both folders count. After 16 such folders the rest counts as a folder nobody knows, where deleting everything is refused. The one the command starts in is never given up. What `ls` and `find` pass on to `rm` counts, too. Variables only the shell knows, scripts, other programs that delete, and parts of `.git` are let through, and so is `git rm -r .`: git refuses it by itself when anything is not committed. More spellings of the same mistake are not findings unless an agent is likely to write them.
+- When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state. A program that keeps writing a file that is not ignored does the same; the message names the file. A process that a finished test left running is ended with `cargo test`, but not with nextest, which gives every test a group of its own. Only code that was really tested can be exempt after repeated failures.
 
 ## Language
 
@@ -61,6 +83,8 @@ Keep one only when separating the context gains something that cannot be had oth
 
 There are none for test writing, doc updates, or `unsafe` review. A session with implementation context does the first two better, and adversarial review covers `unsafe`. To add one, write here why it must be separate.
 
+A subagent runs in the permission mode of the session that started it. Claude Code still asks before it deletes a folder recursively when it cannot tell which one, for example `rm -rf "$x"`, and no permission rule turns that off. `adversarial-reviewer.md` therefore tells reviewers to use a new temporary folder for each experiment and to leave it there.
+
 In Codex, `orca_scout` cannot fetch the original because of the read-only sandbox. The main session fetches it first with `orca_ref.sh get`.
 
 ## Reviews
@@ -70,16 +94,19 @@ The sequence is in the `adversarial-review` skill. `cross_review.sh` starts the 
 | Reviewer | Isolation |
 | --- | --- |
 | `codex` | `--sandbox read-only`. Hands over to `grok` when it hits the usage limit |
-| `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads |
-| `claude` | No editing tools; runs only allowed git commands. Of the project settings only the denials and the guard apply |
+| `grok` | `killerwhale-review` in `.grok/sandbox.toml`. The kernel blocks repository writes and secret reads, except Grok's own sign-in (`~/.grok/auth.json`), which it cannot run without |
+| `claude` | No editing tools. Commands run without approval in a sandbox that cannot write to the repository or home. Neither the user's nor the project's settings are loaded, except the denials and the guard of the project |
 | `pi` | Read tools only, no shell. The changes are given as a diff file |
+
+This isolation protects your work from a reviewer's mistakes, not from the branch. The hooks and scripts of the checked-out branch run in a review as they do in every session opened there. Look at a branch from somebody you do not trust in a container.
 
 Output without a `### Verdict:` line is treated as a failure. Results are kept in `.git/agentic/reviews/`. Each CLI uses the user's login and usage, and sends the code it reads to that model's provider.
 
 ## Doc sync
 
 - **Mapping**: `docs/doc-map.toml` links code to docs. It is a violation if only mapped code changes and the doc stays the same. A watched file with no mapping is also a violation.
-- **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts only trailers in the commit that last changed the mapped code or in later commits. With a squash merge, keep the trailer in the last paragraph.
+- **Order**: in a range of commits a doc edit counts for the code changes in its own commit and in the commits before it. Code that changes later needs the doc, or a trailer, again.
+- **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts a trailer for the code changes in its own commit and in the commits before it, not for those on a parallel branch or in later commits. With a squash merge, keep the trailer in the last paragraph.
 - **sync markers**: compare values and names in docs with the Rust source.
 
 ```markdown
@@ -87,4 +114,6 @@ There are at most <!-- sync: crates/<crate>/src/limits.rs::MAX_PANES -->8<!-- /s
 <!-- sync: crates/<crate>/src/session.rs::SessionState -->
 ```
 
-With a closing tag, the literal value of the `const` or `static` must match. Without one, an item with that name only has to exist. Markers inside code blocks and inline code are not checked.
+An opening marker, its value, and the closing one stand on one line.
+
+With a closing tag, the literal value of the `const` or `static` must match. Without one, an item with that name only has to exist. Markers inside code blocks and inline code are not checked. A document or a target that is a link out of the repository is not read.
