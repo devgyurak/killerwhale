@@ -19,7 +19,7 @@ use kw_core::layout::{Content, Tab};
 use kw_core::notes::Note;
 use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
-use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
+use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
 use kw_core::ui::{Draft, FilesUi, FirstSteps, TerminalLook, Ui};
 use kw_gui::faces::Faces;
@@ -31,29 +31,8 @@ use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, desk_with, opening, selected, session, state};
+use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
 use support::{shot, wait_for};
-
-fn facts() -> RemovalFacts {
-    let (none, no) = (Known::Yes(0), Known::Yes(false));
-    RemovalFacts {
-        is_main: false,
-        is_folder_project: false,
-        locked: false,
-        missing: false,
-        contains_other_worktree: false,
-        live_sessions: Known::Yes(1),
-        outside_programs: none,
-        uncommitted: Known::Yes(4),
-        orphan_commits: none,
-        unpushed_commits: none,
-        ignored_files: none,
-        operation_in_progress: no,
-        submodules: no,
-        hidden_changes: no,
-        unsaved_files: 0,
-    }
-}
 
 fn creates(request: &Request, wanted: &str, called: &str) -> bool {
     matches!(request, Request::CreateWorktree { name, project, base: None, .. }

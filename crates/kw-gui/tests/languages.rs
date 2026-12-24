@@ -19,10 +19,10 @@ use kw_core::text::{Document, Form};
 use kw_core::ui::{EditStyle, Ui};
 use kw_gui::editor::FileView;
 use kw_gui::languages::{Hear, NotStarted, Starter};
-use kw_gui::shell::{RestartServers, ToggleServers};
+use kw_gui::shell::{RemoveWorktree, RestartServers, ToggleServers};
 use kw_lsp::{Client, Launch, wire};
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk_with_tools, selected};
+use support::desk::{Desk, busy, desk_with_tools, facts, selected};
 use support::{shot, wait_for};
 
 const ROOT: &str = "/code/shop-fix-login";
@@ -536,4 +536,27 @@ fn given_files_in_many_languages_when_opening_them_then_the_oldest_servers_make_
     ended.truncate(2);
     ended.sort_unstable();
     assert_eq!(ended, ["rust-analyzer", "typescript"]);
+}
+
+/// It could still write into the folder while that is deleted.
+#[test]
+fn given_language_server_when_its_worktree_is_removed_then_it_has_to_end_first() {
+    // Given
+    let servers = Servers::new(&["rust-analyzer"], helpful);
+    let (mut desk, view) = rust(&servers);
+    wait_for_problems(&mut desk, &view, 2);
+    desk.answers(|request| {
+        let is_plan = matches!(request, Request::PlanRemoval { .. });
+        is_plan.then(|| Ok(Reply::Plan { facts: Box::new(facts()), blockers: Vec::new() }))
+    });
+
+    // When
+    desk.does(RemoveWorktree);
+    desk.is_asked();
+    desk.settle();
+    desk.press("enter", "enter");
+    wait_for(&mut desk.cx, "its end", |_| servers.ended() == ["rust-analyzer"]);
+
+    // Then
+    assert!(desk.daemon.asked(|request| matches!(request, Request::RemoveWorktree { .. })));
 }

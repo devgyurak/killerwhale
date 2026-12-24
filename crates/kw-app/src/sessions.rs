@@ -9,7 +9,9 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours, is_shell};
+use kw_core::session::{
+    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell,
+};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -680,9 +682,14 @@ impl Sessions {
                 (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
             })
         };
+        let is_ours_to_ask = |process: &Process| {
+            let line = std::iter::successors(Some(process), |process| parents.get(&process.parent).copied());
+            is_helper(process.interactive, line.take(MAX_ANCESTORS).map(|process| process.arguments.as_slice()))
+        };
         let is_harmless = |process: &Process, parent: Option<&[String]>| {
-            is_bystander(&process.arguments, process.interactive, parent)
-                && (is_ours(&process.arguments) || waits(process.pid))
+            is_ours_to_ask(process)
+                || is_bystander(&process.arguments, process.interactive, parent)
+                    && (is_ours(&process.arguments) || waits(process.pid))
         };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
