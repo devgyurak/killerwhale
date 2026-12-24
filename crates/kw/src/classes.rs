@@ -194,7 +194,11 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         ClassQuery::Changes(scope) => Some(scope),
         ClassQuery::Around(_) | ClassQuery::Names => None,
     };
-    let (files, unread) = nearest(git.sources(&question.worktree, scope, wants)?, MOST_SOURCES);
+    let files = git.sources(&question.worktree, scope, wants)?;
+    if scope.is_some() && !files.iter().any(SourceFile::is_changed) {
+        return Ok(ClassAnswer::Report(Box::default())); // most of the time, and not worth reading every file for
+    }
+    let (files, unread) = nearest(files, MOST_SOURCES);
     let after: Vec<_> = files.iter().filter_map(|file| Some((file.path.as_path(), file.after.as_ref()?))).collect();
     // What stayed the same is parsed only once.
     let changed = files.iter().filter(|file| file.is_changed());
