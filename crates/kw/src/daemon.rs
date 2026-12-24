@@ -234,7 +234,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;
     keep_descriptors()?;
     let mut child = Command::new(std::env::current_exe()?)
-        .arg0("killerwhale-daemon")
+        .arg0(kw_core::session::DAEMON)
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()

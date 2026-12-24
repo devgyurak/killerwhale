@@ -601,6 +601,7 @@ impl Shell {
                 }
                 (*is_busy, *error) = (true, None);
                 let (workspace, path) = (workspace.clone(), path.clone());
+                self.languages.update(cx, |languages, _| languages.leave(&path));
                 let request = Request::RemoveWorktree { workspace, path, mode: *mode, confirmed: confirmed.clone() };
                 self.run_modal(request, window, cx, |shell, reply, _, _, _| {
                     if let Reply::Removed { leftover: Some(place), .. } = reply {

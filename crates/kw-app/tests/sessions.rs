@@ -354,6 +354,28 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
+/// The window looks at the changes every second or two, and has language servers for the files that are open.
+#[test]
+fn given_window_and_daemon_that_work_in_a_folder_when_counting_then_only_programs_of_the_user_count() {
+    // Given
+    let s = setup();
+    s.processes.run(50, 1, 50, "killerwhale-daemon daemon run", "/");
+    s.processes.run(51, 50, 50, "git status --porcelain=v2", "/w/fix");
+    s.processes.without_terminal(51);
+    s.processes.run(60, 1, 60, "/Applications/killerwhale.app/Contents/MacOS/killerwhale", "/");
+    s.processes.run(61, 60, 60, "rust-analyzer", "/w/fix");
+    s.processes.run(62, 61, 60, "cargo check", "/w/fix/packages");
+    s.processes.run(70, 1, 70, "node server.js", "/w/fix/packages");
+    let place = place(&WorkspaceId::new("ws_fix"), "/w/fix");
+
+    // When
+    let counted = s.sessions.count_in(&place);
+
+    // Then
+    assert_eq!(counted, working(0, 1));
+    assert_eq!(s.sessions.outsiders(&place).into_iter().collect::<Vec<_>>(), [70]);
+}
+
 /// A build starts many short programs. One of them counted as a program outside of our terminals.
 #[test]
 fn given_program_that_ends_while_we_look_when_counting_then_only_its_terminal_counts() {
