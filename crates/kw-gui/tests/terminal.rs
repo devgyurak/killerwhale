@@ -12,7 +12,7 @@ use gpui::{
     AppContext, Entity, ExternalPaths, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
 };
-use kw_gui::ghostty::{Color, CursorShape, Settings};
+use kw_gui::ghostty::{Color, CopyOnSelect, CursorShape, Settings};
 use kw_gui::keys::{Shortcut, shortcut};
 use kw_gui::links::Target;
 use kw_gui::terminal::{TerminalSignal, TerminalView};
@@ -630,4 +630,53 @@ fn given_address_below_the_pointer_when_holding_the_key_then_it_has_a_line_until
     // Then
     assert!(with_key > before + 200, "{before} {with_key}");
     assert_eq!(after, before);
+}
+
+/// Selects the first word, and tells what the clipboard of this test holds then.
+fn copied(copy_on_select: CopyOnSelect) -> Option<String> {
+    let mut cx = application();
+    let settings = Settings { copy_on_select, ..sharp() };
+    let window = open(&mut cx, "first second", &settings, &Sent::default());
+    mouse(&mut cx, window, down(1.0, 10.0, Modifiers::default()));
+    mouse(&mut cx, window, moves(44.0, 10.0, Modifiers::default(), Some(MouseButton::Left)));
+    mouse(&mut cx, window, up(44.0, 10.0));
+    let is_selected = window.update(&mut cx, |view, _, _| view.emulator().has_selection()).unwrap();
+    assert!(is_selected);
+    cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text())
+}
+
+#[rstest]
+#[case::never(CopyOnSelect::Never, None)]
+#[case::only_for_the_middle_button(CopyOnSelect::Selection, None)]
+#[case::clipboard(CopyOnSelect::Clipboard, Some("first"))]
+fn given_setting_for_selected_text_when_selecting_then_only_that_one_changes_the_clipboard(
+    #[case] setting: CopyOnSelect,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+
+    // When
+    let text = copied(setting);
+
+    // Then
+    assert_eq!(text.as_deref(), expected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn given_older_output_when_going_to_the_begin_of_the_line_then_the_newest_is_shown_again() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, &numbers(100), &sharp(), &sent);
+    let newest = offset(&mut cx, window);
+    type_keys(&mut cx, window, &[("cmd-home", None)]);
+    let oldest = offset(&mut cx, window);
+
+    // When
+    type_keys(&mut cx, window, &[("cmd-left", None)]);
+
+    // Then
+    assert_eq!((oldest, offset(&mut cx, window)), (0, newest));
+    assert_eq!(sent.text(), "\u{1}");
 }
