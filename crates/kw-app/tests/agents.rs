@@ -126,10 +126,30 @@ fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_t
     let before = s.only().workspace;
 
     // When
-    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_new"))), |_| true);
+    s.agents.assign(|_| Some(Some(WorkspaceId::new("ws_new"))), |_| true, |_| false);
 
     // Then
     assert_eq!((before, s.only().workspace), (None, Some(WorkspaceId::new("ws_new"))));
+}
+
+/// The worktree around the folder is known, and git does not say whether the folder has one of its own.
+#[rstest]
+#[case::not_yet_answered(None, None)]
+#[case::answered(Some(Some(WorkspaceId::new("ws_app"))), Some(WorkspaceId::new("ws_app")))]
+fn given_agent_below_what_may_be_another_worktree_when_assigning_then_only_the_answer_of_git_counts(
+    #[case] answer: Option<Option<WorkspaceId>>,
+    #[case] expected: Option<WorkspaceId>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/trees/new/packages");
+    s.agents.scan(&places, &|_| answer.clone());
+
+    // When
+    s.agents.assign(owner, |_| true, |dir| dir.starts_with("/w/app/trees/new"));
+
+    // Then
+    assert_eq!(s.only().workspace, expected);
 }
 
 #[rstest]
@@ -168,7 +188,7 @@ fn given_agent_whose_folder_is_gone_when_assigning_then_its_process_tells_where_
     s.processes.move_to(200, now);
 
     // When
-    s.agents.assign(owner, |dir| dir != Path::new("/w/fix/packages"));
+    s.agents.assign(owner, |dir| dir != Path::new("/w/fix/packages"), |_| false);
 
     // Then
     assert_eq!(s.only().cwd.to_str(), Some(expected));
@@ -218,7 +238,7 @@ fn given_lookup_that_changes_the_workspaces_when_looking_then_the_agent_belongs_
     // When
     s.agents.scan(&places, &|dir| {
         let is_outdated = !first_look.is_completed();
-        first_look.call_once(|| s.agents.assign(owner, |_| true));
+        first_look.call_once(|| s.agents.assign(owner, |_| true, |_| false));
         if_else(is_outdated, Some(None), owner(dir))
     });
 
@@ -465,10 +485,10 @@ fn given_agent_elsewhere_when_its_project_is_removed_and_added_again_then_it_is_
     s.scan();
 
     // When
-    s.agents.assign(|_| Some(None), |_| true);
+    s.agents.assign(|_| Some(None), |_| true, |_| false);
     s.scan();
     let removed = s.only().workspace;
-    s.agents.assign(owner, |_| true);
+    s.agents.assign(owner, |_| true, |_| false);
 
     // Then
     assert_eq!((removed, s.only().workspace), (None, Some(WorkspaceId::new("ws_fix"))));

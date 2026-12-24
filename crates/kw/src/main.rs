@@ -16,6 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use kw_app::api::{Caller, NewSession, Reply, Request, State};
 use kw_core::agent::AgentKind;
 use kw_core::id::SessionId;
+use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
@@ -352,6 +353,22 @@ impl App {
         }
     }
 
+    /// Where a program starts, for `--worktree` and `--dir`.
+    fn place(
+        &mut self,
+        worktree: Option<String>,
+        dir: Option<PathBuf>,
+    ) -> Result<(Option<PathBuf>, Option<WorkspaceId>)> {
+        let workspace = worktree.as_deref().map(|wanted| self.workspace(Some(wanted))).transpose()?;
+        let mut dir = dir.map(absolute).transpose()?;
+        // A folder below the worktree is where to start. The worktree itself may have a start folder of its own.
+        if let (None, Some(workspace), Some(wanted)) = (&dir, &workspace, worktree.filter(|w| select::is_path(w))) {
+            let wanted = std::fs::canonicalize(absolute(wanted.into())?)?;
+            dir = Some(wanted).filter(|wanted| wanted != workspace.path.as_path());
+        }
+        Ok((dir, workspace.map(|workspace| workspace.id)))
+    }
+
     fn session(&mut self, wanted: &str) -> Result<Session> {
         Ok(select::session(&self.state()?, wanted)?.clone())
     }
@@ -449,16 +466,7 @@ impl App {
                 return self.show(&sessions, || sessions.iter().map(session_line).collect::<Vec<_>>().join("\n"));
             }
             TerminalCommand::Create { worktree, dir, name, command } => {
-                let workspace = worktree.as_deref().map(|wanted| self.workspace(Some(wanted))).transpose()?;
-                let mut dir = dir.map(absolute).transpose()?;
-                // A folder below the worktree is where to start. The worktree itself may have a start folder of its own.
-                if let (None, Some(workspace), Some(wanted)) =
-                    (&dir, &workspace, worktree.filter(|w| select::is_path(w)))
-                {
-                    let wanted = std::fs::canonicalize(absolute(wanted.into())?)?;
-                    dir = Some(wanted).filter(|wanted| wanted != workspace.path.as_path());
-                }
-                let workspace = workspace.map(|workspace| workspace.id);
+                let (dir, workspace) = self.place(worktree, dir)?;
                 Request::CreateSession(NewSession { dir, workspace, command, name, size: attach::window_size() })
             }
             TerminalCommand::Read { terminal, lines } => {

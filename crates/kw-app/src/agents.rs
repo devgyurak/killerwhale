@@ -565,12 +565,19 @@ impl Agents {
         self.save(changes);
     }
 
-    /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell.
-    pub fn assign(&self, owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>, is_there: impl Fn(&Path) -> bool) {
+    /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell. `may_be_other`: could
+    /// the folder belong to a worktree that nobody has told us about? That matters as long as git has not answered.
+    pub fn assign(
+        &self,
+        owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+        is_there: impl Fn(&Path) -> bool,
+        may_be_other: impl Fn(&Path) -> bool,
+    ) {
         let mut table = self.table();
         table.assigned += 1;
         let mut changes = Vec::new();
-        for agent in table.records.values_mut() {
+        let Table { records, unplaced, .. } = &mut *table;
+        for agent in records.values_mut() {
             // Its folder was moved, or a folder above it, and only the process knows where to.
             if agent.is_alive()
                 && !is_there(&agent.cwd)
@@ -582,6 +589,9 @@ impl Agents {
                 changes.extend(record(agent));
             }
             let Some(workspace) = owner(&agent.cwd) else { continue };
+            if unplaced.contains_key(&agent.id) && may_be_other(&agent.cwd) {
+                continue;
+            }
             if agent.workspace != workspace {
                 agent.workspace = workspace;
                 changes.extend(record(agent));

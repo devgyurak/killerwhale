@@ -16,7 +16,7 @@ use kw_core::project::Millis;
 use kw_core::session::Session;
 
 use crate::hook::{now, windows};
-use crate::{App, Result, TIMED_OUT, absolute, attach, select, session_line};
+use crate::{App, Result, TIMED_OUT, attach, select, session_line};
 
 /// Longer than startup files of a shell usually take.
 const START_PATIENCE: Duration = Duration::from_secs(10);
@@ -228,8 +228,8 @@ impl App {
                 self.show(&kinds, || kinds.iter().map(line).collect::<Vec<_>>().join("\n"))?;
             }
             AgentCommand::Start { kind, prompt, worktree, dir, name, model, resume } => {
-                let workspace = worktree.map(|wanted| self.workspace(Some(&wanted)).map(|w| w.id)).transpose()?;
-                let (dir, prompt) = (dir.map(absolute).transpose()?, piped(prompt)?);
+                let (dir, workspace) = self.place(worktree, dir)?;
+                let prompt = piped(prompt)?;
                 let size = attach::window_size();
                 let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size };
                 let session = self.start_agent(new)?;

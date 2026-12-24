@@ -4,8 +4,9 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -16,7 +17,12 @@ use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
 struct World {
     dir: tempfile::TempDir,
+    /// Waits for a line. When this test is killed, which runs no `drop`, it hears the end of it and ends the daemon. Those
+    /// that were left behind looked for agents all the time, and slowed down the next run until it was killed, too.
+    guard: std::process::Child,
 }
+
+const GUARD: &str = r#"read -r line || exec "$0" daemon stop --force"#;
 
 fn isolated(command: &mut Command, home: &Path) {
     command
@@ -32,7 +38,12 @@ fn isolated(command: &mut Command, home: &Path) {
 impl World {
     /// A home with one monorepo in it.
     fn new() -> Self {
-        let world = Self { dir: tempfile::tempdir().unwrap() };
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = Command::new("/bin/sh");
+        isolated(&mut guard, dir.path());
+        guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).current_dir(dir.path()).process_group(0);
+        let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let world = Self { dir, guard };
         let app = world.path("app/packages/web");
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("main.ts"), "one\n").unwrap();
@@ -121,6 +132,8 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         let _ = self.command(&self.path(""), &["daemon", "stop", "--force"]).output();
+        let _ = self.guard.stdin.take().map(|mut input| input.write_all(b"done\n"));
+        let _ = self.guard.wait();
     }
 }
 
@@ -625,9 +638,42 @@ fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belo
     assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
 }
 
-/// A failure tells nothing about the folder, so it must not be remembered.
-#[test]
-fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then_it_belongs_there() {
+#[rstest]
+#[case::by_name("", "fix", "kw/worktrees/app/fix")]
+#[case::by_its_path("", "kw/worktrees/app/fix", "kw/worktrees/app/fix")]
+#[case::by_a_folder_below("", "kw/worktrees/app/fix/packages/web", "kw/worktrees/app/fix/packages/web")]
+#[case::by_a_dot("kw/worktrees/app/fix/packages", ".", "kw/worktrees/app/fix/packages")]
+fn given_worktree_named_in_some_way_when_starting_an_agent_then_it_starts_in_the_folder_that_was_named(
+    #[case] from: &str,
+    #[case] named: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let named = if_path(&world, named);
+
+    // When
+    let terminal = world.id(from, &["agent", "start", "claude", "--worktree", &named]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let real = world.path(expected).canonicalize().unwrap();
+    let session = find(&state["sessions"], |s| s["id"] == terminal.as_str());
+    assert_eq!(session["start_dir"].as_str(), real.to_str());
+    assert_eq!(session["workspace"], find(&state["workspaces"], |w| w["is_main"] == false)["id"]);
+}
+
+/// A failure tells nothing about the folder, so it must not be remembered. The worktree around it is not the answer
+/// either.
+#[rstest]
+#[case::next_to_the_repository("../wt", "wt")]
+#[case::inside_the_repository("trees/wt", "app/trees/wt")]
+fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then_it_belongs_there(
+    #[case] tree: &str,
+    #[case] place: &str,
+) {
     // Given
     let world = World::with_agent();
     let (path, broken) = (std::env::var("PATH").unwrap(), world.path("git-is-broken"));
@@ -638,11 +684,13 @@ fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then
     let added = add.env("PATH", format!("{}:{path}", world.path("tools").display())).status().unwrap();
     let mut git = Command::new("git");
     isolated(&mut git, &world.path(""));
-    git.current_dir(world.path("app")).args(["worktree", "add", "-q", "../wt"]).status().unwrap();
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", tree]).status().unwrap();
     std::fs::write(&broken, "").unwrap();
-    let start = "cd ../wt/packages/web && exec ../../../tools/claude";
-    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", start]);
+    let start = format!("cd {tree}/packages/web && exec '{}'", world.path("tools/claude").display());
+    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
     world.until_listed("wt/packages/web");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let before = find(&agents, |agent| agent["session"] == terminal.as_str())["workspace"].clone();
 
     // When
     std::fs::remove_file(&broken).unwrap();
@@ -650,7 +698,8 @@ fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then
 
     // Then
     assert!(added.success());
-    assert_eq!(Some(workspace.as_str()), world.kw("wt", &["worktree", "current"]).split_whitespace().next());
+    assert!(before.is_null(), "{before}");
+    assert_eq!(Some(workspace.as_str()), world.kw(place, &["worktree", "current"]).split_whitespace().next());
 }
 
 /// Nothing has told killerwhale about the worktree, so finding the agent also has to find the worktree.

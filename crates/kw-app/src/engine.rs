@@ -166,7 +166,14 @@ impl Engine {
             Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
-        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir));
+        // A worktree or repository inside of the one we know.
+        let may_be_other = |dir: &Path| {
+            let around = CanonicalPath::new(dir).ok().and_then(|dir| project::owner(&dir, &view.workspaces));
+            let Some(root) = around.map(|w| w.path.as_path()) else { return false };
+            let between = dir.ancestors().take_while(|above| *above != root);
+            between.map(|above| above.join(".git")).any(|git| self.files.may_exist(&git))
+        };
+        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir), may_be_other);
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
