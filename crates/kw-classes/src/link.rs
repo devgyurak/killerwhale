@@ -700,7 +700,7 @@ impl<'f> Linker<'f> {
         let all = files.flat_map(|(index, file)| file.imports.iter().map(move |import| (index, file, import)));
         all.filter(|(_, file, import)| {
             let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            import.is_global && self.files[index].path.starts_with(folder)
+            import.is_global && std::path::Path::new(&self.files[index].path).starts_with(folder)
         })
         .map(|(index, _, import)| (index, import))
         .collect()
