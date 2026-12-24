@@ -31,9 +31,9 @@ use crate::ui::Window;
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
+const END_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the end of the daemon waits for a last look at the agents.
 const LAST_LOOK: Duration = Duration::from_secs(2);
-const END_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -565,7 +565,9 @@ impl Engine {
         self.teams.observe(&self.sessions);
     }
 
-    /// Lets no new terminal start, for good. Refused with the number of terminals that would end, unless forced.
+    /// Lets no new terminal start, for good, because somebody has asked for that. Refused with the number of terminals that
+    /// would end, unless forced. Not for a computer that shuts down: that ends the agents at the same moment, and they
+    /// would count as ended by themselves.
     pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
         if !self.sessions.is_shut() {
             // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
