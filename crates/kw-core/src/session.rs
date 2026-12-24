@@ -149,13 +149,16 @@ pub const DAEMON: &str = "killerwhale-daemon";
 /// through `kw` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
 /// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
 pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
+    // `/usr/bin/git` of macOS only finds the real one, and asks this first.
+    let is_check = |arguments: &[String]| program(arguments) == "xcodebuild" && arguments[1..] == ["-license", "check"];
     // What a hook of git runs is work of the user.
     let mut is_asked = true;
     for arguments in line {
-        match program(arguments) {
+        // `ps` of macOS puts the name of a program that is ending in parentheses.
+        match program(arguments).trim_matches(['(', ')']) {
             "killerwhale" => return true,
             DAEMON => return is_asked && !has_terminal,
-            name => is_asked &= name == "git" || is_ours(arguments),
+            name => is_asked &= name == "git" || is_ours(arguments) || is_check(arguments),
         }
     }
     false
@@ -400,6 +403,9 @@ mod tests {
     #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
     #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
     #[case::reader_of_classes("git rev-parse HEAD < /opt/kw read-classes < killerwhale-daemon", false, true)]
+    #[case::git_that_is_ending("(git) < killerwhale-daemon", false, true)]
+    #[case::git_of_macos("/a/xcodebuild -license check < /usr/bin/git status < killerwhale-daemon", false, true)]
+    #[case::build_of_a_hook("xcodebuild build < git commit < killerwhale-daemon", false, false)]
     #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
     #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]
     #[case::git_in_a_terminal("git rebase < killerwhale-daemon", true, false)]
