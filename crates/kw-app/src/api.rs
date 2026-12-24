@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
+use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
@@ -133,6 +134,10 @@ pub enum Look {
     },
     Log {
         most: u32,
+    },
+    /// Changes class by class, or the classes there are.
+    Classes {
+        query: ClassQuery,
     },
 }
 
@@ -456,6 +461,7 @@ pub enum Reply {
     Versions(Box<Versions>),
     ChangeSet(Box<ChangeSet>),
     Log(Vec<Commit>),
+    Classes(ClassAnswer),
     Text(String),
     Run(Run),
     Runs(Vec<Run>),

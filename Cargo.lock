@@ -3568,6 +3568,7 @@ dependencies = [
  "clap",
  "kw-agents",
  "kw-app",
+ "kw-classes",
  "kw-core",
  "kw-git",
  "kw-host",
@@ -3606,6 +3607,25 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kw-classes"
+version = "0.1.0"
+dependencies = [
+ "kw-core",
+ "rstest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tree-sitter",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-kotlin-sg",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

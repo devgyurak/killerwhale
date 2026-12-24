@@ -26,18 +26,19 @@ const MOST_ARGUMENTS: usize = 200;
 const LOCK_TRIES: u32 = 15;
 const LOCK_PAUSE: Duration = Duration::from_millis(200);
 /// Configuration that would run programs of the user or write the index while we only look.
-const PLAIN_DIFF: &[&str] = &["-c", "diff.autoRefreshIndex=false", "--literal-pathspecs", "diff", "--no-ext-diff"];
+pub(crate) const PLAIN_DIFF: &[&str] =
+    &["-c", "diff.autoRefreshIndex=false", "--literal-pathspecs", "diff", "--no-ext-diff"];
 
 fn refused<T>(message: impl Into<String>) -> Result<T, GitError> {
     Err(GitError::Refused(message.into()))
 }
 
-fn failed(command: &str, message: impl Into<String>) -> GitError {
+pub(crate) fn failed(command: &str, message: impl Into<String>) -> GitError {
     GitError::Failed { command: command.into(), message: message.into() }
 }
 
 /// The place of a file, if its path cannot lead out of the working tree or into the data of git.
-fn place(worktree: &CanonicalPath, path: &Path) -> Result<PathBuf, GitError> {
+pub(crate) fn place(worktree: &CanonicalPath, path: &Path) -> Result<PathBuf, GitError> {
     let mut parts = path.components();
     let is_git = |part: &Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
     let is_inside = parts.all(|part| matches!(part, Component::Normal(_)) && !is_git(&part));
@@ -49,7 +50,7 @@ fn place(worktree: &CanonicalPath, path: &Path) -> Result<PathBuf, GitError> {
 
 /// Does the way to a file lead through a link or a file? git looks at what it tracks as gone then, and what is there
 /// belongs to somebody else.
-fn is_led_away(worktree: &CanonicalPath, path: &Path) -> Result<bool, GitError> {
+pub(crate) fn is_led_away(worktree: &CanonicalPath, path: &Path) -> Result<bool, GitError> {
     let parents = path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty());
     for parent in parents {
         match worktree.as_path().join(parent).symlink_metadata() {
@@ -313,9 +314,20 @@ impl SystemGit {
     }
 
     /// The commit of a name somebody typed, or an error that says which one is missing.
-    fn existing_commit(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError> {
+    pub(crate) fn existing_commit(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError> {
         let commit = self.commit_of(worktree.as_path(), name)?;
         commit.ok_or_else(|| GitError::Refused(format!("there is no commit {name}")))
+    }
+
+    /// The commit where the branch left `base`.
+    pub(crate) fn fork_point(&self, worktree: &CanonicalPath, base: &str) -> Result<String, GitError> {
+        let base_commit = self.existing_commit(worktree, base)?;
+        let head = self.existing_commit(worktree, "HEAD")?;
+        let common = self.call(Invocation::read(worktree.as_path(), &["merge-base", &base_commit, &head]))?;
+        if !common.success {
+            return refused(format!("this branch and {base} have no commit in common"));
+        }
+        Ok(text(&common.stdout))
     }
 }
 
@@ -454,13 +466,7 @@ impl SourceControl for SystemGit {
 
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
         let dir = worktree.as_path();
-        let base_commit = self.existing_commit(worktree, base)?;
-        let head = self.existing_commit(worktree, "HEAD")?;
-        let common = self.call(Invocation::read(dir, &["merge-base", &base_commit, &head]))?;
-        if !common.success {
-            return refused(format!("this branch and {base} have no commit in common"));
-        }
-        let from = text(&common.stdout);
+        let from = self.fork_point(worktree, base)?;
         let counts = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
         let raw = self.diff(dir, &["-z", "--raw", "--no-abbrev", "-M", &from])?;
         let files = parse_raw_diff(&raw, &counts).ok_or_else(|| failed("diff", "its list cannot be read"))?;

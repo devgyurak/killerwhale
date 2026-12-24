@@ -15,6 +15,7 @@ workspace = true
 clap.workspace = true
 kw-agents.workspace = true
 kw-app.workspace = true
+kw-classes.workspace = true
 kw-core.workspace = true
 kw-git.workspace = true
 kw-host.workspace = true

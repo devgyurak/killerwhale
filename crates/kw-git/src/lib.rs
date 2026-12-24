@@ -5,6 +5,7 @@ mod ignored;
 mod run;
 mod snapshot;
 mod source_control;
+mod sources;
 
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -18,6 +19,7 @@ use kw_core::git::{ChangeKind, ListedWorktree, Status, parse_status, parse_workt
 use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
 use run::{Invocation, Output};
+pub use sources::{SourceFile, Version};
 
 /// Tried in order when the remote default branch is unknown. Source: Orca src/shared/git/refs/git-default-base-ref.ts
 const BASE_CANDIDATES: &[&str] =

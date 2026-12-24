@@ -3,6 +3,7 @@
 mod agents;
 mod attach;
 mod changes;
+mod classes;
 mod daemon;
 mod hook;
 mod select;
@@ -60,6 +61,20 @@ enum Command {
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
     },
+    /// Show what has changed class by class: members, and relations between classes.
+    Classes {
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        worktree: Option<String>,
+        /// Also what is committed since the branch left this one. Defaults to the one it was made from.
+        #[arg(long, value_name = "BRANCH")]
+        since: Option<Option<String>>,
+        /// Only what this commit changed.
+        #[arg(long, conflicts_with = "since")]
+        commit: Option<String>,
+    },
+    /// Answers one question about classes for the daemon.
+    #[command(hide = true)]
+    ReadClasses,
     /// Coding agents.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
@@ -633,6 +648,10 @@ fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> R
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::ReadClasses = &cli.command {
+        classes::answer()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let endpoint = Endpoint::new(daemon::home()?);
     if let Command::Daemon(command) = &cli.command {
         control_daemon(&endpoint, command, cli.json)?;
@@ -652,7 +671,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let mut app = App { client, json: cli.json };
     match cli.command {
-        Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide => app.status()?,
+        Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide | Command::ReadClasses => {
+            app.status()?
+        }
         Command::Agent(command) => return app.agent(command),
         Command::Run(command) => app.run_command(command)?,
         Command::Task(command) => app.task_command(command)?,
@@ -664,6 +685,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {
             if !app.wait(&terminal, Duration::from_secs(timeout))? {

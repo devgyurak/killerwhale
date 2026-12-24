@@ -4,18 +4,20 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
+use kw_core::classes::ClassQuery;
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::source_control::Exchange;
+use kw_core::source_control::{Exchange, Scope};
 
 use crate::api::{Edit, Failure, FailureKind, FileName, Look, Reply};
-use crate::ports::{GitError, SourceControl};
+use crate::ports::{ClassReader, GitError, SourceControl};
 
 /// More commits than anybody reads in a list.
 const MOST_COMMITS: u32 = 1000;
 
 pub struct WorkingTrees {
     git: Arc<dyn SourceControl>,
+    classes: Arc<dyn ClassReader>,
     /// Held while the index or the files of a worktree are changed.
     locks: Mutex<HashMap<WorkspaceId, Arc<Mutex<()>>>>,
 }
@@ -48,8 +50,8 @@ impl From<GitError> for Failure {
 }
 
 impl WorkingTrees {
-    pub fn new(git: Arc<dyn SourceControl>) -> Self {
-        Self { git, locks: Mutex::default() }
+    pub fn new(git: Arc<dyn SourceControl>, classes: Arc<dyn ClassReader>) -> Self {
+        Self { git, classes, locks: Mutex::default() }
     }
 
     /// Is a change being made somewhere?
@@ -80,6 +82,14 @@ impl WorkingTrees {
             }
             Look::Commit { id } => Reply::ChangeSet(Box::new(self.git.changes_in(worktree, &id)?)),
             Look::Log { most } => Reply::Log(self.git.log(worktree, most.min(MOST_COMMITS))?),
+            Look::Classes { query } => {
+                let query = match query {
+                    ClassQuery::Changes(Scope::Since(None)) => ClassQuery::Changes(Scope::Since(Some(base()?))),
+                    query => query,
+                };
+                let answer = self.classes.classes(worktree, &query);
+                Reply::Classes(answer.map_err(|message| Failure::new(FailureKind::Unavailable, message))?)
+            }
         })
     }
 

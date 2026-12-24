@@ -6,6 +6,7 @@ use std::sync::mpsc::Receiver;
 
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
+use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::SessionId;
 use kw_core::limits::Limits;
@@ -180,6 +181,11 @@ pub trait SourceControl: Send + Sync {
     fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
     /// The newest first.
     fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError>;
+}
+
+/// Reads the classes in the source files of a worktree. The query names the base of what it compares.
+pub trait ClassReader: Send + Sync {
+    fn classes(&self, worktree: &CanonicalPath, query: &ClassQuery) -> Result<ClassAnswer, String>;
 }
 
 pub trait Files: Send + Sync {

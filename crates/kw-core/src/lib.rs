@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod classes;
 pub mod diff;
 pub mod environment;
 pub mod git;

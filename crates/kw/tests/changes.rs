@@ -7,6 +7,7 @@ mod support;
 use std::process::Command;
 
 use kw_app::api::{Edit, FileName, Look, Reply, Request};
+use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::WorkspaceId;
 use kw_core::source_control::{Comparison, Content, Versions};
 use support::{World, isolated};
@@ -38,6 +39,14 @@ fn edit(world: &World, workspace: &WorkspaceId, edit: Edit) -> Result<Reply, Str
     world.client().request(&request).map_err(|e| e.to_string())
 }
 
+fn class_names(world: &World, workspace: WorkspaceId) -> Vec<String> {
+    let look = Look::Classes { query: ClassQuery::Names };
+    match world.client().request(&Request::Look { workspace, look }).unwrap() {
+        Reply::Classes(ClassAnswer::Names(names)) => names.into_iter().map(|it| it.name).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
 fn stage(path: &str) -> Edit {
     Edit::Stage { files: vec![FileName(path.into())] }
 }
@@ -60,6 +69,32 @@ fn given_changes_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_thos
     assert_eq!(changes, "changes\n  M packages/web/main.ts  +1 -0\nstaged\n  A new.ts  +1 -0");
     assert_eq!(in_main, "nothing has changed");
     assert_eq!(since, "A new.ts  +1 -0\n  M packages/web/main.ts  +1 -0");
+}
+
+#[test]
+fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
+    // Given
+    let (world, id, dir) = world_with_worktree();
+    let file = world.path(&dir).join("packages/web/shop.ts");
+    std::fs::write(&file, "export class Line {}\nexport class Order {\n  total = 0;\n}\n").unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "shop"]);
+    std::fs::write(&file, "export class Line {}\nexport class Order {\n  lines: Line[] = [];\n}\n").unwrap();
+
+    // When
+    let from_below = format!("{dir}/packages/web");
+    let changes = world.kw(&from_below, &["classes"]);
+    let since = world.kw(&from_below, &["classes", "--since"]);
+    let in_main = world.kw("app/packages/web", &["classes"]);
+    let names = class_names(&world, id);
+
+    // Then
+    let lines: Vec<_> = changes.lines().map(str::trim).collect();
+    assert_eq!(lines[1..], ["+ lines: Line[]", "- total", "+ holds packages/web/shop/Line [*]"], "{changes}");
+    assert!(lines[0].starts_with("~ packages/web/shop/Order"), "{changes}");
+    assert!(since.contains("+ packages/web/shop/Line") && since.contains("+ packages/web/shop/Order"), "{since}");
+    assert_eq!(in_main, "no class has changed");
+    assert!(["Line", "Order"].iter().all(|name| names.contains(&(*name).to_owned())), "{names:?}");
 }
 
 #[test]

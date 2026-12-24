@@ -13,6 +13,7 @@ async-channel = "2.5"
 kw-core = { path = "crates/kw-core" }
 kw-agents = { path = "crates/kw-agents" }
 kw-app = { path = "crates/kw-app" }
+kw-classes = { path = "crates/kw-classes" }
 kw-git = { path = "crates/kw-git" }
 kw-host = { path = "crates/kw-host" }
 kw-ipc = { path = "crates/kw-ipc" }
@@ -65,6 +66,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 signal-hook = "0.4"
 thiserror = "2"
+# The grammars have the versions that gpui-component uses, so that each is built once.
+tree-sitter = "0.27"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-kotlin-sg = "0.4"
+tree-sitter-python = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
 unicode-normalization = "0.1"
 
 rstest = "0.26"

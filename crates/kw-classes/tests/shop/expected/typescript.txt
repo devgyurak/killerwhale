@@ -1,0 +1,31 @@
+src/common/base-entity/BaseEntity Implements src/common/base-entity/Auditable
+src/common/base-entity/BaseEntity/Listener Uses src/common/base-entity/BaseEntity changed
+src/order/customer/Customer Extends src/common/base-entity/BaseEntity
+src/order/customer/Customer Holds * src/common/refs/EntityRef ref, refs
+src/order/customer/Customer Holds * src/order/order/Order orders
+src/order/customer/Customer Holds 0..1 src/common/base-entity/BaseEntity/Listener listener
+src/order/customer/Customer Holds 0..1 src/order/customer/Customer/Address address
+src/order/order.service/OrderRepository Uses src/order/customer/Customer findByCustomer
+src/order/order.service/OrderRepository Uses src/order/order/Order findByCustomer
+src/order/order.service/OrderService Holds 0..1 src/order/order.service/OrderService instance
+src/order/order.service/OrderService Holds 1 src/order/order.service/OrderRepository repository
+src/order/order.service/OrderService Holds 1 src/pay/PaymentGateway gateway
+src/order/order.service/OrderService Uses src/order/customer/Customer place
+src/order/order.service/OrderService Uses src/order/order/Order place, pay
+src/order/order.service/OrderService Uses src/order/order/OrderLine place
+src/order/order.service/OrderService Uses src/pay/Receipt pay
+src/order/order/Order Extends src/common/base-entity/BaseEntity
+src/order/order/Order Holds * src/order/order/OrderLine lines
+src/order/order/Order Holds 0..1 src/pay/Receipt receipt
+src/order/order/Order Holds 1 src/order/customer/Customer customer
+src/order/order/Order Holds 1 src/order/order/Status status
+src/order/order/OrderAudit Implements src/common/base-entity/BaseEntity/Listener
+src/order/order/OrderAudit Uses src/common/base-entity/BaseEntity changed
+src/order/order/OrderLine Holds 1 src/order/order/Product product
+src/pay/PaymentGateway Uses src/order/order/Order charge
+src/pay/PaymentGateway Uses src/pay/Receipt charge
+src/pay/Receipt Holds 0..1 src/pay/Receipt/Money amount
+src/pay/StripeGateway Holds 0..1 src/pay/Receipt/Money fee
+src/pay/StripeGateway Implements src/pay/PaymentGateway
+src/pay/StripeGateway Uses src/order/order/Order charge
+src/pay/StripeGateway Uses src/pay/Receipt charge

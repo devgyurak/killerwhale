@@ -30,6 +30,8 @@ use kw_term::PtyTerminals;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::classes::ClassProcess;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
@@ -80,7 +82,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Window::open(store.clone());
     let git = Arc::new(SystemGit::default());
-    let working_trees = WorkingTrees::new(git.clone());
+    let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
     let ports = Ports {

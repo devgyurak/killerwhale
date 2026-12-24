@@ -21,6 +21,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-app` | app | `Workspaces`, `Sessions`, `Agents` and `Teams` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots, source control |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
+| `kw-classes` | adapter | Reads classes, their members, and their relations out of source code with tree-sitter |
 | `kw-host` | adapter | File system, running processes, saved screens, clock, random ids |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
@@ -110,6 +111,17 @@ Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/k
 - **Commit, pull, push.** With the user's hooks and settings, and without a terminal: git cannot ask for a password there. Pull merges when the user has not chosen another way, because a merge changes no commit. The first push makes the branch follow the remote one. Nothing here rewrites commits or pushes by force.
 
 A plain folder has no source control here, also when it lies in a repository.
+
+## Classes
+
+A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the window will draw it (planned).
+
+- **Languages.** Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust, and Go. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports. Code of a file outside of every class stands in a class for the file.
+- **Only what the source says.** Relations come from declarations: supertypes, fields, parameters, and results. A name that cannot be traced to one class is listed as unresolved, and no line is drawn for it. Calls inside of a body are not followed. Files that cannot be parsed completely are named.
+- **A process of its own.** The daemon starts `kw read-classes` for each question. <!-- sync: crates/kw/src/classes.rs::ClassProcess --> The memory is given back with its end, and a parser that crashes on some file takes no terminal with it. It runs with less priority and at most four threads, one question at a time, and is ended after 60 seconds. Nothing is kept between two questions.
+- **Both sides.** Before and after are read from git and from the disk, each file that stayed the same only once. <!-- sync: crates/kw-git/src/sources.rs::SourceFile -->
+- **Limits.** 30,000 files, those nearest to the changes first, files up to 1 MiB, and 300 classes, changed ones first. What is left out is counted, except for files that are too large. <!-- sync: crates/kw-core/src/classes.rs::MOST_CLASSES=300 -->
+- **Picture.** Supertypes stand above, wide rows are divided, and lines from one class share their way. <!-- sync: crates/kw-core/src/classes/layout.rs::arrange -->
 
 ## Window
 
@@ -214,5 +226,6 @@ Agents implement the recommended option first and record it here. Report them to
 | Clipboard | A program in an attached terminal may write the clipboard (OSC 52), as in Ghostty, but not read it |
 | Discarded changes | Gone after a confirmation, as in Orca. A copy would have to be kept and cleaned up somewhere |
 | Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
+| Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
 | Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |
