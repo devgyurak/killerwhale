@@ -873,6 +873,31 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     world.until_listed("idle");
 }
 
+/// It ends by itself after a minute, should the test not get to its end.
+#[test]
+fn given_agent_that_goes_on_after_a_crash_when_restarting_its_terminal_then_no_second_one_starts_until_it_ends() {
+    // Given
+    let world = World::with_agent();
+    let stubborn = "#!/bin/sh\ntrap '' HUP\necho \"a run\"\nfor i in $(seq 60); do sleep 1; done\n";
+    std::fs::rename(world.path("tools/claude"), world.path("tools/codex")).unwrap();
+    std::fs::write(world.path("tools/codex"), stubborn).unwrap();
+    let terminal = world.id("app", &["agent", "start", "codex"]);
+    world.until_listed("codex");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let pid = find(&state["agents"], |agent| agent["session"] == terminal.as_str())["pid"].to_string();
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+    let end = Command::new("kill").args(["-9", &pid]).status().unwrap();
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success() && end.success(), "it had ended by itself");
+    assert!(refusal.contains(&format!("still runs without it (pid {pid})")), "{refusal}");
+    world.until_listed("codex");
+}
+
 /// A computer that shuts down sends the signal.
 #[rstest]
 #[case::told_to("$KW daemon stop --force")]
