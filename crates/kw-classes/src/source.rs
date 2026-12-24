@@ -251,7 +251,13 @@ impl<'s> Reader<'s> {
     /// Where it begins with the comments and attributes that stand directly above it.
     fn first_of<'t>(&self, node: Node<'t>) -> Node<'t> {
         let mut first = node;
-        while let Some(before) = first.prev_named_sibling() {
+        // Python has a remark above the first statement of a block before the block.
+        let above = |node: Node<'t>| {
+            let block =
+                || node.parent().filter(|parent| parent.kind() == "block").and_then(|it| it.prev_named_sibling());
+            node.prev_named_sibling().or_else(block)
+        };
+        while let Some(before) = above(first) {
             let is_lead = before.kind().contains("comment") || before.kind() == "attribute_item";
             // Some grammars take the line break into a comment.
             let end = before.start_position().row + self.written(before).trim_end().lines().count().max(1) - 1;
