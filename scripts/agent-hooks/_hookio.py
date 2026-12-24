@@ -197,8 +197,11 @@ def _inside(path: Path, root: Path) -> Path:
     return path.relative_to(top)
 
 
-def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
-    """Target files as (work tree root, path in it). Files outside this repository are (None, absolute path)."""
+def targets(payload: dict[str, Any], by_name: bool = False) -> list[tuple[Path | None, Path]]:
+    """Target files as (work tree root, path in it). Files outside this repository are (None, absolute path).
+
+    `by_name` adds what a link on the way is called: settings are often links to a folder with dotfiles.
+    """
     data = tool_input(payload)
     found = [v for k in _PATH_KEYS if isinstance(v := data.get(k), str) and v]
     if isinstance(resolved := payload.get("resolvedPath"), str) and resolved:
@@ -213,14 +216,16 @@ def targets(payload: dict[str, Any]) -> list[tuple[Path | None, Path]]:
         if raw.startswith("file://"):
             raw = unquote(urlsplit(raw).path)
         try:
+            named = Path(os.path.abspath(base / Path(raw).expanduser()))
             path = (base / Path(raw).expanduser()).resolve()
         except (RuntimeError, ValueError):  # an unknown user or a NUL: no tool can open that either
             continue
         # a repository nested in ours (.upstream/orca) is still ours to protect
         root = _tree_of(path) or (OWN_ROOT if path.is_relative_to(OWN_ROOT) else None)
         target = (root, _inside(path, root)) if root else (None, path)
-        if target not in result:
-            result.append(target)
+        for found_target in [target, *([(None, named)] if by_name and named != path else [])]:
+            if found_target not in result:
+                result.append(found_target)
     return result
 
 

@@ -213,13 +213,21 @@ def develop_ref(root: Path) -> str | None:
     return None
 
 
+def _words_of_git(root: Path, *args: str) -> list[str]:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False).stdout.split()
+
+
+def base_of_direct(root: Path) -> str | None:
+    """The last merge, or the first commit, when something was committed right on develop after it and not merged."""
+    if _words_of_git(root, "symbolic-ref", "-q", "HEAD") != [develop_ref(root)] or len(_words_of_git(root, "rev-list", "--parents", "-1", "HEAD")) != 2:
+        return None
+    line = ("rev-list", "--first-parent", "HEAD")
+    return [*_words_of_git(root, *line, "--merges", "-1"), *_words_of_git(root, *line, "--max-parents=0")][0]
+
+
 def is_merged(root: Path) -> bool:
     """Is everything committed here already in develop, where both reviews have passed?"""
-    if not (develop := develop_ref(root)):
-        return False
-    on = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=root, capture_output=True, text=True, check=False).stdout.strip()
-    parents = subprocess.run(["git", "rev-list", "--parents", "-1", "HEAD"], cwd=root, capture_output=True, text=True, check=False).stdout.split()
-    if on == develop and len(parents) == 2:  # committed right there, and not merged
+    if not (develop := develop_ref(root)) or base_of_direct(root):
         return False
     cmd = ["git", "merge-base", "--is-ancestor", "HEAD", develop]
     return subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0
@@ -272,7 +280,7 @@ def identity(problem: str) -> str:
 def doc_problems(root: Path) -> list[str]:
     reports = [doc_sync.working_report()]
     if develop := develop_ref(root):
-        reports.append(doc_sync.branch_report(develop))
+        reports.append(doc_sync.branch_report(base_of_direct(root) or develop))
     return list(dict.fromkeys(report.render() for report in reports if not report.ok))
 
 

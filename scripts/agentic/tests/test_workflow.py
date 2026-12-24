@@ -608,6 +608,16 @@ class GuardPaths(unittest.TestCase):
             with self.subTest(home):
                 self.assertEqual(bool(guard_reason("Write", {"file_path": str(home / ".claude/settings.json")})), denied)
 
+    def test_given_settings_that_are_a_link_to_dotfiles_when_writing_them_then_they_are_still_protected(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "home"
+            (home / "dotfiles/ghostty").mkdir(parents=True)
+            (home / ".config").mkdir()
+            (home / ".config/ghostty").symlink_to(home / "dotfiles/ghostty")
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                denied = [bool(guard_reason("Write", {"file_path": str(home / name)})) for name in (".config/ghostty/config", "dotfiles/notes.md")]
+        self.assertEqual(denied, [True, False])
+
     def test_given_path_in_other_letter_case_when_guarding_then_it_is_still_judged(self) -> None:
         other = Path(str(ROOT).swapcase())
         if other.exists():  # only where the file system ignores case
@@ -1097,6 +1107,20 @@ class ScratchRepo(unittest.TestCase):
                 self.assertIn(expected or "", out)
                 self.assertEqual("deny" in out, expected is not None)
 
+    def test_given_repository_named_by_an_option_when_removing_a_worktree_from_outside_then_it_is_still_checked(self) -> None:
+        alone, plain = self.base / "alone", self.base / "plain"
+        self.git("worktree", "add", "-q", str(plain))
+        self.git("worktree", "add", "-q", "--detach", str(alone))
+        self.git("-C", str(alone), "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "only here")
+        repo = f"{self.repo}/.git"
+        cases = ((f"git --git-dir={repo} worktree remove alone", "no branch"), (f"git --git-dir {repo} worktree remove alone", "no branch"), (f"git --git-dir={repo} worktree remove plain", None),
+                 (f"GIT_DIR={repo} git worktree remove alone", "cannot tell"), ("git worktree remove alone", "cannot tell"))  # fmt: skip
+        for command, expected in cases:
+            with self.subTest(command):
+                out = self.script("scripts/agent-hooks/guard.py", payload={"cwd": str(self.base), "tool_name": "Bash", "tool_input": {"command": command}}).stdout
+                self.assertIn(expected or "", out)
+                self.assertEqual("deny" in out, expected is not None)
+
     def test_given_gate_of_another_worktree_that_crashes_when_stopping_then_it_lets_go_in_the_end(self) -> None:
         worktree = self.base / "linked"
         self.git("worktree", "add", "-q", str(worktree))
@@ -1200,6 +1224,14 @@ class ScratchRepo(unittest.TestCase):
         self.git("switch", "-q", "develop")
         self.git("merge", "-q", "--no-ff", "--no-gpg-sign", "-m", "merge", "topic")
         self.assertEqual((direct, on_a_topic, stop_gate.is_merged(self.repo)), (False, True, True))
+
+    def test_given_docs_left_behind_by_commits_right_on_develop_when_stopping_then_it_blocks(self) -> None:
+        self.git("switch", "-q", "-C", "develop")
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as script:
+            script.write("# x\n")
+        self.commit("no docs")
+        self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "another")
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
 
     def test_given_develop_only_on_the_remote_when_stopping_then_commits_are_checked_all_the_same(self) -> None:
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
@@ -1856,6 +1888,17 @@ class ScratchRepo(unittest.TestCase):
             (self.repo / "scripts/agent-hooks/a\tb.py").write_text(text, encoding="utf-8")
             self.commit(text)
         self.assertIn("agentic-workflow.md", self.script("scripts/agentic/doc_sync.py", "check", "--range", "develop..HEAD").stdout)
+
+    def test_given_link_to_a_file_outside_when_acking_then_only_where_it_leads_counts(self) -> None:
+        private, link = self.base / "private", self.repo / "scripts/agentic/link.sh"
+        private.write_text("one", encoding="utf-8")
+        link.symlink_to(private)
+        self.script("scripts/agentic/doc_sync.py", "ack", "docs/agentic-workflow.md", "--reason", "test")
+        private.write_text("two", encoding="utf-8")
+        same = self.script("scripts/agentic/doc_sync.py", "check", "--working").returncode
+        link.unlink()
+        link.symlink_to(self.base / "other")
+        self.assertEqual((same, self.script("scripts/agentic/doc_sync.py", "check", "--working").returncode), (0, 1))
 
     def test_given_ack_before_a_later_code_change_when_checking_range_then_it_expires(self) -> None:
         target = self.repo / "scripts/agentic/orca_ref.sh"

@@ -240,6 +240,7 @@ def _checks_out_a_file(command: str, cwd: Path) -> bool:
     return False
 
 
+_OTHER_REPO_RE = re.compile(r"\bGIT_(?:DIR|COMMON_DIR|WORK_TREE)=")
 _REMOVED_TREE_RE = re.compile(rf"\bgit\s+(?P<options>{_OPTIONS})worktree\s+remove\b(?P<rest>{_SEG})")
 
 
@@ -274,12 +275,14 @@ def _only_there(tree: Path) -> str | None:
     return next((file for file in listed.stdout.split("\0") if file and not _REBUILT_RE.search(file)), None)
 
 
-def _trees_called(name: str, place: Path) -> list[Path]:
-    """git takes the path of a worktree, or as much of its end as tells it from the others."""
-    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=place, capture_output=True, check=False)
+def _trees_called(name: str, place: Path, where: list[str]) -> list[Path] | None:
+    """git takes the path of a worktree, or as much of its end as tells it from the others. None when it lists none."""
+    listed = subprocess.run(["git", *where, "worktree", "list", "--porcelain", "-z"], cwd=place, capture_output=True, check=False)
+    if listed.returncode:
+        return None
     roots = [Path(os.fsdecode(line[9:])) for line in listed.stdout.split(b"\0") if line.startswith(b"worktree ")]
     end = Path(name).parts
-    return [place / name, *(root for root in roots if end and root.parts[-len(end) :] == end)]
+    return [place / _where(where)[0] / name, *(root for root in roots if end and root.parts[-len(end) :] == end)]
 
 
 def _loses_tree(command: str, cwd: Path) -> str | None:
@@ -290,8 +293,12 @@ def _loses_tree(command: str, cwd: Path) -> str | None:
         options = _words(match["options"]) or []
         if not names or (options and options[-1] in ("-C", "--git-dir", "--work-tree")):
             continue
-        folders = [place / _where(options)[0] for place in _places(command, match.start(), cwd)]
-        for tree in [tree for folder in folders if folder.is_dir() for tree in _trees_called(names[0], folder)]:
+        folder, where = _where(options)
+        places = [place for place in _places(command, match.start(), cwd) if (place / folder).is_dir()]
+        called = [_trees_called(names[0], place, where) for place in places]
+        if None in called or _OTHER_REPO_RE.search(command):
+            return "cannot tell which worktree this removes. Run it in a folder of its repository"
+        for tree in [tree for trees in called for tree in trees or ()]:
             if not (tree / ".git").is_file():  # git removes only linked worktrees
                 continue
             head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=tree, capture_output=True, check=False)
@@ -369,7 +376,8 @@ def main() -> None:
     if isinstance(given, str) and given:
         payload["cwd"] = str(Path(str(payload.get("cwd") or ".")) / os.path.expanduser(given))
     write = not is_read(payload)
-    for root, target in targets(payload):
+    homes = (Path.home(), Path.home().resolve())
+    for root, target in targets(payload, by_name=True):
         path = target.as_posix()
         if SECRET_PATH_RE.search(path):
             deny(f"Blocked access to a secret file: {path}")
@@ -377,7 +385,7 @@ def main() -> None:
             deny(f"{path} is a generated file. Edit the source in .claude/ or scripts/agentic/ and run sync_agent_assets.py.")
         if write and UPSTREAM_RE.search(path):
             deny(f"{path} is the pinned Orca reference copy. Do not edit it; implement in crates/.")
-        if write and root is None and target.is_relative_to(Path.home().resolve()) and USER_CONFIG_RE.search(path):
+        if write and root is None and any(map(target.is_relative_to, homes)) and USER_CONFIG_RE.search(path):
             deny(f"This is the user's real settings file: {path}. Develop and test with a temporary HOME, and if needed ask the user to change it.")
         if not write and root is None and CREDENTIAL_DIR_RE.search(path):
             deny(f"{path} holds credentials. Name the file you need instead of searching the folder.")

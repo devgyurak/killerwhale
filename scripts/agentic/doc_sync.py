@@ -209,6 +209,9 @@ def _fingerprint(paths: Iterable[str]) -> str:
     for p in sorted(paths):
         f = ROOT / p
         h.update(os.fsencode(p))
+        if f.is_symlink():  # git keeps where it leads, and that may be a private file
+            h.update(b"->" + os.fsencode(os.readlink(f)))
+            continue
         h.update(hashlib.sha256(f.read_bytes()).digest() if f.exists() else b"<deleted>")
     return h.hexdigest()
 
