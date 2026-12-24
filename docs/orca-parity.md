@@ -19,6 +19,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
 | Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
+| Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | in progress | `kw-core`, `kw-app`, `kw-gui` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
 
@@ -64,6 +65,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Workers may not settle, stop, or answer for work that is not below their own; Orca leaves that to the brief | One confused worker would undo the work of others |
 | No groups by kind of agent or worktree, message types, priorities, or receipts of repeated requests | Not needed by a coordinator so far; `all` reaches every worker of the run |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
+| Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
+| Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 
 ### Subfolder recognition

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::assets::Assets;
+use crate::faces::from_github;
 use crate::ghostty::{Places, Settings};
 use crate::link::{Backend, Daemon};
 use crate::shell::{Quit, Shell, bindings};
@@ -68,6 +70,7 @@ fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
     cx.bind_keys(bindings());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| cx.quit()).detach();
+    cx.set_global(from_github(daemon.endpoint.home().join("avatars")));
     let last = last_look(&daemon, cx);
     cx.spawn(async move |cx| {
         let ui = last.recv().await.unwrap_or_default();
@@ -128,7 +131,7 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
     };
     let daemon = Arc::new(Daemon { endpoint, program: kw_program() });
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
-    let application = gpui_platform::application();
+    let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };
     application.run(move |cx| {
         let is_dark = crate::theme::Palette::of(cx.window_appearance()).is_dark;

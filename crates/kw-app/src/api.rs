@@ -134,6 +134,11 @@ pub enum Request {
     RefreshProject {
         project: ProjectId,
     },
+    /// Puts a project under a name, or takes it out of its group.
+    GroupProject {
+        project: ProjectId,
+        group: Option<String>,
+    },
     CreateWorktree {
         project: ProjectId,
         name: String,
@@ -361,7 +366,7 @@ pub enum Reply {
     State(Box<State>),
     /// None when the folder belongs to no registered workspace.
     Owner(Option<Workspace>),
-    Project(Project),
+    Project(Box<Project>),
     Workspace(Workspace),
     Session(Session),
     Installed(Vec<AgentKind>),

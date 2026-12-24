@@ -5,12 +5,15 @@ use gpui::{
     AnyElement, AppContext, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
+use gpui_component::menu::ContextMenuExt;
 use kw_app::api::{FailureKind, Request};
+use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::SessionId;
 use kw_core::layout::{Axis, Content, Group, GroupId, Node, TabId};
 use kw_core::session::Session;
 
+use crate::assets::{icon, icon_of};
 use crate::pane::Link;
 use crate::shell::Shell;
 use crate::store::state_of;
@@ -240,6 +243,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let is_shown = at == group.active;
+        let mut kind = None;
         let (label, state) = match content {
             Content::Agents => ("Agents".to_owned(), None),
             Content::Terminal(session) => {
@@ -247,15 +251,20 @@ impl Shell {
                 let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
                 let session = store.state.sessions.iter().find(|s| s.id == *session);
                 let name = session.map(title).unwrap_or_default();
-                let label = agent.map_or(name.clone(), |agent| match &agent.task {
-                    Some(task) => format!("{} \u{b7} {task}", agent.kind.label()),
-                    None => agent.kind.label().to_owned(),
-                });
+                let given = session.and_then(|session| session.name.clone()).filter(|name| !name.is_empty());
+                kind = agent.map(|agent| agent.kind);
+                let own = |agent: &Agent| agent.task.clone().unwrap_or_else(|| agent.kind.label().to_owned());
+                let label = given.unwrap_or_else(|| agent.map_or(name, own));
                 (label, agent.map(state_of))
             }
         };
         let label: SharedString = label.into();
         let group_id = group.id;
+        let shell = cx.weak_entity();
+        let renamed = match content {
+            Content::Terminal(session) => Some(session.clone()),
+            Content::Agents => None,
+        };
         let close = div()
             .id(SharedString::from(format!("close-{id:?}")))
             .px(px(4.0))
@@ -307,8 +316,13 @@ impl Shell {
                 shell.focus_tab(window, cx);
             }))
             .children(state.map(|state| palette.mark(state)))
+            .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
             .child(div().min_w_0().truncate().child(label))
             .child(close)
+            .context_menu(move |menu, _, _| match &renamed {
+                Some(session) => Self::session_menu(&shell, session, menu),
+                None => menu,
+            })
     }
 
     /// Below a terminal whose program has ended.
@@ -350,6 +364,11 @@ impl Shell {
             }
             None => return,
         };
+        self.close_session(session, window, cx);
+    }
+
+    pub(crate) fn close_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
         if store.state.sessions.iter().any(|s| s.id == session && s.is_running()) {
             // The daemon knows whether something would be lost. Only then the user is asked.
             let close = store.request(Request::CloseSession { session: session.clone(), force: false }, cx);
@@ -358,7 +377,9 @@ impl Shell {
                 // The window may be gone.
                 let _ = shell.update_in(cx, |shell, window, cx| match answer {
                     Ok(_) => {}
-                    Err(failure) if failure.kind == FailureKind::Conflict => shell.ask_stop(session, window, cx),
+                    Err(failure) if failure.kind == FailureKind::Conflict && shell.modal.is_none() => {
+                        shell.ask_stop(session, window, cx);
+                    }
                     Err(failure) => {
                         shell.trouble = Some(failure.message.into());
                         cx.notify();

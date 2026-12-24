@@ -2,12 +2,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowControlArea, actions, div, px,
+    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, Image,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
@@ -19,6 +21,7 @@ use kw_core::ui::Bounds as WindowPlace;
 
 use crate::dialogs::Modal;
 use crate::emulator::BACKGROUND;
+use crate::faces::{Faces, owner_of, picture};
 use crate::ghostty::Settings;
 use crate::news::Told;
 use crate::pane::{Link, PaneSignal, TerminalPane};
@@ -148,6 +151,11 @@ pub struct Shell {
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
     pub(crate) modal: Option<Modal>,
+    /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
+    pub(crate) asked: u64,
+    pub(crate) asked_at: Instant,
+    /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
+    pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
     pub(crate) is_zoomed: bool,
     has_sidebar: bool,
@@ -210,6 +218,9 @@ impl Shell {
             panes: HashMap::new(),
             recent: VecDeque::new(),
             modal: None,
+            asked: 0,
+            asked_at: Instant::now(),
+            faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
             has_sidebar: true,
@@ -252,6 +263,7 @@ impl Shell {
             self.focus_tab(window, cx);
         }
         self.bring_back(cx);
+        self.look_for_faces(cx);
         self.notice_answered(cx);
         self.tell_news(window, cx);
         self.notice(window, cx);
@@ -278,6 +290,46 @@ impl Shell {
                 self.ask(Request::RestartSession { session: run.0, size: None }, cx);
             }
         }
+    }
+
+    /// Asks for the pictures of owners that are new here, one after the other.
+    fn look_for_faces(&mut self, cx: &mut Context<Self>) {
+        let Some(Faces(find)) = cx.try_global::<Faces>().cloned() else { return };
+        let forges = self.store.read(cx).state.projects.iter().filter_map(|project| project.forge.as_ref());
+        let mut owners: Vec<_> = forges.filter_map(owner_of).filter(|owner| !self.faces.contains_key(owner)).collect();
+        owners.sort();
+        owners.dedup();
+        if owners.is_empty() {
+            return;
+        }
+        self.faces.extend(owners.iter().map(|owner| (owner.clone(), None)));
+        let (tell, found) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            for owner in owners {
+                let face = find(&owner).and_then(picture);
+                // The window is gone.
+                if tell.send_blocking((owner, face)).is_err() {
+                    return;
+                }
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            while let Ok((owner, face)) = found.recv().await {
+                let kept = shell.update(cx, |shell, cx| {
+                    shell.faces.insert(owner, face);
+                    cx.notify();
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What the terminal of a tab shows, for tests.
+    pub fn link_of(&self, session: &SessionId, cx: &App) -> Option<Link> {
+        self.panes.get(session).map(|pane| pane.view.read(cx).link.clone())
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
@@ -331,6 +383,7 @@ impl Shell {
         let id = session.clone();
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
             PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
+            PaneSignal::UnsafePaste(_) if shell.modal.is_some() => {}
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });
         let pane = Pane { view: view.clone(), run, connection: self.connection, _signals: signals };
@@ -483,7 +536,8 @@ impl Shell {
     /// As the sidebar shows them.
     fn workspaces_in_order(&self, cx: &App) -> Vec<WorkspaceId> {
         let store = self.store.read(cx);
-        let open = store.state.projects.iter().filter(|project| !store.ui.collapsed.contains(&project.id));
+        let shelves = store.shelves().into_iter().filter(|shelf| shelf.is_open).flat_map(|shelf| shelf.projects);
+        let open = shelves.filter(|project| !store.ui.collapsed.contains(&project.id));
         let own = open.flat_map(|project| store.state.workspaces.iter().filter(|w| w.project == project.id));
         own.map(|workspace| workspace.id.clone()).collect()
     }
@@ -525,15 +579,15 @@ impl Shell {
     pub(crate) fn start_agent(
         &mut self,
         kind: AgentKind,
+        workspace: WorkspaceId,
         prompt: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(place) = self.place(cx) else { return };
         let new = NewAgent {
             kind,
             dir: None,
-            workspace: place.workspace,
+            workspace: Some(workspace),
             prompt,
             model: None,
             resume: None,
@@ -645,28 +699,6 @@ impl Shell {
         ];
         let counts: Vec<_> = counts.into_iter().map(|(state, name)| (state, count(state), name)).collect();
         let questions = store.state.teams.decisions.len();
-        let limits = store.state.limits.iter().map(|limits| {
-            let windows = limits.windows.iter().map(|window| {
-                let used = f32::from(window.used_percent) / 100.0;
-                // Only what is nearly used up needs somebody.
-                let color = if window.used_percent >= 90 { palette.signal } else { palette.dim };
-                let gauge = div().w(px(36.0)).h(px(3.0)).bg(palette.line);
-                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(window.label())
-                    .child(gauge)
-                    .child(div().text_color(color).child(format!("{}%", window.used_percent)))
-                    .children(window.used_percent.ge(&90).then_some(window.resets_at).flatten().map(|at| {
-                        let left = at.saturating_sub(crate::store::now()) / 60_000;
-                        let left = if left < 120 { format!("{left}m") } else { format!("{}h", left / 60) };
-                        div().text_color(palette.faint).child(format!("resets in {left}"))
-                    }))
-            });
-            div().flex().items_center().gap(px(8.0)).child(limits.kind.label()).children(windows)
-        });
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some("connecting\u{2026}".to_owned()),
@@ -684,6 +716,8 @@ impl Shell {
             .border_color(palette.line)
             .text_size(px(11.0))
             .text_color(palette.dim)
+            // Otherwise they are at the bottom of the sidebar.
+            .children((!self.has_sidebar).then(|| self.limits(cx)).flatten())
             .children(connection.map(|text| div().text_color(palette.danger).child(text)))
             .children(counts.into_iter().filter(|(_, count, _)| *count > 0).map(|(state, count, name)| {
                 div()
@@ -704,7 +738,6 @@ impl Shell {
                     .child(text)
             }))
             .child(div().flex_1())
-            .children(limits)
     }
 
     /// Something above everything else that the user can act on.

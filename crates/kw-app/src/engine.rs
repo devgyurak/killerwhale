@@ -606,7 +606,8 @@ impl Engine {
             Request::State => Reply::State(Box::new(self.state())),
             Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
             Request::AddProject { path, as_folder } => {
-                Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
+                let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
+                Reply::Project(Box::new(self.change(added)?))
             }
             Request::ForgetProject { project } => {
                 // Its terminals keep running and are shown as unregistered.
@@ -615,6 +616,10 @@ impl Engine {
             }
             Request::RefreshProject { project } => {
                 self.change(|w| w.refresh(&project))?;
+                Reply::Done
+            }
+            Request::GroupProject { project, group } => {
+                self.change(|w| w.group_project(&project, group.as_deref()))?;
                 Reply::Done
             }
             Request::CreateWorktree { project, name, base, exact } => {

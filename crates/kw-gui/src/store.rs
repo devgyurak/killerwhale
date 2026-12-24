@@ -11,7 +11,7 @@ use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
-use kw_core::project::{Millis, Workspace};
+use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
 
@@ -58,15 +58,41 @@ pub struct Store {
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     is_unsaved: bool,
-    /// How often the look was sent.
-    saves: u64,
-    /// Number of the save that was stored last. Held while one is stored, so an older one never replaces a newer one.
-    stored: Arc<Mutex<u64>>,
+    saver: mpsc::Sender<Look>,
     _release: Subscription,
     _following: Task<()>,
 }
 
 impl EventEmitter<Trouble> for Store {}
+
+/// How the window looks, on its way to the daemon.
+struct Look {
+    ui: Box<Ui>,
+    done: mpsc::Sender<()>,
+}
+
+/// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
+/// sent.
+fn save_looks(backend: Shared) -> mpsc::Sender<Look> {
+    let (saver, looks) = mpsc::channel::<Look>();
+    std::thread::spawn(move || {
+        while let Ok(first) = looks.recv() {
+            let newest = looks.try_iter().last().unwrap_or(first);
+            // The next change saves it again.
+            drop(backend.request(Request::SaveUi { ui: newest.ui }));
+            // Nobody waits for it, unless the application ends.
+            let _ = newest.done.send(());
+        }
+    });
+    saver
+}
+
+/// Projects that stand together. Those without a name come first.
+pub struct Shelf<'a> {
+    pub name: Option<&'a str>,
+    pub is_open: bool,
+    pub projects: Vec<&'a Project>,
+}
 
 /// What an agent does, as a mark shows it.
 pub fn state_of(agent: &Agent) -> NodeState {
@@ -105,6 +131,7 @@ impl Store {
                 std::thread::sleep(TRY_AGAIN);
             }
         });
+        let saver = save_looks(backend.clone());
         let following = cx.spawn(async move |store, cx| {
             while woken.recv().await.is_ok() {
                 let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -125,8 +152,7 @@ impl Store {
             may_start,
             saving: None,
             is_unsaved: false,
-            saves: 0,
-            stored: Arc::default(),
+            saver,
             _release: cx.on_release(|store, _| store.save_now()),
             _following: following,
         }
@@ -282,20 +308,9 @@ impl Store {
 
     fn send_ui(&mut self) -> mpsc::Receiver<()> {
         self.is_unsaved = false;
-        self.saves += 1;
-        let (backend, ui) = (self.backend.clone(), Box::new(self.ui.clone()));
-        let (number, stored) = (self.saves, self.stored.clone());
         let (done, is_done) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut stored = stored.lock().unwrap_or_else(PoisonError::into_inner);
-            if *stored < number {
-                *stored = number;
-                // The next change saves it again.
-                drop(backend.request(Request::SaveUi { ui }));
-            }
-            // Nobody waits for it, unless the application ends.
-            let _ = done.send(());
-        });
+        // The thread lives as long as the sender.
+        let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), done });
         is_done
     }
 
@@ -344,6 +359,25 @@ impl Store {
     pub fn can_go_on(&self, session: &Session) -> bool {
         let agent = cut_off_in(&self.state.agents, &session.id);
         session.is_cut_off() && agent.map_or(session.command.is_empty(), |agent| agent.conversation.is_some())
+    }
+
+    /// The projects as the sidebar shows them.
+    pub fn shelves(&self) -> Vec<Shelf<'_>> {
+        let names: BTreeSet<_> = self.state.projects.iter().map(|project| project.group.as_deref()).collect();
+        let shelf = |name: Option<&'_ str>| Shelf {
+            is_open: name.is_none_or(|name| !self.ui.collapsed_groups.contains(name)),
+            projects: self.state.projects.iter().filter(|project| project.group.as_deref() == name).collect(),
+            name: self.state.projects.iter().find_map(|p| p.group.as_deref().filter(|own| Some(*own) == name)),
+        };
+        let mut shelves: Vec<_> = names.into_iter().map(shelf).collect();
+        shelves.sort_by_key(|shelf| shelf.name.map(str::to_lowercase));
+        shelves
+    }
+
+    /// What the user has called a terminal.
+    pub fn given_name(&self, session: Option<&SessionId>) -> Option<String> {
+        let session = self.state.sessions.iter().find(|known| Some(&known.id) == session)?;
+        session.name.clone().filter(|name| !name.is_empty())
     }
 
     /// Living agents of a workspace, oldest first.

@@ -30,6 +30,8 @@ pub struct Ui {
     #[serde(deserialize_with = "or_none")]
     pub collapsed: BTreeSet<ProjectId>,
     #[serde(deserialize_with = "or_none")]
+    pub collapsed_groups: BTreeSet<String>,
+    #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]
     pub bounds: Option<Bounds>,

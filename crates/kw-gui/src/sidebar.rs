@@ -1,17 +1,24 @@
 //! Projects, their worktrees, and the agents in them.
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point, px, size,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use kw_app::api::Request;
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
+use kw_core::id::SessionId;
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 
+use crate::assets::{FOLDER, icon, icon_of};
+use crate::dialogs::Naming;
+use crate::faces::owner_of;
 use crate::shell::Shell;
-use crate::store::{HISTORY, now, state_of};
+use crate::store::{HISTORY, Shelf, now, state_of};
 use crate::theme::{Palette, name};
 
 const STRIP: Pixels = px(40.0);
@@ -27,9 +34,10 @@ pub fn ago(since: Millis, now: Millis) -> String {
     }
 }
 
-/// The first word is enough where there is little room.
-fn short(label: &'static str) -> &'static str {
-    label.split(' ').next().unwrap_or(label)
+/// Whether what stands below a row is shown.
+fn arrow(is_open: bool, palette: Palette) -> impl IntoElement {
+    let sign = if is_open { "\u{25be}" } else { "\u{25b8}" };
+    div().w(px(9.0)).flex_none().text_size(px(9.0)).text_color(palette.faint).child(sign)
 }
 
 /// The states of several agents in one: whatever needs the user first.
@@ -85,15 +93,23 @@ impl Shell {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
-        for project in &store.state.projects {
-            rows.push(self.project_row(project, cx).into_any_element());
-            if store.ui.collapsed.contains(&project.id) {
+        for shelf in store.shelves() {
+            if let Some(name) = shelf.name {
+                rows.push(self.group_row(name, &shelf, cx).into_any_element());
+            }
+            if !shelf.is_open {
                 continue;
             }
-            for workspace in store.state.workspaces.iter().filter(|w| w.project == project.id) {
-                rows.push(self.workspace_row(workspace, cx).into_any_element());
-                for agent in store.agents_in(&workspace.id) {
-                    rows.push(self.agent_row(agent, cx).into_any_element());
+            for project in shelf.projects {
+                rows.push(self.project_row(project, cx).into_any_element());
+                if store.ui.collapsed.contains(&project.id) {
+                    continue;
+                }
+                for workspace in store.state.workspaces.iter().filter(|w| w.project == project.id) {
+                    rows.push(self.workspace_row(workspace, cx).into_any_element());
+                    for agent in store.agents_in(&workspace.id) {
+                        rows.push(self.agent_row(agent, cx).into_any_element());
+                    }
                 }
             }
         }
@@ -121,6 +137,127 @@ impl Shell {
             .size_full()
             .child(div().id("projects").flex_1().min_h_0().overflow_y_scroll().pb(px(8.0)).children(rows))
             .child(div().flex_none().border_t_1().border_color(palette.line).child(add))
+            .children(self.limits(cx).map(|limits| {
+                div().flex_none().px(px(12.0)).py(px(8.0)).border_t_1().border_color(palette.line).child(limits)
+            }))
+    }
+
+    /// How much of their plans the agents have used, one line for each of them.
+    pub(crate) fn limits(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let palette = Palette::get(cx);
+        let all = &self.store.read(cx).state.limits;
+        let rows = all.iter().map(|limits| {
+            let left = |at: Millis| {
+                let left = at.saturating_sub(now()) / 60_000;
+                if left < 120 { format!("resets in {left}m") } else { format!("resets in {}h", left / 60) }
+            };
+            let windows = limits.windows.iter().map(|window| {
+                let used = f32::from(window.used_percent) / 100.0;
+                // Only what is nearly used up needs somebody.
+                let color = if window.used_percent >= 90 { palette.signal } else { palette.dim };
+                let gauge = div().flex_1().min_w(px(16.0)).max_w(px(60.0)).h(px(3.0)).bg(palette.line);
+                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
+                let part =
+                    div().flex().flex_1().min_w_0().items_center().gap(px(5.0)).child(window.label()).child(gauge);
+                part.child(div().flex_none().text_color(color).child(format!("{}%", window.used_percent)))
+            });
+            let about = limits.windows.iter().map(|window| {
+                let reset = window.resets_at.map(|at| format!(", {}", left(at))).unwrap_or_default();
+                format!("{} {}%{reset}", window.label(), window.used_percent)
+            });
+            let about = format!("{}: {}", limits.kind.label(), about.collect::<Vec<_>>().join(" \u{b7} "));
+            let row =
+                div().flex().items_center().gap(px(8.0)).child(icon(icon_of(limits.kind), px(13.0), palette.text));
+            let urgent = limits.windows.iter().filter(|window| window.used_percent >= 90);
+            let urgent = urgent.filter_map(|window| Some(format!("{} {}", window.label(), left(window.resets_at?))));
+            let urgent: Vec<_> = urgent.collect();
+            let note = div().pl(px(21.0)).text_color(palette.faint).child(urgent.join(" \u{b7} "));
+            div()
+                .id(limits.kind.label())
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                .child(row.children(windows))
+                .children((!urgent.is_empty()).then_some(note))
+        });
+        let panel = div().flex().flex_col().gap(px(5.0)).text_size(px(11.0)).text_color(palette.dim);
+        (!all.is_empty()).then(|| panel.children(rows))
+    }
+
+    /// The name projects stand under. A click hides them.
+    fn group_row(&self, name: &str, shelf: &Shelf<'_>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let own = |workspace: &&Workspace| shelf.projects.iter().any(|project| project.id == workspace.project);
+        let hidden = (!shelf.is_open)
+            .then(|| {
+                let own = store.state.workspaces.iter().filter(own);
+                roll_up(own.flat_map(|w| store.agents_in(&w.id)).map(state_of))
+            })
+            .flatten();
+        let key = name.to_owned();
+        div()
+            .id(SharedString::from(format!("group-{name}")))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .pt(px(14.0))
+            .pb(px(2.0))
+            .text_size(px(11.0))
+            .text_color(palette.dim)
+            .cursor_pointer()
+            .hover(|style| style.text_color(palette.text))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    if !store.ui.collapsed_groups.remove(&key) {
+                        store.ui.collapsed_groups.insert(key.clone());
+                    }
+                    store.save(cx);
+                });
+            }))
+            .child(arrow(shelf.is_open, palette))
+            .child(div().min_w_0().truncate().child(name.to_owned()))
+            .child(div().flex_1().h(px(1.0)).bg(palette.line))
+            .children(hidden.map(|state| palette.mark(state)))
+            .child(div().text_color(palette.faint).child(shelf.projects.len().to_string()))
+    }
+
+    /// Who owns the repository, or that it is a plain folder.
+    fn face(&self, project: &Project, palette: Palette) -> AnyElement {
+        const SIDE: Pixels = px(16.0);
+        if project.kind == ProjectKind::Folder {
+            return div().flex_none().child(icon(FOLDER, SIDE, palette.dim)).into_any_element();
+        }
+        let owner = project.forge.as_ref().and_then(owner_of);
+        if let Some(face) = owner.and_then(|owner| self.faces.get(&owner)?.clone()) {
+            return img(face).size(SIDE).flex_none().rounded(px(3.0)).into_any_element();
+        }
+        let name = project.forge.as_ref().map_or(&project.name, |forge| &forge.owner);
+        let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
+        let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(px(3.0));
+        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(px(10.0));
+        tile.child(letter.unwrap_or_default()).into_any_element()
+    }
+
+    pub(crate) fn session_menu(shell: &WeakEntity<Self>, session: &SessionId, menu: PopupMenu) -> PopupMenu {
+        let (rename, close) = (session.clone(), session.clone());
+        menu.item(Self::does(shell, "Rename\u{2026}", move |shell, window, cx| {
+            shell.ask_name(Naming::Terminal(rename.clone()), window, cx);
+        }))
+        .item(Self::does(shell, "Close", move |shell, window, cx| shell.close_session(close.clone(), window, cx)))
+    }
+
+    /// An entry of a menu. The menu gives the keyboard back when it closes, so what it opens has to come after that.
+    fn does(
+        shell: &WeakEntity<Self>,
+        label: &'static str,
+        does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> PopupMenuItem {
+        let (shell, does) = (shell.clone(), Rc::new(does));
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let does = does.clone();
+            // The window may be gone.
+            let _ = shell.update(cx, |_, cx| cx.defer_in(window, move |shell, window, cx| does(shell, window, cx)));
+        })
     }
 
     fn heading(&self, text: &'static str, palette: Palette) -> impl IntoElement + use<> {
@@ -132,6 +269,7 @@ impl Shell {
         let store = self.store.read(cx);
         let is_open = !store.ui.collapsed.contains(&project.id);
         let (id, name): (_, SharedString) = (project.id.clone(), project.name.clone().into());
+        let (shell, menu_id, is_git) = (cx.weak_entity(), id.clone(), project.kind == ProjectKind::Git);
         // What a closed project hides must still be seen.
         let hidden = (!is_open)
             .then(|| {
@@ -174,14 +312,22 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(div().w(px(9.0)).text_size(px(9.0)).text_color(palette.faint).child(if is_open {
-                "\u{25be}"
-            } else {
-                "\u{25b8}"
-            }))
+            .child(arrow(is_open, palette))
+            .child(self.face(project, palette))
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .children(hidden.map(|state| palette.mark(state)))
-            .when(project.kind == ProjectKind::Git, |row| row.child(new))
+            .when(is_git, |row| row.child(new))
+            .context_menu(move |menu, _, _| {
+                let (worktree, group) = (menu_id.clone(), menu_id.clone());
+                let menu = menu.when(is_git, |menu| {
+                    menu.item(Self::does(&shell, "New worktree\u{2026}", move |shell, window, cx| {
+                        shell.new_worktree(Some(worktree.clone()), window, cx);
+                    }))
+                });
+                menu.item(Self::does(&shell, "Group\u{2026}", move |shell, window, cx| {
+                    shell.ask_name(Naming::Group(group.clone()), window, cx);
+                }))
+            })
     }
 
     fn workspace_row(&self, workspace: &Workspace, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -189,7 +335,7 @@ impl Shell {
         let store = self.store.read(cx);
         let is_selected = store.ui.selected.as_ref() == Some(&workspace.id);
         let id = workspace.id.clone();
-        let (select, menu) = (id.clone(), id.clone());
+        let (select, menu, shell) = (id.clone(), id.clone(), cx.weak_entity());
         let branch =
             workspace.branch.clone().or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
@@ -209,10 +355,6 @@ impl Shell {
                 shell.store.update(cx, |store, cx| store.select(&select, cx));
                 shell.focus_tab(window, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |shell, _, window, cx| shell.ask_removal(menu.clone(), window, cx)),
-            )
             .child(div().flex_none().max_w(px(150.0)).truncate().text_color(text).child(workspace.name.clone()))
             .child(
                 div()
@@ -223,6 +365,12 @@ impl Shell {
                     .text_color(palette.faint)
                     .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
             )
+            .context_menu(move |context, _, _| {
+                let id = menu.clone();
+                context.item(Self::does(&shell, "Remove\u{2026}", move |shell, window, cx| {
+                    shell.ask_removal(id.clone(), window, cx);
+                }))
+            })
     }
 
     fn agent_row(&self, agent: &Agent, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -231,9 +379,12 @@ impl Shell {
         let state = state_of(agent);
         let changes: Vec<_> = store.history(&agent.id).collect();
         let crew = agent.crew.alive();
-        let task = agent.task.clone().unwrap_or_default();
+        let given = store.given_name(agent.session.as_ref());
+        let color = if given.is_some() { palette.text } else { palette.dim };
+        let label = given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned());
+        let (shell, session) = (cx.weak_entity(), agent.session.clone());
         let id = agent.id.clone();
-        let source = format!("{} \u{b7} {}", name(state), agent.cwd.display());
+        let source = format!("{} \u{b7} {} \u{b7} {}", agent.kind.label(), name(state), agent.cwd.display());
         div()
             .id(SharedString::from(format!("agent-{id}")))
             .flex()
@@ -248,8 +399,8 @@ impl Shell {
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(source.clone()).build(window, cx))
             .on_click(cx.listener(move |shell, _, window, cx| shell.show_agent(&id, window, cx)))
             .child(palette.mark(state))
-            .child(div().flex_none().child(short(agent.kind.label())))
-            .child(div().flex_1().min_w_0().truncate().text_color(palette.dim).child(task))
+            .child(icon(icon_of(agent.kind), px(13.0), palette.text))
+            .child(div().flex_1().min_w_0().truncate().text_color(color).child(label))
             .when(crew > 0, |row| {
                 row.child(
                     div().flex_none().text_size(px(11.0)).text_color(palette.dim).child(format!("\u{2443}{crew}")),
@@ -265,6 +416,11 @@ impl Shell {
                     .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.faint })
                     .child(ago(agent.status.since, now())),
             )
+            .context_menu(move |menu, _, _| match &session {
+                Some(session) => Self::session_menu(&shell, session, menu),
+                // It runs in another application.
+                None => menu,
+            })
     }
 
     fn archives_row(&self, count: usize, cx: &Context<Self>) -> impl IntoElement + use<> {

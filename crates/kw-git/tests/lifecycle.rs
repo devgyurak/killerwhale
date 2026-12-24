@@ -67,6 +67,40 @@ fn status(dir: &Path) -> String {
 }
 
 #[test]
+fn given_remote_with_a_short_name_for_its_address_when_refreshing_then_the_owner_is_known() {
+    // Given
+    let mut s = setup();
+    let before = s.service.project(&s.project).unwrap().forge.clone();
+    git(&s.repo, &["config", "url.https://github.com/.insteadOf", "gh:"]);
+    git(&s.repo, &["remote", "add", "origin", "gh:acme/shop.git"]);
+
+    // When
+    s.service.refresh(&s.project).unwrap();
+
+    // Then
+    let forge = s.service.project(&s.project).unwrap().forge.clone().unwrap();
+    assert_eq!(before, None);
+    assert_eq!((forge.host.as_str(), forge.owner.as_str()), ("github.com", "acme"));
+}
+
+#[test]
+fn given_project_in_a_group_when_refreshing_and_starting_again_then_it_is_still_there() {
+    // Given
+    let mut s = setup();
+
+    // When
+    s.service.group_project(&s.project, Some(" Work ")).unwrap();
+    s.service.refresh(&s.project).unwrap();
+    let again = s.world.service();
+    let kept = again.project(&s.project).unwrap().group.clone();
+    s.service.group_project(&s.project, None).unwrap();
+
+    // Then
+    assert_eq!(kept.as_deref(), Some("Work"));
+    assert_eq!(s.service.project(&s.project).unwrap().group, None);
+}
+
+#[test]
 fn given_taken_name_when_creating_twice_then_number_is_added_and_ports_differ() {
     // Given
     let mut s = setup();

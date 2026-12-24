@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod archive;
 pub mod environment;
+pub mod forge;
 pub mod git;
 pub mod graph;
 pub mod id;

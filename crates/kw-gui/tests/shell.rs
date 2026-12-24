@@ -10,18 +10,24 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use gpui::{Action, AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
+use gpui::{
+    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    PlatformInput, WindowHandle, point, px, size,
+};
 use gpui_component::Root;
 use kw_app::api::{Failure, FailureKind, Reply, Request, State, StreamEvent};
+use kw_core::agent::AgentKind;
 use kw_core::id::SessionId;
 use kw_core::layout::{Content, Tab};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
+use kw_gui::faces::Faces;
 use kw_gui::ghostty::{Color, Settings};
 use kw_gui::link::Output;
 use kw_gui::news::{Herald, Notice};
+use kw_gui::pane::Link;
 use kw_gui::shell::{NextDecision, Shell, bindings};
 use kw_gui::store::{Connection, Store, now};
 use rstest::rstest;
@@ -159,6 +165,29 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
+    /// From the top left corner of the window.
+    fn click(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+                let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Chooses the nth entry of the menu that a right click opens.
+    fn choose(&mut self, x: f32, y: f32, nth: usize) {
+        self.click(MouseButton::Right, x, y);
+        for _ in 0..nth {
+            self.press("down", "down");
+        }
+        self.press("enter", "enter");
+    }
+
     fn write(&mut self, text: &str) {
         for letter in text.chars() {
             let text = letter.to_string();
@@ -198,14 +227,30 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
+    /// The window has heard that the program of a terminal is over.
+    fn ends(&mut self, session: &str) {
+        let (shell, session) = (self.shell.clone(), SessionId::new(session));
+        wait_for(&mut self.cx, "the end", |cx| {
+            shell.read_with(cx, |shell, cx| matches!(shell.link_of(&session, cx), Some(Link::Ended(_))))
+        });
+    }
+
     /// A dialog has everything it shows.
     fn is_asked(&mut self) {
         let shell = self.shell.clone();
         wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));
     }
 
-    /// Lets other threads hand over what they have, to see that nothing happens.
+    /// Everything the window has asked for until now has arrived at the daemon, to see that something was not asked for.
     fn settle(&mut self) {
+        let marks = |daemon: &FakeDaemon| {
+            let requests = daemon.requests.lock().unwrap();
+            requests.iter().filter(|request| matches!(request, Request::State)).count()
+        };
+        let before = marks(&self.daemon);
+        self.store.update(&mut self.cx, |store, cx| store.ask(Request::State, cx));
+        let daemon = self.daemon.clone();
+        wait_for(&mut self.cx, "the mark", |_| marks(&daemon) > before);
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
     }
@@ -356,12 +401,12 @@ fn worker(session: &str) -> Value {
     })
 }
 
-/// Is something orange on the right of the status bar?
+/// Is something orange at the bottom of the sidebar?
 fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
-    picture
-        .enumerate_pixels()
-        .any(|(x, y, color)| x > width / 2 && y > height - 48 && color[0] > 180 && color[1] < 130 && color[2] < 60)
+    picture.enumerate_pixels().any(|(x, y, color)| {
+        x < width / 5 && y > height - 200 && y < height - 60 && color[0] > 180 && color[1] < 130 && color[2] < 60
+    })
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -569,6 +614,7 @@ fn given_shell_that_only_a_program_has_used_when_it_ends_then_its_last_screen_st
     desk.daemon.print("se_1", Output::Bytes(b"make test; exit\r\n".to_vec()));
     desk.settle();
     desk.daemon.print("se_1", Output::Event(StreamEvent::Exited { code: Some(0) }));
+    desk.ends("se_1");
     desk.settle();
 
     // Then
@@ -674,6 +720,10 @@ fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_
     desk.is_asked();
     shot(&mut desk.cx, desk.window.into(), "close-terminal");
     // Meant for the terminal, by somebody who has not seen the question.
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.pass(500);
+    desk.press("up", "up");
     desk.write("ls");
     desk.press("enter", "enter");
     desk.settle();
@@ -895,7 +945,7 @@ fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
 }
 
 #[test]
-fn given_plan_limits_when_looking_then_they_are_in_the_status_bar() {
+fn given_plan_limits_when_looking_then_they_are_at_the_bottom_of_the_sidebar() {
     // Given
     let mut value = busy();
     let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now()});
@@ -949,4 +999,303 @@ fn given_daemon_that_is_gone_when_looking_then_the_window_says_so_and_keeps_what
 
     // Then
     assert_eq!(desk.tabs(), ["se_1", "se_2"].map(str::to_owned));
+}
+
+fn groups(request: &Request, wanted: &str, under: &str) -> bool {
+    matches!(request, Request::GroupProject { project, group }
+        if project.as_str() == wanted && group.as_deref() == Some(under))
+}
+
+fn looks(request: &Request, wanted: impl Fn(&Ui) -> bool) -> bool {
+    matches!(request, Request::SaveUi { ui } if wanted(ui))
+}
+
+fn starts_agent(request: &Request, kind: AgentKind, place: &str) -> bool {
+    matches!(request, Request::StartAgent(new)
+        if new.kind == kind && new.workspace.as_ref().is_some_and(|id| id.as_str() == place))
+}
+
+/// Its `answer` arrives when the test says so.
+fn later(desk: &Desk, slow: fn(&Request) -> bool, answer: Result<Reply, Failure>) -> mpsc::Sender<()> {
+    let (tell, told) = mpsc::channel();
+    let told = std::sync::Mutex::new(told);
+    desk.answers(move |request| {
+        slow(request).then(|| {
+            told.lock().unwrap().recv().unwrap();
+            answer.clone()
+        })
+    });
+    tell
+}
+
+fn renames(request: &Request, wanted: &str, called: Option<&str>) -> bool {
+    matches!(request, Request::RenameSession { session, name }
+        if session.as_str() == wanted && name.as_deref() == called)
+}
+
+#[rstest]
+#[case::agent_in_the_sidebar(90.0, 135.0)]
+#[case::tab(360.0, 49.0)]
+fn given_running_session_when_renaming_it_with_a_right_click_then_the_daemon_hears_the_name(
+    #[case] x: f32,
+    #[case] y: f32,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.click(MouseButton::Right, x, y);
+    shot(&mut desk.cx, desk.window.into(), "session-menu");
+    desk.press("escape", "escape");
+    desk.choose(x, y, 1);
+    desk.write("redirects");
+    shot(&mut desk.cx, desk.window.into(), "rename");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the new name", |request| renames(request, "se_1", Some("redirects")));
+    desk.settle();
+    assert!(!desk.shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_session_with_a_name_when_emptying_it_then_it_is_called_what_it_was_before() {
+    // Given
+    let mut value = busy();
+    value["sessions"][0]["name"] = json!("redirects");
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    shot(&mut desk.cx, desk.window.into(), "renamed");
+
+    // When
+    desk.choose(90.0, 135.0, 1);
+    desk.press("backspace", "backspace");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("no name", |request| renames(request, "se_1", None));
+}
+
+/// Each project in a group, from the top: notes in none, shop in "Work".
+fn grouped() -> Value {
+    let mut value = busy();
+    value["projects"][0]["group"] = json!("Work");
+    value["projects"][1]["kind"] = json!("folder");
+    value
+}
+
+#[test]
+fn given_project_when_putting_it_into_a_group_with_a_right_click_then_the_daemon_hears_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.choose(80.0, 57.0, 2);
+    desk.write("Work");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the group", |request| groups(request, "pr_1", "Work"));
+}
+
+#[test]
+fn given_groups_when_stepping_through_workspaces_then_it_goes_as_the_sidebar_shows_them() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    shot(&mut desk.cx, desk.window.into(), "groups");
+
+    // When
+    desk.does(kw_gui::shell::SelectWorkspace(0));
+    let first = desk.selected();
+    desk.does(kw_gui::shell::NextWorkspace);
+    let second = desk.selected();
+
+    // Then
+    assert_eq!([first, second], ["ws_4", "ws_1"].map(str::to_owned));
+}
+
+#[test]
+fn given_group_when_clicking_on_its_name_then_what_is_in_it_is_hidden_the_next_time_too() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+
+    // When
+    desk.click(MouseButton::Left, 60.0, 126.0);
+    shot(&mut desk.cx, desk.window.into(), "closed-group");
+    desk.does(kw_gui::shell::NextWorkspace);
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_4");
+    desk.asked("the look", |request| looks(request, |ui| ui.collapsed_groups.contains("Work")));
+}
+
+fn green(picture: &image::RgbaImage) -> usize {
+    picture.pixels().filter(|color| color[1] > 200 && color[0] < 60 && color[2] < 60).count()
+}
+
+#[test]
+fn given_project_on_github_when_its_owner_has_a_picture_then_it_stands_beside_the_name() {
+    // Given
+    let mut png = std::io::Cursor::new(Vec::new());
+    let picture = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 255, 0, 255]));
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let before = green(&shot(&mut desk.cx, desk.window.into(), "no-face"));
+    let find = move |owner: &str| (owner == "acme").then(|| png.get_ref().clone());
+    desk.cx.update(|cx| cx.set_global(Faces(Arc::new(find))));
+
+    // When
+    let mut value = busy();
+    value["projects"][0]["forge"] = json!({"host": "github.com", "owner": "Acme", "repo": "shop"});
+    value["projects"][1]["forge"] = json!({"host": "github.com", "owner": "nobody", "repo": "notes"});
+    desk.learns(value);
+
+    // Then
+    let window = desk.window.into();
+    // 16 by 16 pixels, on a screen with two for each in both directions, without its corners.
+    wait_for(&mut desk.cx, "the picture", |cx| green(&shot(cx, window, "face")) > 900);
+    assert_eq!(before, 0);
+}
+
+fn other_worktree() -> Reply {
+    let mut workspace = busy()["workspaces"][1].clone();
+    workspace["id"] = json!("ws_9");
+    Reply::Workspace(serde_json::from_value(workspace).unwrap())
+}
+
+#[rstest]
+#[case::done(Ok(other_worktree()))]
+#[case::failed(Err(Failure::new(FailureKind::Conflict, "there is one already")))]
+fn given_dialog_that_was_closed_when_its_answer_arrives_then_the_next_dialog_does_not_change(
+    #[case] answer: Result<Reply, Failure>,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let tell = later(&desk, |request| matches!(request, Request::CreateWorktree { .. }), answer);
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.write("one");
+    desk.press("enter", "enter");
+    desk.asked("the worktree", |request| creates(request, "pr_1", "one"));
+    desk.press("escape", "escape");
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.write("two");
+
+    // When
+    tell.send(()).unwrap();
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "late-answer");
+    desk.answers(|_| None);
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the second worktree", |request| creates(request, "pr_1", "two"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::CreateSession(_))));
+}
+
+#[test]
+fn given_other_dialog_when_hearing_that_something_runs_in_a_closed_tab_then_the_dialog_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let refusal = Err(Failure::new(FailureKind::Conflict, "a program runs in it"));
+    let tell = later(&desk, |request| closes(request, "se_1", false), refusal);
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.asked("tries to close", |request| closes(request, "se_1", false));
+    desk.press("cmd-n", "ctrl-shift-n");
+
+    // When
+    tell.send(()).unwrap();
+    desk.settle();
+    desk.write("two");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the worktree", |request| creates(request, "pr_1", "two"));
+}
+
+#[test]
+fn given_open_dialog_when_clicking_on_a_notification_then_the_dialog_stays_where_it_is() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.press("cmd-n", "ctrl-shift-n");
+    let (shell, window) = (desk.shell.clone(), desk.window.into());
+
+    // When
+    desk.cx
+        .update_window(window, |_, window, cx| shell.update(cx, |shell, cx| shell.answer_news("ag_2", window, cx)))
+        .unwrap();
+    desk.cx.run_until_parked();
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(desk.shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+fn saves(desk: &Desk) -> Vec<Option<String>> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().filter_map(|request| match request {
+        Request::SaveUi { ui } => Some(ui.selected.as_ref().map(ToString::to_string)),
+        _ => None,
+    });
+    saved.collect()
+}
+
+#[test]
+fn given_daemon_that_takes_long_to_store_the_look_when_it_changes_often_then_only_the_newest_follows() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let tell = later(&desk, |request| matches!(request, Request::SaveUi { .. }), Ok(Reply::Done));
+    desk.does(kw_gui::shell::SelectWorkspace(0));
+    desk.pass(1000);
+    desk.asked("the first look", |request| matches!(request, Request::SaveUi { .. }));
+
+    // When
+    desk.does(kw_gui::shell::SelectWorkspace(1));
+    desk.pass(1000);
+    desk.does(kw_gui::shell::SelectWorkspace(2));
+    desk.pass(1000);
+    tell.send(()).unwrap();
+    tell.send(()).unwrap();
+
+    // Then
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the newest look", |_| {
+        daemon.asked(|request| looks(request, |ui| ui.selected == selected("ws_3").selected))
+    });
+    assert_eq!(saves(&desk), ["ws_1", "ws_3"].map(|id| Some(id.to_owned())));
+}
+
+#[test]
+fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_the_dialog_was_opened() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let kinds = json!(["claude", "codex", "grok", "pi", "gemini", "opencode", "cursor", "copilot"]);
+    let kinds: Vec<AgentKind> = serde_json::from_value(kinds).unwrap();
+    desk.answers(move |request| {
+        matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(kinds.clone())))
+    });
+    desk.press("cmd-alt-t", "ctrl-alt-t");
+    desk.is_asked();
+    shot(&mut desk.cx, desk.window.into(), "start-agent");
+    let mut without = busy();
+    without["workspaces"].as_array_mut().unwrap().remove(1);
+    desk.learns(without);
+
+    // When
+    desk.press("down", "down");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
 }

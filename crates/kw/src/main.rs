@@ -109,6 +109,12 @@ enum ProjectCommand {
     Rm {
         project: String,
     },
+    /// Put a project under a name such as "work", together with others of that name.
+    Group {
+        project: String,
+        /// Without a name it leaves its group.
+        name: Option<String>,
+    },
     /// Read the worktrees from git again.
     Refresh {
         project: String,
@@ -479,13 +485,20 @@ impl App {
             }
             ProjectCommand::List => {
                 let projects = self.state()?.projects;
-                let line = |p: &kw_core::project::Project| format!("{}  {}  {}", p.id, p.name, p.root);
+                let line = |p: &kw_core::project::Project| {
+                    let group = p.group.as_ref().map(|group| format!("  ({group})")).unwrap_or_default();
+                    format!("{}  {}  {}{}", p.id, p.name, p.root, group)
+                };
                 self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
             }
             ProjectCommand::Rm { project } => {
                 // Somebody who names a folder in it may not expect that all of it goes.
                 let project = self.project_itself(&project)?;
                 self.perform(&Request::ForgetProject { project })
+            }
+            ProjectCommand::Group { project, name } => {
+                let project = self.project_named(&project)?;
+                self.perform(&Request::GroupProject { project, group: name })
             }
             ProjectCommand::Refresh { project } => {
                 let project = self.project_named(&project)?;
