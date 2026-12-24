@@ -181,9 +181,10 @@ def _overwritten(command: str, cwd: Path, safe: set[tuple[str, ...]]) -> str | N
             if (top := _top(git, place)) is None:  # no repository, so git switches nothing
                 continue
             names = _branches(git, place) if is_unknown else ["@{-1}" if word == "-" else word for word in words if word == "-" or not word.startswith("-")]
+            has_commits = _is_commit(git, place, "HEAD") if names else False
             for name in names:
                 looked_at = (top, name, str(makes_one), *(option for option in git if option.startswith("--")))
-                if looked_at not in safe and (file := _collision(git, place, top.removesuffix("\n"), name, makes_one or is_unknown)) is not None:
+                if looked_at not in safe and (file := _collision(git, place, top.removesuffix("\n"), name, makes_one, is_unknown, has_commits)) is not None:
                     return file
                 safe.add(looked_at)
     return None
@@ -233,15 +234,13 @@ def _in_the_way(top: str, file: str) -> str | None:
     return file if os.path.lexists(os.path.join(top, file)) else None
 
 
-def _collision(git: list[str], place: Path, top: str, name: str, is_there: bool) -> str | None:
-    """`is_there`: git does not look for the name among the branches of remotes."""
+def _collision(git: list[str], place: Path, top: str, name: str, makes_one: bool, is_listed: bool, has_commits: bool) -> str | None:
+    """`makes_one`: git does not look for the name among the branches of remotes. `is_listed`: git has just named it itself."""
     refs = [name]
-    if not is_there and not _is_commit(git, place, name):  # git makes it from the branch of any remote
-        refs = _output(git, place, "for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}").split()
-    has_commits = _is_commit(git, place, "HEAD")
+    if not is_listed and not _is_commit(git, place, name):  # it may be the name of the new branch, or of nothing
+        # otherwise git makes it from the branch of any remote
+        refs = [] if makes_one else _output(git, place, "for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}").split()
     for ref in refs:
-        if not _is_commit(git, place, ref):  # the name of a new branch, or of nothing
-            continue
         compare = ("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--")
         added = _output(git, place, *(compare if has_commits else ("ls-tree", "-r", "--name-only", "--full-tree", "-z", ref)))
         there = sorted({at for file in added.split("\0") if file and (at := _in_the_way(top, file))})
@@ -364,7 +363,9 @@ def _trees() -> list[Path]:
     own = common = OWN_ROOT / ".git"
     if own.is_file():
         own = OWN_ROOT / os.fsdecode(own.read_bytes()).removeprefix("gitdir:").strip()
-        common = own / os.fsdecode((own / "commondir").read_bytes()).strip()
+        # A submodule, or a repository that keeps its data somewhere else, has no such file
+        shared = own / "commondir"
+        common = own / os.fsdecode(shared.read_bytes()).strip() if shared.exists() else own
     common = common.resolve()
     linked = [file.parent / os.fsdecode(file.read_bytes()).strip() for file in common.glob("worktrees/*/gitdir")]
     roots = [OWN_ROOT, *(git.parent for git in linked), *([common.parent] if common.name == ".git" else [])]

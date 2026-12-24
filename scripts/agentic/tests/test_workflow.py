@@ -1214,11 +1214,26 @@ class ScratchRepo(unittest.TestCase):
                 done = subprocess.run([sys.executable, "-B", str(guard_there)], input=payload, cwd=linked, capture_output=True, text=True, check=False)
                 self.assertEqual(("deny" in done.stdout, done.stderr), (denied, ""))
 
+    def test_given_repository_that_keeps_its_data_elsewhere_when_deleting_then_only_whole_trees_are_protected(self) -> None:
+        elsewhere = self.base / "data"
+        self.git("init", "-q", f"--separate-git-dir={elsewhere}")
+        for target, denied in ((self.repo / "target/debug", False), (self.repo / "docs", False), (self.repo, True), (elsewhere, True)):
+            with self.subTest(target):
+                self.assertEqual(bool(self.guarded(f"rm -rf {target}", self.program("unused", ""))[0]), denied)
+
     def test_given_check_that_does_not_end_when_guarding_then_it_refuses_before_the_tool_gives_up(self) -> None:
         self.git("branch", "other")
         reason, took = self.guarded("git switch other", self.program("git", "exec sleep 60"))
         self.assertIn("took too long", reason)
         self.assertLess(took, json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"])
+
+    def test_given_many_branches_when_only_the_shell_knows_which_one_then_git_is_asked_once_for_each(self) -> None:
+        for number in range(12):
+            self.git("branch", f"b{number}")
+        calls = self.base / "calls"
+        path = self.program("git", f'echo x >> "{calls}"\nexec "{shutil.which("git")}" "$@"')
+        self.guarded('git switch "$BRANCH"', path)
+        self.assertLess(calls.read_text().count("x"), 13 + 10)
 
     @unittest.skipIf(Path("/proc/self/cwd").exists(), "programs are listed without lsof")
     def test_given_several_worktrees_when_removing_them_then_programs_are_listed_once(self) -> None:
