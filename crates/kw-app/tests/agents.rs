@@ -515,6 +515,29 @@ fn given_run_below_a_script_that_only_prints_when_it_reports_often_then_the_proc
     assert_eq!(s.processes.lists() - before, 1);
 }
 
+#[rstest]
+#[case::agent_alone("claude", 200)]
+#[case::below_a_script("/bin/sh /home/me/bin/claude", 201)]
+fn given_agent_that_has_an_answer_printed_when_that_run_reports_then_the_agent_keeps_its_conversation(
+    #[case] first: &str,
+    #[case] parent: u32,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, first, "/w/app");
+    s.processes.run(201, 200, LEADER, "claude", "/w/app");
+    s.processes.run(202, parent, LEADER, "claude -p title", "/w/app");
+    [201, 202].into_iter().for_each(|pid| s.processes.join(pid, 200));
+    s.report(parent, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+
+    // When
+    s.report(202, &json!({"hook_event_name": "Stop", "session_id": "talk-2"}));
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.conversation.as_deref(), agent.status.activity), (Some("talk-1"), Activity::Working));
+}
+
 #[test]
 fn given_agent_below_a_script_when_it_has_an_answer_printed_then_it_stays() {
     // Given

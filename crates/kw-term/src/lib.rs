@@ -669,6 +669,24 @@ mod tests {
         assert_eq!(programs.done.into_inner(), expected);
     }
 
+    #[rstest]
+    #[case::listed_later(vec![None, Some(vec![7, 8])], &[("hang up", 8), ("kill", 7), ("kill", 8)])]
+    #[case::never_listed(vec![None], &[("kill", 7)])]
+    fn given_program_that_stays_when_the_system_does_not_list_the_others_then_none_is_forgotten(
+        #[case] answers: Vec<Option<Vec<i32>>>,
+        #[case] expected: &[(&str, i32)],
+    ) {
+        // Given
+        let programs = Listed { answers: RefCell::new(answers), done: RefCell::default(), ends_when: "kill" };
+        let known = vec![Pid::from_raw(7).unwrap()];
+
+        // When
+        end_all(&programs, known, false, [Duration::from_millis(100); 2]);
+
+        // Then
+        assert_eq!(programs.done.into_inner(), expected);
+    }
+
     /// A terminal of a program that waits, which only `write` puts output into.
     fn unread(write: &str) -> (Shared, Child) {
         let command = ["sh", "-c", "printf %s \"$0\"; exec sleep 60", write].map(str::to_owned).to_vec();

@@ -339,6 +339,14 @@ fn speaking<'a>(processes: &HashMap<u32, &'a Process>, root: u32, pid: u32, kind
     program.or_else(|| line.first().filter(is_agent)).copied()
 }
 
+/// Does a hook of `pid` speak for a program that the agent has started to print one answer? Its conversation and the end
+/// of its turn are not those of the agent.
+fn is_run_of(processes: &HashMap<u32, &Process>, agent: &Process, pid: u32, kind: AgentKind) -> bool {
+    let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
+    let speaks = line.into_iter().find(|process| recognize(&process.arguments) == Some(kind));
+    speaks.is_some_and(|run| runs_once(kind, &run.arguments) && is_below(processes, run.pid, agent.pid))
+}
+
 /// Is one of these processes somewhere below the other one?
 fn is_below(processes: &HashMap<u32, &Process>, pid: u32, other: u32) -> bool {
     let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
@@ -547,6 +555,11 @@ impl Agents {
         let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
         if speaker.is_some() && known.is_some_and(is_news) {
             self.take_folder(root, known, Body { is_settled: true, ..self.body(process, own) }, owner);
+        }
+        // It has shown that there is an agent, and has nothing else to say about it.
+        if speaker.is_some_and(|agent| is_run_of(&by_pid, agent, pid, kind)) {
+            self.table().seen.insert(pid, Seen { started, root: None });
+            return false;
         }
         self.remember(pid, started, met, root);
         met == Met::Yes

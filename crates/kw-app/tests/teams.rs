@@ -220,6 +220,26 @@ fn given_agent_that_ends_without_a_report_when_looking_then_the_task_is_free_and
 }
 
 #[test]
+fn given_agent_that_ends_without_a_report_when_its_helper_still_runs_then_the_task_is_free() {
+    // Given
+    let s = setup();
+    s.says("UserPromptSubmit");
+    s.processes.run(AGENT + 1, AGENT, AGENT + 1, "codex", "/w/app");
+    s.scan();
+    s.teams.observe(&s.sessions);
+
+    // When
+    s.processes.end(AGENT);
+    s.processes.move_to(AGENT + 1, "/w/app/packages");
+    s.scan();
+    s.teams.observe(&s.sessions);
+
+    // Then
+    let helpers = s.sessions.agents().all().into_iter().filter(|agent| agent.is_alive()).count();
+    assert_eq!((helpers, s.state()), (1, (WorkerState::Abandoned, false, TaskState::Ready)));
+}
+
+#[test]
 fn given_system_that_does_not_tell_about_processes_when_looking_then_the_worker_keeps_its_task() {
     // Given
     let s = setup();

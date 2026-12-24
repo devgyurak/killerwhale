@@ -1154,6 +1154,20 @@ fn given_folder_that_does_not_exist_when_a_project_is_to_be_removed_then_the_one
     assert!(world.kw("", &["project", "list"]).contains("app"));
 }
 
+#[test]
+fn given_folder_inside_a_project_when_it_is_to_be_removed_then_the_project_stays() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let said = world.refusal("app", &["project", "rm", "packages/web"]);
+
+    // Then
+    assert!(said.contains("no project matches"), "{said}");
+    assert_eq!(world.kw("app", &["project", "rm", "."]), "done");
+}
+
 /// Nobody has refreshed it under its new name.
 #[cfg(target_os = "macos")]
 #[rstest]
