@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -287,6 +288,7 @@ def without_text(command: str) -> str:
 
 
 def emit(obj: dict[str, Any]) -> NoReturn:
+    signal.alarm(0)  # the alarm of the guard would print a second answer into this one
     text = json.dumps(obj, ensure_ascii=False)
     print(text.encode("utf-8", "backslashreplace").decode())  # the name of a file can be any bytes
     sys.exit(0)

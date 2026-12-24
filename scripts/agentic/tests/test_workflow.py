@@ -1099,6 +1099,18 @@ class ScratchRepo(unittest.TestCase):
                         out = subprocess.run([shell, "-c", command], input=payload, cwd=self.repo / "docs", env=env, capture_output=True, text=True)
                         self.assertIn("deny", out.stdout, out.stderr)
 
+    def test_given_folder_that_is_gone_when_codex_runs_a_hook_there_then_it_ends_at_once(self) -> None:
+        groups = json.loads((ROOT / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        gone = self.repo / "gone"
+        self.git("branch", "develop")
+        for event, (group, *_) in groups.items():
+            for shell in filter(shutil.which, ("sh", "bash", "zsh", "dash")):
+                with self.subTest(event, shell=shell):
+                    gone.mkdir()
+                    script = f"rmdir ../gone; {group['hooks'][0]['command']}"
+                    out = subprocess.run([shell, "-c", script], input="{}", cwd=gone, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_given_repository_inside_ours_when_codex_runs_a_hook_there_then_it_is_still_guarded(self) -> None:
         nested = self.repo / ".upstream/orca/src"
         self.git("init", "-q", str(nested.parent))
@@ -1149,6 +1161,74 @@ class ScratchRepo(unittest.TestCase):
                 out = self.script("scripts/agent-hooks/guard.py", payload={"cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": command}}).stdout
                 self.assertIn(expected or "", out)
                 self.assertEqual("deny" in out, expected is not None)
+
+    def guarded(self, command: str, path: str, cwd: Path | None = None) -> tuple[str, float]:
+        """What the guard says, and how long it takes, when programs are looked for in `path` first."""
+        env = {k: v for k, v in os.environ.items() if k != "KILLERWHALE_REVIEW"} | {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": f"{path}:{os.environ['PATH']}"}
+        payload = json.dumps({"cwd": str(cwd or self.repo), "tool_name": "Bash", "tool_input": {"command": command}})
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/agent-hooks/guard.py")], input=payload, cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return (json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if done.stdout else ""), time.monotonic() - began
+
+    def program(self, name: str, text: str) -> str:
+        """A folder with a program of that name."""
+        folder = Path(tempfile.mkdtemp(dir=self.base))
+        (folder / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+        return str(folder)
+
+    def test_given_git_that_fails_when_work_may_be_lost_then_the_command_is_refused(self) -> None:
+        git = shutil.which("git")
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        (self.repo / ".git/info/exclude").write_text("local.toml\n", encoding="utf-8")
+        self.git("switch", "-qc", "theirs")
+        (self.repo / "local.toml").write_text("theirs", encoding="utf-8")
+        self.git("add", "-f", "local.toml")
+        self.git("commit", "-qm", "tracked")
+        self.git("switch", "-q", "main")
+        self.git("branch", "same")
+        (self.repo / "local.toml").write_text("mine", encoding="utf-8")
+        linked = self.base / "linked"
+        self.git("worktree", "add", "-q", str(linked), "same")
+        self.git("worktree", "add", "-q", "--detach", str(self.base / "third"))
+        failing = lambda word: self.program("git", f'for word in "$@"; do [ "$word" = "{word}" ] && exit 128; done\nexec "{git}" "$@"')
+        works = self.program("unused", "")
+        for command, broken in (("git switch theirs", "diff"), ("git switch theirs", "--show-toplevel"), ('git switch "$BRANCH"', "for-each-ref"), ("git switch theirs", "rev-parse"),
+                                ("git switch theirs", "ls-files"), (f"git --git-dir={self.repo}/.git switch theirs", "--show-toplevel"), (f"git worktree remove {linked}", "rev-parse"), (f"git worktree remove {linked}", "list"),
+                                (f"git worktree remove {linked}", "for-each-ref"), (f"git worktree remove {linked}", "ls-files"), (f"rm -rf {linked}", "list"), (f"rm -rf {linked}", "worktree"), (f"rm -rf {self.repo}", "rev-parse")):  # fmt: skip
+            with self.subTest(command, broken=broken):
+                self.assertTrue(self.guarded(command, failing(broken))[0])
+        for command in ("git switch main", f"git worktree remove {linked}", f"rm -rf {linked}/target", "git -C not-there switch theirs", f"git -C {self.base} switch theirs"):
+            with self.subTest(command):
+                self.assertEqual(self.guarded(command, works)[0], "")
+
+    def test_given_linked_worktree_when_deleting_from_it_then_every_other_tree_is_protected(self) -> None:
+        linked, other = self.base / "linked", self.base / "other"
+        self.git("worktree", "add", "-q", str(linked))
+        self.git("worktree", "add", "-q", str(other))
+        guard_there = linked / "scripts/agent-hooks/guard.py"
+        for target, denied in ((self.repo, True), (self.repo / ".git", True), (other, True), (linked, True), (self.base, True), (other / "docs", False)):
+            with self.subTest(target):
+                payload = json.dumps({"cwd": str(linked / "docs"), "tool_name": "Bash", "tool_input": {"command": f"rm -rf {target}"}})
+                done = subprocess.run([sys.executable, "-B", str(guard_there)], input=payload, cwd=linked, capture_output=True, text=True, check=False)
+                self.assertEqual(("deny" in done.stdout, done.stderr), (denied, ""))
+
+    def test_given_check_that_does_not_end_when_guarding_then_it_refuses_before_the_tool_gives_up(self) -> None:
+        self.git("branch", "other")
+        reason, took = self.guarded("git switch other", self.program("git", "exec sleep 60"))
+        self.assertIn("took too long", reason)
+        self.assertLess(took, json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"])
+
+    @unittest.skipIf(Path("/proc/self/cwd").exists(), "programs are listed without lsof")
+    def test_given_several_worktrees_when_removing_them_then_programs_are_listed_once(self) -> None:
+        names = [f"wt{number}" for number in range(4)]
+        for name in names:
+            self.git("worktree", "add", "-q", str(self.base / name))
+        calls = self.base / "calls"
+        path = self.program("lsof", f'echo x >> "{calls}"\necho n/')
+        self.assertEqual(self.guarded(" && ".join(f"git worktree remove ../{name}" for name in names), path)[0], "")
+        self.assertEqual(calls.read_text(), "x\n")
 
     def test_given_repository_named_by_an_option_when_removing_a_worktree_from_outside_then_it_is_still_checked(self) -> None:
         alone, plain = self.base / "alone", self.base / "plain"

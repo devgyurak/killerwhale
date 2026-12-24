@@ -13,9 +13,11 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hookio import OWN_ROOT, allow, deny, extract_command, full_command, is_dir, is_read, is_separate, read_payload, targets, tool_input, tool_name, without_text
@@ -155,6 +157,10 @@ def _where(options: list[str]) -> tuple[Path, list[str]]:
     return folder, where
 
 
+class Unclear(Exception):
+    """git did not answer. That must not be taken for "nothing would be lost"."""
+
+
 def _overwritten(command: str, cwd: Path, safe: set[tuple[str, ...]]) -> str | None:
     """An ignored file that a switch would replace. git refuses only for files it does not ignore.
 
@@ -172,9 +178,10 @@ def _overwritten(command: str, cwd: Path, safe: set[tuple[str, ...]]) -> str | N
         makes_one = any(re.match(r"-[a-zA-Z]*[bBcC]|--(?:orphan|create|force-create)\b", word) for word in words)
         git = ["git", *_where(options)[1]]
         for place in _places(command, match.start(), cwd):
+            if (top := _top(git, place)) is None:  # no repository, so git switches nothing
+                continue
             names = _branches(git, place) if is_unknown else ["@{-1}" if word == "-" else word for word in words if word == "-" or not word.startswith("-")]
-            top = _output(git, place, "rev-parse", "--show-toplevel")
-            for name in names if top else ():
+            for name in names:
                 looked_at = (top, name, str(makes_one), *(option for option in git if option.startswith("--")))
                 if looked_at not in safe and (file := _collision(git, place, top.removesuffix("\n"), name, makes_one or is_unknown)) is not None:
                     return file
@@ -182,10 +189,34 @@ def _overwritten(command: str, cwd: Path, safe: set[tuple[str, ...]]) -> str | N
     return None
 
 
+def _run(git: list[str], place: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([*git, *args], cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
+
+
 def _output(git: list[str], place: Path, *args: str) -> str:
-    """Empty when git fails, too."""
-    done = subprocess.run([*git, *args], cwd=place, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
-    return done.stdout if done.returncode == 0 else ""
+    done = _run(git, place, *args)
+    if done.returncode:
+        raise Unclear(f"`git {args[0]}` failed")
+    return done.stdout
+
+
+def _top(git: list[str], place: Path) -> str | None:
+    """None outside of every repository."""
+    done = _run(git, place, "rev-parse", "--show-toplevel")
+    if done.returncode == 0:
+        return done.stdout
+    folder, _ = _where(git[1:])
+    here = (place / folder).resolve()
+    if is_dir(here) and (any(word.startswith("--git-dir") for word in git) or any((above / ".git").exists() for above in (here, *here.parents))):
+        raise Unclear("`git rev-parse` failed")
+    return None
+
+
+def _is_commit(git: list[str], place: Path, name: str) -> bool:
+    code = _run(git, place, "rev-parse", "-q", "--verify", f"{name}^{{commit}}").returncode
+    if code > 1 and _run(git, place, "rev-parse", "--git-dir").returncode:  # it is not the name that git dislikes
+        raise Unclear("`git rev-parse` failed")
+    return code == 0
 
 
 def _branches(git: list[str], place: Path) -> list[str]:
@@ -205,10 +236,14 @@ def _in_the_way(top: str, file: str) -> str | None:
 def _collision(git: list[str], place: Path, top: str, name: str, is_there: bool) -> str | None:
     """`is_there`: git does not look for the name among the branches of remotes."""
     refs = [name]
-    if not is_there and not _output(git, place, "rev-parse", "-q", "--verify", f"{name}^{{commit}}"):  # git makes it from the branch of any remote
+    if not is_there and not _is_commit(git, place, name):  # git makes it from the branch of any remote
         refs = _output(git, place, "for-each-ref", "--format=%(refname)", f"refs/remotes/**/{name}").split()
+    has_commits = _is_commit(git, place, "HEAD")
     for ref in refs:
-        added = _output(git, place, "diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--")
+        if not _is_commit(git, place, ref):  # the name of a new branch, or of nothing
+            continue
+        compare = ("diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", ref, "--")
+        added = _output(git, place, *(compare if has_commits else ("ls-tree", "-r", "--name-only", "--full-tree", "-z", ref)))
         there = sorted({at for file in added.split("\0") if file and (at := _in_the_way(top, file))})
         for start in range(0, len(there), 500):  # as many as fit on a command line
             # not a file that git knows by another spelling, or a folder of such files
@@ -285,8 +320,10 @@ def _trees_called(name: str, place: Path, where: list[str]) -> list[Path] | None
     return [place / _where(where)[0] / name, *(root for root in roots if end and root.parts[-len(end) :] == end)]
 
 
-def _loses_tree(command: str, cwd: Path) -> str | None:
-    """git itself refuses to remove a worktree with changes, but not one whose commits nothing else holds, or that is in use."""
+def _loses_tree(command: str, cwd: Path, looked: list[list[Path] | None]) -> str | None:
+    """git itself refuses to remove a worktree with changes, but not one whose commits nothing else holds, or that is in use.
+
+    `looked` keeps the folders that programs are in, because listing them can take seconds."""
     command = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), command)
     for match in _REMOVED_TREE_RE.finditer(command):
         names = [word for word in _words(match["rest"].split("#")[0]) or [] if not word.startswith("-")]
@@ -303,12 +340,15 @@ def _loses_tree(command: str, cwd: Path) -> str | None:
                 continue
             head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=tree, capture_output=True, check=False)
             cmd = ["git", "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes", "refs/tags"]
+            if head.returncode > 1:  # 1: it has no commit yet
+                return "cannot tell which commits this worktree has"
             if head.returncode == 0 and not subprocess.run(cmd, cwd=tree, capture_output=True, check=False).stdout:
                 return "no branch or tag has the commits of this worktree. Make a branch for them first"
             if file := _only_there(tree):
                 return f"it also deletes {file}, which git ignores and does not mention. Move or delete that first"
-            used = _folders_in_use()
-            if used is None:
+            if not looked:
+                looked.append(_folders_in_use())
+            if (used := looked[0]) is None:
                 return "cannot tell whether a program still runs in this worktree"
             if any(folder.is_relative_to(tree.resolve()) for folder in used):
                 return "a program, maybe an agent, still runs in this worktree"
@@ -320,12 +360,15 @@ _EVERYTHING = {"*", "**", ".*", ".[!.]*", "{*,.*}", "{.*,*}", "{,.}*"}
 
 
 def _trees() -> list[Path]:
-    """Work trees of this repository, and where it keeps its commits."""
-    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=OWN_ROOT, capture_output=True, check=False)
-    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=OWN_ROOT, capture_output=True, check=False)
-    roots = [Path(os.fsdecode(line[9:])) for line in listed.stdout.split(b"\0") if line.startswith(b"worktree ")]
-    kept = [Path(os.fsdecode(common.stdout.removesuffix(b"\n")))] if common.returncode == 0 else []
-    return [*kept, *(place for root in [OWN_ROOT, *roots] for place in (root, root / ".git"))]
+    """Work trees of this repository, and where it keeps its commits. Read from its files, because git can fail."""
+    own = common = OWN_ROOT / ".git"
+    if own.is_file():
+        own = OWN_ROOT / os.fsdecode(own.read_bytes()).removeprefix("gitdir:").strip()
+        common = own / os.fsdecode((own / "commondir").read_bytes()).strip()
+    common = common.resolve()
+    linked = [file.parent / os.fsdecode(file.read_bytes()).strip() for file in common.glob("worktrees/*/gitdir")]
+    roots = [OWN_ROOT, *(git.parent for git in linked), *([common.parent] if common.name == ".git" else [])]
+    return [common, *(place for root in roots for place in (root, root / ".git"))]
 
 
 def _wipes(command: str, cwd: Path) -> bool:
@@ -336,7 +379,10 @@ def _wipes(command: str, cwd: Path) -> bool:
     deleted = list(deletions(text, cwd))
     if not deleted:
         return False
-    precious = [kept.resolve() for kept in (Path.home(), cwd, *_trees()) if kept.exists()]
+    try:
+        precious = [kept.resolve() for kept in (Path.home(), cwd, *_trees()) if kept.exists()]
+    except OSError:  # nobody can tell what would be deleted
+        return True
     around = [folder for kept in precious for folder in (kept, *kept.parents)]
     for target, place in deleted:
         target = os.path.expanduser(target)
@@ -411,6 +457,14 @@ def _plain(command: str) -> str:
     return re.sub(r"(?<=\s)(['\"])([^\s'\"$`\\;&|<>()*?\[{]+)\1(?=[\s'\";&|)]|$)", r"\2", command)
 
 
+# The tools end a hook after 10 seconds and then run the command
+_PATIENCE = 7
+
+
+def _too_late(*_: object) -> NoReturn:
+    deny("Blocked command: checking what it would delete took too long, because the computer is busy. Try again, or do less in one command")
+
+
 def main() -> None:
     payload = read_payload()
     # Codex names the folder of a command next to it
@@ -454,13 +508,18 @@ def main() -> None:
     # what `sh -c` and `eval` run stands in quotes there, and may begin in another folder
     inside = [(_plain(without_text(text)), place or cwd) for text, place in scripts(full_command(payload), cwd) if "git" in text]
     safe: set[tuple[str, ...]] = set()
+    looked: list[list[Path] | None] = []
     for text, place in dict.fromkeys([(command, cwd), *inside]):
         text = _TEMPORARY_REPO_RE.sub(_unless_ours, text)
         if _checks_out_a_file(text, place):
             deny(f"Blocked command: this may restore a file and not switch a branch (`git switch` never does). {_LOSES_WORK}")
-        if (file := _overwritten(text, place, safe)) is not None:
+        try:
+            file = _overwritten(text, place, safe)
+        except Unclear as why:
+            deny(f"Blocked command: cannot tell whether switching replaces a file that is in no commit: {why}. Use --no-overwrite-ignore")
+        if file is not None:
             deny(f"Blocked command: the branch has `{file}`, and the one on disk is in no commit. Move it away first, or use --no-overwrite-ignore")
-        if (why := _loses_tree(text, place)) is not None:
+        if (why := _loses_tree(text, place, looked)) is not None:
             deny(f"Blocked command: {why}")
     if _wipes(full_command(payload), cwd):
         deny(f"Blocked command: {_WIPES}")
@@ -468,4 +527,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, _too_late)
+    signal.alarm(_PATIENCE)
     main()
