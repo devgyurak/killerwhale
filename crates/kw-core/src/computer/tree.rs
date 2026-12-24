@@ -521,6 +521,15 @@ mod tests {
         "0 search text field, Placeholder: Search"
     )]
     #[case::menu(node(1, 0, Kind::MenuBarItem, "menu bar item", "File"), "0 File")]
+    #[case::switch(Node { is_settable: true, ..node(1, 0, Kind::CheckBox, "check box", "Wrap") }, "0 check box (settable) Wrap")]
+    #[case::slider(Node { is_settable: true, ..node(1, 0, Kind::Slider, "slider", "Volume") }, "0 slider (settable) Volume")]
+    #[case::button(Node { is_settable: true, ..node(1, 0, Kind::Button, "button", "Save") }, "0 button Save")]
+    #[case::page(
+        Node { value: Some("News".to_owned()), ..node(1, 0, Kind::WebArea, "web area", "") },
+        "0 web area News"
+    )]
+    #[case::selected_group(Node { is_selected: true, ..node(1, 0, Kind::Group, "group", "") }, "0 container (selected)")]
+    #[case::disabled_group(Node { is_disabled: true, ..node(1, 0, Kind::Group, "group", "") }, "0 container (disabled)")]
     fn given_element_when_written_then_its_line_says_what_matters(#[case] node: Node, #[case] expected: &str) {
         // Given
         let nodes = vec![node];
@@ -557,6 +566,60 @@ mod tests {
             text,
             "0 tab bar Tabs\n\t... 11 inactive browser tabs omitted\n\t1 tab (selected) Page 5\n\t2 button New Tab"
         );
+    }
+
+    #[rstest]
+    #[case::few(4, Some(2))]
+    #[case::none_in_front(12, None)]
+    fn given_tabs_when_there_are_few_or_none_is_in_front_then_all_are_shown(
+        #[case] count: u64,
+        #[case] selected: Option<u64>,
+    ) {
+        // Given
+        let tab = |element: u64| Node {
+            is_selected: Some(element) == selected,
+            ..node(element, 1, Kind::Tab, "tab", &format!("Page {element}"))
+        };
+        let nodes: Vec<_> =
+            std::iter::once(node(1, 0, Kind::TabBar, "tab bar", "Tabs")).chain((2..2 + count).map(tab)).collect();
+
+        // When
+        let tree = arrange(nodes);
+
+        // Then
+        assert_eq!(tree.lines.len() as u64, count + 1, "{}", tree.text());
+    }
+
+    #[rstest]
+    #[case::of_a_page_with_two(true, 2, "0 container\n\t1 text a\n\t2 text b")]
+    #[case::of_a_page_with_one(true, 1, "0 text a")]
+    #[case::of_a_window(false, 2, "0 text a\n1 text b")]
+    fn given_group_without_a_name_when_arranged_then_only_one_that_holds_parts_of_a_page_together_is_shown(
+        #[case] is_in_page: bool,
+        #[case] count: usize,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let texts = [node(2, 1, Kind::StaticText, "text", "a"), node(3, 1, Kind::StaticText, "text", "b")];
+        let group = Node { is_in_page, ..node(1, 0, Kind::Group, "group", "") };
+
+        // When
+        let text = arrange(std::iter::once(group).chain(texts.into_iter().take(count)).collect()).text();
+
+        // Then
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn given_one_long_list_among_others_when_arranged_then_the_tree_is_cut() {
+        // Given
+        let list = Node { unread: 40, ..node(2, 1, Kind::ScrollArea, "scroll area", "") };
+
+        // When
+        let tree = arrange(vec![node(1, 0, Kind::Other, "window", "Notes"), list]);
+
+        // Then
+        assert!(tree.is_truncated);
     }
 
     #[test]

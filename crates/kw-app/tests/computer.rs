@@ -41,6 +41,7 @@ impl Clock for Waits {
 type Effect = Box<dyn Fn(&mut World) + Send>;
 
 struct World {
+    platform: Platform,
     apps: Vec<App>,
     windows: Vec<Window>,
     nodes: Vec<Node>,
@@ -103,6 +104,7 @@ fn editor() -> Vec<Node> {
 impl Default for World {
     fn default() -> Self {
         Self {
+            platform: Platform::MacOs,
             apps: vec![app("Browser", "org.example.browser", OTHER), app("Notes", "org.example.notes", EDITOR)],
             windows: vec![window(1, "Notes"), window(2, "Settings")],
             nodes: editor(),
@@ -151,7 +153,7 @@ fn needs_front(aim: Aim<'_>) -> Result<(), Refusal> {
 
 impl Desktop for Fake {
     fn platform(&self) -> Platform {
-        Platform::MacOs
+        self.0.lock().unwrap().platform
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -685,6 +687,7 @@ fn given_double_click_when_in_front_then_the_pointer_goes_to_the_place(
 #[rstest]
 #[case::below_the_window(Some(Rect { x: 110.0, y: 900.0, width: 100.0, height: 20.0 }), "is out of view")]
 #[case::nowhere(None, "has no place on the screen")]
+#[case::no_width(Some(Rect { x: 110.0, y: 90.0, width: 0.0, height: 20.0 }), "has no place on the screen")]
 fn given_element_that_cannot_be_seen_when_double_clicked_then_nothing_is_clicked(
     #[case] frame: Option<Rect>,
     #[case] why: &str,
@@ -970,4 +973,316 @@ fn given_condition_that_never_holds_when_waited_then_it_ends_in_time(
 
     // Then
     assert_eq!((answer.unwrap_err().code, clock.now()), (expected, after));
+}
+
+/// Who is in front before, whether the window is to be brought there, and what happens meanwhile.
+#[rstest]
+#[case::nobody_moves(OTHER, false, None, Delivery::Background)]
+#[case::it_comes_by_itself(OTHER, false, changing(|world| world.front = EDITOR), Delivery::Foreground)]
+#[case::somebody_else_comes(OTHER, true, changing(|world| world.front = 99), Delivery::Background)]
+#[case::it_was_there(EDITOR, false, None, Delivery::Background)]
+#[case::it_was_asked_for(EDITOR, true, None, Delivery::Foreground)]
+fn given_action_when_done_then_it_says_whether_the_window_came_forward(
+    #[case] front: u32,
+    #[case] restores: bool,
+    #[case] effect: Option<Effect>,
+    #[case] expected: Delivery,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| world.front = front);
+    bench.world.lock().unwrap().effect = effect;
+
+    // When
+    let state = if_front(&mut bench, restores, click(1));
+
+    // Then
+    assert_eq!(state.unwrap().outcome.unwrap().delivery, expected);
+}
+
+const NOWHERE: Place = Place::Point(Point { x: f64::NAN, y: 20.0 });
+const HERE: Place = Place::Point(Point { x: 20.0, y: 20.0 });
+
+fn click_at(place: Place, count: u8) -> Act {
+    Act::Click { place, button: Button::Left, count, modifiers: None }
+}
+
+fn scroll_at(place: Place, pages: f64) -> Act {
+    Act::Scroll { place, direction: Direction::Down, pages }
+}
+
+#[rstest]
+#[case::no_number(click_at(NOWHERE, 1))]
+#[case::endless(click_at(Place::Point(Point { x: 20.0, y: f64::INFINITY }), 1))]
+#[case::above(click_at(Place::Point(Point { x: 20.0, y: -1.0 }), 1))]
+#[case::no_click(click_at(HERE, 0))]
+#[case::many_clicks(click_at(HERE, 200))]
+#[case::scroll_nowhere(scroll_at(NOWHERE, 1.0))]
+#[case::no_page(scroll_at(HERE, 0.0))]
+#[case::backwards(scroll_at(HERE, -1.0))]
+#[case::many_pages(scroll_at(HERE, 1e9))]
+#[case::drag_from_nowhere(Act::Drag { from: NOWHERE, to: HERE })]
+#[case::drag_to_nowhere(Act::Drag { from: HERE, to: NOWHERE })]
+#[case::no_text(Act::Type { element: None, text: String::new() })]
+#[case::nothing_to_paste(Act::Paste { text: String::new() })]
+fn given_senseless_action_when_asked_then_it_is_refused_before_the_window_is_touched(#[case] act: Act) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+
+    // When
+    let refusal = bench.act_in_front(act).unwrap_err();
+
+    // Then
+    assert_eq!(refusal.code, Code::InvalidArgument);
+    assert!(bench.log().is_empty(), "{:?}", bench.log());
+}
+
+/// Control and a click are a menu on macOS only.
+#[rstest]
+#[case::right(Button::Right, None, "a menu for the element needs the window in front, so nothing was sent")]
+#[case::control(Button::Left, Some("ctrl"), "only in front")]
+fn given_linux_when_clicked_in_background_then_only_a_right_click_is_a_menu(
+    #[case] button: Button,
+    #[case] modifiers: Option<&str>,
+    #[case] expected: &str,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| world.platform = Platform::Linux);
+    let modifiers = modifiers.map(str::to_owned);
+
+    // When
+    let refusal = bench.act(Act::Click { place: Place::Element(1), button, count: 1, modifiers }).unwrap_err();
+
+    // Then
+    assert_eq!((refusal.code, refusal.message.as_str()), (Code::BackgroundUnavailable, expected));
+}
+
+#[rstest]
+#[case::choice_of_a_group(Kind::RadioButton, "1", VERIFIED(Property::Value))]
+#[case::choice_that_is_not_taken(Kind::RadioButton, "0", DOUBT(Doubt::SuspectedNoop))]
+#[case::switch(Kind::CheckBox, "1", DOUBT(Doubt::SuspectedNoop))]
+fn given_control_that_stays_as_it_is_when_clicked_then_only_a_chosen_one_is_right(
+    #[case] kind: Kind,
+    #[case] value: &str,
+    #[case] expected: Verification,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| {
+        *world.node(5) = Node { can_press: true, value: Some(value.to_owned()), ..node(5, 1, kind, "control", "Wrap") };
+    });
+
+    // When
+    let state = bench.act(click(4));
+
+    // Then
+    assert_eq!(told(state), (Way::Accessibility, expected));
+}
+
+#[rstest]
+#[case::never_told(None, "x", Ok(DOUBT(Doubt::ReadbackUnsupported)))]
+#[case::emptied(Some("Ada"), "x", Err(Code::VerificationFailed))]
+fn given_field_that_tells_nothing_when_set_then_it_matters_whether_it_ever_did(
+    #[case] before: Option<&str>,
+    #[case] value: &str,
+    #[case] expected: Result<Verification, Code>,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| world.node(3).value = before.map(str::to_owned));
+    bench.world.lock().unwrap().effect = changing(|world| world.node(3).value = None);
+
+    // When
+    let state = bench.act(Act::SetValue { element: 2, value: value.to_owned() });
+
+    // Then
+    assert_eq!(state.map(|state| state.outcome.unwrap().verification).map_err(|why| why.code), expected);
+}
+
+#[rstest]
+#[case::switch(5, Kind::CheckBox, true)]
+#[case::fixed_field(3, Kind::TextField, false)]
+fn given_element_that_takes_no_text_when_typed_into_then_nothing_is_written(
+    #[case] element: u64,
+    #[case] kind: Kind,
+    #[case] is_settable: bool,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| {
+        world.node(element).kind = kind;
+        world.node(element).is_settable = is_settable;
+        world.focused = Some(element);
+        world.selection = Some(0..0);
+    });
+    let index = usize::try_from(element - 1).unwrap();
+
+    // When
+    let refusal = bench.act(Act::Type { element: Some(index), text: "x".to_owned() }).unwrap_err();
+    let at_focus = bench.act(Act::Type { element: None, text: "x".to_owned() }).unwrap();
+
+    // Then
+    assert_eq!(refusal.code, Code::ValueNotSettable);
+    assert_eq!(at_focus.outcome.unwrap().way, Way::Synthetic);
+    assert_eq!(bench.log(), ["type"]);
+}
+
+#[rstest]
+#[case::key("Return", "press key")]
+#[case::shortcut("cmd+a", "hotkey")]
+#[case::shortcut_without_a_letter("shift+Return", "hotkey")]
+fn given_key_when_pressed_then_the_answer_names_it(#[case] key: &str, #[case] expected: &str) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+
+    // When
+    let state = bench.act_in_front(if_chord(key));
+
+    // Then
+    assert_eq!(state.unwrap().outcome.unwrap().action, expected);
+}
+
+/// Two lists next to each other. The second has a row in a group, and the first is above the place that is pointed at.
+#[rstest]
+#[case::row(Place::Element(9), "scroll 8 Up 1")]
+#[case::row_of_the_first(Place::Element(6), "scroll 6 Up 1")]
+#[case::point_in_the_second(Place::Point(Point { x: 220.0, y: 20.0 }), "scroll 8 Up 1")]
+#[case::point_in_the_first(Place::Point(Point { x: 20.0, y: 125.0 }), "scroll 6 Up 1")]
+fn given_two_lists_when_scrolled_then_the_one_around_the_place_moves(#[case] place: Place, #[case] expected: &str) {
+    // Given
+    let mut bench = Bench::seen(|world| {
+        let frame = Some(Rect { x: 300.0, y: 50.0, width: 100.0, height: 100.0 });
+        world.nodes.push(Node { frame, ..node(8, 1, Kind::ScrollArea, "scroll area", "") });
+        world.nodes.push(node(9, 2, Kind::Group, "group", "today"));
+        world.nodes.push(node(10, 3, Kind::Row, "row", "second note"));
+        world.position = Some(0.0);
+    });
+
+    // When
+    let state = bench.act(Act::Scroll { place, direction: Direction::Up, pages: 1.0 });
+
+    // Then
+    assert_eq!(told(state), (Way::Accessibility, VERIFIED(Property::ScrollPosition)));
+    assert_eq!(bench.log(), [expected]);
+}
+
+#[rstest]
+#[case::both(None, &["request Accessibility", "request Screenshots"])]
+#[case::one(Some(Permission::Screenshots), &["request Screenshots"])]
+fn given_missing_permission_when_requested_then_only_that_is_asked_for(
+    #[case] only: Option<Permission>,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let mut bench = Bench::new();
+
+    // When
+    let answer = bench.computer.answer("agent", Ask::Permissions { request: true, only });
+
+    // Then
+    assert!(matches!(answer, Ok(Answer::Permissions(_))), "{answer:?}");
+    assert_eq!(bench.log(), expected);
+}
+
+#[rstest]
+#[case::helper_of_the_same_name("notes", EDITOR)]
+#[case::only_a_helper("Agent", 5)]
+#[case::other_letters("\u{e9}DITEUR", 6)]
+fn given_applications_of_one_name_when_named_then_the_one_with_windows_is_meant(
+    #[case] name: &str,
+    #[case] expected: u32,
+) {
+    // Given
+    let helper = |name: &str, pid| App { is_accessory: true, ..app(name, "org.example.helper", pid) };
+    let mut bench = Bench::with(|world| {
+        world.apps.insert(0, helper("Notes", 4));
+        world.apps.insert(0, helper("Agent", 5));
+        world.apps.push(app("\u{c9}diteur", "org.example.editeur", 6));
+    });
+
+    // When
+    let target = Target { app: name.to_owned(), window: None };
+    let state = Bench::state(bench.computer.answer("agent", Ask::State { target, look: Look::default() }));
+
+    // Then
+    assert_eq!(state.unwrap().app.pid, expected);
+}
+
+#[rstest]
+#[case::main_one(|_: &mut World| {}, 1)]
+#[case::one_on_the_screen(|world: &mut World| world.windows[0].is_off_screen = true, 2)]
+#[case::one_with_a_title(|world: &mut World| { world.windows[0].is_main = false; world.windows[0].title.clear(); }, 2)]
+#[case::largest(|world: &mut World| { world.windows[0].is_main = false; world.windows[1].frame.width = 900.0; }, 2)]
+#[case::first_of_equal_ones(|world: &mut World| world.windows[0].is_main = false, 1)]
+fn given_several_windows_when_none_is_named_then_the_likeliest_is_read(
+    #[case] change: fn(&mut World),
+    #[case] expected: u64,
+) {
+    // Given
+    let mut bench = Bench::with(change);
+
+    // When
+    let state = bench.look(Look::default()).unwrap();
+
+    // Then
+    assert_eq!(state.window.id, Some(expected));
+}
+
+#[rstest]
+#[case::usual(Look::default(), true, true)]
+#[case::whole_tree(Look { full_tree: true, ..Look::default() }, false, true)]
+#[case::search(Look { query: Some("save".to_owned()), ..Look::default() }, false, false)]
+#[case::first_ones(Look { most: Some(2), ..Look::default() }, false, false)]
+fn given_look_after_an_action_when_told_then_it_has_the_part_that_was_asked_for(
+    #[case] look: Look,
+    #[case] tells_changes: bool,
+    #[case] has_new_row: bool,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| {
+        world.nodes.push(node(8, 1, Kind::StaticText, "text", &"A long text that stays as it is. ".repeat(20)));
+    });
+    bench.world.lock().unwrap().effect = changing(|world| world.node(7).title = Some("other note".to_owned()));
+
+    // When
+    let state =
+        Bench::state(bench.computer.answer("agent", Ask::Act { target: target(), act: click(1), look })).unwrap();
+
+    // Then
+    assert_eq!(state.changes.is_some(), tells_changes, "{}", state.tree);
+    assert_eq!(state.tree.contains("other note"), has_new_row, "{}", state.tree);
+}
+
+#[test]
+fn given_two_elements_of_one_text_when_one_is_disabled_then_waiting_goes_on() {
+    // Given
+    let mut bench = Bench::with(|world| {
+        world.nodes.push(Node { is_disabled: true, ..node(8, 1, Kind::Button, "button", "Save all") });
+    });
+    let (clock, condition) = (bench.clock.clone(), Condition::Enabled("Save".to_owned()));
+
+    // When
+    let answer =
+        wait(&*clock, &target(), &condition, Duration::from_secs(1), |ask| bench.computer.answer("agent", ask));
+
+    // Then
+    assert_eq!(answer.unwrap_err().code, Code::WaitTimeout);
+}
+
+#[rstest]
+#[case::switch("true", "1", true)]
+#[case::other_way("false", "1", false)]
+#[case::number("2", "2.0", true)]
+#[case::other_number("2", "3.0", false)]
+#[case::spaces_of_a_browser("a b", "a\u{a0}b", true)]
+fn given_value_in_another_form_when_set_then_it_counts_when_it_means_the_same(
+    #[case] wanted: &str,
+    #[case] held: &'static str,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().effect = changing(move |world| world.node(3).value = Some(held.to_owned()));
+
+    // When
+    let state = bench.act(Act::SetValue { element: 2, value: wanted.to_owned() });
+
+    // Then
+    assert_eq!(state.is_ok(), expected, "{state:?}");
 }
