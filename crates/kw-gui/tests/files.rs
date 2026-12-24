@@ -20,7 +20,8 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, EditStyle, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal};
-use kw_gui::shell::{OpenPalette, RemoveWorktree, ToggleSaveAlone};
+use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
+use kw_gui::store::Connection;
 use support::desk::{Desk, busy, desk_with, selected};
 use support::{shot, wait_for};
 
@@ -32,6 +33,8 @@ struct Disk {
     files: BTreeMap<PathBuf, String>,
     folders: BTreeSet<PathBuf>,
     has_trash: bool,
+    /// Somebody has put something else than text into every file.
+    is_binary: bool,
     refuses: bool,
 }
 
@@ -70,6 +73,9 @@ impl Disk {
         let (mark, stamp) = (number(text), number(text));
         if seen.mark == Some(mark) {
             return FileState::Same;
+        }
+        if self.is_binary {
+            return FileState::Binary { mark: mark + 1 };
         }
         let document = Document { text: text.clone(), form: Form::default(), stamp, is_lossy: false };
         FileState::Text { mark, document: Box::new(document) }
@@ -364,15 +370,7 @@ fn given_disk_that_refuses_when_a_closing_file_is_saved_then_its_tab_stays() {
 #[test]
 fn given_text_that_was_not_saved_when_the_window_starts_again_then_it_is_there() {
     // Given
-    let draft = Draft {
-        path: FileName("README.md".into()),
-        text: "mine # Shop\n".to_owned(),
-        form: Form::default(),
-        over: number("# Shop\n"),
-    };
-    let files = FilesUi { drafts: vec![draft], ..FilesUi::default() };
-    let ui = Ui { files: [(WorkspaceId::new("ws_2"), files)].into(), ..selected("ws_2") };
-    let (mut desk, disk) = desk(ui);
+    let (mut desk, disk) = desk(with_draft("README.md", "mine # Shop\n", "# Shop\n"));
 
     // When
     let view = open(&mut desk, "README.md");
@@ -384,6 +382,17 @@ fn given_text_that_was_not_saved_when_the_window_starts_again_then_it_is_there()
     // Then
     assert_eq!(found, "mine # Shop\n");
     assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("mine # Shop\n"));
+}
+
+/// The window knows of unsaved text in a file that nobody has opened since it started.
+fn with_draft(path: &str, text: &str, over: &str) -> Ui {
+    let draft = Draft { path: FileName(path.into()), text: text.to_owned(), form: Form::default(), over: number(over) };
+    let files = FilesUi { drafts: vec![draft], ..FilesUi::default() };
+    Ui { files: [(WorkspaceId::new("ws_2"), files)].into(), ..with_files() }
+}
+
+fn has_asked(desk: &Desk, wanted: impl Fn(&FileAsk) -> bool) -> bool {
+    desk.daemon.asked(|request| matches!(request, Request::Files { ask, .. } if wanted(ask)))
 }
 
 fn keeps_draft(request: &Request) -> bool {
@@ -679,4 +688,188 @@ fn given_names_when_a_file_is_called_like_a_place_then_it_wins() {
 
     // Then
     assert_eq!((found[0].clone(), goal), (PathBuf::from("a.rs:3"), None));
+}
+
+#[test]
+fn given_unsaved_text_of_a_file_nobody_has_opened_yet_when_its_worktree_is_removed_then_the_user_hears_about_it() {
+    // Given
+    let (mut desk, _) = desk(with_draft("README.md", "mine # Shop\n", "# Shop\n"));
+
+    // When
+    desk.does(RemoveWorktree);
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert_eq!(trouble.as_deref(), Some("Save or close 1 unsaved file in fix-login first"));
+}
+
+#[test]
+fn given_unsaved_text_of_a_file_nobody_has_opened_yet_when_its_folder_is_renamed_then_the_text_follows() {
+    // Given
+    let (mut desk, _) = desk(with_draft("docs/login.md", "mine # Sign in\n", "# Sign in\n"));
+    wait_for_row(&mut desk, "docs");
+
+    // When
+    explore(&mut desk, |shell, window, cx| shell.rename_file("docs".into(), "manual".into(), window, cx));
+    let view = open(&mut desk, "manual/login.md");
+
+    // Then
+    assert_eq!(text(&desk, &view), "mine # Sign in\n");
+}
+
+#[test]
+fn given_unsaved_text_when_the_window_closes_without_a_daemon_then_the_user_is_asked() {
+    // Given
+    let (mut desk, _) = desk(selected("ws_2"));
+    open(&mut desk, "README.md");
+    desk.write("mine ");
+    let may_leave = |desk: &mut Desk| {
+        let (shell, window) = (desk.shell(), desk.window.into());
+        let leave =
+            |window: &mut gpui::Window, cx: &mut gpui::App| shell.update(cx, |shell, cx| shell.may_leave(window, cx));
+        desk.cx.update_window(window, |_, window, cx| leave(window, cx)).unwrap()
+    };
+    let with_daemon = may_leave(&mut desk);
+
+    // When
+    desk.states = std::sync::mpsc::channel().0;
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the end of the connection", |cx| {
+        store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+    let without = may_leave(&mut desk);
+
+    // Then
+    assert!(with_daemon);
+    assert!(!without);
+}
+
+fn open_many(desk: &mut Desk, disk: &Shared, count: usize) {
+    for number in 0..count {
+        let name = format!("many/{number}.txt");
+        disk.lock().unwrap().put(&name, "x\n");
+        open(desk, &name);
+    }
+}
+
+#[test]
+fn given_unsaved_text_when_many_other_files_are_opened_then_it_is_still_there() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let before = open(&mut desk, "README.md");
+    desk.write("mine ");
+
+    // When
+    open_many(&mut desk, &disk, 20);
+    let after = open(&mut desk, "README.md");
+
+    // Then
+    assert_eq!(text(&desk, &after), "mine # Shop\n");
+    assert_eq!(before, after, "what can be undone is gone");
+}
+
+#[test]
+fn given_two_files_with_unsaved_text_when_saving_all_then_both_are_on_the_disk() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let first = open(&mut desk, "README.md");
+    desk.write("one ");
+    let second = open(&mut desk, "docs/login.md");
+    desk.write("two ");
+
+    // When
+    desk.does(SaveAll);
+    wait_until_clean(&mut desk, &first);
+    wait_until_clean(&mut desk, &second);
+
+    // Then
+    assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("one # Shop\n"));
+    assert_eq!(on_disk(&disk, "docs/login.md").as_deref(), Some("two # Sign in\n"));
+}
+
+#[test]
+fn given_unsaved_text_when_the_file_becomes_binary_then_the_text_stays() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    desk.write("mine ");
+
+    // When
+    disk.lock().unwrap().is_binary = true;
+    others_write(&mut desk, &disk, "README.md", "PNG");
+
+    // Then
+    assert!(is_dirty(&desk, &view));
+    assert_eq!(text(&desk, &view), "mine # Shop\n");
+}
+
+#[test]
+fn given_save_that_takes_long_when_saving_again_then_the_disk_gets_the_newest_text() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    let slow = disk.lock().unwrap();
+    desk.write("one ");
+    desk.press("cmd-s", "ctrl-s");
+    desk.asked("the first save", |request| matches!(request, Request::Files { ask: FileAsk::Save { .. }, .. }));
+
+    // When
+    desk.write("two ");
+    desk.press("cmd-s", "ctrl-s");
+    desk.settle();
+    let saves_at_once = saves(&desk);
+    drop(slow);
+    wait_until_clean(&mut desk, &view);
+
+    // Then
+    assert_eq!(saves_at_once, 1);
+    assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("one two # Shop\n"));
+}
+
+#[test]
+fn given_save_that_takes_long_when_the_folder_is_renamed_then_the_file_is_only_in_the_new_place() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    let view = open(&mut desk, "docs/login.md");
+    let slow = disk.lock().unwrap();
+    desk.write("mine ");
+    desk.press("cmd-s", "ctrl-s");
+    desk.asked("the save", |request| matches!(request, Request::Files { ask: FileAsk::Save { .. }, .. }));
+
+    // When
+    explore(&mut desk, |shell, window, cx| shell.rename_file("docs".into(), "manual".into(), window, cx));
+    desk.settle();
+    let moved_at_once = has_asked(&desk, |ask| matches!(ask, FileAsk::Move { .. }));
+    drop(slow);
+    desk.asked("the move", |request| matches!(request, Request::Files { ask: FileAsk::Move { .. }, .. }));
+    wait_until_clean(&mut desk, &view);
+
+    // Then
+    assert!(!moved_at_once);
+    assert_eq!(on_disk(&disk, "manual/login.md").as_deref(), Some("mine # Sign in\n"));
+    assert_eq!(on_disk(&disk, "docs/login.md"), None);
+}
+
+#[test]
+fn given_file_on_its_way_to_the_trash_when_typing_in_it_then_nothing_is_written_and_the_tab_stays() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    let view = open(&mut desk, "README.md");
+    let slow = disk.lock().unwrap();
+    explore(&mut desk, |shell, window, cx| shell.trash_file("README.md".into(), window, cx));
+    desk.asked("the trash", |request| matches!(request, Request::Files { ask: FileAsk::Trash { .. }, .. }));
+
+    // When
+    desk.write("mine ");
+    desk.press("cmd-s", "ctrl-s");
+    desk.settle();
+    let saves_meanwhile = saves(&desk);
+    drop(slow);
+    wait_until_clean(&mut desk, &view);
+
+    // Then
+    assert_eq!(saves_meanwhile, 0);
+    assert_eq!(desk.tabs(), ["file README.md", "se_1", "se_2"]);
+    assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("mine # Shop\n"));
 }
