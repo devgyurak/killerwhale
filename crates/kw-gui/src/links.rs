@@ -4,10 +4,14 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 /// Schemes that a browser or a mail program opens. A program decides what a link says, so nothing else is handed over.
-const SCHEMES: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
+const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
 /// They end a sentence more often than an address.
 const TRAILING: [char; 7] = ['.', ',', ';', ':', '!', '?', '\''];
 const LONGEST_ENDING: usize = 8;
+/// A name in the DNS has at most 253 letters. There may be a port behind it.
+const LONGEST_HOST: usize = 260;
+/// Letters of a path that are shown before it is followed.
+const LONGEST_SHOWN: usize = 160;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -33,26 +37,44 @@ impl Target {
         }
         let lower = address.to_ascii_lowercase();
         let is_known = SCHEMES.iter().any(|scheme| lower.starts_with(scheme) && address.len() > scheme.len());
-        // Letters of other alphabets can look like those of a well-known host. Its real name has none.
-        let host = address.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+        // Letters of other alphabets can look like those of a well-known host, and so can a name of a user before the
+        // host. The real name of a host has neither.
+        let is_in_host = |letter: char| letter.is_ascii_alphanumeric() || "-._:[]".contains(letter);
+        let is_host = |host: &str| host.len() <= LONGEST_HOST && host.chars().all(is_in_host);
+        let host = address.split_once("://").map(|(_, rest)| &rest[..end_of_host(rest)]);
         let is_clear = !address.contains(|letter: char| letter.is_whitespace() || is_hidden(letter));
-        (is_known && is_clear && host.is_none_or(str::is_ascii)).then(|| Self::Web(address.to_owned()))
+        (is_known && is_clear && host.is_none_or(is_host)).then(|| Self::Web(address.to_owned()))
     }
 
-    /// For the user, before they follow it.
+    /// For the user, before they follow it: always with the whole host, and with the end of a path.
     pub fn describe(&self) -> String {
         match self {
-            Self::Web(address) => address.clone(),
-            Self::File { path, line: Some(line), .. } => format!("{}:{line}", path.display()),
-            Self::File { path, .. } => path.display().to_string(),
+            Self::Web(address) => {
+                let host = address.find("://").map_or(0, |at| at + 3 + end_of_host(&address[at + 3..]));
+                let (host, path) = address.split_at(host);
+                let cut = path.char_indices().nth(LONGEST_SHOWN);
+                cut.map_or_else(|| address.clone(), |(at, _)| format!("{host}{}\u{2026}", &path[..at]))
+            }
+            Self::File { path, line, .. } => {
+                let path = path.display().to_string();
+                let cut = path.char_indices().rev().nth(LONGEST_SHOWN);
+                let path = cut.map_or_else(|| path.clone(), |(at, _)| format!("\u{2026}{}", &path[at..]));
+                line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"))
+            }
         }
     }
+}
+
+/// Where the path begins, in an address without its scheme.
+fn end_of_host(rest: &str) -> usize {
+    rest.find(['/', '?', '#']).unwrap_or(rest.len())
 }
 
 /// Does not show, or changes how the letters around it do, so that a target reads as another one.
 fn is_hidden(letter: char) -> bool {
     letter.is_control()
         || matches!(letter, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+        || matches!(letter, '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
         || matches!(letter, '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
@@ -289,6 +311,22 @@ mod tests {
         assert_eq!(link, None);
     }
 
+    #[test]
+    fn given_long_links_when_showing_them_then_the_whole_host_and_the_end_of_a_file_are_there() {
+        // Given
+        let host = format!("https://good.example.{}.evil.example", "a".repeat(200));
+        let too_long = format!("https://{}.example/", "a".repeat(300));
+
+        // When
+        let web = Target::read(&format!("{host}/{}", "b".repeat(300))).unwrap().describe();
+        let file = file_at(&format!("/{}/end.rs", "c".repeat(300)), Some(7), None).describe();
+
+        // Then
+        assert_eq!(web, format!("{host}/{}\u{2026}", "b".repeat(159)));
+        assert!(file.starts_with("\u{2026}ccc") && file.ends_with("/end.rs:7") && file.len() < 180, "{file}");
+        assert_eq!(Target::read(&too_long), None);
+    }
+
     #[rstest]
     #[case::web("https://a.dev", Some(Target::Web("https://a.dev".into())))]
     #[case::file("file://host/tmp/a%20b.rs", Some(file_at("/tmp/a b.rs", None, None)))]
@@ -299,6 +337,13 @@ mod tests {
     #[case::other_direction("https://a.dev/\u{202e}moc.live", None)]
     #[case::other_alphabet("https://a.dev/caf\u{e9}", Some(Target::Web("https://a.dev/caf\u{e9}".into())))]
     #[case::host_that_looks_like_another("https://\u{430}.dev/x", None)]
+    #[case::empty_letter("https://a.dev/a\u{3164}b", None)]
+    #[case::user_that_looks_like_a_host("https://good.example@evil.example/x", None)]
+    #[case::user_in_the_path("https://a.dev/@me?to=b@c", Some(Target::Web("https://a.dev/@me?to=b@c".into())))]
+    #[case::other_way_to_end_a_host("https://evil.example\\.good.example/", None)]
+    #[case::port("http://[::1]:8080/", Some(Target::Web("http://[::1]:8080/".into())))]
+    #[case::mail("mailto:me@a.dev", Some(Target::Web("mailto:me@a.dev".into())))]
+    #[case::files_of_others("ftp://a.dev/x", None)]
     #[case::file_with_a_line_break("file:///tmp/a%0Ab", None)]
     #[case::file_with_another_direction("file:///tmp/%E2%80%AEsr.a", None)]
     fn given_link_of_a_program_when_reading_it_then_only_harmless_kinds_can_be_opened(

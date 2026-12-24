@@ -483,6 +483,13 @@ fn address(signal: &TerminalSignal) -> Option<String> {
     }
 }
 
+fn unsafe_paste(signal: &TerminalSignal) -> Option<String> {
+    match signal {
+        TerminalSignal::UnsafePaste(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
 #[rstest]
 #[case::with_the_key("cmd-a", "ctrl-a", &["https://example.com/a"])]
 #[case::without("a", "a", &[])]
@@ -533,8 +540,13 @@ fn given_link_that_the_program_replaces_when_clicking_it_then_the_new_one_is_sho
     // When
     window.update(&mut cx, |view, _, cx| view.feed(link("evil").as_bytes(), cx)).unwrap();
     let after = shot(&mut cx, window.into(), "terminal-link-after");
-    window.update(&mut cx, |view, _, _| view.emulator().feed(link("worse").as_bytes())).unwrap();
-    mouse(&mut cx, window, down(40.0, 8.0, held));
+    let at_once = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        view.update(cx, |view, cx| view.feed(link("worse").as_bytes(), cx));
+        window.dispatch_event(down(40.0, 8.0, held), cx);
+    };
+    cx.update_window(window.into(), |_, window, cx| at_once(window, cx)).unwrap();
+    cx.run_until_parked();
+    shot(&mut cx, window.into(), "terminal-link-shown");
     let first = opened.borrow().len();
     mouse(&mut cx, window, down(40.0, 8.0, held));
 
@@ -600,14 +612,40 @@ fn given_names_with_blanks_and_signs_when_files_are_dropped_then_a_shell_reads_e
     let mut cx = application();
     let sent = Sent::default();
     let window = open(&mut cx, "", &Settings::default(), &sent);
-    let files = ["/a b/it's.txt", "/$(ls)", "/plain-1.rs", "/\u{ac00}", "/x\nrm\t-rf'"].map(std::path::PathBuf::from);
+    let files = ["/a b/it's.txt", "/$(ls)", "/plain-1.rs", "/\u{ac00}"].map(std::path::PathBuf::from);
 
     // When
     let files = ExternalPaths(files.into_iter().collect());
     window.update(&mut cx, |view, window, cx| view.drop_files(&files, window, cx)).unwrap();
 
     // Then
-    assert_eq!(sent.text(), "/a\\ b/it\\'s.txt /\\$\\(ls\\) /plain-1.rs /\u{ac00} $'/x\\012rm\\011-rf\\''");
+    assert_eq!(sent.text(), "/a\\ b/it\\'s.txt /\\$\\(ls\\) /plain-1.rs /\u{ac00}");
+}
+
+#[test]
+fn given_name_with_a_line_break_when_it_is_dropped_then_the_user_is_asked_before_a_shell_gets_it() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "\x1b[?2004h", &Settings::default(), &sent);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (view, heard) = (window.entity(&cx).unwrap(), asked.clone());
+    let _listens = cx.update(|cx| {
+        cx.subscribe(&view, move |_, signal, _| {
+            heard.borrow_mut().extend(unsafe_paste(signal));
+        })
+    });
+
+    // When
+    let files = ExternalPaths(["/a.txt", "/x\nrm\t-rf'"].map(std::path::PathBuf::from).into_iter().collect());
+    window.update(&mut cx, |view, window, cx| view.drop_files(&files, window, cx)).unwrap();
+    cx.run_until_parked();
+
+    // Then
+    assert_eq!(
+        (sent.text(), asked.borrow().as_slice()),
+        (String::new(), ["/a.txt $'/x\\012rm\\011-rf\\''".to_owned()].as_slice())
+    );
 }
 
 #[rstest]

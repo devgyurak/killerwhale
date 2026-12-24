@@ -415,6 +415,8 @@ pub struct TerminalView {
     marks: Vec<Mark>,
     /// The link below the pointer, while the key is held that opens it.
     link: Option<Link>,
+    /// What the last picture named as the target of the link below the pointer.
+    named: Option<Target>,
     pointer: Option<Point<Pixels>>,
     /// Where in the bar beside the output it was taken, from the top of what moves.
     bar: Option<Pixels>,
@@ -475,6 +477,7 @@ impl TerminalView {
             find: None,
             marks: Vec::new(),
             link: None,
+            named: None,
             pointer: None,
             bar: None,
             is_near_bar: false,
@@ -636,9 +639,14 @@ impl TerminalView {
 
     /// Files that were dropped here are typed as a shell reads them.
     pub fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<_> = files.paths().iter().map(|path| escaped(&path.to_string_lossy())).collect();
+        let names: Vec<_> = files.paths().iter().map(|path| path.to_string_lossy()).collect();
+        let text = names.iter().map(|name| escaped(name)).collect::<Vec<_>>().join(" ");
         window.focus(&self.focus, cx);
-        self.paste(&names.join(" "), false, cx);
+        // Not every shell reads such a name as we write it.
+        if names.iter().any(|name| name.contains(char::is_control)) {
+            return cx.emit(TerminalSignal::UnsafePaste(text));
+        }
+        self.paste(&text, false, cx);
     }
 
     /// Sends what was still being composed.
@@ -724,11 +732,10 @@ impl TerminalView {
         if event.button == MouseButton::Left && self.take_bar(event.position) {
             return cx.notify();
         }
-        let shown = self.link.take();
         self.look_for_link(event.position, event.modifiers, cx);
         if let Some(link) = self.link.take_if(|_| event.button == MouseButton::Left) {
-            // The program may have put another link there since. That one is shown first.
-            if shown.is_some_and(|shown| shown.target == link.target) {
+            // The program may have put another link there since, or nothing was shown yet. Then it is shown first.
+            if self.named.as_ref() == Some(&link.target) {
                 cx.emit(TerminalSignal::Open(link.target));
             } else {
                 self.link = Some(link);
@@ -1271,8 +1278,9 @@ impl Render for TerminalView {
         } else {
             terminal.into_any_element()
         };
+        self.named = self.link.as_ref().map(|link| link.target.clone());
         let link = self.link.as_ref().map(|link| {
-            let text = div().absolute().left_0().bottom_0().max_w(relative(0.9)).truncate().px(px(8.0)).py(px(3.0));
+            let text = div().absolute().left_0().bottom_0().max_w(relative(0.9)).px(px(8.0)).py(px(3.0));
             let text = text.bg(palette.panel).text_color(palette.text).text_size(px(11.0));
             text.border_t_1().border_r_1().border_color(palette.line).child(link.target.describe())
         });
