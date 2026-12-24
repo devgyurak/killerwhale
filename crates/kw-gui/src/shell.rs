@@ -380,6 +380,12 @@ impl Shell {
         Some(view)
     }
 
+    /// Has git told what changed in the selected workspace?
+    pub fn knows_changes(&self, cx: &App) -> bool {
+        let selected = self.store.read(cx).selected();
+        selected.and_then(|workspace| self.trees.read(cx).of(&workspace.id)).is_some_and(|known| known.tree.is_some())
+    }
+
     /// Hands the newest state of the working tree to the views of its changes.
     fn follow_tree(&self, cx: &mut Context<Self>) {
         for open in &self.reviews {

@@ -64,7 +64,8 @@ fn changed(ui: Ui, files: Vec<ChangedFile>) -> (Desk, Edits) {
         _ => None,
     });
     desk.opened("se_1");
-    desk.asked("the changes", |request| matches!(request, Request::Look { look: Look::Changes, .. }));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
     desk.settle();
     (desk, result)
 }
