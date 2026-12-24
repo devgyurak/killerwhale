@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
@@ -34,6 +34,8 @@ use crate::working_trees::{self, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
+/// How long the end of the daemon waits for a last look at the agents.
+const LAST_LOOK: Duration = Duration::from_secs(2);
 const END_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
@@ -618,6 +620,24 @@ impl Engine {
     pub fn find_agents(&self) {
         self.with_owners(|owner| self.sessions.agents().scan(&|| self.sessions.places(), owner));
         self.teams.observe(&self.sessions);
+    }
+
+    /// Lets no new terminal start, for good. Refused with the number of terminals that would end, unless forced.
+    pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
+        if !self.sessions.is_shut() {
+            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
+            // a computer that shuts down does not wait for long.
+            let (tell, told) = mpsc::channel();
+            let engine = self.clone();
+            std::thread::spawn(move || {
+                engine.find_agents();
+                // Nobody waits any more when it took too long.
+                let _ = tell.send(());
+            });
+            // Without an answer it is as if we had not looked.
+            let _ = told.recv_timeout(LAST_LOOK);
+        }
+        self.sessions.shut(force)
     }
 
     /// Called every few seconds. Looks only now and then while no terminal runs and nobody watches. Whoever asks for the
