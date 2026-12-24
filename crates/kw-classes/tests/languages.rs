@@ -201,3 +201,87 @@ fn given_very_deep_text_when_reading_then_it_ends(
     // Then
     assert!(link(&file.iter().collect::<Vec<_>>(), &Projects::default()).classes.len() <= 200);
 }
+
+#[rstest]
+#[case::remark_and_attribute(
+    "a.rs",
+    "struct A;\nimpl A {\n    /// Pays.\n    #[inline]\n    fn pay(&self) {\n    }\n}\n",
+    (3, 6)
+)]
+#[case::several_remarks("a.rs", "struct A;\nimpl A {\n    // One\n    // Two\n    fn pay(&self) {}\n}\n", (3, 5))]
+#[case::remark_over_several_rows("A.java", "class A {\n  /**\n   * Pays.\n   */\n  void pay() {}\n}\n", (2, 5))]
+#[case::remark_of_a_section("A.java", "class A {\n  // Money\n\n  void pay() {}\n}\n", (4, 4))]
+#[case::remark_of_the_row_before("a.ts", "class A {\n  one: B; // why\n  pay: C;\n}\n", (3, 3))]
+#[case::member_before("A.java", "class A {\n  int one;\n  void pay() {}\n}\n", (3, 3))]
+#[case::python("a.py", "class A:\n    # Pays.\n    def pay(self):\n        pass\n\n    def other(self):\n        pass\n", (2, 4))]
+#[case::python_beside_the_class("a.py", "class A:  # Shop\n    def pay(self):\n        pass\n", (2, 3))]
+fn given_member_when_reading_then_its_place_has_what_stands_directly_above_it(
+    #[case] path: &str,
+    #[case] text: &str,
+    #[case] expected: (u32, u32),
+) {
+    // Given
+    let files = [(path, text)];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    let place = &member(&map.classes[0], "pay").places[0];
+    assert_eq!((place.first, place.last), expected);
+}
+
+/// The outline is what a class is besides its members.
+#[rstest]
+#[case::order("class A { int a; int b; }", true)]
+#[case::member_more("class A { int a; int b; int c; void d() {} }", true)]
+#[case::space("class A\n{\n  int a;\n\n  int b;\n}", true)]
+#[case::remark_of_a_member("class A {\n  /** One. */\n  int a;\n  int b;\n}", true)]
+#[case::above("class A extends B { int a; int b; }", false)]
+#[case::annotation("@Old class A { int a; int b; }", false)]
+#[case::between("class A { int a; { run(); } int b; }", false)]
+#[case::at_the_end("class A { int a; int b; { run(); } }", false)]
+fn given_class_written_differently_when_reading_then_its_outline_tells_what_is_not_a_member(
+    #[case] text: &str,
+    #[case] is_same: bool,
+) {
+    // Given
+    let before = map(&[("A.java", "class A { int b; int a; }")]);
+
+    // When
+    let after = map(&[("A.java", text)]);
+
+    // Then
+    assert_eq!(class(&after, "A").outline == class(&before, "A").outline, is_same);
+}
+
+#[rstest]
+#[case::name_in_quotes("a.py", "class Order:\n    pass\nclass Cart:\n    order: \"Order\"\n")]
+#[case::name_in_quotes_in_a_list("a.py", "class Order:\n    pass\nclass Cart:\n    order: list[\"Order\"]\n")]
+#[case::from_the_outermost(
+    "a.cs",
+    "class Order {}\nnamespace A { class Order {} class Cart { global::Order order; } }"
+)]
+fn given_name_written_in_an_unusual_way_when_reading_then_it_is_followed(#[case] path: &str, #[case] text: &str) {
+    // Given
+    let files = [(path, text)];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    let order = map.classes.iter().find(|class| class.name == "Order").unwrap();
+    assert_eq!(relations(&map), [(class(&map, "Cart").id.as_str(), RelationKind::Holds, order.id.as_str())]);
+}
+
+#[test]
+fn given_text_in_a_type_of_typescript_when_reading_then_it_names_no_class() {
+    // Given
+    let files = [("a.ts", "class Order {}\nclass Cart { kind: \"Order\" }\n")];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), []);
+}
