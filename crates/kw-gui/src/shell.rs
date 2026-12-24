@@ -158,6 +158,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
         bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
         bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
+        // On Linux the other one looks through the output while a terminal has the keyboard, as in Ghostty.
+        bind("cmd-shift-f", "ctrl-alt-f", SearchFiles),
         bind("cmd-p", "ctrl-shift-p", OpenFileByName),
         bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
         bind("cmd-q", "ctrl-shift-q", Quit),

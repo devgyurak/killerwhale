@@ -33,12 +33,18 @@ pub fn git_adapter() -> SystemGit {
 }
 
 /// Runs git and returns stdout. Panics on failure.
-pub fn git(dir: &Path, args: &[&str]) -> String {
+/// Knows nothing about the settings of who runs the tests.
+pub fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         command.env_remove(key);
     }
-    let output = command.current_dir(dir).envs(ISOLATED.iter().copied()).args(args).output().unwrap();
+    command.current_dir(dir).envs(ISOLATED.iter().copied()).args(args);
+    command
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_command(dir, args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
