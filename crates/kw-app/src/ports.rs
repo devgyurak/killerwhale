@@ -10,6 +10,7 @@ use std::time::Duration;
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::computer;
 use kw_core::files::{Entry, Found, Search};
 use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::{SessionId, WorkspaceId};
@@ -285,6 +286,11 @@ pub trait FileTree: Send + Sync {
 /// Reads the classes in the source files of a worktree. The query names the base of what it compares.
 pub trait ClassReader: Send + Sync {
     fn classes(&self, worktree: &CanonicalPath, query: &ClassQuery) -> Result<ClassAnswer, String>;
+}
+
+/// Reads and operates windows of other applications. `scope` says whose element indexes these are.
+pub trait ComputerUse: Send + Sync {
+    fn ask(&self, scope: &str, ask: &computer::Ask) -> Result<computer::Answer, computer::Refusal>;
 }
 
 pub trait Files: Send + Sync {

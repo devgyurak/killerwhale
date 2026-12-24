@@ -59,6 +59,11 @@ code = ["crates/kw-gui/**"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
+why = "Computer use: how other applications are read and operated"
+code = ["crates/kw-desktop/**", "crates/kw-core/src/computer/**", "crates/kw-app/src/computer/**"]
+docs = ["docs/architecture.md", "docs/orca-parity.md"]
+
+[[rule]]
 why = "Pinned porting commit"
 code = ["docs/orca-upstream.toml"]
 docs = ["docs/orca-parity.md"]

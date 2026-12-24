@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::computer;
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
@@ -277,7 +278,7 @@ pub struct RunDetails {
     pub mail: Vec<Mail>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
     Ping,
@@ -339,6 +340,12 @@ pub enum Request {
         workspace: WorkspaceId,
         #[serde(flatten)]
         ask: FileAsk,
+    },
+    /// Reads or operates windows of other applications.
+    Computer {
+        /// Whose element indexes these are. Follows from the caller when nobody says it.
+        scope: Option<String>,
+        ask: computer::Ask,
     },
     CreateSession(NewSession),
     /// Runs an ended session again in its last folder, below its old output.
@@ -524,7 +531,7 @@ pub struct State {
     pub teams: Overview,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", content = "value", rename_all = "snake_case")]
 pub enum Reply {
     Done,
@@ -571,6 +578,7 @@ pub enum Reply {
     ChangeSet(Box<ChangeSet>),
     Log(Vec<Commit>),
     Classes(ClassAnswer),
+    Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),
     Runs(Vec<Run>),

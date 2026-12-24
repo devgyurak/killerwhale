@@ -17,7 +17,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
 | Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | in progress | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
 | File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
-| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
+| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | in progress | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
 | CLI | `src/cli` | in progress | `kw` |
 | Ghostty settings import | `src/main/ghostty` | candidate | |
 | File watching | `native/orca-sidecar` (Rust) | candidate | |
@@ -35,6 +35,14 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
+| Computer use on macOS needs the window in front for the pointer; Orca also sends clicks, scrolls, and drags to windows in the background | Orca uses private functions of SkyLight for it, which any update of macOS may break |
+| Keys for an application in the background go to its main window, and are refused for any other one | The same: only the public call is used, and it cannot name a window |
+| Computer use on Linux is Rust in the same helper; Orca runs a Python script | No Python with bindings has to be installed |
+| Under Wayland there are no screenshots, keys, or pointer for other applications; Orca tries the tools of some desktops | They differ by desktop, and some ask the user each time. Elements work everywhere |
+| A picture on X11 is refused when another window covers it and there is no compositor; Orca shows the other window | The other window may show what nobody asked for |
+| Clicking a text field on Linux needs the pointer; Orca runs its first action, which in GTK is the same as Return | It would send a form that is not finished. The action is listed as `activate` and can be asked for |
+| `paste-text` is refused on Linux when the clipboard holds something other than text; Orca loses it | Rule 2 in `AGENTS.md` |
+| `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Commits of a detached worktree are put on a branch before it is deleted, and nothing is deleted when that fails; Orca does it afterwards and warns | Rule 2 in `AGENTS.md` |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
 | Programs that work in a worktree block its removal wherever they were started, and a missing folder needs a confirmation of its own | The same rule: a shell does not report every `cd`, and a disk may only be unmounted |
