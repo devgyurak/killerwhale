@@ -40,6 +40,8 @@ struct Live {
     typed: u64,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
+    /// Somebody has ended it before the daemon did.
+    is_stopped: bool,
 }
 
 #[derive(Default)]
@@ -313,7 +315,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder, is_stopped: false });
                 }
                 Ok(session)
             }
@@ -398,7 +400,7 @@ impl Sessions {
             // its last checkpoint.
             let _ = self.ports.screens.save(id, screen);
         }
-        let is_leaving = table.shut;
+        let is_cut_off = table.shut && table.live.get(id).is_none_or(|live| !live.is_stopped);
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
@@ -416,7 +418,7 @@ impl Sessions {
             TerminalNotice::Exited { code, .. } => {
                 // One that ends with the daemon can go on in the next one.
                 session.state =
-                    if is_leaving { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
+                    if is_cut_off { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
                 keep = true;
             }
         }
@@ -560,7 +562,16 @@ impl Sessions {
 
     /// Returns once the program was told to end. The record changes when it did.
     pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
-        self.live(id)?.terminate();
+        let terminal = self.live(id)?;
+        {
+            let mut table = self.table();
+            // The daemon ends them all when it does, and then the next one can go on with them.
+            let is_shut = table.shut;
+            if let Some(live) = table.live.get_mut(id) {
+                live.is_stopped |= !is_shut;
+            }
+        }
+        terminal.terminate();
         Ok(())
     }
 

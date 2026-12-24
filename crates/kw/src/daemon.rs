@@ -31,6 +31,8 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Another program that keeps the computer awake while it runs, for tests.
+const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -82,8 +84,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Window::open(store.clone());
-    let awake =
-        Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var("KILLERWHALE_AWAKE_WITH").ok())));
+    let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -112,10 +113,10 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
 }
 
 /// Ends every terminal in an orderly way and leaves.
-fn end(engine: &Engine) -> ! {
+fn end(engine: &Arc<Engine>) -> ! {
     let sessions = engine.sessions();
     // Never refused when forced.
-    let _ = sessions.shut(true);
+    let _ = engine.shut(true);
     sessions.checkpoint();
     for session in sessions.all().iter().filter(|session| session.state == SessionState::Running) {
         let _ = sessions.stop(&session.id);
@@ -222,7 +223,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
-        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name)))
+        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name) || name == AWAKE_WITH))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")

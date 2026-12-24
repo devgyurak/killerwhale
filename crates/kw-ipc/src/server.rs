@@ -97,7 +97,7 @@ impl Connection {
                 },
                 Request::Subscribe => return self.stream_state(engine),
                 Request::Shutdown { force } => {
-                    if let Err(running) = engine.sessions().shut(force) {
+                    if let Err(running) = engine.shut(force) {
                         let message = format!("{running} terminals are still running and would end");
                         self.reply(Err(Failure::new(FailureKind::Conflict, message)))?;
                         continue;
@@ -119,7 +119,12 @@ impl Connection {
         loop {
             // Read before the state, so a change in between is sent again rather than missed.
             let version = engine.changes().version();
-            self.reply(Ok(Reply::State(Box::new(engine.state()))))?;
+            let state = engine.state();
+            if engine.sessions().is_shut() {
+                // Terminals that are cut off now go on in the next daemon. Nobody should try that here.
+                return self.reply(Err(Failure::new(FailureKind::Unavailable, "the daemon is ending")));
+            }
+            self.reply(Ok(Reply::State(Box::new(state))))?;
             std::thread::sleep(UPDATE_INTERVAL);
             engine.changes().wait(version, KEEPALIVE);
         }

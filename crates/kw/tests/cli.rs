@@ -1932,3 +1932,63 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     assert!(ended.is_ok(), "{ended:?}");
     assert!(String::from_utf8_lossy(&everything).contains("exited"));
 }
+
+/// Another window or command that follows the state would try to start them again in the daemon that is ending.
+#[test]
+fn given_somebody_who_follows_when_the_daemon_is_told_to_end_then_they_never_hear_of_cut_off_terminals() {
+    // Given
+    let world = World::new();
+    let slow = "trap '' HUP TERM; echo ready; while :; do sleep 0.1; done";
+    let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", slow]);
+    world.id("app", &["terminal", "create"]);
+    world.until_shown(&terminal, "ready");
+    let mut states = world.client().subscribe().unwrap();
+
+    // When
+    let first = states.recv().unwrap();
+    // What they have not read when the daemon is gone would be lost.
+    let mut stop = world.command(&world.path(""), &["daemon", "stop", "--force"]).spawn().unwrap();
+    let heard: Vec<_> = std::iter::once(first).chain(std::iter::from_fn(|| states.recv().ok())).collect();
+
+    // Then
+    assert!(stop.wait().unwrap().success());
+    let cut_off = heard.iter().flat_map(|state| &state.sessions).filter(|session| session.is_cut_off()).count();
+    assert_eq!((heard[0].sessions.len(), cut_off), (2, 0));
+}
+
+#[test]
+fn given_agent_that_has_just_ended_by_itself_when_the_daemon_ends_then_it_was_not_cut_off() {
+    // Given
+    let world = World::with_agent();
+    let run = format!("'{}'; echo over; exec cat", world.path("tools/claude").display());
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "/bin/sh", "-c", &run]);
+    world.until_listed("idle");
+    let before: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let pid = find(&before, |agent| agent["session"] == terminal)["pid"].to_string();
+
+    // When
+    let kill = Command::new("kill").args(["-9", &pid]).status().unwrap();
+    world.until_shown(&terminal, "over");
+    world.kw("", &["daemon", "stop", "--force"]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+
+    // Then
+    assert!(kill.success());
+    assert_eq!(find(&state["sessions"], |session| session["id"] == terminal)["state"], "interrupted");
+    assert_eq!(state["agents"].as_array().unwrap().iter().filter(|agent| agent["cut_off"] == true).count(), 0);
+}
+
+#[test]
+fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one() {
+    // Given
+    let world = World::new();
+    world.tool("awake", "#!/bin/sh\necho held > \"$HOME/held\"\nexec cat\n");
+    let mut command = world.command(&world.path("app"), &["awake", "always"]);
+
+    // When
+    let is_done = command.env("KILLERWHALE_AWAKE_WITH", world.path("tools/awake")).status().unwrap().success();
+
+    // Then
+    assert!(is_done);
+    world.until("our program runs", || world.path("held").exists());
+}
