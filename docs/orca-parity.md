@@ -86,6 +86,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 | Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
 | The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
+| The first questions are about the agent, the look, and the project; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
 | Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 

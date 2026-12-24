@@ -301,6 +301,17 @@ impl Desk {
         });
     }
 
+    /// The folder that somebody has chosen in the dialog of the system.
+    pub fn adds_first(&mut self, path: &str) {
+        let (shell, path) = (self.shell(), path.into());
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.add_first(path, false, window, cx));
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     /// A dialog has everything it shows.
     pub fn is_asked(&mut self) {
         let shell = self.shell();

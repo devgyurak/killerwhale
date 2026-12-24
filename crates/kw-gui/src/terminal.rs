@@ -19,14 +19,13 @@ use libghostty_vt::style::Underline;
 use unicode_width::UnicodeWidthChar as _;
 
 use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Press, Row, Run, Spot, UnsafePaste};
-use crate::ghostty::{Color, CursorShape, Settings};
+use crate::ghostty::{Color, CursorShape, FONT_SIZE, Settings};
 use crate::{hangul, keys};
 
-actions!(terminal, [Copy, Paste, SelectAll]);
+actions!(terminal, [Copy, Paste, SelectAll, Larger, Smaller, UsualSize]);
 
 /// Name of the terminal in key bindings.
 pub const CONTEXT: &str = "Terminal";
-const DEFAULT_FONT_SIZE: f32 = 13.0;
 const FAINT: f32 = 0.5;
 /// Longer than anything an input method looks back at.
 const MOST_RECENT: usize = 4096;
@@ -83,7 +82,7 @@ impl Type {
             weight: FontWeight::NORMAL,
             style: FontStyle::Normal,
         };
-        Self { font, size: px(settings.font_size.unwrap_or(DEFAULT_FONT_SIZE)) }
+        Self { font, size: px(settings.font_size.unwrap_or(FONT_SIZE)) }
     }
 
     fn cell(&self, window: &Window) -> CellSize {
@@ -293,6 +292,10 @@ impl Focusable for TerminalView {
     }
 }
 
+fn padding(settings: &Settings) -> Point<Pixels> {
+    point(px(settings.padding_x.unwrap_or(6.0)), px(settings.padding_y.unwrap_or(4.0)))
+}
+
 /// As input methods count.
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
@@ -311,7 +314,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             look: Type::new(settings, cx),
             cursor_text: settings.cursor_text,
-            padding: point(px(settings.padding_x.unwrap_or(6.0)), px(settings.padding_y.unwrap_or(4.0))),
+            padding: padding(settings),
             wanted: None,
             cell: CellSize { width: 8.0, height: 16.0 },
             rows: Vec::new(),
@@ -324,6 +327,16 @@ impl TerminalView {
             origin: Point::default(),
             was_typed_into: false,
         }
+    }
+
+    pub fn set_look(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        or_nothing(self.emulator.set_look(settings));
+        self.look = Type::new(settings, cx);
+        self.cursor_text = settings.cursor_text;
+        self.padding = padding(settings);
+        // Also those whose text has not changed are shaped with the new font.
+        self.rows.clear();
+        cx.notify();
     }
 
     pub fn emulator(&mut self) -> &mut Emulator {

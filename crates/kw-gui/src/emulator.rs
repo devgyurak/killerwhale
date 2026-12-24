@@ -16,13 +16,12 @@ use libghostty_vt::style::Underline;
 use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
 use libghostty_vt::{Error, Terminal, color, fmt, focus, mouse, paste};
 
-use crate::ghostty::{Color, CursorShape, OptionAsAlt, Settings};
+use crate::ghostty::{BACKGROUND, Color, CursorShape, OptionAsAlt, Settings};
 
 /// Lines the wheel moves a program that does not follow the mouse.
 const MOST_WHEEL_STEPS: usize = 100;
 
 /// What Ghostty shows without settings. The library uses neither color unless it has both.
-pub const BACKGROUND: Color = Color(0x28, 0x2c, 0x34);
 const FOREGROUND: Color = Color(0xff, 0xff, 0xff);
 
 /// How text is drawn.

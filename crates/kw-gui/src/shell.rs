@@ -17,23 +17,22 @@ use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
-use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::project::Millis;
 use kw_core::source_control::Scope;
-use kw_core::ui::{Bounds as WindowPlace, Side};
+use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::Modal;
 use crate::editor::{self, FileView};
-use crate::emulator::BACKGROUND;
 use crate::explorer::Explorer;
 use crate::faces::{Faces, owner_of, picture};
 use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
-use crate::ghostty::Settings;
+use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
 use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
@@ -82,6 +81,8 @@ actions!(
         ShowAgents,
         AddProject,
         ShowArchives,
+        ChangeLook,
+        SetUp,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -182,6 +183,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
+        in_terminal("cmd-=", "ctrl-=", terminal::Larger),
+        in_terminal("cmd-+", "ctrl-+", terminal::Larger),
+        in_terminal("cmd--", "ctrl--", terminal::Smaller),
+        in_terminal("cmd-0", "ctrl-0", terminal::UsualSize),
     ];
     for (nth, [cmd, ctrl, alt]) in NUMBERS.into_iter().enumerate() {
         all.push(bind(cmd, ctrl, SelectWorkspace(nth)));
@@ -214,7 +219,17 @@ struct Pane {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
+    /// Of the terminals, with what the user has changed here.
     pub(crate) settings: Rc<Settings>,
+    /// As their Ghostty has them, and where that keeps its files.
+    pub(crate) ghostty: Settings,
+    pub(crate) places: Rc<Places>,
+    /// What was changed when `settings` were made.
+    pub(crate) look: TerminalLook,
+    /// Whoever is new here has been asked their questions, or need not be.
+    pub(crate) is_welcomed: bool,
+    /// A project that was just added, and is opened when its folder is known here.
+    pub(crate) awaited: Option<ProjectId>,
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) changes: Entity<ChangesPanel>,
@@ -311,8 +326,9 @@ impl Shell {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
+            cx.observe_window_appearance(window, |shell, window, cx| {
                 theme::apply(window, cx);
+                shell.read_ghostty(Palette::get(cx).is_dark, cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
@@ -321,6 +337,7 @@ impl Shell {
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
                 if is_active {
                     shell.take_back(|_, _| true, cx);
+                    shell.read_ghostty(Palette::get(cx).is_dark, cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -346,7 +363,12 @@ impl Shell {
         ];
         Self {
             store,
-            settings: Rc::new(settings),
+            settings: Rc::new(settings.clone()),
+            ghostty: settings,
+            places: Rc::default(),
+            look: TerminalLook::default(),
+            is_welcomed: false,
+            awaited: None,
             panes: HashMap::new(),
             trees,
             changes,
@@ -423,6 +445,11 @@ impl Shell {
             let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
             self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
         }
+        if self.store.read(cx).ui.terminal != self.look {
+            self.wear(cx);
+        }
+        self.enter_awaited(window, cx);
+        self.welcome_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -490,6 +517,10 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn all_panes(&self) -> Vec<Entity<TerminalPane>> {
+        self.panes.values().map(|pane| pane.view.clone()).collect()
     }
 
     /// What the terminal of a tab shows, for tests.
@@ -1312,6 +1343,13 @@ impl Render for Shell {
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ChangeLook, window, cx| shell.ask_look(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &SetUp, window, cx| shell.show_welcome(0, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::Larger, _, cx| shell.enlarge(1, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::Smaller, _, cx| shell.enlarge(-1, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
+                shell.change_look(|look| look.larger = 0, cx);
+            }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]

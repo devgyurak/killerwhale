@@ -15,10 +15,10 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::id::{ProjectId, SessionId};
-use kw_core::project::Workspace;
+use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
-use kw_core::ui::Ui;
+use kw_core::ui::{FirstSteps, TerminalLook, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::link::Output;
 use kw_gui::news::{Herald, Notice};
@@ -26,7 +26,7 @@ use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, opening, selected, session, state};
+use support::desk::{Desk, busy, desk, desk_with, opening, selected, session, state};
 use support::{shot, wait_for};
 
 fn facts() -> RemovalFacts {
@@ -1328,4 +1328,155 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
 
     // Then
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
+}
+
+fn wears(desk: &Desk) -> TerminalLook {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.terminal.clone())
+}
+
+/// The color of the terminal that is shown, beside its text.
+fn ground(desk: &mut Desk, name: &str) -> [u8; 3] {
+    let picture = shot(&mut desk.cx, desk.window.into(), name);
+    let [red, green, blue, _] = picture.get_pixel(1400, 1300).0;
+    [red, green, blue]
+}
+
+#[test]
+fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_once_and_undo_brings_the_old_back() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.does(kw_gui::shell::ChangeLook);
+    let before = ground(&mut desk, "look");
+
+    // When
+    desk.click(MouseButton::Left, 832.0, 195.0);
+    let changed = ground(&mut desk, "look-changed");
+    let look = wears(&desk);
+    desk.click(MouseButton::Left, 800.0, 254.0);
+    desk.press("cmd-a", "ctrl-a");
+    desk.write("#0d1b2a");
+    let typed = ground(&mut desk, "look-typed");
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((before, typed), ([23, 22, 20], [13, 27, 42]));
+    assert_eq!(look.background, Some(changed));
+    desk.asked("the look", |request| looks(request, |ui| ui.terminal.background == Some([13, 27, 42])));
+}
+
+#[test]
+fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_and_the_choice_is_kept() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-=", "ctrl-=");
+    desk.press("cmd-=", "ctrl-=");
+    desk.press("cmd--", "ctrl--");
+    let larger = wears(&desk).larger;
+    desk.pass(2_000);
+    desk.press("cmd-0", "ctrl-0");
+
+    // Then
+    assert_eq!((larger, wears(&desk).larger), (1, 0));
+    desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
+}
+
+fn nothing_yet() -> Value {
+    json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []})
+}
+
+/// Claude Code and Codex are installed. The folder that is added is in no repository unless it is called `shop`.
+fn newcomer(ui: Ui, value: Value) -> Desk {
+    let project: Project = serde_json::from_value(busy()["projects"][0].clone()).unwrap();
+    let new: Session = serde_json::from_value(session("se_9", "ws_1", "/code/shop", "claude")).unwrap();
+    desk_with(ui, value, move |request| match request {
+        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::AddProject { path, as_folder: false } if !path.ends_with("shop") => {
+            Some(Err(Failure::new(FailureKind::Invalid, "not in a git repository")))
+        }
+        Request::AddProject { .. } => Some(Ok(Reply::Project(Box::new(project.clone())))),
+        Request::StartAgent(_) | Request::CreateSession(_) => Some(Ok(Reply::Session(new.clone()))),
+        _ => None,
+    })
+}
+
+fn steps(desk: &Desk) -> FirstSteps {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.first_steps)
+}
+
+#[test]
+fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with_their_agent() {
+    // Given
+    let mut desk = newcomer(Ui::default(), nothing_yet());
+    desk.is_asked();
+    shot(&mut desk.cx, desk.window.into(), "welcome-agent");
+
+    // When
+    desk.press("enter", "enter");
+    shot(&mut desk.cx, desk.window.into(), "welcome-look");
+    desk.press("enter", "enter");
+    shot(&mut desk.cx, desk.window.into(), "welcome-project");
+    let done = steps(&desk);
+    desk.adds_first("/code/shop");
+    desk.asked("the project", |request| matches!(request, Request::AddProject { .. }));
+    let mut known = busy();
+    known["agents"] = json!([]);
+    known["sessions"] = json!([]);
+    desk.states.send(state(known)).unwrap();
+
+    // Then
+    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
+    assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_folder_outside_of_a_repository_when_adding_it_first_then_it_is_offered_as_a_plain_folder() {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+
+    // When
+    desk.adds_first("/code/letters");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "welcome-plain");
+
+    // Then
+    let is_open = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    assert_eq!((is_open, steps(&desk).are_over), (true, false));
+}
+
+#[test]
+fn given_first_questions_when_pressing_escape_then_they_are_left_only_after_another_question() {
+    // Given
+    let mut desk = newcomer(Ui::default(), nothing_yet());
+    desk.is_asked();
+
+    // When
+    desk.press("escape", "escape");
+    shot(&mut desk.cx, desk.window.into(), "welcome-leaving");
+    let is_open = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(is_open);
+    assert_eq!(steps(&desk), FirstSteps::default());
+}
+
+#[rstest]
+#[case::has_projects(Ui::default(), busy())]
+#[case::has_answered(Ui { first_steps: FirstSteps { done: 3, are_over: true }, ..Ui::default() }, nothing_yet())]
+fn given_user_who_knows_their_way_when_the_window_opens_then_nothing_is_asked(#[case] ui: Ui, #[case] value: Value) {
+    // Given
+
+    // When
+    let mut desk = newcomer(ui, value);
+    desk.settle();
+
+    // Then
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }

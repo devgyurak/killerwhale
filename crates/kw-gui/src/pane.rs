@@ -83,6 +83,13 @@ impl TerminalPane {
         self.view.as_ref().map(|(view, _)| view)
     }
 
+    pub fn set_look(&mut self, settings: Rc<Settings>, cx: &mut Context<Self>) {
+        if let Some(view) = self.view() {
+            view.update(cx, |view, cx| view.set_look(&settings, cx));
+        }
+        self.settings = settings;
+    }
+
     /// Connects, also again. What was shown stays until the new content is there.
     pub fn open(&mut self, is_new_run: bool, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
