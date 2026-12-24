@@ -76,5 +76,5 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth openbox dbus-daemon at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 xclip xdotool x11-xserver-utils
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth openbox dbus dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 xclip xdotool x11-xserver-utils x11-utils
       - run: scripts/live_desktop.sh
