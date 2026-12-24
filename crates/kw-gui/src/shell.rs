@@ -20,6 +20,7 @@ use kw_core::ui::Bounds as WindowPlace;
 use crate::dialogs::Modal;
 use crate::emulator::BACKGROUND;
 use crate::ghostty::Settings;
+use crate::news::Told;
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
@@ -58,6 +59,7 @@ actions!(
         ShowAgents,
         AddProject,
         ShowArchives,
+        NextDecision,
         Quit,
     ]
 );
@@ -153,6 +155,7 @@ pub struct Shell {
     pub(crate) modal_focus: FocusHandle,
     /// Terminals that were cut off and started again, with the run that was cut off.
     brought_back: HashSet<(SessionId, Millis)>,
+    pub(crate) told: Told,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
     _subscriptions: Vec<Subscription>,
@@ -179,7 +182,12 @@ impl Shell {
                 theme::apply(window, cx);
                 cx.notify();
             }),
-            cx.observe_window_activation(window, |shell, window, cx| shell.notice(window, cx)),
+            cx.observe_window_activation(window, |shell, window, cx| {
+                if window.is_window_active() {
+                    shell.take_back(|_, _| true, cx);
+                }
+                shell.notice(window, cx);
+            }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
         ];
         Self {
@@ -197,6 +205,7 @@ impl Shell {
             focus,
             modal_focus: cx.focus_handle(),
             brought_back: HashSet::new(),
+            told: Told::default(),
             discarding: None,
             _subscriptions: subscriptions,
         }
@@ -227,6 +236,8 @@ impl Shell {
             self.focus_tab(window, cx);
         }
         self.bring_back(cx);
+        self.drop_answered(window, cx);
+        self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
     }
@@ -402,7 +413,11 @@ impl Shell {
     fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.terminal_shown(cx);
         let store = self.store.read(cx);
-        let Some(agent) = store.next_waiting(shown.as_ref()).map(|agent: &Agent| agent.id.clone()) else { return };
+        let Some(agent) = store.next_waiting(shown.as_ref()).map(|agent: &Agent| agent.id.clone()) else {
+            // They come last, because one the user cannot answer yet would keep them from everything after it.
+            self.next_decision(window, cx);
+            return;
+        };
         if self.back.is_none() {
             self.back = shown;
         }
@@ -591,6 +606,7 @@ impl Shell {
             (NodeState::Working, "working"),
         ];
         let counts: Vec<_> = counts.into_iter().map(|(state, name)| (state, count(state), name)).collect();
+        let questions = store.state.teams.decisions.len();
         let limits = store.state.limits.iter().map(|limits| {
             let windows = limits.windows.iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
@@ -605,6 +621,11 @@ impl Shell {
                     .child(window.label())
                     .child(gauge)
                     .child(div().text_color(color).child(format!("{}%", window.used_percent)))
+                    .children(window.used_percent.ge(&90).then_some(window.resets_at).flatten().map(|at| {
+                        let left = at.saturating_sub(crate::store::now()) / 60_000;
+                        let left = if left < 120 { format!("{left}m") } else { format!("{}h", left / 60) };
+                        div().text_color(palette.faint).child(format!("resets in {left}"))
+                    }))
             });
             div().flex().items_center().gap(px(8.0)).child(limits.kind.label()).children(windows)
         });
@@ -636,6 +657,13 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, window, cx| shell.next_waiting(window, cx)))
                     .child(palette.mark(state))
                     .child(format!("{count} {name}"))
+            }))
+            .children((questions > 0).then(|| {
+                let text = if questions == 1 { "1 question".to_owned() } else { format!("{questions} questions") };
+                let item = div().id("questions").flex().items_center().gap(px(6.0)).cursor_pointer();
+                item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
+                    .child(palette.mark(NodeState::NeedsYou))
+                    .child(text)
             }))
             .child(div().flex_1())
             .children(limits)
@@ -749,6 +777,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
             .on_action(cx.listener(|shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
+            .on_action(cx.listener(|shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);

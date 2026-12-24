@@ -34,6 +34,7 @@ fn place(ui: &Ui, cx: &App) -> WindowBounds {
 
 fn open(daemon: Arc<dyn Backend>, settings: Settings, cx: &mut App) {
     gpui_component::init(cx);
+    cx.set_app_identity("dev.killerwhale", "killerwhale");
     cx.bind_keys(bindings());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -55,6 +56,12 @@ fn open(daemon: Arc<dyn Backend>, settings: Settings, cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         let store = cx.new(|cx| Store::new(daemon, cx));
         let shell = cx.new(|cx| Shell::new(store, settings, window, cx));
+        let (handle, to) = (window.window_handle(), shell.downgrade());
+        cx.on_system_notification_response(move |response, cx| {
+            // The window may have been closed since.
+            let _ = handle
+                .update(cx, |_, window, cx| to.update(cx, |shell, cx| shell.answer_news(&response.tag, window, cx)));
+        });
         cx.new(|cx| Root::new(shell, window, cx))
     });
     cx.spawn(async move |cx| {
