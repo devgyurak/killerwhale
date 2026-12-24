@@ -20,7 +20,19 @@ use kw_gui::store::{Connection, Store};
 use kw_ipc::Endpoint;
 
 const TERMINALS: usize = 20;
+/// More of them show whether memory keeps growing: `measure 40`.
 const ROUNDS: usize = 5;
+
+/// On macOS the event loop of an application frees what the system has made for one turn. Here it is up to us.
+#[cfg(target_os = "macos")]
+fn in_a_turn<T>(does: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| does())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_a_turn<T>(does: impl FnOnce() -> T) -> T {
+    does()
+}
 
 struct Bench {
     cx: HeadlessAppContext,
@@ -33,10 +45,15 @@ struct Bench {
     turns: Vec<Duration>,
 }
 
-/// Resident memory in MiB.
+/// Memory in MiB that nobody else has: on macOS also what was compressed, which the resident size leaves out.
 fn memory(pid: u32) -> f64 {
-    let out = Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().parse::<f64>().unwrap_or(0.0) / 1024.0
+    let pid = pid.to_string();
+    let (program, args) =
+        if cfg!(target_os = "macos") { ("footprint", ["-f", "bytes", &pid]) } else { ("ps", ["-orss=", "-p", &pid]) };
+    let out = String::from_utf8(Command::new(program).args(args).output().unwrap().stdout).unwrap();
+    let told = out.lines().find_map(|line| line.trim().strip_prefix("phys_footprint: ")?.split(' ').next());
+    let number = |text: &str| text.trim().parse::<f64>().unwrap_or(0.0) / 1024.0;
+    told.map_or_else(|| number(&out), |bytes| number(bytes) / 1024.0)
 }
 
 /// Seconds of the processor used so far.
@@ -75,7 +92,7 @@ impl Bench {
         let started = Instant::now();
         while !is_so(self) {
             let turn = Instant::now();
-            self.cx.run_until_parked();
+            in_a_turn(|| self.cx.run_until_parked());
             let took = turn.elapsed();
             self.slowest = self.slowest.max(took);
             // Turns without work say nothing.
@@ -183,7 +200,8 @@ fn main() {
     bench.ask(Request::ForgetSession { session: flood });
     bench.until("no terminal", |b| b.count() == 0);
 
-    for round in 1..=ROUNDS {
+    let rounds = std::env::args().nth(1).map_or(ROUNDS, |number| number.parse().unwrap());
+    for round in 1..=rounds {
         let lines = folder.join("big.txt");
         let command = format!("head -n 12000 {}; exec sleep 600", lines.display());
         let all: Vec<_> = (0..TERMINALS).map(|_| bench.terminal(&command)).collect();

@@ -3600,6 +3600,7 @@ dependencies = [
  "kw-ipc",
  "kw-term",
  "libghostty-vt",
+ "objc2 0.6.5",
  "rstest",
  "serde_json",
  "tempfile",

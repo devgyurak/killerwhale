@@ -114,6 +114,20 @@ Subagents are known from the hooks of Claude Code and Codex. <!-- sync: crates/k
 - **Tests** draw into a picture without a screen, so they never open a window. With `KW_GUI_SHOTS=<folder>` they leave the pictures there.
 - **Trying it out.** `cargo run -p kw-gui --example hidden` opens a real window that is never shown and takes no focus. `cargo run --release -p kw-gui --example measure` measures time and memory against a real daemon in a temporary home, without a screen; build `kw` with `--release` before.
 
+### Measurements
+
+`measure 40` on an Apple computer with 15 cores that had other work to do, 2026-12-24. The window draws without a screen, so what the graphics driver needs for a real one comes on top.
+
+| What | Result |
+| --- | --- |
+| Daemon started and window ready | 75 ms |
+| Memory after the start | Window 76 MiB, of which about 60 MiB were given back during the rounds below (by whom was not looked into); daemon 4 MiB |
+| 64 MiB of output into a terminal that is shown | 0.5 s. The window did not answer for 45 ms at most |
+| 20 terminals with full history | Window 31 MiB, daemon 153 MiB, which is less than 8 MiB for each |
+| The same opened and closed 40 times | Memory after closing stays level: window 24 to 26 MiB, daemon 10 to 28 MiB |
+| Longest time the window did not answer while showing terminals with full history | 71 ms, and below 2 ms in half of the turns |
+| One quiet terminal | The daemon uses 0.2 % of one core |
+
 ## Workspace settings
 
 Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.

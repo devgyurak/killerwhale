@@ -33,6 +33,7 @@ indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
+objc2 = "0.6"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "stdio", "system", "termios"] }
 serde = { version = "1", features = ["derive"] }
