@@ -3708,6 +3708,7 @@ dependencies = [
  "kw-lsp",
  "kw-term",
  "libghostty-vt",
+ "log",
  "lsp-types",
  "objc2 0.6.5",
  "rstest",

@@ -911,6 +911,7 @@ impl FileView {
             .flex()
             .flex_none()
             .items_center()
+            .overflow_hidden()
             .gap(px(14.0))
             .h(px(22.0))
             .px(px(12.0))
@@ -919,13 +920,12 @@ impl FileView {
             .border_color(palette.line)
             .text_size(px(11.0))
             .text_color(palette.dim)
-            .child(div().flex_1().min_w_0().truncate().child(self.path.display().to_string()))
+            // In a narrow place the state of the language server gives way first.
+            .child(div().flex_1().min_w(px(72.0)).truncate().child(self.path.display().to_string()))
             .children(self.counts(cx))
-            .children(
-                self.status(cx).map(|status| {
-                    div().flex_none().max_w(px(260.0)).truncate().text_color(palette.faint).child(status)
-                }),
-            )
+            .children(self.status(cx).map(|status| {
+                div().flex_initial().min_w_0().max_w(px(260.0)).truncate().text_color(palette.faint).child(status)
+            }))
             .children(self.is_saving.then(|| part("Saving\u{2026}".to_owned())))
             .children((selected > 0).then(|| part(format!("{selected} selected"))))
             .child(part(format!("Ln {}, Col {}", at.line + 1, at.character + 1)))
