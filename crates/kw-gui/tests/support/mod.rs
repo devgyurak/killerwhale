@@ -2,6 +2,8 @@
 
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of this")]
 
+pub mod desk;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -17,6 +19,7 @@ use kw_gui::emulator::Emulator;
 use kw_gui::ghostty::Settings;
 use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed};
 use kw_gui::terminal::Wire;
+use kw_gui::theme::{self, Palette};
 use libghostty_vt::Terminal;
 
 pub const SIZE: GridSize = GridSize { cols: 60, rows: 12 };
@@ -65,7 +68,15 @@ impl Wire for Sent {
 pub fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, name: &str) -> image::RgbaImage {
     let picture = cx.capture_screenshot(window).unwrap();
     if let Some(folder) = std::env::var_os("KW_GUI_SHOTS") {
-        picture.save(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
+        let folder = std::path::Path::new(&folder);
+        picture.save(folder.join(format!("{name}.png"))).unwrap();
+        // Only to look at them: a test that counts requests sees more of them after a change of the colors.
+        if std::env::var_os("KW_GUI_DARK").is_some() {
+            cx.update_window(window, |_, window, cx| theme::paint(Palette::dark(), window, cx)).unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(window).unwrap().save(folder.join(format!("{name}-dark.png"))).unwrap();
+            cx.update_window(window, |_, window, cx| theme::paint(Palette::light(), window, cx)).unwrap();
+        }
     }
     picture
 }
@@ -76,7 +87,7 @@ pub struct Opened {
     pub typed: Keys,
 }
 
-type Answer = Box<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
+type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
 
 /// A daemon that does what the test says.
 #[derive(Default)]
@@ -126,7 +137,9 @@ impl FakeDaemon {
 impl Backend for FakeDaemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
         self.requests.lock().unwrap().push(request.clone());
-        let answer = self.answer.lock().unwrap().as_ref().and_then(|answer| answer(&request));
+        // One that takes its time must not keep the others waiting.
+        let answer = self.answer.lock().unwrap().clone();
+        let answer = answer.and_then(|answer| answer(&request));
         answer.unwrap_or_else(|| match request {
             Request::Ui => Ok(Reply::Ui(Box::default())),
             _ => Ok(Reply::Done),

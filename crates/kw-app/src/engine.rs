@@ -13,21 +13,24 @@ use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
-use kw_core::removal::Blocker;
+use kw_core::removal::{Blocker, Known};
 use kw_core::session::{GridSize, Session};
+use kw_core::source_control::Exchange;
 
 use crate::agents::Owner;
 use crate::api::{
-    Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
+    Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
+use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
+use crate::working_trees::{self, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -53,10 +56,12 @@ pub struct Parts {
     pub workspaces: Workspaces,
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
-    pub window: Window,
+    pub window: Arc<Window>,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
+    pub working_trees: WorkingTrees,
+    pub work_files: WorkFiles,
     pub programs: Arc<dyn AgentPrograms>,
     pub changes: Arc<Changes>,
     pub version: String,
@@ -69,10 +74,12 @@ pub struct Engine {
     sessions: Arc<Sessions>,
     prompts: Prompts,
     teams: Teams,
-    window: Window,
+    window: Arc<Window>,
     awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
+    working_trees: WorkingTrees,
+    work_files: WorkFiles,
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
     ticks: AtomicU32,
@@ -109,7 +116,20 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, window, awake, files, git, programs, changes, version } = parts;
+        let Parts {
+            workspaces,
+            sessions,
+            teams,
+            window,
+            awake,
+            files,
+            git,
+            working_trees,
+            work_files,
+            programs,
+            changes,
+            version,
+        } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
@@ -122,6 +142,8 @@ impl Engine {
             awake,
             files,
             git,
+            working_trees,
+            work_files,
             programs,
             changes,
             ticks: AtomicU32::new(0),
@@ -212,12 +234,12 @@ impl Engine {
         &self.changes
     }
 
-    /// Waits until no worktree is being created or removed, but not forever.
+    /// Waits until no worktree is being created, removed or committed from, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         let is_busy = || match self.workspaces.try_lock() {
-            Ok(workspaces) => workspaces.is_creating(),
-            Err(e) => matches!(e, TryLockError::WouldBlock),
+            Ok(workspaces) => workspaces.is_creating() || self.working_trees.is_busy(),
+            Err(e) => matches!(e, TryLockError::WouldBlock) || self.working_trees.is_busy(),
         };
         while is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -361,6 +383,38 @@ impl Engine {
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
         let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
+    }
+
+    /// Root of the working tree of a workspace.
+    fn working_tree(&self, id: &WorkspaceId) -> Result<(Workspace, Project), Failure> {
+        let workspace = self.workspace(id)?;
+        let project = self.view().projects.iter().find(|project| project.id == workspace.project).cloned();
+        // A plain folder may be a part of a repository whose other files are none of our business.
+        let project = project.filter(|project| project.kind == ProjectKind::Git).ok_or_else(|| {
+            Failure::new(FailureKind::Invalid, format!("{} is a folder without source control", workspace.name))
+        })?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        Ok((workspace, project))
+    }
+
+    /// Where the files of a workspace are, with or without git.
+    fn place_of(&self, id: &WorkspaceId) -> Result<work_files::Place, Failure> {
+        let workspace = self.workspace(id)?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        let view = self.view();
+        let own = view.workspaces.iter().filter(|other| other.project == workspace.project);
+        Ok(work_files::Place {
+            skip: work_files::nested(&workspace.path, own.map(|other| &other.path)),
+            nested: work_files::nested(&workspace.path, view.workspaces.iter().map(|other| &other.path)),
+            workspace: workspace.id,
+            root: workspace.path,
+        })
     }
 
     /// Folder a terminal starts in when only the workspace is known.
@@ -647,9 +701,9 @@ impl Engine {
                 let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
                 Reply::Project(Box::new(self.change(added)?))
             }
-            Request::ForgetProject { project } => {
+            Request::ForgetProject { project, confirmed } => {
                 // Its terminals keep running and are shown as unregistered.
-                self.change(|w| w.forget_project(&project))?;
+                self.change(|w| w.forget_project(&project, &confirmed))?;
                 Reply::Done
             }
             Request::RefreshProject { project } => {
@@ -689,6 +743,9 @@ impl Engine {
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
             Request::RemoveWorktree { workspace, path, mode, confirmed } => {
+                // Before any terminal is ended for it.
+                let lock = self.working_trees.lock_of(&workspace);
+                let _held = working_trees::hold(&lock)?;
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
@@ -698,18 +755,21 @@ impl Engine {
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
-                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let target = self.workspace(&workspace)?;
-                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
-                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
-                                       from outside of the worktree";
-                        return Err(Failure::new(FailureKind::Conflict, message));
+                    let (_, plan) = checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
+                    // Also when another worktree is in the place of this one: the terminals there are not its own.
+                    if plan.facts.live_sessions != Known::Yes(0) {
+                        let target = self.workspace(&workspace)?;
+                        if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                            let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                           from outside of the worktree";
+                            return Err(Failure::new(FailureKind::Conflict, message));
+                        }
+                        unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
+                            let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                                           still run in this worktree";
+                            Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
+                        })?;
                     }
-                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
-                        let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
-                                       still run in this worktree";
-                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
-                    })?;
                 }
                 // The agents of the terminals that were ended would still count.
                 self.find_agents();
@@ -734,6 +794,29 @@ impl Engine {
                 self.change(|w| w.discard_archive(&archive))?;
                 Reply::Done
             }
+            Request::Look { workspace, look } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let base = || match workspace.base_ref {
+                    Some(base) => Ok(base),
+                    None => Ok(self.git.default_base(&project.root)?),
+                };
+                self.working_trees.look(&workspace.path, look, base)?
+            }
+            Request::Edit { workspace, edit } => {
+                let moves_branch = matches!(edit, Edit::Commit { .. } | Edit::Exchange { exchange: Exchange::Pull });
+                let place = || self.working_tree(&workspace).map(|(workspace, _)| workspace.path);
+                let result = self.working_trees.edit(&workspace, place, edit);
+                if moves_branch && let Ok((_, project)) = self.working_tree(&workspace) {
+                    // Only what is shown about the branch. It is read again anyway.
+                    let _ = self.change(|w| w.refresh(&project.id));
+                }
+                result?;
+                Reply::Done
+            }
+            Request::Files { workspace, ask } => {
+                let place = self.place_of(&workspace)?;
+                Reply::Files(self.work_files.answer(&place, ask)?)
+            }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),
             Request::RestartSession { session, size } => {
                 // Its worktree may have been moved, and something else may be in the old place. Without git the last known
@@ -746,6 +829,15 @@ impl Engine {
                     let _ = self.change(|w| w.refresh(&project));
                 }
                 let last = self.sessions.get(&session)?;
+                // Two would work on the same files and in the same conversation.
+                if let Some((kind, pid)) = self.sessions.agents().outlived_in(&session) {
+                    let message = format!(
+                        "{} of this terminal still runs without it (pid {pid}), since the daemon ended without warning. End \
+                         it first",
+                        kind.label()
+                    );
+                    return Err(Failure::new(FailureKind::Conflict, message));
+                }
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.

@@ -14,7 +14,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId};
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 
-use crate::assets::{CLOSED, FOLDER, OPEN, icon, icon_of};
+use crate::assets::{FOLDER, arrow, icon, icon_of};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
 use crate::panes::Ghost;
@@ -42,11 +42,6 @@ pub fn ago(since: Millis, now: Millis) -> String {
         3600..86_400 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86_400),
     }
-}
-
-/// Shows that a click on the row hides what stands below it, or shows it again.
-fn arrow(is_open: bool, palette: Palette) -> impl IntoElement {
-    icon(if is_open { OPEN } else { CLOSED }, px(13.0), palette.dim)
 }
 
 /// The states of several agents in one: whatever needs the user first.
@@ -288,7 +283,7 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(arrow(shelf.is_open, palette))
+            .child(arrow(shelf.is_open, px(13.0), palette.dim))
             .child(div().min_w_0().truncate().child(name.to_owned()))
             .child(div().flex_1().h(px(1.0)).bg(palette.line))
             .children(hidden.map(|state| palette.mark(state)))
@@ -404,7 +399,7 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(arrow(is_open, palette))
+            .child(arrow(is_open, px(13.0), palette.dim))
             .child(self.face(project, palette))
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .children(hidden.map(|state| palette.mark(state)))

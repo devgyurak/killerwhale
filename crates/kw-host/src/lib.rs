@@ -2,6 +2,9 @@
 
 mod power;
 mod processes;
+mod search;
+mod trash;
+mod tree;
 
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
@@ -23,6 +26,7 @@ use rustix::fs::{Mode, OFlags};
 
 pub use power::SystemPower;
 pub use processes::SystemProcesses;
+pub use tree::DiskTree;
 
 pub struct SystemFiles;
 

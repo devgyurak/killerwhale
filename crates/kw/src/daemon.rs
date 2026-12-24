@@ -15,20 +15,24 @@ use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
+use kw_app::files::WorkFiles;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
+use kw_app::working_trees::WorkingTrees;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
-use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
+use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+
+use crate::classes::ClassProcess;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Another program that keeps the computer awake while it runs, for tests.
@@ -83,9 +87,11 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let sessions = Arc::new(Sessions::open(ports, agents, changes.clone(), env)?);
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
-    let window = Window::open(store.clone());
+    let window = Arc::new(Window::open(store.clone()));
     let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default());
+    let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
+    let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
     let ports = Ports {
@@ -95,6 +101,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
         sessions: sessions.clone(),
+        unsaved: window.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
     let version = VERSION.into();
@@ -106,6 +113,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         awake,
         files,
         git,
+        working_trees,
+        work_files,
         programs,
         changes,
         version,
@@ -219,7 +228,7 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;
     keep_descriptors()?;
     let mut child = Command::new(std::env::current_exe()?)
-        .arg0("killerwhale-daemon")
+        .arg0(kw_core::session::DAEMON)
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()

@@ -1,0 +1,29 @@
+Shop/Common/BaseEntity Implements Shop/Common/IAuditable
+Shop/Common/BaseEntity/IListener Uses Shop/Common/BaseEntity Changed
+Shop/Orders/Customer Extends Shop/Common/BaseEntity
+Shop/Orders/Customer Holds * Shop/Orders/Order orders
+Shop/Orders/Customer Holds 0..1 Shop/Common/BaseEntity/IListener listener
+Shop/Orders/Customer Holds 1 Shop/Orders/Customer/Address HomeAddress
+Shop/Orders/IOrderRepository Uses Shop/Orders/Customer FindByCustomer
+Shop/Orders/IOrderRepository Uses Shop/Orders/Order FindByCustomer
+Shop/Orders/Order Extends Shop/Common/BaseEntity
+Shop/Orders/Order Holds * Shop/Orders/OrderLine lines
+Shop/Orders/Order Holds 1 Shop/Orders/Customer Customer
+Shop/Orders/Order Holds 1 Shop/Orders/Status Status
+Shop/Orders/Order/Audit Implements Shop/Common/BaseEntity/IListener
+Shop/Orders/Order/Audit Uses Shop/Common/BaseEntity Changed
+Shop/Orders/OrderLine Holds 1 Shop/Orders/Product Product
+Shop/Orders/OrderService Holds 1 Shop/Orders/IOrderRepository repository
+Shop/Orders/OrderService Holds 1 Shop/Orders/OrderService Instance
+Shop/Orders/OrderService Holds 1 Shop/Payments/IPaymentGateway gateway
+Shop/Orders/OrderService Uses Shop/Orders/Customer Place
+Shop/Orders/OrderService Uses Shop/Orders/Order Place, PayAsync
+Shop/Orders/OrderService Uses Shop/Orders/OrderLine Place
+Shop/Orders/OrderService Uses Shop/Payments/Receipt PayAsync
+Shop/Payments/IPaymentGateway Uses Shop/Orders/Order ChargeAsync
+Shop/Payments/IPaymentGateway Uses Shop/Payments/Receipt ChargeAsync
+Shop/Payments/Receipt Holds 1 Shop/Payments/Receipt/Money Amount
+Shop/Payments/StripeGateway Holds 1 Shop/Payments/Receipt/Money fee
+Shop/Payments/StripeGateway Implements Shop/Payments/IPaymentGateway
+Shop/Payments/StripeGateway Uses Shop/Orders/Order ChargeAsync
+Shop/Payments/StripeGateway Uses Shop/Payments/Receipt ChargeAsync

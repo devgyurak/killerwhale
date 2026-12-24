@@ -9,7 +9,9 @@ use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{Draft, GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours, is_shell};
+use kw_core::session::{
+    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell,
+};
 
 use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
@@ -610,6 +612,7 @@ impl Sessions {
     pub fn end_all_in(&self, workspace: &Workspace, timeout: std::time::Duration) -> Result<u32, Vec<u32>> {
         let until = std::time::Instant::now() + timeout;
         let (mut told, mut wanted) = (HashSet::new(), None);
+        let mut were_ours = false;
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
             let found = self.inside(workspace);
@@ -621,6 +624,9 @@ impl Sessions {
                 ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
             let inside = found.unwrap_or_default();
+            // One that ended during the look is not in the table any more, but its last programs may still be there.
+            let was_seen = !inside.terminals.is_empty();
+            were_ours |= was_seen;
             let mut pids = inside.others;
             // The user has confirmed the end of those that were there, and not of one that comes meanwhile.
             let is_new = |id: &SessionId| wanted.as_ref().is_some_and(|wanted: &HashSet<_>| !wanted.contains(id));
@@ -637,10 +643,10 @@ impl Sessions {
                     terminal.terminate();
                 }
             }
-            if left.is_empty() && pids.is_empty() {
+            if left.is_empty() && pids.is_empty() && !was_seen {
                 return Ok(u32::try_from(inside.unclear.len()).unwrap_or(u32::MAX));
             }
-            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty()) {
+            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty() && !were_ours) {
                 return Err(pids);
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -676,9 +682,14 @@ impl Sessions {
                 (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
             })
         };
+        let is_ours_to_ask = |process: &Process| {
+            let line = std::iter::successors(Some(process), |process| parents.get(&process.parent).copied());
+            is_helper(process.interactive, line.take(MAX_ANCESTORS).map(|process| process.arguments.as_slice()))
+        };
         let is_harmless = |process: &Process, parent: Option<&[String]>| {
-            is_bystander(&process.arguments, process.interactive, parent)
-                && (is_ours(&process.arguments) || waits(process.pid))
+            is_ours_to_ask(process)
+                || is_bystander(&process.arguments, process.interactive, parent)
+                    && (is_ours(&process.arguments) || waits(process.pid))
         };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();

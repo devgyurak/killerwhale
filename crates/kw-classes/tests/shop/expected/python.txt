@@ -1,0 +1,28 @@
+src/shop/common/base/BaseEntity/Listener Uses src/shop/common/base/BaseEntity changed
+src/shop/order/models/Customer Extends src/shop/common/base/BaseEntity
+src/shop/order/models/Customer Holds * src/shop/order/models/Order orders
+src/shop/order/models/Customer Holds 0..1 src/shop/common/base/BaseEntity/Listener listener
+src/shop/order/models/Customer Holds 0..1 src/shop/order/models/Customer/Address address
+src/shop/order/models/Order Extends src/shop/common/base/BaseEntity
+src/shop/order/models/Order Holds * src/shop/order/models/OrderLine __lines
+src/shop/order/models/Order Holds 0..1 src/shop/order/models/Order EMPTY
+src/shop/order/models/Order Holds 1 src/shop/order/models/Customer customer
+src/shop/order/models/Order/Audit Implements src/shop/common/base/BaseEntity/Listener
+src/shop/order/models/Order/Audit Uses src/shop/common/base/BaseEntity changed
+src/shop/order/models/OrderLine Holds 1 src/shop/order/models/Product product
+src/shop/order/service/OrderRepository Uses src/shop/order/models/Customer find_by_customer
+src/shop/order/service/OrderRepository Uses src/shop/order/models/Order find_by_customer
+src/shop/order/service/OrderService Holds 0..1 src/shop/order/service/OrderService instance
+src/shop/order/service/OrderService Holds 1 src/shop/order/service/OrderRepository _repository
+src/shop/order/service/OrderService Holds 1 src/shop/pay/gateway/PaymentGateway _gateway
+src/shop/order/service/OrderService Uses src/shop/order/models/Customer place
+src/shop/order/service/OrderService Uses src/shop/order/models/Order place, pay
+src/shop/order/service/OrderService Uses src/shop/order/models/OrderLine place
+src/shop/order/service/OrderService Uses src/shop/pay/gateway/Receipt pay
+src/shop/pay/gateway/PaymentGateway Uses src/shop/order/models/Order charge
+src/shop/pay/gateway/PaymentGateway Uses src/shop/pay/gateway/Receipt charge
+src/shop/pay/gateway/Receipt Holds 1 src/shop/pay/gateway/Receipt/Money amount
+src/shop/pay/gateway/StripeGateway Extends src/shop/pay/gateway/PaymentGateway
+src/shop/pay/gateway/StripeGateway Holds 0..1 src/shop/pay/gateway/Receipt/Money _fee
+src/shop/pay/gateway/StripeGateway Uses src/shop/order/models/Order charge
+src/shop/pay/gateway/StripeGateway Uses src/shop/pay/gateway/Receipt charge

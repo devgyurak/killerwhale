@@ -1,0 +1,271 @@
+//! The diagram of changed classes, in a window with a daemon that the test plays.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+use kw_app::api::{Look, Reply, Request};
+use kw_core::classes::{
+    Amount, Change, Class, ClassAnswer, ClassChange, ClassChanges, ClassKind, ClassName, ClassQuery, ClassReport,
+    Doubt, Member, MemberChange, MemberKind, Place, Relation, RelationChange, RelationKind, Unresolved, Visibility,
+};
+use kw_core::git::ChangeKind;
+use kw_core::source_control::{Area, ChangedFile, Content, Versions, WorkingTree};
+use kw_core::ui::{ReviewStyle, Ui};
+use kw_gui::shell::ReviewChanges;
+use support::desk::{Desk, busy, desk_with, selected};
+use support::shot;
+
+const FILE: &str = "src/shop/order.py";
+
+fn place(line: u32) -> Place {
+    Place { path: FILE.into(), first: line, last: line }
+}
+
+fn member(name: &str, of: &str, is_method: bool, change: Change, line: u32) -> MemberChange {
+    let member = Member {
+        name: name.into(),
+        kind: if is_method { MemberKind::Method } else { MemberKind::Field },
+        of: Some(of.into()),
+        parameters: is_method.then(Vec::new),
+        from: None,
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        places: vec![place(line)],
+        text: 1,
+    };
+    MemberChange { member, change, before: None }
+}
+
+fn class(name: &str, kind: ClassKind, change: Change, members: Vec<MemberChange>) -> ClassChange {
+    let class = Class {
+        id: format!("shop.order/{name}"),
+        name: name.into(),
+        space: "shop.order".into(),
+        kind,
+        places: vec![place(3)],
+        members: vec![],
+        outside: vec![],
+        outline: 1,
+    };
+    ClassChange { class, change, moved_from: None, members, has_other_outline: false }
+}
+
+fn relation(from: &str, kind: RelationKind, to: &str, amount: Option<Amount>, change: Change) -> RelationChange {
+    let id = |name: &str| format!("shop.order/{name}");
+    RelationChange { relation: Relation { from: id(from), to: id(to), kind, amount, members: vec![] }, change }
+}
+
+fn report() -> ClassReport {
+    use Change::{Added, Changed, Removed, Same};
+    use RelationKind::{Extends, Holds, Implements, Uses};
+    let classes = vec![
+        class(
+            "Order",
+            ClassKind::Class,
+            Changed,
+            vec![
+                member("id", "OrderId", false, Same, 4),
+                member("lines", "list[OrderLine]", false, Added, 6),
+                member("total", "Money", false, Removed, 5),
+                member("pay", "Receipt", true, Changed, 8),
+                member("cancel", "None", true, Same, 12),
+            ],
+        ),
+        class("OrderLine", ClassKind::Record, Added, vec![member("price", "Money", false, Added, 20)]),
+        class("Gateway", ClassKind::Interface, Same, vec![]),
+        class("StripeGateway", ClassKind::Class, Changed, vec![member("charge", "Receipt", true, Changed, 30)]),
+        class("PaperGateway", ClassKind::Class, Removed, vec![member("charge", "Receipt", true, Removed, 40)]),
+        class("BaseEntity", ClassKind::AbstractClass, Same, vec![]),
+        class("OrderService", ClassKind::Class, Same, vec![]),
+        class("Receipt", ClassKind::Class, Same, vec![]),
+    ];
+    let relations = vec![
+        relation("Order", Extends, "BaseEntity", None, Same),
+        relation("Order", Holds, "OrderLine", Some(Amount::Many), Added),
+        relation("StripeGateway", Implements, "Gateway", None, Same),
+        relation("PaperGateway", Implements, "Gateway", None, Removed),
+        relation("OrderService", Holds, "Gateway", Some(Amount::One), Same),
+        relation("OrderService", Holds, "Order", Some(Amount::Many), Same),
+        relation("Order", Uses, "Receipt", None, Changed),
+    ];
+    let unresolved =
+        vec![Unresolved { class: "shop.order/Order".into(), name: "Money".into(), doubt: Doubt::Ambiguous }];
+    ClassReport { changes: ClassChanges { classes, relations, unresolved }, ..ClassReport::default() }
+}
+
+/// Nothing changed around it.
+fn nearby() -> ClassReport {
+    let classes = vec![
+        class("BaseEntity", ClassKind::AbstractClass, Change::Same, vec![member("id", "int", false, Change::Same, 1)]),
+        class("Customer", ClassKind::Class, Change::Same, vec![]),
+    ];
+    let relations = vec![relation("Customer", RelationKind::Extends, "BaseEntity", None, Change::Same)];
+    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+}
+
+fn text(first: &str) -> Content {
+    Content::Text((0..60).map(|line| if line == 5 { format!("{first}\n") } else { format!("line {line}\n") }).collect())
+}
+
+fn window(report: ClassReport) -> Desk {
+    let file = ChangedFile {
+        path: FILE.into(),
+        original: None,
+        area: Area::Changes,
+        kind: ChangeKind::Modified,
+        conflict: None,
+        submodule: None,
+        lines: None,
+        stamp: 1,
+        on_disk: 0,
+    };
+    let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
+    let ui = Ui { review: ReviewStyle { shows_classes: true, ..ReviewStyle::default() }, ..selected("ws_2") };
+    let mut desk = desk_with(ui, busy(), move |request| {
+        let Request::Look { look, .. } = request else { return None };
+        let answer = |report: &ClassReport| Reply::Classes(ClassAnswer::Report(Box::new(report.clone())));
+        Some(Ok(match look {
+            Look::Changes => Reply::WorkingTree(Box::new(tree.clone())),
+            Look::Versions { .. } => {
+                Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))
+            }
+            Look::Classes { query: ClassQuery::Changes(_) } => answer(&report),
+            Look::Classes { query: ClassQuery::Around(_) } => answer(&nearby()),
+            Look::Classes { query: ClassQuery::Names } => {
+                let name = |name: &str| ClassName {
+                    id: format!("shop.order/{name}"),
+                    name: name.into(),
+                    space: "shop.order".into(),
+                    kind: ClassKind::Class,
+                };
+                Reply::Classes(ClassAnswer::Names(["Customer", "BaseEntity", "Basket"].map(name).to_vec()))
+            }
+            _ => return None,
+        }))
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    desk
+}
+
+fn asked(desk: &mut Desk, wanted: impl Fn(&ClassQuery) -> bool) {
+    desk.asked(
+        "the classes",
+        |request| matches!(request, Request::Look { look: Look::Classes { query }, .. } if wanted(query)),
+    );
+    desk.settle();
+    desk.settle();
+}
+
+fn click(desk: &mut Desk, x: f32, y: f32) {
+    let window = desk.window.into();
+    desk.cx
+        .update_window(window, |_, window, cx| {
+            let (position, button, modifiers) = (point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        })
+        .unwrap();
+    desk.cx.run_until_parked();
+}
+
+#[test]
+fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is_asked_for() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |request| {
+        matches!(request, Request::Look { look: Look::Changes, .. }).then(|| Ok(Reply::WorkingTree(Box::default())))
+    });
+    desk.opened("se_1");
+
+    // When
+    click(&mut desk, 902.0, 17.0);
+
+    // Then
+    desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));
+    assert_eq!(desk.tabs(), ["review", "se_1", "se_2"]);
+}
+
+#[test]
+fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "classes");
+
+    // Then
+    assert!(picture.pixels().collect::<std::collections::HashSet<_>>().len() > 50);
+}
+
+/// Where things of `report` are drawn.
+const REMOVED_MEMBER: (f32, f32) = (430.0, 309.0);
+const LINKS_OF_BASE: (f32, f32) = (499.0, 162.0);
+const FIND: (f32, f32) = (1040.0, 78.0);
+
+fn shows_classes(desk: &Desk) -> bool {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.review.shows_classes)
+}
+
+fn around(desk: &Desk) -> Vec<Vec<String>> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let ids = requests.iter().filter_map(|request| match request {
+        Request::Look { look: Look::Classes { query: ClassQuery::Around(ids) }, .. } => Some(ids.clone()),
+        _ => None,
+    });
+    ids.collect()
+}
+
+#[test]
+fn given_diagram_when_clicking_a_member_then_its_lines_are_shown() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the file", |request| matches!(request, Request::Look { look: Look::Versions { .. }, .. }));
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "classes-lines");
+
+    // Then
+    assert!(!shows_classes(&desk));
+}
+
+#[test]
+fn given_diagram_when_asking_for_the_links_of_a_class_then_its_neighbours_are_added() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    click(&mut desk, LINKS_OF_BASE.0, LINKS_OF_BASE.1);
+    asked(&mut desk, |query| matches!(query, ClassQuery::Around(_)));
+    shot(&mut desk.cx, desk.window.into(), "classes-links");
+
+    // Then
+    assert_eq!(around(&desk), [["shop.order/BaseEntity"]]);
+    assert!(shows_classes(&desk));
+}
+
+#[test]
+fn given_nothing_changed_when_finding_a_class_by_name_then_it_is_drawn_with_what_is_around_it() {
+    // Given
+    let mut desk = window(ClassReport::default());
+
+    // When
+    click(&mut desk, FIND.0, FIND.1);
+    asked(&mut desk, |query| *query == ClassQuery::Names);
+    desk.write("cust");
+    shot(&mut desk.cx, desk.window.into(), "classes-find");
+    desk.press("enter", "enter");
+    asked(&mut desk, |query| matches!(query, ClassQuery::Around(_)));
+    shot(&mut desk.cx, desk.window.into(), "classes-found");
+
+    // Then
+    assert_eq!(around(&desk), [["shop.order/Customer"]]);
+}

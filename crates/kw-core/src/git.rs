@@ -47,7 +47,7 @@ pub fn parse_worktree_list(output: &[u8]) -> Vec<ListedWorktree> {
 }
 
 #[cfg(unix)]
-fn bytes_to_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn bytes_to_path(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
 }
@@ -65,6 +65,41 @@ pub enum ChangeKind {
     Ignored,
 }
 
+/// What changed in a submodule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Submodule {
+    /// It is at another commit than the one that is recorded.
+    pub new_commits: bool,
+    /// Its files have changes that are not committed there.
+    pub changed: bool,
+    pub untracked: bool,
+}
+
+/// What one side did to a file both have changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Changed,
+    Added,
+    Deleted,
+}
+
+impl From<u8> for Side {
+    fn from(code: u8) -> Self {
+        match code {
+            b'A' => Self::Added,
+            b'D' => Self::Deleted,
+            _ => Self::Changed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub ours: Side,
+    pub theirs: Side,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: PathBuf,
@@ -72,8 +107,12 @@ pub struct FileChange {
     pub original: Option<PathBuf>,
     pub staged: Option<ChangeKind>,
     pub unstaged: Option<ChangeKind>,
-    /// The submodule has uncommitted content or new commits.
-    pub submodule_dirty: bool,
+    /// Set for submodules, also when nothing changed inside.
+    pub submodule: Option<Submodule>,
+    pub conflict: Option<Conflict>,
+    /// Ids of its content in the last commit and in the index, as git wrote them. Empty for a file git does not know.
+    #[serde(default)]
+    pub content: String,
 }
 
 /// Result of `git status --porcelain=v2 -z --branch`.
@@ -107,8 +146,13 @@ pub fn parse_status(output: &[u8]) -> Result<Status, BadStatus> {
                 status.changes.push(parse_entry(record, 9, original).ok_or_else(bad)?);
             }
             b'u' => {
-                let path = record.splitn(11, |b| *b == b' ').nth(10).ok_or_else(bad)?;
-                status.changes.push(simple_change(path, ChangeKind::Conflicted));
+                let fields: Vec<_> = record.splitn(11, |b| *b == b' ').collect();
+                let [_, [ours, theirs], sub, .., path] = fields[..] else { return Err(bad()) };
+                let conflict = Some(Conflict { ours: (*ours).into(), theirs: (*theirs).into() });
+                let submodule = submodule(sub);
+                let content = String::from_utf8_lossy(&fields[7..10].join(&b' ')).into_owned();
+                let change = simple_change(path, ChangeKind::Conflicted);
+                status.changes.push(FileChange { conflict, submodule, content, ..change });
             }
             b'?' => status.changes.push(simple_change(&record[2..], ChangeKind::Untracked)),
             b'!' => status.changes.push(simple_change(&record[2..], ChangeKind::Ignored)),
@@ -139,26 +183,45 @@ fn parse_entry(record: &[u8], path_at: usize, original: Option<PathBuf>) -> Opti
     Some(FileChange {
         path: bytes_to_path(path),
         original,
-        staged: change_kind(*xy.first()?),
-        unstaged: change_kind(*xy.get(1)?),
-        submodule_dirty: sub.first() == Some(&b'S') && sub[1..].iter().any(|b| *b != b'.'),
+        staged: ChangeKind::from_code(*xy.first()?),
+        unstaged: ChangeKind::from_code(*xy.get(1)?),
+        submodule: submodule(sub),
+        conflict: None,
+        content: String::from_utf8_lossy(&fields.get(6..8)?.join(&b' ')).into_owned(),
     })
 }
 
-fn change_kind(code: u8) -> Option<ChangeKind> {
-    match code {
-        b'M' => Some(ChangeKind::Modified),
-        b'A' => Some(ChangeKind::Added),
-        b'D' => Some(ChangeKind::Deleted),
-        b'R' | b'C' => Some(ChangeKind::Renamed),
-        b'T' => Some(ChangeKind::TypeChanged),
-        b'U' => Some(ChangeKind::Conflicted),
-        _ => None,
+/// From the field `S<c><m><u>`, or `N...` for what is no submodule.
+fn submodule(field: &[u8]) -> Option<Submodule> {
+    let &[b'S', commit, changed, untracked] = field else { return None };
+    Some(Submodule { new_commits: commit == b'C', changed: changed == b'M', untracked: untracked == b'U' })
+}
+
+impl ChangeKind {
+    /// None for a side on which nothing changed.
+    pub(crate) fn from_code(code: u8) -> Option<Self> {
+        match code {
+            b'M' => Some(Self::Modified),
+            b'A' => Some(Self::Added),
+            b'D' => Some(Self::Deleted),
+            b'R' | b'C' => Some(Self::Renamed),
+            b'T' => Some(Self::TypeChanged),
+            b'U' => Some(Self::Conflicted),
+            _ => None,
+        }
     }
 }
 
 fn simple_change(path: &[u8], kind: ChangeKind) -> FileChange {
-    FileChange { path: bytes_to_path(path), original: None, staged: None, unstaged: Some(kind), submodule_dirty: false }
+    FileChange {
+        path: bytes_to_path(path),
+        original: None,
+        staged: None,
+        unstaged: Some(kind),
+        submodule: None,
+        conflict: None,
+        content: String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -207,7 +270,7 @@ mod tests {
         assert_eq!(status.changes[0].unstaged, Some(ChangeKind::Modified));
         assert_eq!(status.changes[1].path, PathBuf::from("new name.txt"));
         assert_eq!(status.changes[1].original, Some(PathBuf::from("old name.txt")));
-        assert!(status.changes[2].submodule_dirty);
+        assert!(status.changes[2].submodule.is_some_and(|submodule| submodule.new_commits && !submodule.changed));
         assert_eq!(status.changes[3].path, PathBuf::from("both.txt"));
         assert_eq!(status.changes[4].unstaged, Some(ChangeKind::Untracked));
     }

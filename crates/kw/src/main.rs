@@ -2,6 +2,8 @@
 
 mod agents;
 mod attach;
+mod changes;
+mod classes;
 mod daemon;
 mod hook;
 mod select;
@@ -52,6 +54,28 @@ enum Command {
     /// Terminals kept by the daemon.
     #[command(subcommand)]
     Terminal(TerminalCommand),
+    /// Show what has changed in a worktree.
+    Changes {
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        worktree: Option<String>,
+        /// Also what is committed since the branch left this one. Defaults to the one it was made from.
+        #[arg(long, value_name = "BRANCH")]
+        since: Option<Option<String>>,
+    },
+    /// Show what has changed class by class: members, and relations between classes.
+    Classes {
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        worktree: Option<String>,
+        /// Also what is committed since the branch left this one. Defaults to the one it was made from.
+        #[arg(long, value_name = "BRANCH")]
+        since: Option<Option<String>>,
+        /// Only what this commit changed.
+        #[arg(long, conflicts_with = "since")]
+        commit: Option<String>,
+    },
+    /// Answers one question about classes for the daemon.
+    #[command(hide = true)]
+    ReadClasses,
     /// Coding agents.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
@@ -119,6 +143,9 @@ enum ProjectCommand {
     /// Take a project off the list. Its files stay.
     Rm {
         project: String,
+        /// Something that may be lost with it. Only unsaved text can be.
+        #[arg(long, value_enum)]
+        lose: Vec<Loss>,
     },
     /// Put a project under a name such as "work", together with others of that name.
     Group {
@@ -145,6 +172,8 @@ enum Loss {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
+    /// Text that was typed into the editor and not saved.
+    UnsavedFiles,
     /// The folder is gone, and with it what git knew about its index.
     MissingFolder,
     /// Programs that work in the folder. Its terminals are ended.
@@ -160,6 +189,7 @@ impl From<Loss> for Blocker {
             Loss::Submodules => Self::Submodules,
             Loss::HiddenChanges => Self::HiddenChanges,
             Loss::IgnoredFiles => Self::IgnoredFiles,
+            Loss::UnsavedFiles => Self::UnsavedFiles,
             Loss::MissingFolder => Self::MissingFolder,
             Loss::Running => Self::LiveSessions,
         }
@@ -376,6 +406,16 @@ impl App {
     }
 
     /// Sends a request and prints the answer in words.
+    /// Something may be lost with it, for which the user has to say so.
+    fn perform_removal(&mut self, request: &Request) -> Result<()> {
+        self.perform(request).map_err(|error| match error.downcast_ref() {
+            Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
+                format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
+            }
+            _ => error,
+        })
+    }
+
     fn perform(&mut self, request: &Request) -> Result<()> {
         let reply = self.ask(request)?;
         self.show(&reply, || match &reply {
@@ -507,10 +547,11 @@ impl App {
                 };
                 self.show(&projects, || projects.iter().map(line).collect::<Vec<_>>().join("\n"))
             }
-            ProjectCommand::Rm { project } => {
+            ProjectCommand::Rm { project, lose } => {
                 // Somebody who names a folder in it may not expect that all of it goes.
                 let project = self.project_itself(&project)?;
-                self.perform(&Request::ForgetProject { project })
+                let confirmed = lose.into_iter().map(Blocker::from).collect();
+                self.perform_removal(&Request::ForgetProject { project, confirmed })
             }
             ProjectCommand::Group { project, name } => {
                 let project = self.project_named(&project)?;
@@ -573,13 +614,7 @@ impl App {
                 let path = path.as_path().to_path_buf();
                 let mode = if delete { RemovalMode::Delete } else { RemovalMode::Archive };
                 let confirmed = lose.into_iter().map(Blocker::from).collect();
-                let result = self.perform(&Request::RemoveWorktree { workspace, path, mode, confirmed });
-                result.map_err(|error| match error.downcast_ref() {
-                    Some(ClientError::Refused(failure)) if !self.json && !failure.blockers.is_empty() => {
-                        format!("{failure}{}", how_to_confirm(&failure.blockers)).into()
-                    }
-                    _ => error,
-                })
+                self.perform_removal(&Request::RemoveWorktree { workspace, path, mode, confirmed })
             }
             WorktreeCommand::Archives => {
                 let archives = self.state()?.archives;
@@ -740,6 +775,10 @@ fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> R
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::ReadClasses = &cli.command {
+        classes::answer()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let endpoint = Endpoint::new(daemon::home()?);
     if let Command::Daemon(command) = &cli.command {
         control_daemon(&endpoint, command, cli.json)?;
@@ -759,7 +798,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let mut app = App { client, json: cli.json };
     match cli.command {
-        Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide => app.status()?,
+        Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide | Command::ReadClasses => {
+            app.status()?
+        }
         Command::Agent(command) => return app.agent(command),
         Command::Run(command) => app.run_command(command)?,
         Command::Task(command) => app.task_command(command)?,
@@ -771,6 +812,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Awake { when } => app.awake(when)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
+        Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {
             if !app.wait(&terminal, Duration::from_secs(timeout))? {

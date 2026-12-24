@@ -1,6 +1,7 @@
 //! Questions in front of the window: new worktrees, their removal, starting agents, and the palette.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -9,15 +10,22 @@ use gpui::{
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use kw_app::api::{Failure, FailureKind, Reply, Request};
+use kw_app::api::{Failure, FailureKind, FileAnswer, FileAsk, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::files::Names;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::layout::TabId;
+use kw_core::notes::Note;
 use kw_core::project::{ProjectKind, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
+use kw_core::source_control::Discard;
 
 use crate::assets::{icon, icon_of};
+use crate::changes::describe_discard;
+use crate::editor::{Goal, title};
 use crate::link::off_thread;
+use crate::open_files::Away;
 use crate::palette::search;
 use crate::questions::Question;
 use crate::shell::{self, NextChoice, PreviousChoice, Shell};
@@ -67,6 +75,8 @@ pub(crate) enum Modal {
         kinds: Vec<AgentKind>,
         chosen: usize,
         prompt: Field,
+        /// What it is told as well.
+        notes: Vec<Note>,
     },
     Palette {
         query: Field,
@@ -82,13 +92,41 @@ pub(crate) enum Modal {
         session: SessionId,
         text: String,
     },
+    /// Closes a file with text that is not saved.
+    Unsaved {
+        workspace: WorkspaceId,
+        tab: TabId,
+        path: PathBuf,
+        is_busy: bool,
+        error: Option<String>,
+    },
+    /// Deletes for good what could not be put in the trash.
+    Delete {
+        workspace: WorkspaceId,
+        path: PathBuf,
+        why: String,
+    },
+    /// Closes the window although nobody can keep what is not saved.
+    Leave,
+    /// Opens a file by a part of its name.
+    Files {
+        query: Field,
+        /// None until the daemon has listed them.
+        names: Option<Arc<Names>>,
+        found: Vec<PathBuf>,
+        goal: Option<Goal>,
+        at: usize,
+        error: Option<String>,
+    },
+    /// Throws changes away.
+    Discard(WorkspaceId, Vec<Discard>),
 }
 
 impl Modal {
     /// These can appear while the user is typing, or right before the Enter they meant for the terminal. So Enter does
     /// nothing until they have chosen it.
     fn needs_choice(&self) -> bool {
-        matches!(self, Self::Stop(_) | Self::Paste { .. })
+        matches!(self, Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave)
     }
 
     /// Has it everything it shows?
@@ -98,7 +136,10 @@ impl Modal {
             Self::Worktree { is_busy, .. } | Self::Name { is_busy, .. } => !is_busy,
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
-            Self::Palette { .. } | Self::Archives | Self::Stop(_) | Self::Paste { .. } => true,
+            Self::Files { names, .. } => names.is_some(),
+            Self::Unsaved { is_busy, .. } => !is_busy,
+            Self::Palette { .. } | Self::Archives => true,
+            Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
     }
 }
@@ -167,6 +208,9 @@ pub fn describe(blocker: Blocker, facts: &RemovalFacts) -> String {
         Blocker::IgnoredFiles => {
             format!("Lose {}", count(facts.ignored_files, "ignored file or folder", "ignored files and folders"))
         }
+        Blocker::UnsavedFiles => {
+            format!("Lose unsaved text in {}", count(Known::Yes(facts.unsaved_files), "file", "files"))
+        }
         Blocker::MissingFolder => "Forget a folder that is not there. If it comes back, staged changes are lost".into(),
     }
 }
@@ -186,6 +230,22 @@ fn commands() -> Vec<Entry> {
         command("Start agent\u{2026}", || Box::new(shell::StartAgent)),
         command("Split right", || Box::new(shell::SplitRight)),
         command("Split down", || Box::new(shell::SplitDown)),
+        command("Review changes", || Box::new(shell::ReviewChanges)),
+        command("Review the whole branch", || Box::new(shell::ReviewBranch)),
+        command("Class diagram of the changes", || Box::new(shell::ReviewClasses)),
+        command("Show or hide changes", || Box::new(shell::ToggleChanges)),
+        command("Open file\u{2026}", || Box::new(shell::OpenFileByName)),
+        command("Files", || Box::new(shell::ShowFiles)),
+        command("Search in all files", || Box::new(shell::SearchFiles)),
+        command("Save file", || Box::new(crate::editor::Save)),
+        command("Save all files", || Box::new(shell::SaveAll)),
+        command("Save files by themselves, or stop that", || Box::new(shell::ToggleSaveAlone)),
+        command("Wrap long lines in files, or stop that", || Box::new(crate::editor::ToggleFileWrap)),
+        command("Format file", || Box::new(crate::editor::FormatFile)),
+        command("Next problem in the file", || Box::new(crate::editor::NextProblem)),
+        command("Go to definition", || Box::new(gpui_component::input::GoToDefinition)),
+        command("Use language servers and linters, or stop that", || Box::new(shell::ToggleServers)),
+        command("Restart language servers and linters", || Box::new(shell::RestartServers)),
         command("Close tab", || Box::new(shell::CloseTab)),
         command("Zoom", || Box::new(shell::Zoom)),
         command("Show agents", || Box::new(shell::ShowAgents)),
@@ -221,7 +281,7 @@ impl Shell {
     }
 
     /// A question without a text field has the keyboard itself.
-    fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+    pub(crate) fn ask_plain(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         let asked = self.show(modal, window, cx);
         window.focus(&self.modal_focus, cx);
         asked
@@ -237,7 +297,7 @@ impl Shell {
         self.asked
     }
 
-    fn is_open(&self, asked: u64) -> bool {
+    pub(crate) fn is_open(&self, asked: u64) -> bool {
         self.modal.is_some() && self.asked == asked
     }
 
@@ -273,6 +333,16 @@ impl Shell {
         self.ask_plain(Modal::Paste { session, text }, window, cx);
     }
 
+    pub(crate) fn ask_discard(
+        &mut self,
+        workspace: WorkspaceId,
+        files: Vec<Discard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_plain(Modal::Discard(workspace, files), window, cx);
+    }
+
     pub(crate) fn show_archives(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_plain(Modal::Archives, window, cx);
     }
@@ -292,11 +362,11 @@ impl Shell {
         self.show(Modal::Worktree { project, name, base, is_busy: false, error: None }, window, cx);
     }
 
-    pub(crate) fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
         let prompt = self.field("What should it do? (optional)", window, cx, |_, _, _| {});
         prompt.input.update(cx, |input, cx| input.focus(window, cx));
-        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt }, window, cx);
+        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
@@ -314,6 +384,14 @@ impl Shell {
     }
 
     pub(crate) fn ask_removal(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved(&workspace, Path::new(""), cx).len();
+        if unsaved > 0 {
+            let known = self.store.read(cx).state.workspaces.iter().find(|known| known.id == workspace);
+            let name = known.map(|known| known.name.clone()).unwrap_or_default();
+            let files = if unsaved == 1 { "file" } else { "files" };
+            self.trouble = Some(format!("Save or close {unsaved} unsaved {files} in {name} first").into());
+            return cx.notify();
+        }
         let mode = RemovalMode::Archive;
         let modal = Modal::Removal {
             workspace: workspace.clone(),
@@ -399,6 +477,57 @@ impl Shell {
         self.show(Modal::Palette { query, entries, found, at: 0 }, window, cx);
     }
 
+    /// Lists all files, to open one by a part of its name.
+    pub(crate) fn ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
+        let query = self.field("Name of a file, also with a line: main.rs:12", window, cx, |shell, _, cx| {
+            shell.find_files(cx);
+        });
+        query.input.update(cx, |input, cx| input.focus(window, cx));
+        // The names from last time do until the new ones are there.
+        let names = self.names.as_ref().filter(|(of, _)| *of == workspace).map(|(_, names)| names.clone());
+        self.show(Modal::Files { query, names, found: Vec::new(), goal: None, at: 0, error: None }, window, cx);
+        self.find_files(cx);
+        let (backend, id) = (self.store.read(cx).backend().clone(), workspace.clone());
+        let listed = off_thread(move || {
+            // Sorting many names takes a moment, too.
+            match backend.request(Request::Files { workspace: id, ask: FileAsk::Names })? {
+                Reply::Files(FileAnswer::Names { names, .. }) => {
+                    Ok(Arc::new(Names::new(names.into_iter().map(|name| name.0).collect())))
+                }
+                _ => Err(Failure::new(FailureKind::Unavailable, "unexpected answer")),
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            let Ok(listed) = listed.recv().await else { return };
+            let _ = shell.update(cx, |shell, cx| {
+                if let Ok(new) = &listed {
+                    shell.names = Some((workspace.clone(), new.clone()));
+                }
+                if shell.store.read(cx).ui.selected.as_ref() != Some(&workspace) {
+                    return;
+                }
+                if let Some(Modal::Files { names, error, .. }) = &mut shell.modal {
+                    match listed {
+                        Ok(new) => *names = Some(new),
+                        Err(failure) => *error = Some(failure.message),
+                    }
+                    shell.find_files(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn find_files(&mut self, cx: &mut Context<Self>) {
+        let recent = self.recent_files(cx);
+        let Some(Modal::Files { query, names: Some(names), found, goal, at, .. }) = &mut self.modal else { return };
+        (*found, *goal) = Self::find_names(names, &query.input.read(cx).value(), &recent);
+        *at = 0;
+        cx.notify();
+    }
+
     /// Enter, or the button that does it.
     pub(crate) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.modal {
@@ -435,6 +564,7 @@ impl Shell {
                 }
                 (*is_busy, *error) = (true, None);
                 let (workspace, path) = (workspace.clone(), path.clone());
+                self.languages.update(cx, |languages, _| languages.leave(&path));
                 let request = Request::RemoveWorktree { workspace, path, mode: *mode, confirmed: confirmed.clone() };
                 self.run_modal(request, window, cx, |shell, reply, _, _, _| {
                     if let Reply::Removed { leftover: Some(place), .. } = reply {
@@ -479,12 +609,13 @@ impl Shell {
                     }
                 }
             }
-            Some(Modal::Agent { workspace, kinds, chosen, prompt }) => {
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
+                let notes = notes.clone();
                 let workspace = workspace.clone();
                 self.modal = None;
-                self.start_agent(kind, workspace, Some(text).filter(|text| !text.is_empty()), window, cx);
+                self.start_agent(kind, workspace, Some(text).filter(|text| !text.is_empty()), notes, window, cx);
             }
             Some(Modal::Palette { entries, found, at, .. }) => {
                 let Some(does) = found.get(*at).and_then(|at| entries.get(*at)).map(|entry| entry.does.clone()) else {
@@ -511,6 +642,24 @@ impl Shell {
                 if let Some(view) = self.pane(&session, window, cx).read(cx).view().cloned() {
                     view.update(cx, |view, cx| view.paste(&text, true, cx));
                 }
+            }
+            Some(Modal::Discard(workspace, files)) => {
+                let (workspace, files) = (workspace.clone(), files.clone());
+                self.dismiss(window, cx);
+                self.changes.update(cx, |panel, cx| panel.discard(&workspace, files, cx));
+            }
+            Some(Modal::Unsaved { .. }) => self.finish_closing(true, window, cx),
+            Some(Modal::Delete { workspace, path, .. }) => {
+                let (workspace, path) = (workspace.clone(), path.clone());
+                self.dismiss(window, cx);
+                self.take_away(workspace, path, Away::Forever, window, cx);
+            }
+            Some(Modal::Leave) => cx.quit(),
+            Some(Modal::Files { found, goal, at, .. }) => {
+                let Some(path) = found.get(*at).cloned() else { return };
+                let goal = *goal;
+                self.modal = None;
+                self.open_file(path, true, goal, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Archives) | None => {}
@@ -621,6 +770,7 @@ impl Shell {
         }
         let (at, count) = match &mut self.modal {
             Some(Modal::Palette { at, found, .. }) => (at, found.len().min(MOST_FOUND)),
+            Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
             _ => return false,
         };
@@ -662,11 +812,26 @@ impl Shell {
             Modal::Name { what, field, is_busy, error } => {
                 self.name_question(what, field, *is_busy, error.as_deref(), cx)
             }
-            Modal::Agent { workspace, kinds, chosen, prompt } => {
-                self.agent_question(workspace, kinds, *chosen, prompt, cx)
+            Modal::Agent { workspace, kinds, chosen, prompt, notes } => {
+                self.agent_question(workspace, kinds, *chosen, prompt, notes.len(), cx)
             }
             Modal::Palette { query, entries, found, at } => self.palette_list(query, entries, found, *at, cx),
             Modal::Archives => self.archives_list(cx),
+            Modal::Files { query, names, found, at, error, .. } => {
+                self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
+            }
+            Modal::Unsaved { path, is_busy, error, .. } => self.unsaved_question(path, *is_busy, error.as_deref(), cx),
+            Modal::Delete { path, why, .. } => {
+                let text = format!(
+                    "Couldn't move \"{}\" to the Trash ({why}). Delete it permanently? This cannot be undone.",
+                    title(path)
+                );
+                self.question("Delete", text, "Delete", cx)
+            }
+            Modal::Leave => {
+                let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
+                self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)
+            }
             Modal::Decision(open) => self.decision_question(open, cx),
             Modal::Stop(session) => {
                 let agent = self
@@ -682,13 +847,17 @@ impl Shell {
                 };
                 self.question("Close this terminal?", text, "End it", cx)
             }
+            Modal::Discard(_, files) => {
+                let (title, text) = describe_discard(files);
+                self.question(title, text, "Discard", cx)
+            }
             Modal::Paste { text, .. } => {
                 let lines = text.lines().count();
                 let text = format!("It has {lines} lines and could run commands as soon as it is pasted.");
                 self.question("Paste this text?", text, "Paste", cx)
             }
         };
-        let is_list = matches!(modal, Modal::Palette { .. });
+        let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
         let sheet = div()
             .id("modal")
             .occlude()
@@ -741,7 +910,13 @@ impl Shell {
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))))
     }
 
-    fn question(&self, title: &'static str, text: String, accept: &'static str, cx: &Context<Self>) -> AnyElement {
+    fn question(
+        &self,
+        title: impl Into<SharedString>,
+        text: String,
+        accept: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
         let hint = div().flex_1().text_size(px(11.0)).text_color(palette.faint).child("Tab, then Enter");
@@ -932,6 +1107,7 @@ impl Shell {
         kinds: &[AgentKind],
         chosen: usize,
         prompt: &Field,
+        notes: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = Palette::get(cx);
@@ -962,6 +1138,10 @@ impl Shell {
         Self::sheet(format!("Start an agent in {place}"))
             .child(rows)
             .child(self.labelled("Prompt", prompt, cx))
+            .children((notes > 0).then(|| {
+                let notes = if notes == 1 { "your note".to_owned() } else { format!("your {notes} notes") };
+                div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
+            }))
             .child(self.buttons("Start", !kinds.is_empty(), cx))
             .into_any_element()
     }
@@ -999,6 +1179,72 @@ impl Shell {
         let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
         let nothing = found.is_empty().then(|| div().p(px(14.0)).text_color(palette.dim).child("Nothing like this"));
         div().flex().flex_col().child(field).children(rows).children(nothing).into_any_element()
+    }
+
+    fn unsaved_question(&self, path: &Path, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let text = format!("\"{}\" has unsaved changes. Do you want to save before closing?", title(path));
+        let cancel = self.button("cancel", "Cancel", false, cx);
+        let lose = self.button("lose", "Don't Save", false, cx);
+        let save = self.button("accept", if is_busy { "Saving\u{2026}" } else { "Save" }, true, cx);
+        let buttons = div()
+            .flex()
+            .justify_end()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
+            .child(lose.on_click(cx.listener(|shell, _, window, cx| shell.finish_closing(false, window, cx))))
+            .child(save.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
+        Self::sheet("Unsaved Changes")
+            .child(div().text_color(palette.dim).child(text))
+            .children(Self::problem(error, palette))
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn names_list(
+        &self,
+        query: &Field,
+        is_listed: bool,
+        found: &[PathBuf],
+        chosen: usize,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        // The chosen one stays in view.
+        let first = (chosen + 1).saturating_sub(MOST_FOUND);
+        let rows = found.iter().enumerate().skip(first).take(MOST_FOUND).map(|(at, path)| {
+            let folder = path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
+            div()
+                .id(("name", at))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(30.0))
+                .px(px(14.0))
+                .cursor_pointer()
+                .when(at == chosen, |row| row.bg(palette.selected))
+                .child(div().flex_none().max_w(px(280.0)).truncate().child(title(path)))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.dim).child(folder))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if let Some(Modal::Files { at: chosen, .. }) = &mut shell.modal {
+                        *chosen = at;
+                    }
+                    shell.accept(window, cx);
+                }))
+        });
+        let field = div().px(px(6.0)).py(px(4.0)).border_b_1().border_color(palette.line);
+        let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
+        let has_query = !query.input.read(cx).value().trim().is_empty();
+        let remark = match error {
+            Some(why) => Some(why.to_owned()),
+            None if !found.is_empty() => None,
+            None if !is_listed => Some("Looking for files\u{2026}".to_owned()),
+            None => Some(if has_query { "No matching files" } else { "Type a part of the name" }.to_owned()),
+        };
+        let remark = remark.map(|text| div().p(px(14.0)).text_color(palette.dim).child(text));
+        div().flex().flex_col().child(field).children(rows).children(remark).into_any_element()
     }
 
     fn archives_list(&self, cx: &Context<Self>) -> AnyElement {

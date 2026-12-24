@@ -36,6 +36,10 @@ const EAGER_TRIES: u32 = 15;
 /// Longest chain of parent processes looked at.
 const ANCESTORS: usize = 64;
 
+/// How long an agent may take to end after its daemon has.
+const LOOKS_FOR_ITS_END: u32 = 30;
+const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Clone)]
 pub struct AgentPorts {
     pub store: Arc<dyn Store>,
@@ -724,6 +728,7 @@ impl Agents {
             cwd,
             conversation: None,
             pid: Some(process.pid),
+            pid_since: self.ports.processes.started(process.pid),
             task: None,
             status: Status::found(now),
             started_at: now,
@@ -1131,6 +1136,34 @@ impl Agents {
     pub fn cut_off_in(&self, session: &SessionId) -> Option<Agent> {
         let table = self.table();
         cut_off_in(table.records.values(), session).cloned()
+    }
+
+    /// An agent of this terminal that still runs, although the daemon that had the terminal is gone. A program may ignore
+    /// that its terminal hangs up, and one that saves its work takes a moment to end, for which this waits.
+    pub fn outlived_in(&self, session: &SessionId) -> Option<(AgentKind, u32)> {
+        let cut_off: Vec<_> = {
+            let table = self.table();
+            let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
+            own.filter_map(|agent| Some((agent.kind, agent.pid?, agent.pid_since))).collect()
+        };
+        let left = || {
+            let processes = self.ports.processes.list().ok();
+            let is_left = |(kind, pid, since): &(AgentKind, u32, Option<u64>)| {
+                // The number may belong to another program by now.
+                let started = self.ports.processes.started(*pid);
+                let is_same = started.is_some() && since.is_none_or(|since| Some(since) == started);
+                let is_kind = |all: &Vec<Process>| {
+                    all.iter().any(|one| one.pid == *pid && recognize(&one.arguments) == Some(*kind))
+                };
+                is_same && processes.as_ref().is_none_or(is_kind)
+            };
+            cut_off.iter().find(|agent| is_left(agent)).map(|(kind, pid, _)| (*kind, *pid))
+        };
+        for _ in 0..LOOKS_FOR_ITS_END {
+            left()?;
+            self.ports.clock.wait(BETWEEN_LOOKS);
+        }
+        left()
     }
 
     /// Living agents of a workspace, wherever they are now.

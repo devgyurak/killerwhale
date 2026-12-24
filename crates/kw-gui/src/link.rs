@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kw_app::api::{Caller, Failure, FailureKind, Reply, Request, State, StreamEvent};
+use kw_app::api::{Caller, Failure, FailureKind, FileAsk, Reply, Request, State, StreamEvent};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
@@ -18,6 +18,8 @@ const MOST_TYPED: usize = 1024;
 
 /// Reading and writing how the window looks takes a moment, and nobody notices when it does not work.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
+/// For something that holds an open file. Disks far away take their time.
+const LONGEST_WRITE: Duration = Duration::from_secs(60);
 
 /// What the window needs from a daemon.
 pub trait Backend: Send + Sync + 'static {
@@ -145,12 +147,25 @@ impl Daemon {
     }
 }
 
+/// How long an answer may take.
+fn longest(request: &Request) -> Option<Duration> {
+    match request {
+        Request::Ui | Request::SaveUi { .. } => Some(LONGEST_LOOK),
+        // Nothing else can be done with the file meanwhile. When it is done after all, the next look finds that out.
+        Request::Files {
+            ask: FileAsk::Save { .. } | FileAsk::Move { .. } | FileAsk::Trash { .. } | FileAsk::Delete { .. },
+            ..
+        } => Some(LONGEST_WRITE),
+        // Everything else may take as long as the work it asks for.
+        _ => None,
+    }
+}
+
 impl Backend for Daemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
         let mut client = self.connect(false)?;
-        // Everything else may take as long as the work it asks for.
-        if matches!(request, Request::Ui | Request::SaveUi { .. }) {
-            client.wait_at_most(LONGEST_LOOK).map_err(failure)?;
+        if let Some(longest) = longest(&request) {
+            client.wait_at_most(longest).map_err(failure)?;
         }
         client.request(&request).map_err(failure)
     }
@@ -220,8 +235,30 @@ pub type Shared = Arc<dyn Backend>;
 
 #[cfg(test)]
 mod tests {
+    use kw_core::id::WorkspaceId;
+    use rstest::rstest;
+
     use super::*;
     use crate::terminal::Wire;
+
+    #[rstest]
+    #[case::moving(FileAsk::Move { from: "a".into(), to: "b".into() }, Some(60))]
+    #[case::to_the_trash(FileAsk::Trash { path: "a".into() }, Some(60))]
+    #[case::deleting(FileAsk::Delete { path: "a".into() }, Some(60))]
+    #[case::copying_a_large_folder(FileAsk::Copy { path: "a".into() }, None)]
+    fn given_request_for_a_file_when_the_daemon_does_not_answer_then_an_open_file_is_not_held_forever(
+        #[case] ask: FileAsk,
+        #[case] seconds: Option<u64>,
+    ) {
+        // Given
+        let request = Request::Files { workspace: WorkspaceId::new("ws_1"), ask };
+
+        // When
+        let longest = longest(&request);
+
+        // Then
+        assert_eq!(longest, seconds.map(Duration::from_secs));
+    }
 
     #[test]
     fn given_program_that_does_not_read_when_typing_on_then_the_queue_ends_but_the_newest_size_arrives() {

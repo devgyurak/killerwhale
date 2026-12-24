@@ -21,12 +21,17 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
 
 pub const FOLDER: &str = "folder.svg";
 /// What stands below a row is shown, or hidden.
-pub const OPEN: &str = "open.svg";
-pub const CLOSED: &str = "closed.svg";
+const OPEN: &str = "open.svg";
+const CLOSED: &str = "closed.svg";
 
 /// Shapes in the color of the text around them. The colors of the brands would drown the one that means "needs you".
 pub fn icon(path: &'static str, side: Pixels, color: Hsla) -> impl IntoElement + use<> {
     svg().path(path).size(side).flex_none().text_color(color)
+}
+
+/// Shows that a click on the row hides what stands below it, or shows it again.
+pub fn arrow(is_open: bool, side: Pixels, color: Hsla) -> impl IntoElement + use<> {
+    icon(if is_open { OPEN } else { CLOSED }, side, color)
 }
 
 pub struct Assets;

@@ -1,20 +1,25 @@
 //! Boundaries implemented by adapters.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
+use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::files::{Entry, Found, Search};
 use kw_core::forge::Remote;
 use kw_core::git::{ListedWorktree, Status};
-use kw_core::id::SessionId;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
 use kw_core::project::{Millis, Workspace};
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
+use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -168,6 +173,125 @@ pub trait Git: Send + Sync {
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
 }
 
+/// Work with the changes of one working tree. Paths are relative to its root and always meant literally.
+pub trait SourceControl: Send + Sync {
+    fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError>;
+    /// Both versions of a file. `original` is its name in the first one, if that was another.
+    fn versions(
+        &self,
+        worktree: &CanonicalPath,
+        path: &Path,
+        original: Option<&Path>,
+        comparison: &Comparison,
+    ) -> Result<Versions, GitError>;
+    /// Refuses files with conflicts: git would take them for solved.
+    fn stage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn unstage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Takes the files as they are now for the solution.
+    fn resolve(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Throws away what is not staged. Nothing happens when one of the files is not as the user saw it.
+    fn discard(&self, worktree: &CanonicalPath, files: &[Discard]) -> Result<(), GitError>;
+    fn commit(&self, worktree: &CanonicalPath, message: &str) -> Result<(), GitError>;
+    fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError>;
+    /// Everything that was done since the branch left `base`, committed or not.
+    fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
+    fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
+    /// Those of the paths that git ignores.
+    fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError>;
+    /// The newest first.
+    fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FileError {
+    #[error("{} does not exist", .0.display())]
+    Missing(PathBuf),
+    #[error("{} exists already", .0.display())]
+    Exists(PathBuf),
+    #[error("{} is outside of this workspace", .0.display())]
+    Outside(PathBuf),
+    #[error("{path}: {1}", path = .0.display())]
+    Unfit(PathBuf, &'static str),
+    #[error("{path}: {1}", path = .0.display())]
+    Failed(PathBuf, String),
+}
+
+/// `mark` tells whether a file was written since, without reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    /// The mark is still the one that was given.
+    Same,
+    Bytes {
+        bytes: Vec<u8>,
+        mark: u64,
+    },
+    TooLarge {
+        mark: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    Done {
+        mark: u64,
+    },
+    /// It has other content than the one that was to be replaced.
+    Changed,
+    Missing,
+}
+
+/// The files of a worktree. Paths are relative to its root, and nothing outside of it is changed, not through links
+/// either.
+///
+/// `keep`: folders that nobody may move or delete, not even with one around them. Links may lead into them under another
+/// name, so whoever follows the links compares. The same goes for the data of git, which nothing here changes.
+pub trait FileTree: Send + Sync {
+    /// Without the names nobody edits (`kw_core::files::HIDDEN`). An empty path is the root.
+    fn list(&self, root: &CanonicalPath, folder: &Path) -> Result<Vec<Entry>, FileError>;
+    /// `mark`: of the last time it was read. Follows links.
+    fn read(&self, root: &CanonicalPath, file: &Path, mark: Option<u64>, most: u64) -> Result<FileRead, FileError>;
+    /// Replaces a file if its content has the stamp `over`, or whatever it has without one. The file stays the same one,
+    /// with its mode and links. `may_create`: also when it does not exist any more.
+    fn write(
+        &self,
+        root: &CanonicalPath,
+        file: &Path,
+        bytes: &[u8],
+        over: Option<u64>,
+        may_create: bool,
+    ) -> Result<Written, FileError>;
+    /// Makes the folders above it, too. Never replaces anything.
+    fn create(&self, root: &CanonicalPath, path: &Path, is_folder: bool) -> Result<(), FileError>;
+    /// Copies a file next to itself, under a new name.
+    fn copy(&self, root: &CanonicalPath, file: &Path) -> Result<PathBuf, FileError>;
+    /// Never replaces anything.
+    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// `Failed` when there is no trash for it.
+    fn trash(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// Cannot be undone.
+    fn delete(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// The files that git does not ignore, at most so many, and whether there are more. Nothing below `skip`.
+    fn names(
+        &self,
+        root: &CanonicalPath,
+        skip: &[CanonicalPath],
+        most: usize,
+    ) -> Result<(Vec<PathBuf>, bool), FileError>;
+    /// Looks through the same files. Ends early once `stop` is set.
+    fn search(
+        &self,
+        root: &CanonicalPath,
+        skip: &[CanonicalPath],
+        search: &Search,
+        stop: &AtomicBool,
+    ) -> Result<Found, FileError>;
+}
+
+/// Reads the classes in the source files of a worktree. The query names the base of what it compares.
+pub trait ClassReader: Send + Sync {
+    fn classes(&self, worktree: &CanonicalPath, query: &ClassQuery) -> Result<ClassAnswer, String>;
+}
+
 pub trait Files: Send + Sync {
     /// Resolves symlinks and letter case. An error when the path does not exist.
     fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath>;
@@ -204,6 +328,12 @@ pub trait Power: Send + Sync {
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
     fn count_in(&self, workspace: &Workspace) -> Known<Working>;
+}
+
+/// Text that the user has typed into files and not saved.
+pub trait Unsaved: Send + Sync {
+    /// In how many files.
+    fn count_in(&self, workspace: &WorkspaceId) -> u32;
 }
 
 /// What to run in a new terminal.

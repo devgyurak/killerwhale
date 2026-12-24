@@ -1,38 +1,56 @@
 //! The main window.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, Image,
+    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
 };
+use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
+use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
+use kw_core::notes::{Note, describe};
 use kw_core::project::Millis;
-use kw_core::ui::Bounds as WindowPlace;
+use kw_core::source_control::Scope;
+use kw_core::ui::{Bounds as WindowPlace, Side};
 
+use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::Modal;
+use crate::editor::{self, FileView};
 use crate::emulator::BACKGROUND;
+use crate::explorer::Explorer;
 use crate::faces::{Faces, owner_of, picture};
+use crate::files::Files;
+use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::Settings;
+use crate::languages::{Languages, Starter, touched};
 use crate::news::Told;
+use crate::open_files::{KnownNames, OpenFile};
 use crate::pane::{Link, PaneSignal, TerminalPane};
+use crate::review::{self, Review, ReviewSignal};
+use crate::sheet::Key;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette};
+use crate::trees::Trees;
 
 const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
 const WIDEST: u32 = 560;
+const SIDE: u32 = 320;
+/// Views of changes that stay ready. Each keeps the text of the files somebody has looked at.
+const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
 const MOST_HIDDEN: usize = 8;
 /// Room for the buttons macOS draws into the title bar.
@@ -46,6 +64,7 @@ actions!(
         RemoveWorktree,
         NewTerminal,
         StartAgent,
+        StartWithNotes,
         CloseTab,
         SplitRight,
         SplitDown,
@@ -63,6 +82,17 @@ actions!(
         ShowAgents,
         AddProject,
         ShowArchives,
+        ToggleChanges,
+        ReviewChanges,
+        ReviewBranch,
+        ReviewClasses,
+        ShowFiles,
+        SearchFiles,
+        OpenFileByName,
+        SaveAll,
+        ToggleSaveAlone,
+        ToggleServers,
+        RestartServers,
         NextDecision,
         NextChoice,
         PreviousChoice,
@@ -119,7 +149,34 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-shift-down", "ctrl-shift-down", NextWorkspace),
         bind("cmd-shift-up", "ctrl-shift-up", PreviousWorkspace),
         bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
+        bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
+        bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
+        bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
+        bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
+        bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
+        bind("cmd-p", "ctrl-shift-p", OpenFileByName),
+        bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
         bind("cmd-q", "ctrl-shift-q", Quit),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
+            editor::Save,
+            Some(editor::CONTEXT),
+        ),
+        KeyBinding::new("alt-z", editor::ToggleFileWrap, Some(editor::CONTEXT)),
+        KeyBinding::new("f8", editor::NextProblem, Some(editor::CONTEXT)),
+        KeyBinding::new("shift-f8", editor::PreviousProblem, Some(editor::CONTEXT)),
+        KeyBinding::new("shift-alt-f", editor::FormatFile, Some(editor::CONTEXT)),
+        KeyBinding::new("f12", GoToDefinition, Some(editor::CONTEXT)),
+        KeyBinding::new("ctrl-space", ShowCompletions, Some(editor::CONTEXT)),
+        KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
+        KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
+        KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
+        KeyBinding::new("alt-c", review::ToggleClasses, Some(review::CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-alt-a" },
+            review::AddNote,
+            Some(review::CONTEXT),
+        ),
         KeyBinding::new("tab", NextChoice, Some("Dialog")),
         KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog")),
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
@@ -136,6 +193,16 @@ pub fn bindings() -> Vec<KeyBinding> {
 /// The border of the sidebar, while it is dragged.
 struct SidebarEdge;
 
+/// The border of the panel on the right, while it is dragged.
+struct SideEdge;
+
+struct OpenReview {
+    workspace: WorkspaceId,
+    scope: Scope,
+    view: Entity<Review>,
+    _signals: Subscription,
+}
+
 struct Pane {
     view: Entity<TerminalPane>,
     /// Which run of the terminal is shown.
@@ -147,8 +214,25 @@ struct Pane {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
-    settings: Rc<Settings>,
+    pub(crate) settings: Rc<Settings>,
     panes: HashMap<SessionId, Pane>,
+    trees: Entity<Trees>,
+    pub(crate) changes: Entity<ChangesPanel>,
+    pub(crate) files: Entity<Files>,
+    pub(crate) explorer: Entity<Explorer>,
+    pub(crate) finder: Entity<Finder>,
+    /// Looked at last at the end.
+    pub(crate) files_open: Vec<OpenFile>,
+    pub(crate) names: KnownNames,
+    pub(crate) languages: Entity<Languages>,
+    /// The view of a file that was in front last.
+    pub(crate) consulted: Option<EntityId>,
+    /// What was not committed at the last look, to find out which files somebody has changed.
+    stamps: (Option<WorkspaceId>, HashMap<PathBuf, u64>),
+    /// The file that the explorer was opened at.
+    pub(crate) revealed: Option<(WorkspaceId, PathBuf)>,
+    /// Looked at last at the end.
+    reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
     pub(crate) modal: Option<Modal>,
@@ -186,11 +270,43 @@ impl Focusable for Shell {
 }
 
 impl Shell {
-    pub fn new(store: Entity<Store>, settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        settings: Settings,
+        starter: Arc<dyn Starter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         theme::apply(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let backend = store.read(cx).backend().clone();
+        let trees = cx.new(|_| Trees::new(backend.clone()));
+        let files = cx.new(|_| Files::new(backend));
+        let explorer = cx.new(|cx| Explorer::new(store.clone(), files.clone(), trees.clone(), cx));
+        let finder = cx.new(|cx| Finder::new(store.clone(), files.clone(), window, cx));
+        let languages = cx.new(|_| Languages::new(starter));
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // A shell that is gone has nothing to lose.
+            shell.update(cx, |shell, cx| shell.may_leave(window, cx)).unwrap_or(true)
+        });
+        let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), window, cx));
         let subscriptions = vec![
+            cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
+            cx.subscribe_in(&changes, window, |shell, _, signal, window, cx| match signal {
+                ChangesSignal::Review(file) => shell.review(Scope::Uncommitted, file.clone(), window, cx),
+                ChangesSignal::Discard(workspace, files) => {
+                    shell.ask_discard(workspace.clone(), files.clone(), window, cx);
+                }
+                ChangesSignal::Open(path) => shell.open_file(path.clone(), true, None, window, cx),
+            }),
+            cx.subscribe_in(&explorer, window, |shell, _, signal, window, cx| shell.explored(signal, window, cx)),
+            // Other folders may be open now.
+            cx.observe(&explorer, |shell, _, cx| shell.watch_files(cx)),
+            cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
+                shell.open_file(path.clone(), false, Some(*goal), window, cx);
+            }),
             cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
                 shell.trouble = Some(trouble.0.message.clone().into());
@@ -201,7 +317,10 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
-                if window.is_window_active() {
+                let is_active = window.is_window_active();
+                shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
+                shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
+                if is_active {
                     shell.take_back(|_, _| true, cx);
                 }
                 shell.notice(window, cx);
@@ -215,11 +334,33 @@ impl Shell {
                 });
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
+            cx.on_app_quit(|shell, cx| {
+                for open in &shell.reviews {
+                    open.view.update(cx, Review::keep_draft);
+                }
+                for open in &shell.files_open {
+                    open.view.update(cx, FileView::keep_draft);
+                }
+                shell.store.update(cx, |store, _| store.save_now());
+                std::future::ready(())
+            }),
         ];
         Self {
             store,
             settings: Rc::new(settings),
             panes: HashMap::new(),
+            trees,
+            changes,
+            files,
+            explorer,
+            finder,
+            files_open: Vec::new(),
+            names: None,
+            languages,
+            consulted: None,
+            stamps: (None, HashMap::new()),
+            revealed: None,
+            reviews: Vec::new(),
             recent: VecDeque::new(),
             modal: None,
             asked: 0,
@@ -263,6 +404,26 @@ impl Shell {
                 pane.view.update(cx, |view, cx| view.open(is_new_run, cx));
             }
         }
+        // A view without a tab is not kept in memory.
+        let layouts = &self.store.read(cx).ui.layouts;
+        let has_tab = |open: &OpenReview| {
+            let tabs = layouts.get(&open.workspace).into_iter().flat_map(Layout::tabs);
+            tabs.into_iter().any(|tab| matches!(&tab.content, Content::Review(scope) if *scope == open.scope))
+        };
+        self.reviews.retain(has_tab);
+        self.forget_files(cx);
+        self.reveal_shown(cx);
+        if self.store.read(cx).is_ready() {
+            let asks = self.store.read(cx).ui.edit.asks_servers;
+            if self.languages.read(cx).is_on() != asks {
+                self.languages.update(cx, |languages, cx| languages.set_on(asks, cx));
+                self.consulted = None;
+            }
+            self.consult_shown(cx);
+            let workspaces = &self.store.read(cx).state.workspaces;
+            let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+            self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
+        }
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -285,7 +446,7 @@ impl Shell {
         let shown =
             store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
                 Content::Terminal(session) => Some(session),
-                Content::Agents => None,
+                Content::Agents | Content::Review(_) | Content::File(_) => None,
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
@@ -397,6 +558,102 @@ impl Shell {
         view
     }
 
+    /// The view of some changes of the selected workspace.
+    pub(crate) fn review_of(&mut self, scope: &Scope, cx: &mut Context<Self>) -> Option<Entity<Review>> {
+        let workspace = self.store.read(cx).selected()?.id.clone();
+        let is_it = |open: &OpenReview| open.workspace == workspace && open.scope == *scope;
+        if let Some(at) = self.reviews.iter().position(is_it) {
+            let open = self.reviews.remove(at);
+            let view = open.view.clone();
+            self.reviews.push(open);
+            return Some(view);
+        }
+        let (store, style) = (self.store.clone(), self.store.read(cx).ui.review);
+        let font = terminal::font(&self.settings, cx);
+        let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
+        let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
+            shell.store.update(cx, |store, cx| {
+                store.ui.review = *style;
+                store.save(cx);
+            });
+        });
+        self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
+        if self.reviews.len() > MOST_REVIEWS {
+            self.reviews.remove(0);
+        }
+        self.follow_tree(cx);
+        Some(view)
+    }
+
+    /// Has git told what changed in the selected workspace?
+    pub fn knows_changes(&self, cx: &App) -> bool {
+        let selected = self.store.read(cx).selected();
+        selected.and_then(|workspace| self.trees.read(cx).of(&workspace.id)).is_some_and(|known| known.tree.is_some())
+    }
+
+    /// Hands the newest state of the working tree to the views of its changes.
+    fn follow_tree(&mut self, cx: &mut Context<Self>) {
+        self.tell_changes(cx);
+        for open in &self.reviews {
+            let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
+            if let Some(tree) = tree {
+                open.view.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+        }
+    }
+
+    /// Language servers hear which files agents and others have written.
+    fn tell_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.store.read(cx).selected() else { return };
+        let (id, root) = (Some(workspace.id.clone()), workspace.path.clone());
+        let tree = self.trees.read(cx).of(&workspace.id).and_then(|known| known.tree.clone());
+        let Some(tree) = tree else { return };
+        let stamps = tree.files.iter().map(|file| (file.path.clone(), file.stamp)).collect();
+        let (known, old) = std::mem::replace(&mut self.stamps, (id, stamps));
+        // Nothing is known about the time before the first look.
+        if known == self.stamps.0 {
+            let touched = touched(&old, &self.stamps.1);
+            self.languages.update(cx, |languages, _| languages.changed_on_disk(root.as_path(), &touched));
+        }
+    }
+
+    /// Shows changes, beginning with a file.
+    pub(crate) fn review(&mut self, scope: Scope, file: Option<Key>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Content::Review(scope.clone()), window, cx);
+        if let (Some(view), Some(file)) = (self.review_of(&scope, cx), file) {
+            view.update(cx, |view, cx| view.show(file, cx));
+        }
+    }
+
+    /// The changes as a diagram of classes.
+    fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review(Scope::Uncommitted, None, window, cx);
+        if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
+            view.update(cx, |view, cx| view.style(|style| style.shows_classes = true, cx));
+        }
+    }
+
+    /// git is asked only while somebody sees what it says.
+    fn watch_tree(&self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        // Language servers hear from us what others write.
+        let asks_servers = store.ui.edit.asks_servers;
+        let is_wanted = |content: &Content| match content {
+            Content::Review(scope) => matches!(scope, Scope::Uncommitted | Scope::Since(_)),
+            Content::File(file) => asks_servers && language_id(&file.0).is_some(),
+            _ => false,
+        };
+        let is_shown = store.layout().is_some_and(|layout| {
+            let shown = layout.groups().into_iter().filter_map(|group| group.visible());
+            shown.into_iter().any(|tab| is_wanted(&tab.content))
+        });
+        // The names of files have the colors of their changes.
+        let needs_marks = matches!(store.ui.side, Some(Side::Changes | Side::Files));
+        let is_seen = store.connection == Connection::Live && (needs_marks || is_shown);
+        let watched = store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone());
+        self.trees.update(cx, |trees, cx| trees.watch(watched, cx));
+    }
+
     /// Lets go of terminals nobody has looked at for long.
     fn forget_hidden(&mut self, shown: usize) {
         self.recent.retain(|id| self.panes.contains_key(id));
@@ -433,8 +690,13 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents => None,
+            Content::Agents | Content::Review(_) | Content::File(_) => None,
         }
+    }
+
+    pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
+        let content = self.store.read(cx).layout()?.current()?.content.clone();
+        if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
     }
 
     /// Is a dialog open that waits for the user?
@@ -462,7 +724,13 @@ impl Shell {
         }
         let handle = match self.terminal_shown(cx) {
             Some(session) => self.pane(&session, window, cx).focus_handle(cx),
-            None => self.focus.clone(),
+            None => match self.review_shown(cx) {
+                Some(view) => view.focus_handle(cx),
+                None => match self.file_shown(window, cx) {
+                    Some(view) => view.focus_handle(cx),
+                    None => self.focus.clone(),
+                },
+            },
         };
         window.focus(&handle, cx);
         self.notice(window, cx);
@@ -575,7 +843,7 @@ impl Shell {
 
     pub(crate) fn new_terminal(&mut self, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.place(cx) else { return };
-        self.open_new(Request::CreateSession(new), edge, window, cx);
+        self.open_new(Request::CreateSession(new), edge, Vec::new(), window, cx);
     }
 
     pub(crate) fn start_agent(
@@ -583,9 +851,13 @@ impl Shell {
         kind: AgentKind,
         workspace: WorkspaceId,
         prompt: Option<String>,
+        notes: Vec<Note>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let said = (!notes.is_empty()).then(|| describe(&notes));
+        let prompt =
+            Some(prompt.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
         let new = NewAgent {
             kind,
             dir: None,
@@ -596,10 +868,18 @@ impl Shell {
             name: None,
             size: None,
         };
-        self.open_new(Request::StartAgent(new), None, window, cx);
+        self.open_new(Request::StartAgent(new), None, notes, window, cx);
     }
 
-    fn open_new(&mut self, request: Request, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `notes` are forgotten once somebody has them.
+    pub(crate) fn open_new(
+        &mut self,
+        request: Request,
+        edge: Option<Edge>,
+        notes: Vec<Note>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
         self.store.update(cx, |store, cx| {
             store.ask_then(request, cx, move |store, reply, cx| {
@@ -610,6 +890,7 @@ impl Shell {
                     store.state.sessions.push(session);
                 }
                 let Some(workspace) = workspace else { return };
+                store.change_notes(&workspace, |all| all.retain(|note| !notes.contains(note)), cx);
                 store.select(&workspace, cx);
                 store.change_layout(
                     |layout| {
@@ -678,15 +959,84 @@ impl Shell {
                     .child(div().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(path))
             })
             .child(div().flex_1())
+            .child(
+                button("files", "Files").on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Files, cx))),
+            )
+            .child(
+                button("changes", "Changes")
+                    .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Changes, cx))),
+            )
+            .child(
+                button("classes", "Classes")
+                    .on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))),
+            )
             .child(button("agents", "Agents").on_click(cx.listener(|shell, _, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             })))
             .child(button("start-agent", "+ Agent").on_click(cx.listener(|shell, _, window, cx| {
-                shell.ask_agent(window, cx);
+                shell.ask_agent(Vec::new(), window, cx);
             })))
             .child(button("new-terminal", "+ Terminal").on_click(cx.listener(|shell, _, window, cx| {
                 shell.new_terminal(None, window, cx);
             })))
+    }
+
+    /// Whatever the panel shows, a click on the button of what it shows hides it.
+    fn toggle_panel(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.store.read(cx).ui.side == Some(side) {
+            self.store.update(cx, |store, cx| {
+                store.ui.side = None;
+                store.save(cx);
+            });
+        } else {
+            self.show_side(side, cx);
+        }
+    }
+
+    /// Names of the panels, and what the one that is shown can do.
+    fn side_bar(&self, side: Side, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let tab = |own: Side, id: &'static str, label: &'static str| {
+            let is_shown = own == side;
+            let tab = div().id(id).h_full().flex().items_center().cursor_pointer().text_color(palette.dim);
+            let tab = tab.when(is_shown, |tab| tab.text_color(palette.text).font_weight(gpui::FontWeight::SEMIBOLD));
+            tab.hover(|style| style.text_color(palette.text))
+                .on_click(cx.listener(move |shell, _, _, cx| shell.show_side(own, cx)))
+                .child(label)
+        };
+        let tools = match side {
+            Side::Files => Explorer::tools(&self.explorer, cx).into_any_element(),
+            Side::Search => Empty.into_any_element(),
+            Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
+        };
+        let bar = div().flex().flex_none().items_center().gap(px(14.0)).h(px(30.0)).px(px(12.0));
+        bar.border_b_1()
+            .border_color(palette.line)
+            .text_size(px(12.0))
+            .child(tab(Side::Files, "side-files", "Files"))
+            .child(tab(Side::Search, "side-search", "Search"))
+            .child(tab(Side::Changes, "side-changes", "Changes"))
+            .child(div().flex_1())
+            .child(tools)
+    }
+
+    fn side_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let side = store.ui.side.filter(|_| store.selected().is_some())?;
+        let width = store.ui.side_width.unwrap_or(SIDE).clamp(NARROWEST, WIDEST);
+        #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
+        let width = px(width as f32);
+        let edge = div().id("side-edge").absolute().top_0().left(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize();
+        let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
+        let content = match side {
+            Side::Files => self.explorer.clone().into_any_element(),
+            Side::Search => self.finder.clone().into_any_element(),
+            Side::Changes => self.changes.clone().into_any_element(),
+        };
+        let panel = div().relative().flex_none().w(width).h_full().flex().flex_col().bg(palette.panel).border_l_1();
+        let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
+        Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -817,6 +1167,8 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
+        self.watch_tree(cx);
+        self.watch_files(cx);
         let shown = self.store.read(cx).layout().map_or(0, |layout| layout.groups().len());
         let content = self.content(window, cx);
         self.forget_hidden(shown);
@@ -848,9 +1200,16 @@ impl Render for Shell {
                 }
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &NewTerminal, window, cx| {
-                shell.new_terminal(None, window, cx)
+                shell.new_terminal(None, window, cx);
             }))
-            .on_action(Self::unless_asked(cx, |shell, _: &StartAgent, window, cx| shell.ask_agent(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &StartAgent, window, cx| {
+                shell.ask_agent(Vec::new(), window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &StartWithNotes, window, cx| {
+                let store = shell.store.read(cx);
+                let notes = store.selected().map(|workspace| store.notes(&workspace.id).to_vec()).unwrap_or_default();
+                shell.ask_agent(notes, window, cx);
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &CloseTab, window, cx| {
                 let current = shell.store.read(cx).layout().and_then(|l| l.current()).map(|tab| tab.id);
                 if let Some(tab) = current {
@@ -902,6 +1261,57 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleChanges, _, cx| shell.toggle_panel(Side::Changes, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowFiles, window, cx| {
+                shell.toggle_side(Side::Files, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &SearchFiles, window, cx| {
+                shell.toggle_side(Side::Search, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &OpenFileByName, window, cx| shell.ask_file(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &editor::Save, window, cx| {
+                shell.save_files(false, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &SaveAll, window, cx| shell.save_files(true, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, window, cx| {
+                let wraps = !shell.store.read(cx).ui.edit.wraps;
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.wraps = wraps;
+                    store.save(cx);
+                });
+                for open in &shell.files_open {
+                    open.view.update(cx, |view, cx| view.set_wraps(wraps, window, cx));
+                }
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleSaveAlone, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
+                    store.save(cx);
+                });
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleServers, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.asks_servers = !store.ui.edit.asks_servers;
+                    store.save(cx);
+                });
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &RestartServers, _, cx| {
+                shell.languages.update(cx, Languages::restart);
+                shell.consulted = None;
+                shell.consult_shown(cx);
+            }))
+            .on_action(cx.listener(|shell, _: &Quit, window, cx| {
+                if shell.may_leave(window, cx) {
+                    cx.quit();
+                }
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReviewChanges, window, cx| {
+                shell.review(Scope::Uncommitted, None, window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReviewClasses, window, cx| shell.review_classes(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReviewBranch, window, cx| {
+                shell.review(Scope::Since(None), None, window, cx);
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
@@ -910,6 +1320,15 @@ impl Render for Shell {
                 let width = (left as u32).clamp(NARROWEST, WIDEST);
                 shell.store.update(cx, |store, cx| {
                     store.ui.sidebar_width = Some(width);
+                    store.save(cx);
+                });
+            }))
+            .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
+                let right = f32::from(event.bounds.right() - event.event.position.x).max(0.0);
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
+                let width = (right as u32).clamp(NARROWEST, WIDEST);
+                shell.store.update(cx, |store, cx| {
+                    store.ui.side_width = Some(width);
                     store.save(cx);
                 });
             }))
@@ -929,7 +1348,8 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .children(sidebar)
-                    .child(div().flex_1().min_w_0().h_full().child(content)),
+                    .child(div().flex_1().min_w_0().h_full().child(content))
+                    .children(self.side_panel(cx)),
             )
             .child(self.status_bar(cx))
             .children(self.modal(cx))

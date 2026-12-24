@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
-use kw_app::ports::{LiveSessions, TerminalNotice};
+use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
 use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -354,6 +354,28 @@ fn given_program_of_another_user_when_counting_then_the_folder_it_was_started_fr
     assert_eq!(counts, [working(0, 2), working(0, 0)]);
 }
 
+/// The window looks at the changes every second or two, and has language servers for the files that are open.
+#[test]
+fn given_window_and_daemon_that_work_in_a_folder_when_counting_then_only_programs_of_the_user_count() {
+    // Given
+    let s = setup();
+    s.processes.run(50, 1, 50, "killerwhale-daemon daemon run", "/");
+    s.processes.run(51, 50, 50, "git status --porcelain=v2", "/w/fix");
+    s.processes.without_terminal(51);
+    s.processes.run(60, 1, 60, "/Applications/killerwhale.app/Contents/MacOS/killerwhale", "/");
+    s.processes.run(61, 60, 60, "rust-analyzer", "/w/fix");
+    s.processes.run(62, 61, 60, "cargo check", "/w/fix/packages");
+    s.processes.run(70, 1, 70, "node server.js", "/w/fix/packages");
+    let place = place(&WorkspaceId::new("ws_fix"), "/w/fix");
+
+    // When
+    let counted = s.sessions.count_in(&place);
+
+    // Then
+    assert_eq!(counted, working(0, 1));
+    assert_eq!(s.sessions.outsiders(&place).into_iter().collect::<Vec<_>>(), [70]);
+}
+
 /// A build starts many short programs. One of them counted as a program outside of our terminals.
 #[test]
 fn given_program_that_ends_while_we_look_when_counting_then_only_its_terminal_counts() {
@@ -494,6 +516,29 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     // Then
     assert_eq!((all_gone.recv().unwrap(), now_gone), (false, false));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}
+
+/// The first program of a terminal ends before the others in it, and the terminal with it.
+#[test]
+fn given_terminal_that_ends_during_the_look_when_ending_all_of_a_workspace_then_its_last_program_is_waited_for() {
+    // Given
+    let s = setup();
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    let (sinks, processes, others) = (s.terminals.sinks.clone(), s.processes.clone(), s.processes.clone());
+    s.processes.after_listing(move || {
+        processes.end(LEADER);
+        sinks.lock().unwrap()[0](exit(""));
+    });
+    s.processes.after_listing(move || others.end(200));
+
+    // When
+    let place = place(&WorkspaceId::new("ws_1"), "/w/app");
+    let left = s.sessions.end_all_in(&place, std::time::Duration::from_secs(20));
+
+    // Then
+    assert_eq!((left, s.processes.cwd(200)), (Ok(0), None));
 }
 
 /// It counts for its own workspace, so confirming that one's end has to include it.

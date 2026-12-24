@@ -44,6 +44,9 @@ pub struct RemovalFacts {
     pub submodules: Known<bool>,
     /// Changes git status does not show: nested repositories, assume-unchanged files.
     pub hidden_changes: Known<bool>,
+    /// Files with text that was typed into the editor and is only kept by us. An archive keeps it.
+    #[serde(default)]
+    pub unsaved_files: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -61,6 +64,7 @@ pub enum Blocker {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
+    UnsavedFiles,
     /// The folder is not there. If it comes back, git no longer knows what was staged in it.
     MissingFolder,
     /// Something above could not be checked, so nobody can say what would be lost.
@@ -107,6 +111,7 @@ pub fn blockers(facts: &RemovalFacts, mode: RemovalMode) -> Vec<Blocker> {
         (yes(facts.submodules) || (facts.missing && facts.submodules == Known::Unknown), Blocker::Submodules),
         (yes(facts.hidden_changes), Blocker::HiddenChanges),
         (deleting && some(facts.ignored_files), Blocker::IgnoredFiles),
+        (deleting && facts.unsaved_files > 0, Blocker::UnsavedFiles),
         (facts.missing, Blocker::MissingFolder),
         (unverified, Blocker::Unverified),
     ]
@@ -140,7 +145,20 @@ mod tests {
             operation_in_progress: Known::Yes(false),
             submodules: Known::Yes(false),
             hidden_changes: Known::Yes(false),
+            unsaved_files: 0,
         }
+    }
+
+    #[test]
+    fn given_unsaved_text_when_removing_then_only_deletion_is_blocked() {
+        // Given
+        let facts = RemovalFacts { unsaved_files: 2, ..clean() };
+
+        // When
+        let found = [RemovalMode::Archive, RemovalMode::Delete].map(|mode| blockers(&facts, mode));
+
+        // Then
+        assert_eq!(found, [vec![], vec![Blocker::UnsavedFiles]]);
     }
 
     #[test]

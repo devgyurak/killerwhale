@@ -7,11 +7,13 @@ use std::time::Duration;
 use crate::assets::Assets;
 use crate::faces::from_github;
 use crate::ghostty::{Places, Settings};
+use crate::languages::Installed;
 use crate::link::{Backend, Daemon};
 use crate::shell::{Quit, Shell, bindings};
 use crate::store::Store;
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, point, px, size};
 use gpui_component::Root;
+use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
 use kw_ipc::Endpoint;
@@ -64,6 +66,16 @@ fn last_look(daemon: &Arc<Daemon>, cx: &App) -> async_channel::Receiver<Ui> {
     told
 }
 
+/// How long the input method gets before there is a window. GPUI greets it when the application starts. When a window has
+/// the focus before that is done, GPUI asks too early, takes the refusal for a crash of the input method, and never talks
+/// to it again: nobody could type Korean, Chinese or Japanese. Only X11 is like this.
+const GREETING: Duration = Duration::from_millis(300);
+
+fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
+    let name = modifiers.and_then(|modifiers| modifiers.split('@').find_map(|part| part.strip_prefix("im=")));
+    cfg!(target_os = "linux") && !has_wayland && name.is_some_and(|name| !name.is_empty() && name != "none")
+}
+
 fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
     cx.set_app_identity("dev.killerwhale", "killerwhale");
@@ -72,8 +84,14 @@ fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     cx.set_global(from_github(daemon.endpoint.home().join("avatars")));
     let last = last_look(&daemon, cx);
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let greets = greets_input_method(std::env::var("XMODIFIERS").ok().as_deref(), is_set("WAYLAND_DISPLAY"));
+    let greeting = greets.then(|| cx.background_executor().timer(GREETING));
     cx.spawn(async move |cx| {
         let ui = last.recv().await.unwrap_or_default();
+        if let Some(greeting) = greeting {
+            greeting.await;
+        }
         cx.update(|cx| open_window(daemon, settings, &ui, is_shown, cx));
     })
     .detach();
@@ -93,9 +111,10 @@ fn open_window(daemon: Arc<dyn Backend>, settings: Settings, ui: &Ui, is_shown: 
         }),
         ..WindowOptions::default()
     };
+    let starter = Arc::new(Installed::new(LoginShell::of_user()));
     let opened = cx.open_window(options, |window, cx| {
         let store = cx.new(|cx| Store::new(daemon, cx));
-        let shell = cx.new(|cx| Shell::new(store, settings, window, cx));
+        let shell = cx.new(|cx| Shell::new(store, settings, starter, window, cx));
         let (handle, to) = (window.window_handle(), shell.downgrade());
         cx.on_system_notification_response(move |response, cx| {
             // The window may have been closed since.
@@ -139,4 +158,33 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
         then(cx);
     });
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::fcitx(Some("@im=fcitx"), false, true)]
+    #[case::more_than_that(Some("@sch=x@im=ibus"), false, true)]
+    #[case::nothing_set(None, false, false)]
+    #[case::no_method(Some("@im=none"), false, false)]
+    #[case::empty_name(Some("@im="), false, false)]
+    #[case::wayland(Some("@im=fcitx"), true, false)]
+    fn given_input_method_of_x11_when_starting_then_only_that_gets_time_before_the_window(
+        #[case] modifiers: Option<&str>,
+        #[case] has_wayland: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let environment = (modifiers, has_wayland);
+
+        // When
+        let greets = greets_input_method(environment.0, environment.1);
+
+        // Then
+        assert_eq!(greets, expected);
+    }
 }

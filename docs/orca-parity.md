@@ -15,7 +15,8 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
-| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | planned | |
+| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | in progress | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
+| File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
 | CLI | `src/cli` | in progress | `kw` |
 | Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
@@ -54,6 +55,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A lost Enter is repeated once, after 1 to 2 seconds without a report, but not after a command such as `/model`; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
 | A prompt to an agent that has not told what it is doing, or whose title would not show a question, needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
 | While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins. Calls are told apart by id, tool, and input | A prompt typed too early would answer it |
+| Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens |
 | A report counts only from the terminal of the worker and names the worker; Orca asks for task, dispatch, and outcome | One id is in the brief as a complete command, so there is little to mix up |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
@@ -65,6 +67,21 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A worker that is missing after a restart of the daemon does not count as a loss of its task | The daemon ended it, not the task |
 | Workers may not settle, stop, or answer for work that is not below their own; Orca leaves that to the brief | One confused worker would undo the work of others |
 | No groups by kind of agent or worktree, message types, priorities, or receipts of repeated requests | Not needed by a coordinator so far; `all` reaches every worker of the run |
+| Discarding refuses the whole selection when one file has changed since it was listed, or something else is in the place of a deleted file; Orca checks only for paths that lead outside | Rule 2 in `AGENTS.md`: an agent may still be writing |
+| Files with conflicts are marked as solved by an action of their own, also through the daemon | Staging them by mistake ends the conflict for git |
+| Clean filters and text conversions of git are not applied in comparisons, and pointers of Git LFS are shown as text | They run programs of the repository while somebody only looks |
+| A push to a fork keeps the branch that is followed; Orca makes it follow the fork | The user has set up two places on purpose, one to pull from and one to push to |
+| A push never goes to a branch with another name, unless the refspec of the remote says so; Orca does that for remotes other than `origin` and `upstream` when it is not their main branch | Which branch is the main one has to be asked over the network there |
+| No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
+| Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
+| Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |
+| Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
+| Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
+| Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
+| Files cannot be dropped into the explorer from other applications | Not yet done |
+| The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
+| Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |
+| A link that leads outside of the workspace can be opened but not written through; Orca writes it when the user opened it | Another worktree or the user's settings may be at its other end |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 | Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
 | The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
@@ -120,9 +137,9 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | `libghostty` terminal | User decision | in progress |
 | Archive and restore of worktrees | A mistake can be undone | in progress |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
-| VSCode-style code editor and per-language linting | User decision | planned |
+| VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | in progress |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
-| Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman` | planned |
+| Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 
 ## Moving the pinned commit
 

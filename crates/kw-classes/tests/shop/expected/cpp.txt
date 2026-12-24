@@ -1,0 +1,30 @@
+shop/BaseEntity Implements shop/Auditable
+shop/BaseEntity/Listener Uses shop/BaseEntity changed
+shop/Customer Extends shop/BaseEntity
+shop/Customer Holds * shop/Order orders_
+shop/Customer Holds 1 shop/BaseEntity/Listener listener_
+shop/Customer Holds 1 shop/Customer/Address address_
+shop/Order Extends shop/BaseEntity
+shop/Order Holds * shop/OrderLine lines_
+shop/Order Holds 1 shop/Customer customer_
+shop/Order Holds 1 shop/Status status_
+shop/Order/Audit Implements shop/BaseEntity/Listener
+shop/Order/Audit Uses shop/BaseEntity changed
+shop/OrderLine Holds 1 shop/Product product
+shop/OrderRepository Extends shop/Repository
+shop/OrderRepository Uses shop/Customer findByCustomer
+shop/OrderRepository Uses shop/Order findByCustomer
+shop/OrderService Holds 1 shop/OrderRepository repository_
+shop/OrderService Holds 1 shop/detail/Cache cache_
+shop/OrderService Holds 1 shop/pay/PaymentGateway gateway_
+shop/OrderService Uses shop/Customer place
+shop/OrderService Uses shop/Order place, pay, cache_
+shop/OrderService Uses shop/OrderLine place
+shop/OrderService Uses shop/pay/Receipt pay
+shop/pay/PaymentGateway Uses shop/Order charge
+shop/pay/PaymentGateway Uses shop/pay/Receipt charge
+shop/pay/Receipt Holds 1 shop/pay/Receipt/Money amount
+shop/pay/StripeGateway Extends shop/pay/PaymentGateway
+shop/pay/StripeGateway Holds 1 shop/pay/Receipt/Money fee_
+shop/pay/StripeGateway Uses shop/Order charge
+shop/pay/StripeGateway Uses shop/pay/Receipt charge

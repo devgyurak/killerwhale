@@ -1,7 +1,10 @@
 //! Colors and marks of everything around the terminals: an instrument panel in warm graphite or on paper, with one signal
 //! color that only means "this needs you".
 
+use std::sync::Arc;
+
 use gpui::{App, Global, Hsla, IntoElement, ParentElement, Styled, Window, WindowAppearance, div, px, rgb};
+use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode};
 use kw_core::graph::NodeState;
 
@@ -22,6 +25,13 @@ pub struct Palette {
     /// Something needs the user. Nothing else has this color.
     pub signal: Hsla,
     pub danger: Hsla,
+    /// Added lines: their sign, the ground behind them, and behind changed words. Muted, so that code stays readable.
+    pub added: Hsla,
+    pub added_ground: Hsla,
+    pub added_word: Hsla,
+    pub removed: Hsla,
+    pub removed_ground: Hsla,
+    pub removed_word: Hsla,
 }
 
 impl Global for Palette {}
@@ -31,7 +41,10 @@ pub const UI_FONT: &str = ".SystemUIFont";
 
 /// Follows the system between dark and light, also in the text fields and tooltips of the widget library.
 pub fn apply(window: &mut Window, cx: &mut App) {
-    let palette = Palette::of(window.appearance());
+    paint(Palette::of(window.appearance()), window, cx);
+}
+
+pub fn paint(palette: Palette, window: &mut Window, cx: &mut App) {
     cx.set_global(palette);
     let mode = if palette.is_dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
@@ -46,6 +59,13 @@ pub fn apply(window: &mut Window, cx: &mut App) {
     theme.popover_foreground = palette.text;
     theme.caret = palette.text;
     theme.selection = palette.selected;
+    let mut colors = HighlightTheme::clone(&theme.highlight_theme);
+    colors.style.editor_background = Some(palette.ground);
+    colors.style.editor_gutter_background = Some(palette.ground);
+    colors.style.editor_active_line = Some(palette.panel);
+    colors.style.editor_line_number = Some(palette.faint);
+    colors.style.editor_active_line_number = Some(palette.text);
+    theme.highlight_theme = Arc::new(colors);
 }
 
 impl Palette {
@@ -62,6 +82,12 @@ impl Palette {
             faint: rgb(0x006e_685e).into(),
             signal: rgb(0x00ff_7a1a).into(),
             danger: rgb(0x00e5_5a50).into(),
+            added: rgb(0x0093_b37c).into(),
+            added_ground: rgb(0x001f_2a1c).into(),
+            added_word: rgb(0x0036_4d2d).into(),
+            removed: rgb(0x00cf_8476).into(),
+            removed_ground: rgb(0x002f_1e1a).into(),
+            removed_word: rgb(0x0058_332b).into(),
         }
     }
 
@@ -78,6 +104,12 @@ impl Palette {
             faint: rgb(0x0094_8d80).into(),
             signal: rgb(0x00d9_5300).into(),
             danger: rgb(0x00b9_2c26).into(),
+            added: rgb(0x004c_6b1f).into(),
+            added_ground: rgb(0x00e9_f0dc).into(),
+            added_word: rgb(0x00cb_deb1).into(),
+            removed: rgb(0x009c_3a24).into(),
+            removed_ground: rgb(0x00f7_e5dd).into(),
+            removed_word: rgb(0x00ee_c5b7).into(),
         }
     }
 
