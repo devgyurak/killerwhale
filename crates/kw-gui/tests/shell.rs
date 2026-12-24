@@ -14,7 +14,7 @@ use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
-use kw_core::id::SessionId;
+use kw_core::id::{ProjectId, SessionId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::session::Session;
@@ -848,12 +848,49 @@ fn given_project_when_putting_it_into_a_group_with_a_right_click_then_the_daemon
     desk.opened("se_1");
 
     // When
-    desk.choose(80.0, 57.0, 2);
+    desk.choose(80.0, 57.0, 3);
     desk.write("Work");
     desk.press("enter", "enter");
 
     // Then
     desk.asked("the group", |request| groups(request, "pr_1", "Work"));
+}
+
+#[test]
+fn given_project_when_refreshing_it_with_a_right_click_then_the_daemon_looks_again() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.choose(80.0, 57.0, 2);
+
+    // Then
+    let shop = Request::RefreshProject { project: ProjectId::new("pr_1") };
+    desk.asked("a refresh", |request| *request == shop);
+}
+
+#[test]
+fn given_deleted_folders_when_looking_then_only_worktrees_with_something_in_them_are_left() {
+    // Given
+    let mut value = busy();
+    value["workspaces"][0]["present"] = json!(false);
+    value["workspaces"][1]["present"] = json!(false);
+    value["workspaces"][2]["present"] = json!(false);
+    value["sessions"][1]["workspace"] = json!("ws_1");
+    value["sessions"][2]["workspace"] = Value::Null;
+    value["agents"][1]["workspace"] = Value::Null;
+
+    // When
+    let desk = desk(selected("ws_3"), value);
+
+    // Then
+    let (shown, chosen) = desk.store.read_with(&desk.cx, |store, _| {
+        let own = store.workspaces_of(&ProjectId::new("pr_1")).map(|w| w.name.clone()).collect::<Vec<_>>();
+        (own, store.selected().map(|w| w.name.clone()))
+    });
+    // The main one is the project itself, and a terminal still runs in the other one.
+    assert_eq!((shown, chosen), (vec!["main".to_owned(), "fix-login".to_owned()], Some("main".to_owned())));
 }
 
 #[test]

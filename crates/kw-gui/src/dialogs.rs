@@ -453,7 +453,7 @@ impl Shell {
             let state = crate::theme::name(state_of(agent));
             entries.push(entry(text, format!("{place} \u{b7} {state}"), Does::Agent(agent.id.clone())));
         }
-        for workspace in &store.state.workspaces {
+        for workspace in store.state.workspaces.iter().filter(|w| store.is_shown(w)) {
             let project = store.state.projects.iter().find(|p| p.id == workspace.project);
             let project = project.map(|p| p.name.clone()).unwrap_or_default();
             let branch = workspace.branch.clone().unwrap_or_default();

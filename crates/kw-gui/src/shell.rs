@@ -806,7 +806,7 @@ impl Shell {
         let store = self.store.read(cx);
         let shelves = store.shelves().into_iter().filter(|shelf| shelf.is_open).flat_map(|shelf| shelf.projects);
         let open = shelves.filter(|project| !store.ui.collapsed.contains(&project.id));
-        let own = open.flat_map(|project| store.state.workspaces.iter().filter(|w| w.project == project.id));
+        let own = open.flat_map(|project| store.workspaces_of(&project.id));
         own.map(|workspace| workspace.id.clone()).collect()
     }
 

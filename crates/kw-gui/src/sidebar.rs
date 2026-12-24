@@ -107,7 +107,7 @@ impl Shell {
             for project in shelf.projects {
                 let mut own = vec![self.project_row(project, cx).into_any_element()];
                 if !store.ui.collapsed.contains(&project.id) {
-                    for workspace in store.state.workspaces.iter().filter(|w| w.project == project.id) {
+                    for workspace in store.workspaces_of(&project.id) {
                         own.push(self.workspace_row(workspace, cx).into_any_element());
                         own.extend(
                             store.agents_in(&workspace.id).map(|agent| self.agent_row(agent, cx).into_any_element()),
@@ -399,13 +399,17 @@ impl Shell {
             .on_drag(moved, |moved, _, _, cx| cx.new(|_| Ghost(moved.name.clone())))
             .context_menu(move |menu, _, _| {
                 let id = || menu_id.clone();
-                let (worktree, new, other, none) = (id(), id(), id(), id());
+                let (worktree, new, other, none, again) = (id(), id(), id(), id(), id());
                 let menu = menu.when(is_git, |menu| {
                     let new = Self::does(&shell, "New worktree\u{2026}", move |shell, window, cx| {
                         shell.new_worktree(Some(worktree.clone()), window, cx);
                     });
-                    menu.item(new).separator()
+                    menu.item(new)
                 });
+                let menu = menu.item(Self::does(&shell, "Refresh", move |shell, _, cx| {
+                    shell.ask(Request::RefreshProject { project: again.clone() }, cx);
+                }));
+                let menu = menu.separator();
                 let menu = menu.item(Self::does(&shell, "New group\u{2026}", move |shell, window, cx| {
                     shell.ask_name(Naming::NewGroup(Some(new.clone())), window, cx);
                 }));

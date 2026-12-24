@@ -14,7 +14,8 @@ use rstest::rstest;
 
 use kw_app::api::{Caller, StreamEvent};
 use kw_core::id::SessionId;
-use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
+use kw_core::project::Workspace;
+use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated};
 
 fn send(socket: &mut UnixStream, json: &[u8]) {
@@ -58,6 +59,33 @@ fn given_monorepo_when_working_from_a_subfolder_then_terminal_belongs_to_its_wor
     let screen = world.kw("", &["terminal", "read", &terminal]);
     assert!(screen.starts_with(world.path("app/packages/web").to_str().unwrap()), "{screen}");
     assert!(world.kw("app/packages", &["worktree", "current"]).contains(world.path("app").to_str().unwrap()));
+}
+
+/// What a window hears, until this is so.
+fn until_told(window: &mut StateStream, is_so: impl Fn(&[Workspace]) -> bool) {
+    while !is_so(&window.recv().unwrap().workspaces) {}
+}
+
+#[test]
+fn given_open_window_when_somebody_else_makes_switches_and_deletes_a_worktree_then_it_hears_each_time() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let mut window = world.client().subscribe().unwrap();
+    let linked = world.path("elsewhere").display().to_string();
+    until_told(&mut window, |all| all.len() == 1);
+
+    // When
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", &linked]);
+    until_told(&mut window, |all| all.iter().any(|w| w.branch.as_deref() == Some("fix")));
+    world.git("elsewhere", &["switch", "-q", "-c", "other"]);
+    until_told(&mut window, |all| all.iter().any(|w| w.branch.as_deref() == Some("other")));
+    std::fs::remove_dir_all(&linked).unwrap();
+    until_told(&mut window, |all| all.iter().any(|w| !w.present));
+    world.git("app", &["worktree", "prune"]);
+
+    // Then
+    until_told(&mut window, |all| all.len() == 1);
 }
 
 #[test]
