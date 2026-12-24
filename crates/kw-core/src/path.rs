@@ -39,8 +39,12 @@ impl CanonicalPath {
     /// The same for folders that do not exist any more. macOS takes names in any Unicode form, and on most volumes in any
     /// letter case, and tells how one is really written only while it is there.
     pub fn may_have_contained(&self, other: &CanonicalPath, ignores_case: bool) -> bool {
-        let folded = |path: &Path| folded(path, ignores_case);
-        self.contains(other) || (cfg!(target_os = "macos") && folded(&other.0).starts_with(folded(&self.0)))
+        if !cfg!(target_os = "macos") {
+            return self.contains(other);
+        }
+        // Name by name: this is asked for every terminal and workspace, and most paths differ early.
+        let mut names = other.0.components();
+        self.0.components().all(|own| names.next().is_some_and(|name| is_same_name(own, name, ignores_case)))
     }
 
     /// Can both be names of the same folder that does not exist any more?
@@ -53,10 +57,16 @@ impl CanonicalPath {
     }
 }
 
-fn folded(path: &Path, ignores_case: bool) -> PathBuf {
-    let Some(text) = path.to_str() else { return path.to_path_buf() };
-    let text: String = text.nfc().collect();
-    if ignores_case { text.to_lowercase().nfc().collect::<String>().into() } else { text.into() }
+fn is_same_name(one: Component<'_>, other: Component<'_>, ignores_case: bool) -> bool {
+    if one == other {
+        return true;
+    }
+    let (Some(one), Some(other)) = (one.as_os_str().to_str(), other.as_os_str().to_str()) else { return false };
+    let folded = |name: &str| {
+        let name: String = name.nfc().collect();
+        if ignores_case { name.to_lowercase().nfc().collect() } else { name }
+    };
+    folded(one) == folded(other)
 }
 
 impl TryFrom<any_path::Path> for CanonicalPath {
