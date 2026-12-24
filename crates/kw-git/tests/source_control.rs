@@ -6,7 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use kw_app::ports::SourceControl;
+use kw_app::ports::{Git, SourceControl};
 use kw_core::git::{ChangeKind, Side};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
@@ -22,6 +22,10 @@ struct Repo {
     world: World,
     root: PathBuf,
     git: SystemGit,
+}
+
+fn canonical(path: &Path) -> CanonicalPath {
+    CanonicalPath::new(std::fs::canonicalize(path).unwrap()).unwrap()
 }
 
 fn repo() -> Repo {
@@ -517,6 +521,34 @@ fn given_worktree_that_was_deleted_when_listing_then_the_error_names_the_folder(
     // Then
     let why = tree.unwrap_err().to_string();
     assert_eq!(why, format!("cannot run git: the folder {dir} is gone"));
+}
+
+#[rstest]
+#[case::plain("plain", "plain/packages/web")]
+#[case::line_break_inside("a\npp", "a\npp/packages/web")]
+#[case::line_break_at_the_end("app\n", "app\n/packages/web")]
+fn given_folder_in_a_repository_or_a_linked_worktree_when_locating_then_all_folders_are_found(
+    #[case] name: &str,
+    #[case] below: &str,
+) {
+    // Given
+    let repo = repo();
+    let (root, linked) = (repo.world.path(name), repo.world.path(&format!("linked {name}")));
+    git(&repo.root, &["clone", "-q", ".", root.to_str().unwrap()]);
+    write(&root.join("packages/web/a"), "a");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "more"]);
+    git(&root, &["worktree", "add", "-q", "-b", "other", linked.to_str().unwrap()]);
+
+    // When
+    let main = repo.git.locate(&canonical(&repo.world.path(below))).unwrap();
+    let other = repo.git.locate(&canonical(&linked.join("packages/web"))).unwrap();
+
+    // Then
+    let common = canonical(&root.join(".git"));
+    let of = |toplevel: &Path| (Some(canonical(toplevel)), Some(canonical(&root)), common.clone());
+    assert_eq!((main.toplevel, main.main_root, main.common_dir), of(&root));
+    assert_eq!((other.toplevel, other.main_root, other.common_dir), of(&linked));
 }
 
 #[test]
