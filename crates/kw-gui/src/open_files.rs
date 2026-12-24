@@ -300,10 +300,10 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
-    /// May the window go? Unsaved text is kept by the daemon, so without one, or when it does not take the text, it would
-    /// be lost.
+    /// May the window go? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
+    /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_unsaved(cx) {
+        if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
             return true;
         }
         self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));

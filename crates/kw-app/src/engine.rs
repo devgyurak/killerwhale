@@ -13,7 +13,7 @@ use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
-use kw_core::removal::Blocker;
+use kw_core::removal::{Blocker, Known};
 use kw_core::session::{GridSize, Session};
 use kw_core::source_control::Exchange;
 
@@ -775,18 +775,21 @@ impl Engine {
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
-                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let target = self.workspace(&workspace)?;
-                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
-                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
-                                       from outside of the worktree";
-                        return Err(Failure::new(FailureKind::Conflict, message));
+                    let (_, plan) = checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
+                    // Also when another worktree is in the place of this one: the terminals there are not its own.
+                    if plan.facts.live_sessions != Known::Yes(0) {
+                        let target = self.workspace(&workspace)?;
+                        if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                            let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                           from outside of the worktree";
+                            return Err(Failure::new(FailureKind::Conflict, message));
+                        }
+                        unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
+                            let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                                           still run in this worktree";
+                            Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
+                        })?;
                     }
-                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
-                        let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
-                                       still run in this worktree";
-                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
-                    })?;
                 }
                 // The agents of the terminals that were ended would still count.
                 self.find_agents();

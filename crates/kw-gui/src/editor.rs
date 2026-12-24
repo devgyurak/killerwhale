@@ -74,6 +74,8 @@ struct Open {
     editor: Entity<EditorState>,
     buffer: Buffer,
     is_dirty: bool,
+    /// The letters in the editor are not those of the file, because it was not UTF-8.
+    shows_lossy: bool,
     _events: [Subscription; 2],
 }
 
@@ -280,7 +282,8 @@ impl FileView {
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
         let had_focus = self.focus.is_focused(window);
-        self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, _events: events });
+        let shows_lossy = buffer.is_lossy;
+        self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, _events: events });
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -410,8 +413,16 @@ impl FileView {
 
     /// Shows the text of the file when there is a new one.
     fn follow(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Shown::Text(open), Next::Show) = (&self.shown, next) {
+        if let (Shown::Text(open), Next::Show) = (&mut self.shown, next) {
             let text = open.buffer.text().unwrap_or_default().to_owned();
+            if open.shows_lossy && !open.buffer.is_lossy {
+                // With a new history: undoing would bring back letters that were never in the file, and they could be saved.
+                let buffer = open.buffer.clone();
+                self.open(buffer, text, window, cx);
+                self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
+                return self.keep_draft(cx);
+            }
+            open.shows_lossy = open.buffer.is_lossy;
             // The editor takes no text while it is only for reading, not even ours.
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
             replace(&open.editor, &text, window, cx);
