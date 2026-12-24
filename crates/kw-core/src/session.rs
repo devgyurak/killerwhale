@@ -95,8 +95,25 @@ pub fn is_shell(arguments: &[String]) -> bool {
 }
 
 /// First words after `kw`.
-pub const COMMANDS: &[&str] =
-    &["status", "project", "worktree", "terminal", "agent", "hooks", "hook", "statusline", "limits", "daemon"];
+pub const COMMANDS: &[&str] = &[
+    "status",
+    "project",
+    "worktree",
+    "terminal",
+    "agent",
+    "run",
+    "task",
+    "worker",
+    "mail",
+    "ask",
+    "decision",
+    "guide",
+    "hooks",
+    "hook",
+    "statusline",
+    "limits",
+    "daemon",
+];
 
 /// Is it `kw` itself? Another program may have that name, too.
 pub fn is_ours(arguments: &[String]) -> bool {
