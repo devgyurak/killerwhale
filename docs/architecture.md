@@ -22,7 +22,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots, source control |
 | `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change |
 | `kw-classes` | adapter | Reads classes, their members, and their relations out of source code with tree-sitter |
-| `kw-host` | adapter | File system, running processes, saved screens, clock, random ids |
+| `kw-host` | adapter | File system, the files of a worktree with search and trash, running processes, saved screens, clock, random ids |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
@@ -125,6 +125,16 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 - **Limits.** 30,000 files, those nearest to the changes first, files up to 1 MiB, and 300 classes, changed ones first. What is left out is counted, except for files that are too large. <!-- sync: crates/kw-core/src/classes.rs::MOST_CLASSES=300 -->
 - **Picture.** Supertypes stand above, wide rows are divided, and lines from one class share their way. <!-- sync: crates/kw-core/src/classes/layout.rs::arrange --> A changed class lists its changed members and counts the others. A click on a class or a member goes to its lines. Any class can be found by name and shown with what is around it, also when nothing has changed. What the picture leaves out is said above it. <!-- sync: crates/kw-gui/src/classes.rs::ClassView -->
 - **When it is read.** Only while somebody looks at it, again when the working tree changes, and then with a pause of at least two seconds, or five times as long as the last answer took. <!-- sync: crates/kw-gui/src/classes.rs::PAUSE -->
+
+## Files
+
+`Files` requests list, read, find, and change the files of a workspace, with or without git. <!-- sync: crates/kw-app/src/files.rs::WorkFiles --> Paths begin at the root of the workspace.
+
+- **Looking.** The client names the folders and files it shows, with the marks they had, and gets only what is different. A mark comes from the size, times, and number of a file, so nothing is read for one that stayed the same. No file system watcher runs: it would follow whole repositories for the few files that are visible. <!-- sync: crates/kw-app/src/api.rs::FileAsk -->
+- **Saving** compares the file on disk with the one the text began with, and writes nothing when somebody else has changed it. A deleted file comes back only when the user saves it, not by itself, and never in a worktree that is gone. The file is written in place, so its mode, links, and watchers stay; when that fails, the old content is put back. <!-- sync: crates/kw-host/src/tree.rs::DiskTree -->
+- **Text** is UTF-8 up to 10 MiB, with its mark at the beginning and its line breaks kept. <!-- sync: crates/kw-core/src/text.rs::LARGEST_FILE --> A file with other bytes can be read but not changed, because saving would lose them.
+- **Nothing outside.** Links are followed for reading only. Whatever they lead to outside of the workspace is never written, moved, or deleted. The same holds for the data of git, and for folders with another workspace in them.
+- **Finding.** Names and text are looked for in the files that git does not ignore, with four threads. <!-- sync: crates/kw-host/src/search.rs::THREADS=4 --> Worktrees of the same project inside of the workspace are left out: they are other copies of the same files. A search ends after 2000 matches, after 15 seconds, or when the next one begins. In a copy of the sources of Orca (27,916 files) the names take 0.1 s, a search 0.6 s, and both 17 MB. `cargo run --release -p kw-host --example measure -- <folder> <text>` measures it.
 
 ## Window
 
@@ -231,6 +241,8 @@ Agents implement the recommended option first and record it here. Report them to
 | Discarded changes | Gone after a confirmation, as in Orca. A copy would have to be kept and cleaned up somewhere |
 | Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
 | Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Saving files | In place, as Orca and VSCode do. A new file in the place of the old one would survive a power failure, but lose links and some attributes |
+| Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |
 | Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
 | Look of the window | An instrument panel: warm graphite or paper white, thin rules, no cards, and one orange that only means "needs you". The layout follows Orca, so that its users find their way |
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |

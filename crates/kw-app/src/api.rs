@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
@@ -13,6 +14,7 @@ use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -167,6 +169,108 @@ pub enum Edit {
     },
 }
 
+/// A file or folder, and the mark it had when the client last heard of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    #[serde(with = "any_path")]
+    pub path: PathBuf,
+    pub mark: Option<u64>,
+}
+
+/// About the files of a workspace. Paths begin at its root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum FileAsk {
+    /// What has changed about these since they were seen. Answers come in the same order.
+    Look { folders: Vec<Seen>, files: Vec<Seen> },
+    /// All files, to choose one by its name.
+    Names,
+    /// A new search in the same workspace ends the one before.
+    Search { search: Search },
+    Save {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        text: String,
+        form: Form,
+        /// Only if the file still has this content. None replaces whatever is there.
+        over: Option<u64>,
+        /// Also when it was deleted meanwhile.
+        may_create: bool,
+    },
+    Create {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        is_folder: bool,
+    },
+    Copy {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    Move {
+        #[serde(with = "any_path")]
+        from: PathBuf,
+        #[serde(with = "any_path")]
+        to: PathBuf,
+    },
+    Trash {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    /// For files that cannot be put in the trash. Cannot be undone.
+    Delete {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderState {
+    Same,
+    Entries { mark: u64, entries: Vec<Entry> },
+    Missing,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    Same,
+    Text { mark: u64, document: Box<Document> },
+    Binary { mark: u64 },
+    TooLarge { mark: u64 },
+    Missing,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAnswer {
+    Done,
+    Look {
+        folders: Vec<FolderState>,
+        files: Vec<FileState>,
+    },
+    Names {
+        names: Vec<FileName>,
+        is_cut: bool,
+    },
+    Found(Found),
+    Saved {
+        stamp: u64,
+        mark: u64,
+    },
+    /// Nothing was written: somebody else has changed the file.
+    ChangedMeanwhile,
+    /// Nothing was written: the file was deleted.
+    GoneMeanwhile,
+    Copied(FileName),
+    /// Nothing was deleted.
+    NoTrash {
+        why: String,
+    },
+}
+
 /// Everything about a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunDetails {
@@ -234,6 +338,11 @@ pub enum Request {
     Edit {
         workspace: WorkspaceId,
         edit: Edit,
+    },
+    Files {
+        workspace: WorkspaceId,
+        #[serde(flatten)]
+        ask: FileAsk,
     },
     CreateSession(NewSession),
     /// Runs an ended session again in its last folder, below its old output.
@@ -460,6 +569,7 @@ pub enum Reply {
         #[serde(default)]
         preserved: Option<String>,
     },
+    Files(FileAnswer),
     WorkingTree(Box<WorkingTree>),
     Versions(Box<Versions>),
     ChangeSet(Box<ChangeSet>),

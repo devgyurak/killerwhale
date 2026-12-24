@@ -313,7 +313,7 @@ fn listed(change: FileChange, counts: &Counts) -> Vec<ChangedFile> {
 }
 
 /// `file2` comes before `file10`.
-fn by_number(a: &Path, b: &Path) -> Ordering {
+pub fn by_number(a: &Path, b: &Path) -> Ordering {
     let (left, right) = (a.to_string_lossy(), b.to_string_lossy());
     let (mut left, mut right) = (&*left, &*right);
     loop {

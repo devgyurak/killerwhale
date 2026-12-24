@@ -4,6 +4,7 @@ pub mod agents;
 pub mod api;
 pub mod changes;
 pub mod engine;
+pub mod files;
 pub mod ports;
 pub mod prompts;
 pub mod sessions;

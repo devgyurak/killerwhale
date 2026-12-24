@@ -22,6 +22,11 @@ kw-term = { path = "crates/kw-term" }
 
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
+# The parts of ripgrep.
+grep-matcher = "0.1"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
 # gpui-component accepts only this version of gpui.
 gpui = "=0.3.0"
 gpui-component = { version = "1.1.0", features = [
@@ -59,6 +64,7 @@ indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "stdio", "system", "termios"] }
 serde = { version = "1", features = ["derive"] }

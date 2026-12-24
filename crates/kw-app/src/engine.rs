@@ -23,6 +23,7 @@ use crate::api::{
     WorkPlace,
 };
 use crate::changes::Changes;
+use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
@@ -54,6 +55,7 @@ pub struct Parts {
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
     pub working_trees: WorkingTrees,
+    pub work_files: WorkFiles,
     pub programs: Arc<dyn AgentPrograms>,
     pub changes: Arc<Changes>,
     pub version: String,
@@ -70,6 +72,7 @@ pub struct Engine {
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     working_trees: WorkingTrees,
+    work_files: WorkFiles,
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
     ticks: AtomicU32,
@@ -106,8 +109,19 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, window, files, git, working_trees, programs, changes, version } =
-            parts;
+        let Parts {
+            workspaces,
+            sessions,
+            teams,
+            window,
+            files,
+            git,
+            working_trees,
+            work_files,
+            programs,
+            changes,
+            version,
+        } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
@@ -120,6 +134,7 @@ impl Engine {
             files,
             git,
             working_trees,
+            work_files,
             programs,
             changes,
             ticks: AtomicU32::new(0),
@@ -370,6 +385,23 @@ impl Engine {
             return Err(Failure::new(FailureKind::NotFound, message));
         }
         Ok((workspace, project))
+    }
+
+    /// Where the files of a workspace are, with or without git.
+    fn place_of(&self, id: &WorkspaceId) -> Result<work_files::Place, Failure> {
+        let workspace = self.workspace(id)?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        let view = self.view();
+        let own = view.workspaces.iter().filter(|other| other.project == workspace.project);
+        Ok(work_files::Place {
+            skip: work_files::nested(&workspace.path, own.map(|other| &other.path)),
+            nested: work_files::nested(&workspace.path, view.workspaces.iter().map(|other| &other.path)),
+            workspace: workspace.id,
+            root: workspace.path,
+        })
     }
 
     /// Folder a terminal starts in when only the workspace is known.
@@ -717,6 +749,10 @@ impl Engine {
                 }
                 result?;
                 Reply::Done
+            }
+            Request::Files { workspace, ask } => {
+                let place = self.place_of(&workspace)?;
+                Reply::Files(self.work_files.answer(&place, ask)?)
             }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),
             Request::RestartSession { session, size } => {

@@ -524,3 +524,23 @@ fn given_changed_file_when_it_is_written_again_then_its_stamp_tells_even_if_the_
     // Then
     assert_eq!((before.lines, before.stamp != after.stamp), (after.lines, is_other));
 }
+
+#[test]
+fn given_ignored_files_when_asking_about_a_folder_then_only_those_are_named() {
+    // Given
+    let repo = repo();
+    repo.write(".gitignore", "dist/\n*.log\n");
+    repo.write("dist/deep/a.js", "");
+    repo.write("caf\u{e9} \n.log", "");
+
+    // When
+    let asked = paths(&["dist", "dist/deep/a.js", "caf\u{e9} \n.log", "packages", "not-there.rs"]);
+    let ignored = repo.git.ignored(&repo.dir(), &asked).unwrap();
+    let none = repo.git.ignored(&repo.dir(), &paths(&["packages"])).unwrap();
+    let outside = repo.git.ignored(&CanonicalPath::new("/").unwrap(), &paths(&["etc"]));
+
+    // Then
+    assert_eq!(ignored, paths(&["dist", "dist/deep/a.js", "caf\u{e9} \n.log"]).into_iter().collect());
+    assert!(none.is_empty());
+    assert!(outside.is_err());
+}

@@ -1,5 +1,6 @@
 //! Lists, compares, stages, and discards the changes of a working tree.
 
+use std::collections::HashSet;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -353,6 +354,17 @@ impl SourceControl for SystemGit {
         // What is staged does not change with the file.
         stamp_disk(worktree, tree.files.iter_mut().filter(|file| file.area != Area::Staged));
         Ok(tree)
+    }
+
+    fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError> {
+        let input = Some(separated_by_zero(paths.iter()));
+        let found = self
+            .call(Invocation { input, ..Invocation::read(worktree.as_path(), &["check-ignore", "-z", "--stdin"]) })?;
+        // It also fails when it ignores none of them.
+        if !found.success && !found.stderr.is_empty() {
+            return Err(failed("check-ignore", found.stderr));
+        }
+        Ok(found.stdout.split(|byte| *byte == 0).filter(|it| !it.is_empty()).map(output_path).collect())
     }
 
     fn versions(

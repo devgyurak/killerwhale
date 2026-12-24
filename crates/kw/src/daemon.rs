@@ -14,6 +14,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
+use kw_app::files::WorkFiles;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
@@ -23,7 +24,7 @@ use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
-use kw_host::{RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
+use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
 use kw_term::PtyTerminals;
@@ -86,6 +87,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let window = Window::open(store.clone());
     let git = Arc::new(SystemGit::default());
     let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
+    let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
     let ports = Ports {
@@ -106,6 +108,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         files,
         git,
         working_trees,
+        work_files,
         programs,
         changes,
         version,
