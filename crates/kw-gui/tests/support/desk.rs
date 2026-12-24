@@ -13,6 +13,7 @@ use kw_core::id::SessionId;
 use kw_core::languages::Tool;
 use kw_core::layout::{Content, Tab};
 use kw_core::project::Project;
+use kw_core::removal::{Known, RemovalFacts};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
 use kw_gui::ghostty::{Color, Settings};
@@ -372,4 +373,26 @@ impl Desk {
 
 pub fn selected(id: &str) -> Ui {
     Ui { selected: Some(kw_core::id::WorkspaceId::new(id)), ..Ui::default() }
+}
+
+/// Of a worktree with a terminal and changes.
+pub fn facts() -> RemovalFacts {
+    let (none, no) = (Known::Yes(0), Known::Yes(false));
+    RemovalFacts {
+        is_main: false,
+        is_folder_project: false,
+        locked: false,
+        missing: false,
+        contains_other_worktree: false,
+        live_sessions: Known::Yes(1),
+        outside_programs: none,
+        uncommitted: Known::Yes(4),
+        orphan_commits: none,
+        unpushed_commits: none,
+        ignored_files: none,
+        operation_in_progress: no,
+        submodules: no,
+        hidden_changes: no,
+        unsaved_files: 0,
+    }
 }

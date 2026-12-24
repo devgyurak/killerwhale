@@ -371,6 +371,12 @@ impl Languages {
         self.files.remove(path);
     }
 
+    /// The folder is about to go away. A server could still write into it, such as what it has compiled.
+    pub fn leave(&mut self, folder: &Path) {
+        self.servers.retain(|server| !server.root.starts_with(folder));
+        self.files.retain(|path, _| !path.starts_with(folder));
+    }
+
     /// Agents and others have changed these files of a workspace.
     pub fn changed_on_disk(&self, workspace: &Path, paths: &[PathBuf]) {
         let paths: Vec<_> = paths.iter().map(|path| workspace.join(path)).collect();

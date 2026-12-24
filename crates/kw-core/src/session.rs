@@ -142,6 +142,25 @@ pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[S
     is_ours(arguments) || (waits && arguments.iter().skip(1).all(is_plain))
 }
 
+/// What the daemon calls itself in the list of processes.
+pub const DAEMON: &str = "killerwhale-daemon";
+
+/// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, and
+/// what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
+/// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
+pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
+    // What a hook of git runs is work of the user.
+    let mut is_git = true;
+    for arguments in line {
+        match program(arguments) {
+            "killerwhale" => return true,
+            DAEMON => return is_git && !has_terminal,
+            name => is_git &= name == "git",
+        }
+    }
+    false
+}
+
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
 /// keyboard protocol of kitty sends them?
 pub fn is_interrupt(typed: &[u8]) -> bool {
@@ -375,6 +394,32 @@ mod tests {
 
         // Then
         assert_eq!(bystander, expected);
+    }
+
+    #[rstest]
+    #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
+    #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
+    #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
+    #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]
+    #[case::git_in_a_terminal("git rebase < killerwhale-daemon", true, false)]
+    #[case::git_of_somebody_else("git gc < launchd", false, false)]
+    #[case::language_server("cargo check < rust-analyzer < /Applications/a/killerwhale < -zsh", true, true)]
+    #[case::terminal_of_a_daemon_the_window_has_started("claude < killerwhale-daemon < killerwhale", true, false)]
+    #[case::nothing_of_ours("node server.js < -zsh < login", true, false)]
+    fn given_program_and_what_started_it_when_its_folder_goes_away_then_only_our_helpers_do_not_care(
+        #[case] line: &str,
+        #[case] has_terminal: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let words = |command: &str| command.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let line: Vec<_> = line.split(" < ").map(words).collect();
+
+        // When
+        let is_helper = is_helper(has_terminal, line.iter().map(Vec::as_slice));
+
+        // Then
+        assert_eq!(is_helper, expected);
     }
 
     #[test]
