@@ -1,6 +1,7 @@
 //! Saves a working tree as two commits and brings it back. Never changes the user's index or working tree.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -71,13 +72,18 @@ fn folder_at(path: &Path) -> std::io::Result<Folder> {
 
 /// Marks the folder with the kept files as that of the archive.
 pub(crate) fn mark_kept(aside: &Path, snapshot: &Snapshot) {
-    // Without it the folder is still known, as long as it is not a copy.
-    let _ = std::fs::write(aside.join(KEPT), &snapshot.work);
+    // Without it the folder is still known, as long as it is not a copy. A file of the user may have that name.
+    let mark = std::fs::File::options().write(true).create_new(true).open(aside.join(KEPT));
+    let _ = mark.and_then(|mut mark| mark.write_all(snapshot.work.as_bytes()));
+}
+
+fn is_marked(place: &Path, snapshot: &Snapshot) -> bool {
+    std::fs::read_to_string(place.join(KEPT)).is_ok_and(|work| work == snapshot.work)
 }
 
 /// Is it the folder of the archived worktree, and not one that somebody made there since then?
 pub(crate) fn is_left_by(place: &Path, snapshot: &Snapshot) -> bool {
-    if std::fs::read_to_string(place.join(KEPT)).is_ok_and(|work| work == snapshot.work) {
+    if is_marked(place, snapshot) {
         return true;
     }
     let same = |now: Folder, then: Folder| (now.inode, now.created) == (then.inode, then.created);
@@ -275,7 +281,9 @@ impl SystemGit {
         }
         // From here on the mark in the worktree counts.
         let _ = std::fs::remove_file(&started);
-        let _ = std::fs::remove_file(aside.join(KEPT));
+        if is_marked(&aside, snapshot) {
+            let _ = std::fs::remove_file(aside.join(KEPT));
+        }
         match merge(&aside, path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failed("bring back ignored files", e)),
             _ => Ok(()),

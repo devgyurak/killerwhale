@@ -139,11 +139,7 @@ impl Engine {
         let view = self.view();
         // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
         let started = |dir: &Path| {
-            let dir = CanonicalPath::new(dir).ok()?;
-            // Somebody may have changed the letter case of a name on the way, which leaves it the same folder.
-            let ignores_case = self.files.ignores_case(dir.as_path());
-            let now = self.files.canonicalize_lossy(dir.as_path()).ok();
-            let dir = now.filter(|now| now.may_have_been(&dir, ignores_case)).unwrap_or(dir);
+            let dir = self.unmoved(dir).or_else(|| CanonicalPath::new(dir).ok())?;
             Some(project::owner(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
@@ -185,6 +181,14 @@ impl Engine {
             archives: view.archives.clone(),
             sessions: self.sessions.all(),
         }
+    }
+
+    /// A folder that had no links on its way, as it is written now. None when it has some now, which lead elsewhere.
+    fn unmoved(&self, dir: &Path) -> Option<CanonicalPath> {
+        let dir = CanonicalPath::new(dir).ok()?;
+        // Somebody may have changed the letter case of a name on the way, which leaves it the same folder.
+        let ignores_case = self.files.ignores_case(dir.as_path());
+        self.files.canonicalize_lossy(dir.as_path()).ok().filter(|now| now.may_have_been(&dir, ignores_case))
     }
 
     /// The folder without links. A link on the way may lead somewhere else later, while a program stays where it started.
@@ -399,9 +403,16 @@ impl Engine {
                 }
                 let last = self.sessions.get(&session)?;
                 // Agents delete folders they once worked in.
-                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir };
+                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
                 let dir = self.real(&dir)?;
                 let workspace = self.current_owner_of(&dir)?;
+                // It has no links, so one that is there now has the place of a folder that is gone.
+                let is_replaced = self.unmoved(&last.start_dir).is_none();
+                if is_replaced && workspace.as_ref().map(|w| &w.id) != last.workspace.as_ref() {
+                    let message = "the folder of this terminal is gone, and a link to another worktree has its place. Start \
+                                   a new terminal where you want it";
+                    return Err(Failure::new(FailureKind::Conflict, message));
+                }
                 self.sessions.restart(&session, dir, workspace.as_ref(), size)?;
                 self.assign();
                 Reply::Session(self.sessions.get(&session)?)
