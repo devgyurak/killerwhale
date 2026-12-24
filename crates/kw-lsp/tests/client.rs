@@ -144,7 +144,7 @@ fn given_problems_when_the_server_reports_them_then_their_places_count_letters()
     server.hear("textDocument/didOpen");
     let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 4}});
     let problems = |version: i64| {
-        let items = json!([{"range": range, "message": "unknown"}, {"message": "without a place"}]);
+        let items = json!([{"range": range, "message": format!("of {version}")}, {"message": "without a place"}]);
         let params = json!({"uri": "file:///code/shop/a.rs", "version": version, "diagnostics": items});
         json!({"method": "textDocument/publishDiagnostics", "params": params})
     };
@@ -157,7 +157,7 @@ fn given_problems_when_the_server_reports_them_then_their_places_count_letters()
     // Then
     let (path, places) = problems_in(heard);
     assert_eq!(path, Path::new(FILE));
-    assert_eq!(places, [(Position::new(0, 2), "unknown".to_owned())]);
+    assert_eq!(places, [(Position::new(0, 2), "of 1".to_owned())]);
     assert!(events.try_recv().is_err());
 }
 
@@ -168,6 +168,111 @@ fn problems_in(event: Event) -> (PathBuf, Vec<(Position, String)>) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn given_shown_file_when_it_is_saved_changed_elsewhere_and_closed_then_the_server_hears_each_of_it() {
+    // Given
+    let (client, mut server, _events) = ready(&all());
+    let (file, gone) = (Path::new(FILE), PathBuf::from("/code/shop/gone.rs"));
+    client.show(file, "rust", "abc\n");
+    server.hear("textDocument/didOpen");
+    let was_open = client.has_documents();
+
+    // When
+    client.saved(&gone);
+    client.saved(file);
+    client.changed_on_disk(&[]);
+    client.changed_on_disk(&["/".into(), gone.clone()]);
+    client.close(&gone);
+    client.close(file);
+    let heard = ["textDocument/didSave", "workspace/didChangeWatchedFiles", "textDocument/didClose"];
+    let heard = heard.map(|method| server.hear(method)["params"].take());
+
+    // Then
+    let about = json!({"textDocument": {"uri": "file:///code/shop/a.rs"}});
+    let changes = json!([{"uri": "file:///", "type": 2}, {"uri": "file:///code/shop/gone.rs", "type": 3}]);
+    assert_eq!(heard, [about.clone(), json!({"changes": changes}), about]);
+    assert_eq!((was_open, client.has_documents()), (true, false));
+}
+
+/// It is told about the files that are open when it is ready, and about nothing before.
+#[test]
+fn given_server_that_is_not_ready_when_files_change_then_it_hears_nothing_of_it() {
+    // Given
+    let (client, mut server, _events) = connect();
+    let file = Path::new(FILE);
+    client.show(file, "rust", "abc\n");
+
+    // When
+    client.saved(file);
+    client.changed_on_disk(&[FILE.into()]);
+    client.close(file);
+    let question = server.hear("initialize");
+    server.answer(&question, &json!({"capabilities": all()}));
+    client.show(Path::new("/code/shop/b.rs"), "rust", "");
+
+    // Then
+    server.hear("initialized");
+    server.hear("workspace/didChangeConfiguration");
+    let shown = server.hear("textDocument/didOpen");
+    assert_eq!(shown["params"]["textDocument"]["uri"], "file:///code/shop/b.rs");
+}
+
+#[rstest]
+#[case::with_tabs(true, false)]
+#[case::with_spaces(false, true)]
+fn given_file_when_formatting_then_the_server_knows_how_it_is_indented(#[case] has_tabs: bool, #[case] spaces: bool) {
+    // Given
+    let (client, mut server, _events) = ready(&json!({"documentFormattingProvider": true}));
+    client.show(Path::new(FILE), "rust", "\u{1f40b}  x\n");
+    server.hear("textDocument/didOpen");
+
+    // When
+    let answer = client.format(Path::new(FILE), 4, has_tabs);
+    let question = server.hear("textDocument/formatting");
+    let range = json!({"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 3}});
+    server.answer(&question, &json!([{"range": range, "newText": ""}]));
+
+    // Then
+    assert_eq!(question["params"]["options"], json!({"tabSize": 4, "insertSpaces": spaces}));
+    assert_eq!(wait(&answer).unwrap()[0].range.start, Position::new(0, 1));
+}
+
+/// A server refuses to be asked after a letter that it has not named.
+#[rstest]
+#[case::named(Some("."), json!({"triggerKind": 2, "triggerCharacter": "."}))]
+#[case::not_named(Some("x"), json!({"triggerKind": 1}))]
+#[case::by_a_key(None, json!({"triggerKind": 1}))]
+fn given_typed_letter_when_asking_for_completions_then_it_is_told_only_if_the_server_waits_for_it(
+    #[case] typed: Option<&str>,
+    #[case] expected: Value,
+) {
+    // Given
+    let (client, mut server, _events) = ready(&json!({"completionProvider": {"triggerCharacters": [":", "."]}}));
+    client.show(Path::new(FILE), "rust", "a.\n");
+    server.hear("textDocument/didOpen");
+
+    // When
+    let _answer = client.completions(Path::new(FILE), Position::new(0, 2), typed);
+
+    // Then
+    assert_eq!(server.hear("textDocument/completion")["params"]["context"], expected);
+}
+
+#[test]
+fn given_running_server_when_the_client_goes_then_it_is_asked_to_end() {
+    // Given
+    let (client, mut server, _events) = ready(&all());
+
+    // When
+    drop(client);
+
+    // Then
+    let last = server.hear("shutdown");
+    assert!(last["id"].is_u64(), "{last}");
+    server.hear("exit");
+    assert_eq!(server.input.read(&mut [0]).unwrap(), 0);
 }
 
 #[test]
@@ -228,11 +333,13 @@ fn given_server_with_questions_when_it_asks_then_it_gets_settings_and_an_error_f
     // When
     server.say(&json!({"id": "s1", "method": "workspace/configuration", "params": {"items": [{}, {}]}}));
     server.say(&json!({"id": 7, "method": "something/else"}));
-    let answers = [server.read(), server.read()];
+    server.say(&json!({"id": 8, "method": "workspace/workspaceFolders"}));
+    let answers = [server.read(), server.read(), server.read()];
 
     // Then
     assert_eq!((&answers[0]["id"], &answers[0]["result"]), (&json!("s1"), &json!([{"a": 1}, {"a": 1}])));
     assert_eq!((&answers[1]["id"], &answers[1]["error"]["code"]), (&json!(7), &json!(-32601)));
+    assert_eq!(answers[2]["result"], json!([{"uri": "file:///code/shop", "name": "shop"}]));
 }
 
 #[test]
