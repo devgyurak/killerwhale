@@ -102,7 +102,11 @@ pub fn run(
     }
     let input = if call.input.is_some() { Stdio::piped() } else { Stdio::null() };
     command.args(&call.args).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let mut child = command.spawn().map_err(|e| GitError::Unavailable(e.to_string()))?;
+    let mut child = command.spawn().map_err(|e| match call.dir.filter(|dir| !dir.is_dir()) {
+        // The system says the same as when there is no git.
+        Some(dir) => GitError::Unavailable(format!("the folder {} is gone", dir.display())),
+        None => GitError::Unavailable(e.to_string()),
+    })?;
     if let (Some(mut pipe), Some(input)) = (child.stdin.take(), call.input) {
         // On its own thread, because git may write before it has read everything. It ends with git, which holds the other
         // end, and a failure to write shows in what git does.
@@ -119,7 +123,9 @@ pub fn run(
     if stdout.is_cut_off {
         return Err(GitError::Failed { command: name, message: "output was too large".into() });
     }
-    let stderr = String::from_utf8_lossy(&stderr.bytes).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&stderr.bytes);
+    // Some commands add all of their options, which say nothing about what went wrong.
+    let stderr = stderr.split("\nusage: ").next().unwrap_or_default().trim().to_owned();
     Ok(Output { success: status.success(), stdout: stdout.bytes, stderr })
 }
 
@@ -227,5 +233,22 @@ mod tests {
         assert_eq!((output.success, output.stdout.len(), output.stderr.as_str()), (true, 3_000_000, "late"));
         let left = std::fs::read_to_string(folder.path().join("pid")).unwrap();
         assert!(Command::new("kill").arg(left.trim()).status().unwrap().success(), "it waited for the process");
+    }
+
+    /// `git diff` does so in a folder that is no repository any more, as while a worktree is being deleted.
+    #[test]
+    fn given_command_that_fails_with_all_of_its_options_when_running_then_only_the_reason_is_kept() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let ceiling = [("GIT_CEILING_DIRECTORIES".to_owned(), folder.path().as_os_str().to_owned())];
+        let call = Invocation::read(folder.path(), &["diff", "--numstat", "HEAD"]);
+
+        // When
+        let output = run(OsStr::new("git"), &ceiling, WRITE_TIMEOUT, call).unwrap();
+
+        // Then
+        assert!(!output.success);
+        assert!(output.stderr.starts_with("warning: Not a git repository"), "{}", output.stderr);
+        assert_eq!(output.stderr.lines().count(), 1, "{}", output.stderr);
     }
 }
