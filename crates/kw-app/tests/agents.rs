@@ -965,6 +965,43 @@ fn given_agent_in_the_background_when_the_daemon_died_then_the_one_started_last_
     assert_eq!(agent.conversation.as_deref(), Some("c2"));
 }
 
+/// An agent whose daemon died, as the next daemon sees it.
+fn outlived(s: &Setup) -> Agents {
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+    open(&s.ports)
+}
+
+#[test]
+fn given_agent_that_outlived_its_daemon_when_asking_then_it_is_named_until_it_ends() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+
+    // When
+    let going_on = agents.outlived_in(&session());
+    let processes = s.processes.clone();
+    *s.clock.1.lock().unwrap() = Some(Box::new(move || processes.end(200)));
+    let ended_meanwhile = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!((going_on, ended_meanwhile), (Some((AgentKind::Claude, 200)), None));
+}
+
+#[test]
+fn given_number_of_an_ended_agent_that_another_program_has_when_asking_then_nothing_is_left() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+    s.processes.become_program(200, "vim notes");
+
+    // When
+    let left = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!(left, None);
+}
+
 /// None when nobody can tell.
 fn living(s: &Setup, id: &WorkspaceId) -> Option<usize> {
     if let Known::Yes(agents) = s.agents.living_in(id) { Some(agents.len()) } else { None }
