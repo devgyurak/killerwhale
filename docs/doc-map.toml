@@ -44,6 +44,11 @@ code = ["crates/kw-term/**", ".cargo/config.toml"]
 docs = ["docs/architecture.md"]
 
 [[rule]]
+why = "How agents are recognized, started, and made to report"
+code = ["crates/kw-agents/**", "crates/kw-core/src/agent.rs", "crates/kw-core/src/agent/**", "crates/kw-app/src/agents.rs"]
+docs = ["docs/architecture.md", "docs/orca-parity.md"]
+
+[[rule]]
 why = "Daemon, socket, and command line"
 code = ["crates/kw-ipc/**", "crates/kw/**"]
 docs = ["docs/architecture.md"]

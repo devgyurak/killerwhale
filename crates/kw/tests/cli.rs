@@ -567,6 +567,386 @@ fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_
     assert!(current.contains(".claude/worktrees/task"), "{current}");
 }
 
+/// An agent that reports like the real one: it takes a prompt, works, and is done.
+const AGENT: &str = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell SessionStart
+echo "agent in $(pwd) with $*"
+while read -r line; do
+    tell UserPromptSubmit
+    echo "working on $line"
+    tell Stop
+done
+"#;
+
+impl World {
+    fn with_agent() -> Self {
+        let world = Self::new();
+        std::fs::create_dir_all(world.path("tools")).unwrap();
+        std::fs::write(world.path("tools/claude"), AGENT).unwrap();
+        std::fs::write(world.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(world.path("tools/claude"), executable).unwrap();
+        world
+    }
+
+    /// Workspace of the agent in a terminal, once it has one.
+    fn until_placed(&self, terminal: &str) -> String {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let agents: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "agent", "list"])).unwrap();
+            if let Some(workspace) = find(&agents, |agent| agent["session"] == terminal)["workspace"].as_str() {
+                return workspace.to_owned();
+            }
+            assert!(Instant::now() < until, "the agent never got a workspace");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    /// Whoever runs the tests may have agents of their own.
+    fn until_listed(&self, text: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        let home = self.path("").display().to_string();
+        let is_ours = |line: &str| line.contains(&home) && line.contains(text);
+        while !self.kw("", &["agent", "list"]).lines().any(is_ours) {
+            assert!(Instant::now() < until, "no agent was ever {text}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+#[test]
+fn given_agent_started_in_a_subfolder_when_prompting_it_then_it_answers_and_belongs_to_the_worktree() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let folder = world.path("kw/worktrees/app/fix/packages/web");
+    let folder = folder.to_str().unwrap();
+
+    // When
+    let terminal = world.id("", &["agent", "start", "claude", "--dir", folder]);
+    world.until_listed("idle");
+    let done = world.kw("", &["agent", "send", "claude", "the login", "--wait", "--timeout", "20"]);
+
+    // Then
+    assert!(done.contains("done") && done.contains(folder), "{done}");
+    world.until_shown(&terminal, "the login");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let workspace = world.kw("kw/worktrees/app/fix", &["worktree", "current"]);
+    let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
+    assert_eq!(Some(agent["workspace"].as_str().unwrap()), workspace.split_whitespace().next());
+}
+
+#[rstest]
+#[case::by_name("", "fix", "kw/worktrees/app/fix")]
+#[case::by_its_path("", "kw/worktrees/app/fix", "kw/worktrees/app/fix")]
+#[case::by_a_folder_below("", "kw/worktrees/app/fix/packages/web", "kw/worktrees/app/fix/packages/web")]
+#[case::by_a_dot("kw/worktrees/app/fix/packages", ".", "kw/worktrees/app/fix/packages")]
+fn given_worktree_named_in_some_way_when_starting_an_agent_then_it_starts_in_the_folder_that_was_named(
+    #[case] from: &str,
+    #[case] named: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let named = if_path(&world, named);
+
+    // When
+    let terminal = world.id(from, &["agent", "start", "claude", "--worktree", &named]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let real = world.path(expected).canonicalize().unwrap();
+    let session = find(&state["sessions"], |s| s["id"] == terminal.as_str());
+    assert_eq!(session["start_dir"].as_str(), real.to_str());
+    assert_eq!(session["workspace"], find(&state["workspaces"], |w| w["is_main"] == false)["id"]);
+}
+
+/// A failure tells nothing about the folder, so it must not be remembered. The worktree around it is not the answer
+/// either.
+#[rstest]
+#[case::next_to_the_repository("../wt", "wt")]
+#[case::inside_the_repository("trees/wt", "app/trees/wt")]
+fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then_it_belongs_there(
+    #[case] tree: &str,
+    #[case] place: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let (path, broken) = (std::env::var("PATH").unwrap(), world.path("git-is-broken"));
+    let git = format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nPATH='{path}' exec git \"$@\"\n", broken.display());
+    std::fs::write(world.path("tools/git"), git).unwrap();
+    std::fs::set_permissions(world.path("tools/git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut add = world.command(&world.path("app"), &["project", "add"]);
+    let added = add.env("PATH", format!("{}:{path}", world.path("tools").display())).status().unwrap();
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    git.current_dir(world.path("app")).args(["worktree", "add", "-q", tree]).status().unwrap();
+    std::fs::write(&broken, "").unwrap();
+    let start = format!("cd {tree}/packages/web && exec '{}'", world.path("tools/claude").display());
+    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
+    world.until_listed("wt/packages/web");
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let before = find(&agents, |agent| agent["session"] == terminal.as_str())["workspace"].clone();
+
+    // When
+    std::fs::remove_file(&broken).unwrap();
+    let workspace = world.until_placed(&terminal);
+
+    // Then
+    assert!(added.success());
+    assert!(before.is_null(), "{before}");
+    assert_eq!(Some(workspace.as_str()), world.kw(place, &["worktree", "current"]).split_whitespace().next());
+}
+
+/// Nothing has told killerwhale about the worktree, so finding the agent also has to find the worktree.
+#[test]
+fn given_worktree_made_with_git_when_an_agent_is_started_in_its_subfolder_from_an_open_terminal_then_it_belongs_there()
+{
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    let mut git = Command::new("git");
+    isolated(&mut git, &world.path(""));
+    let added = git.current_dir(world.path("app")).args(["worktree", "add", "-q", "../wt"]).status().unwrap();
+    let start = "cd ../wt/packages/web && exec ../../../tools/claude";
+
+    // When
+    let terminal = world.id("app", &["terminal", "create", "--", "/bin/sh", "-c", start]);
+    world.until_listed("wt/packages/web");
+
+    // Then
+    assert!(added.success());
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let workspace = world.kw("wt", &["worktree", "current"]);
+    let agent = find(&agents, |agent| agent["session"] == terminal.as_str());
+    assert_eq!(agent["workspace"].as_str(), workspace.split_whitespace().next());
+}
+
+#[test]
+fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_its_terminal() {
+    // Given
+    let world = World::with_agent();
+    // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
+    // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
+    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
+
+    // When
+    let mut terminals: Vec<_> = std::thread::scope(|scope| {
+        let started = [(); 6].map(|()| scope.spawn(start));
+        started.map(|agent| agent.join().unwrap()).into()
+    });
+    world.kw("", &["agent", "list"]);
+
+    // Then
+    let agents: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    // Whoever runs the tests may have agents of their own.
+    let home = world.path("app");
+    let ours = agents.as_array().unwrap().iter().filter(|a| Path::new(a["cwd"].as_str().unwrap()).starts_with(&home));
+    let mut places: Vec<_> = ours.map(|a| a["session"].as_str().unwrap_or("nowhere").to_owned()).collect();
+    places.sort();
+    terminals.sort();
+    assert_eq!(places, terminals);
+}
+
+#[test]
+fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
+    // Given
+    let world = World::with_agent();
+    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
+    let listed = world.kw("", &["agent", "list"]);
+
+    // When
+    let refused = world.refusal("", &["agent", "send", "codex", "the login"]);
+    world.kw("", &["agent", "send", "codex", "the login", "--unsure"]);
+
+    // Then
+    assert!(listed.contains("codex") && listed.contains("app/packages/web"), "{listed}");
+    assert!(refused.contains("has not told what it is doing"), "{refused}");
+    world.until_shown(&terminal, "the login");
+}
+
+#[test]
+fn given_suspended_agent_when_prompting_it_then_the_shell_in_front_does_not_get_the_prompt() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app", &["terminal", "create"]);
+    world.kw("", &["terminal", "send", &terminal, "claude", "--enter"]);
+    world.until_listed("idle");
+    world.kw("", &["terminal", "send", &terminal, "\u{1a}"]);
+    world.kw("", &["terminal", "send", &terminal, "echo in the $((40 + 2)) shell", "--enter"]);
+    world.until_shown(&terminal, "in the 42 shell");
+
+    // When
+    let refused = world.refusal("", &["agent", "send", "claude", "touch hacked"]);
+
+    // Then
+    assert!(refused.contains("not in front"), "{refused}");
+    assert!(!world.kw("", &["terminal", "read", &terminal]).contains("hacked"));
+}
+
+#[test]
+fn given_startup_file_that_replaces_the_shell_when_starting_an_agent_then_the_user_is_warned() {
+    // Given
+    let world = World::with_agent();
+    std::fs::write(world.path(".profile"), "exec sleep 600\n").unwrap();
+
+    // When
+    let started = world.run("app", &["agent", "start", "claude", "fix it"]);
+
+    // Then
+    let warning = String::from_utf8(started.stderr).unwrap();
+    assert!(started.status.success() && warning.contains("no agent has started"), "{warning}");
+}
+
+#[test]
+fn given_daemon_that_hangs_when_a_hook_runs_then_the_agent_goes_on_soon() {
+    // Given
+    let world = World::new();
+    world.kw("", &["daemon", "start"]);
+    let pid = world.daemon_pid().to_string();
+    let signal = |name: &str| Command::new("kill").args([name, &pid]).status().unwrap();
+    signal("-STOP");
+    let started = Instant::now();
+
+    // When
+    let code = world.run("app", &["hook", "codex"]).status.code();
+    let took = started.elapsed();
+    signal("-CONT");
+
+    // Then
+    assert_eq!(code, Some(0));
+    // One second, and what a busy machine adds.
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// Another worktree is where the agent was started, and removing that one must not end the agent.
+#[test]
+fn given_agent_in_a_moved_worktree_when_another_takes_the_old_place_then_the_agent_stays_with_its_own() {
+    // Given
+    let world = World::with_agent();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("trees/fix/packages/web");
+    world.git("app", &["worktree", "move", "trees/fix", "trees/moved"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "new", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let placed = world.until_placed(&terminal);
+    let other = world.id("app/trees/fix", &["worktree", "current"]);
+
+    // When
+    world.kw("", &["worktree", "rm", &other, "--lose", "running"]);
+
+    // Then
+    assert_eq!(Some(&*placed), world.kw("app/trees/moved", &["worktree", "current"]).split_whitespace().next());
+    world.until_listed("trees/moved/packages/web");
+}
+
+#[test]
+fn given_agent_in_a_worktree_when_removing_it_with_what_runs_there_then_one_command_is_enough() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let web = world.path("kw/worktrees/app/fix/packages/web");
+    let terminal = world.id(web.to_str().unwrap(), &["agent", "start", "claude"]);
+    world.until_placed(&terminal);
+
+    // When
+    world.kw("", &["worktree", "rm", "fix", "--lose", "running"]);
+
+    // Then
+    assert!(!web.exists());
+}
+
+/// Codex has no hooks unless the user installs them.
+#[test]
+fn given_agent_that_never_told_its_conversation_when_restarting_its_terminal_then_it_starts_again() {
+    // Given
+    let world = World::with_agent();
+    let silent = |text: &str| format!("#!/bin/sh\necho \"{text}\"\nread -r line\n");
+    std::fs::rename(world.path("tools/claude"), world.path("tools/codex")).unwrap();
+    std::fs::write(world.path("tools/codex"), silent("first run")).unwrap();
+    let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
+    world.until_shown(&terminal, "first run");
+    world.until_listed("codex");
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    std::fs::write(world.path("tools/codex"), silent("second run in $(pwd)")).unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "second run in");
+}
+
+#[test]
+fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversation_goes_on() {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+
+    // When
+    let listed = world.kw("", &["agent", "list"]);
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success() && listed.contains("cut off"), "{listed}");
+    world.until_shown(&terminal, "--resume talk-1");
+    world.until_listed("idle");
+}
+
+/// The terminal itself was started elsewhere, so its own folder is still there.
+#[test]
+fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restarting_then_the_agent_is_not_resumed_there()
+ {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("app", &["project", "refresh", "app"]);
+    let (web, agent) = (world.path("app/trees/fix/packages/web"), world.path("tools/claude"));
+    let start = format!("cd '{}' && exec '{}'", web.display(), agent.display());
+    let terminal = world.id("", &["terminal", "create", "--", "/bin/sh", "-c", &start]);
+    world.until_placed(&terminal);
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    let refusal = world.refusal("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+#[test]
+fn given_no_daemon_or_nonsense_when_a_hook_runs_then_it_succeeds_and_starts_nothing() {
+    // Given
+    let world = World::new();
+    let calls: [&[&str]; 4] = [&["hook", "claude"], &["hook", "unknown", "--bad"], &["hook"], &["statusline"]];
+
+    // When
+    let codes = calls.map(|args| world.run("app", args).status.code());
+
+    // Then
+    assert_eq!(codes, [Some(0); 4]);
+    assert_eq!(world.kw("", &["daemon", "status"]), "not running");
+}
+
 #[test]
 fn given_daemon_started_by_an_agent_when_git_runs_a_hook_then_the_hook_does_not_see_the_agents_settings() {
     // Given
@@ -1264,6 +1644,30 @@ fn given_link_to_another_worktree_in_the_place_of_a_deleted_one_when_restarting_
 
     // Then
     assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+/// The folder the shell went to is another one than the folder it started in.
+#[test]
+fn given_link_to_another_worktree_where_the_shell_was_last_when_restarting_then_it_starts_where_it_began() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "release", "trees/release"]);
+    world.kw("", &["project", "refresh", &project]);
+    let web = world.path("app/trees/fix/packages/web");
+    let script = format!("printf '\\033]7;file://localhost{}\\007'; echo \"at ${{PWD##*/app/}}.\"", web.display());
+    let terminal = world.id("app/trees/fix", &["terminal", "create", "--", "sh", "-c", &script]);
+    world.until_ended(&terminal);
+    std::fs::remove_dir_all(&web).unwrap();
+    std::os::unix::fs::symlink(world.path("app/trees/release/packages/web"), &web).unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/fix.");
+    assert_eq!(place_of(&world, &terminal), world.path("app/trees/fix"));
 }
 
 #[test]

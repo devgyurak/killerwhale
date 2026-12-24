@@ -1,8 +1,10 @@
 //! Flows and ports. Adapters implement the real git, storage and terminals.
 
+pub mod agents;
 pub mod api;
 pub mod changes;
 pub mod engine;
 pub mod ports;
+pub mod prompts;
 pub mod sessions;
 pub mod workspaces;

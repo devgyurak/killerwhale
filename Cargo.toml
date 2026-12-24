@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 kw-core = { path = "crates/kw-core" }
+kw-agents = { path = "crates/kw-agents" }
 kw-app = { path = "crates/kw-app" }
 kw-git = { path = "crates/kw-git" }
 kw-host = { path = "crates/kw-host" }
@@ -19,13 +20,15 @@ kw-term = { path = "crates/kw-term" }
 
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
+indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "stdio", "system", "termios"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# The order of the user's own configuration files is kept when we add something to them.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 signal-hook = "0.4"
 thiserror = "2"
 unicode-normalization = "0.1"

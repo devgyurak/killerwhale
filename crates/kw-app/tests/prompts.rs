@@ -1,0 +1,325 @@
+//! What is typed when a prompt is sent to an agent, and when nothing may be.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use kw_app::agents::AgentPorts;
+use kw_app::changes::Changes;
+use kw_app::ports::TerminalNotice;
+use kw_app::prompts::Prompts;
+use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_core::agent::{Activity, AgentKind, Signal};
+use kw_core::id::{AgentId, WorkspaceId};
+use kw_core::session::GridSize;
+use rstest::rstest;
+use serde_json::json;
+use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
+
+const TYPED: &str = "\x1b[200~fix `it`\x1b[201~";
+const AGENT: u32 = 200;
+
+struct Setup {
+    sessions: Arc<Sessions>,
+    terminals: Arc<FakeTerminals>,
+    processes: Arc<FakeProcesses>,
+    clock: Arc<SetClock>,
+    agent: AgentId,
+}
+
+fn report(sessions: &Sessions, event: &str) {
+    let event = json!({"hook_event_name": event, "session_id": "c1"});
+    sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| sessions.places(), &|_| Some(None));
+}
+
+/// Ends the program in the only terminal and starts it again.
+fn restart(sessions: &Arc<Sessions>, terminals: &FakeTerminals) {
+    let id = sessions.all()[0].id.clone();
+    terminals.sinks.lock().unwrap()[0](TerminalNotice::Exited { code: Some(0), screen: None });
+    sessions.restart(&id, "/w/app".into(), None, None, None).unwrap();
+}
+
+/// An agent in front in a terminal. `event` is what its hook said last.
+fn setup(command: &str, event: Option<&str>) -> Setup {
+    let (store, clock) = (Arc::new(MemoryStore::default()), Arc::new(SetClock::default()));
+    let (terminals, processes) = (Arc::new(FakeTerminals::default()), Arc::new(FakeProcesses::default()));
+    let ids = Arc::new(Counter::default());
+    let ports = SessionPorts {
+        store: store.clone(),
+        screens: Arc::new(MemoryScreens::default()),
+        terminals: terminals.clone(),
+        clock: clock.clone(),
+        ids: ids.clone(),
+        processes: processes.clone(),
+        files: Arc::new(MovedFolders::default()),
+    };
+    let agents = AgentPorts { store, clock: clock.clone(), ids, processes: processes.clone() };
+    let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
+    let new = NewTerminal {
+        workspace: None,
+        dir: "/w/app".into(),
+        command: Vec::new(),
+        first: None,
+        name: None,
+        size: GridSize::DEFAULT,
+    };
+    sessions.create(new).unwrap();
+    processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    processes.run(AGENT, LEADER, LEADER, command, "/w/app/packages");
+    terminals.front.store(AGENT, Ordering::SeqCst);
+    sessions.agents().scan(&|| sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_app"))));
+    event.into_iter().for_each(|event| report(&sessions, event));
+    let agent = sessions.agents().all()[0].id.clone();
+    Setup { sessions, terminals, processes, clock, agent }
+}
+
+impl Setup {
+    fn send(&self, unsure: bool) -> Result<(), String> {
+        Prompts::default().send(&self.sessions, &self.agent, "fix `it`", unsure).map_err(|e| e.message)
+    }
+
+    fn typed(&self) -> String {
+        String::from_utf8(self.terminals.typed.lock().unwrap().clone()).unwrap()
+    }
+
+    fn after_typing(&self, run: impl FnOnce() + Send + 'static) {
+        *self.clock.1.lock().unwrap() = Some(Box::new(run));
+    }
+}
+
+#[test]
+fn given_agent_in_front_when_prompting_then_the_text_is_pasted_and_submitted_once() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[rstest]
+#[case::suspended("SessionStart", LEADER, "not in front")]
+#[case::asks_for_permission("PermissionRequest", AGENT, "waiting for an answer")]
+fn given_agent_that_would_not_read_it_when_prompting_then_nothing_is_typed(
+    #[case] event: &str,
+    #[case] front: u32,
+    #[case] reason: &str,
+) {
+    // Given
+    let s = setup("claude", Some(event));
+    s.terminals.front.store(front, Ordering::SeqCst);
+
+    // When
+    let refused = s.send(true).unwrap_err();
+
+    // Then
+    assert!(refused.contains(reason), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_agent_that_told_nothing_when_prompting_then_only_an_explicit_wish_types() {
+    // Given
+    let s = setup("claude", None);
+
+    // When
+    let refused = s.send(false).unwrap_err();
+    let typed = s.typed();
+    let sent = s.send(true);
+
+    // Then
+    assert!(refused.contains("has not told what it is doing"), "{refused}");
+    assert_eq!((typed.as_str(), sent, s.typed()), ("", Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_question_that_opens_after_the_paste_when_prompting_then_it_is_not_answered() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let sessions = s.sessions.clone();
+    s.after_typing(move || report(&sessions, "PermissionRequest"));
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), TYPED);
+}
+
+#[test]
+fn given_program_that_took_the_number_of_the_agent_when_prompting_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.end(AGENT);
+    s.processes.run(AGENT, LEADER, LEADER, "vim", "/w/app");
+
+    // When
+    let refused = s.send(false);
+
+    // Then
+    assert!(refused.is_err());
+    assert_eq!(s.typed(), "");
+}
+
+#[rstest]
+#[case::it_starts_to_work("UserPromptSubmit", "\r")]
+#[case::it_says_nothing("no event", "\r\r")]
+fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_while_nothing_happens(
+    #[case] event: &'static str,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let (sessions, typed) = (s.sessions.clone(), s.terminals.typed.clone());
+    let watcher = std::thread::spawn(move || {
+        support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
+        report(&sessions, event);
+    });
+
+    // When
+    let sent = s.send(false);
+    watcher.join().unwrap();
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}{expected}")));
+}
+
+#[test]
+fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_not_repeated() {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let (sessions, typed) = (s.sessions.clone(), s.terminals.typed.clone());
+    let somebody = std::thread::spawn(move || {
+        support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
+        sessions.input(&sessions.all()[0].id).unwrap().write_whole(b"rm").unwrap();
+    });
+
+    // When
+    let sent = s.send(false);
+    somebody.join().unwrap();
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\rrm")));
+}
+
+#[test]
+fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submitted() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let sessions = s.sessions.clone();
+    s.after_typing(move || sessions.input(&sessions.all()[0].id).unwrap().write_whole(b" and rm -r").unwrap());
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
+}
+
+/// The new program may be anything, also a shell.
+#[test]
+fn given_terminal_restarted_after_the_paste_when_prompting_then_enter_does_not_reach_the_new_program() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let (sessions, terminals) = (s.sessions.clone(), s.terminals.clone());
+    s.after_typing(move || restart(&sessions, &terminals));
+
+    // When
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
+    assert_eq!(s.typed(), TYPED);
+}
+
+#[test]
+fn given_question_when_the_user_presses_escape_and_nothing_follows_then_a_prompt_is_accepted_again() {
+    // Given
+    let s = setup("claude", Some("PermissionRequest"));
+    s.sessions.input(&s.sessions.all()[0].id).unwrap().write_all(b"\x1b", || true).unwrap();
+    s.clock.0.store(5_000, Ordering::SeqCst);
+
+    // When
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(None));
+    let activity = s.sessions.agents().get(&s.agent).unwrap().status.activity;
+    let sent = s.send(false);
+
+    // Then
+    assert!(matches!(activity, Activity::Done(_)), "{activity:?}");
+    assert_eq!(sent, Ok(()));
+}
+
+#[rstest]
+#[case::looks_the_same_when_it_asks("claude", "✳ Fix login", true)]
+#[case::looks_the_same_when_it_works("pi", "app", true)]
+#[case::says_when_it_asks("codex", "app", false)]
+fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_question_would_show(
+    #[case] command: &str,
+    #[case] title: &str,
+    #[case] is_refused: bool,
+) {
+    // Given
+    let s = setup(command, None);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
+}
+
+#[rstest]
+#[case::plain("/model")]
+#[case::behind_a_letter_that_is_not_pasted("\0/model")]
+fn given_command_of_the_agent_when_prompting_then_enter_is_not_repeated(#[case] text: &str) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+
+    // When
+    let sent = Prompts::default().send(&s.sessions, &s.agent, text, false);
+
+    // Then
+    assert!(sent.is_ok());
+    assert_eq!(s.typed(), "\x1b[200~/model\x1b[201~\r");
+}
+
+#[test]
+fn given_report_that_anything_could_have_printed_when_prompting_then_an_explicit_wish_is_needed() {
+    // Given
+    let s = setup("claude", None);
+    s.sessions.agents().heard(&s.sessions.all()[0].id, Signal::Working);
+
+    // When
+    let refused = s.send(false);
+
+    // Then
+    assert!(refused.unwrap_err().contains("may be asking something"));
+    assert_eq!(s.typed(), "");
+}
+
+#[rstest]
+#[case::spinner("\u{2802} Fix login", false)]
+#[case::rest_which_a_question_looks_like("✳ Fix login", true)]
+fn given_agent_whose_hooks_are_silent_for_long_when_prompting_then_only_a_working_title_is_enough(
+    #[case] title: &str,
+    #[case] is_refused: bool,
+) {
+    // Given
+    let s = setup("claude", Some("UserPromptSubmit"));
+    s.clock.0.store(125_000, Ordering::SeqCst);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
+}

@@ -428,6 +428,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -469,6 +471,7 @@ name = "kw"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "kw-agents",
  "kw-app",
  "kw-core",
  "kw-git",
@@ -483,6 +486,20 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+]
+
+[[package]]
+name = "kw-agents"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "kw-app",
+ "kw-core",
+ "rstest",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -910,6 +927,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

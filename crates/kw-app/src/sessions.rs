@@ -1,15 +1,17 @@
 //! Running terminals and the records of ended ones.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use kw_core::agent::Agent;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
-use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_ours};
+use kw_core::session::{GridSize, Session, SessionState, is_bystander, is_interrupt, is_ours};
 
+use crate::agents::{AgentPorts, Agents, Place};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
@@ -34,6 +36,8 @@ struct Live {
     terminal: Arc<dyn Terminal>,
     /// Output count at the last saved screen.
     saved_at: u64,
+    /// How often somebody has typed something.
+    typed: u64,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
 }
@@ -89,6 +93,7 @@ struct Inside {
 pub struct Sessions {
     ports: SessionPorts,
     changes: Arc<Changes>,
+    agents: Arc<Agents>,
     /// Added to the environment of every terminal.
     env: Vec<(String, String)>,
     table: Mutex<Table>,
@@ -110,6 +115,8 @@ pub struct NewTerminal<'a> {
     pub workspace: Option<&'a Workspace>,
     pub dir: PathBuf,
     pub command: Vec<String>,
+    /// Runs in the login shell first. Not repeated by a restart.
+    pub first: Option<Vec<String>>,
     pub name: Option<String>,
     pub size: GridSize,
 }
@@ -152,7 +159,7 @@ pub struct Move {
 }
 
 impl Move {
-    fn rebased(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn rebased(&self, path: &Path) -> Option<PathBuf> {
         rebased(path, self.from.as_path(), self.to.as_path())
     }
 }
@@ -165,7 +172,12 @@ fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 impl Sessions {
     /// Records that still say "running" belong to a daemon that is gone.
-    pub fn open(ports: SessionPorts, changes: Arc<Changes>, env: Vec<(String, String)>) -> Result<Self, Failure> {
+    pub fn open(
+        ports: SessionPorts,
+        agents: AgentPorts,
+        changes: Arc<Changes>,
+        env: Vec<(String, String)>,
+    ) -> Result<Self, Failure> {
         let mut records = BTreeMap::new();
         let mut updates = Vec::new();
         for (id, json) in ports.store.load(SESSION).map_err(stored)? {
@@ -178,7 +190,22 @@ impl Sessions {
             records.insert(session.id.clone(), session);
         }
         ports.store.commit(&updates).map_err(stored)?;
-        Ok(Self { ports, changes, env, table: Mutex::new(Table { records, ..Table::default() }) })
+        let agents = Arc::new(Agents::open(agents, changes.clone(), &records.keys().cloned().collect())?);
+        Ok(Self { ports, changes, agents, env, table: Mutex::new(Table { records, ..Table::default() }) })
+    }
+
+    pub fn agents(&self) -> &Arc<Agents> {
+        &self.agents
+    }
+
+    /// Where agents can be running.
+    pub fn places(&self) -> Vec<Place> {
+        let table = self.table();
+        let place = |(id, live): (&SessionId, &Live)| {
+            let title = table.records.get(id).map(|session| session.title.clone()).unwrap_or_default();
+            Some(Place { session: id.clone(), leader: live.terminal.leader()?, title })
+        };
+        table.live.iter().filter_map(place).collect()
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -225,7 +252,7 @@ impl Sessions {
             started_at: self.ports.clock.now(),
             state: SessionState::Running,
         };
-        self.start(session, new.workspace, None)
+        self.start(session, new.workspace, None, new.first)
     }
 
     /// Runs the command again in `dir`. `workspace` is the owner of `dir` now.
@@ -235,6 +262,7 @@ impl Sessions {
         dir: PathBuf,
         workspace: Option<&Workspace>,
         size: Option<GridSize>,
+        first: Option<Vec<String>>,
     ) -> Result<Session, Failure> {
         let mut session = self.get(id)?;
         if session.is_running() {
@@ -249,7 +277,7 @@ impl Sessions {
         session.state = SessionState::Running;
         // An unreadable screen only costs the old output.
         let previous = self.ports.screens.load(id).unwrap_or_default();
-        self.start(session, workspace, previous)
+        self.start(session, workspace, previous, first)
     }
 
     fn start(
@@ -257,13 +285,14 @@ impl Sessions {
         session: Session,
         workspace: Option<&Workspace>,
         previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
     ) -> Result<Session, Failure> {
         let id = session.id.clone();
         // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
         // and its folder may get another owner.
         let before = self.reserve(session.clone())?;
         let folder = self.ports.files.hold(&session.start_dir).ok();
-        let started = self.spawn(&session, workspace, previous);
+        let started = self.spawn(&session, workspace, previous, first);
         let mut table = self.table();
         table.starting.remove(&id);
         let result = match started {
@@ -274,7 +303,7 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, folder });
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder });
                 }
                 Ok(session)
             }
@@ -322,6 +351,7 @@ impl Sessions {
         session: &Session,
         workspace: Option<&Workspace>,
         previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
     ) -> Result<Arc<dyn Terminal>, Failure> {
         // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
         self.ports.store.commit(&[record(session)?]).map_err(stored)?;
@@ -335,7 +365,7 @@ impl Sessions {
             }
         }
         let spec = TerminalSpec {
-            command: session.command.clone(),
+            command: first.unwrap_or_else(|| session.command.clone()),
             cwd: session.cwd.clone(),
             env,
             size: session.size,
@@ -362,7 +392,11 @@ impl Sessions {
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
-            TerminalNotice::Title(title) => session.title = title,
+            TerminalNotice::Title(title) => {
+                self.agents.titled(id, &title);
+                session.title = title;
+            }
+            TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;
@@ -419,8 +453,14 @@ impl Sessions {
         Ok((Attachment { size: session.size, snapshot, events }, None))
     }
 
-    pub fn write(&self, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
-        self.live(id)?.write(bytes).map_err(terminal_failure)
+    pub(crate) fn wait(&self, time: std::time::Duration) {
+        self.ports.clock.wait(time);
+    }
+
+    fn typed(&self, id: &SessionId, bytes: &[u8]) {
+        if is_interrupt(bytes) {
+            self.agents.interrupted(id);
+        }
     }
 
     pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {
@@ -466,10 +506,11 @@ impl Sessions {
         loop {
             // When the system does not tell, the user has confirmed that, and our own terminals still count.
             let found = self.inside(workspace);
+            let of_agents = self.with_agents_of(workspace);
             let left: Vec<_> = {
                 let table = self.table();
                 let ids = table.live.keys().chain(&table.starting);
-                let ours = ids.filter(|id| table.is_in(id, workspace, found.as_ref()));
+                let ours = ids.filter(|id| table.is_in(id, workspace, found.as_ref()) || of_agents.contains(*id));
                 ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
             };
             let inside = found.unwrap_or_default();
@@ -502,7 +543,13 @@ impl Sessions {
     /// Would `end_all_in` end this terminal?
     pub fn is_in(&self, id: &SessionId, workspace: &Workspace) -> bool {
         let inside = self.inside(workspace);
-        self.table().is_in(id, workspace, inside.as_ref())
+        self.with_agents_of(workspace).contains(id) || self.table().is_in(id, workspace, inside.as_ref())
+    }
+
+    /// Terminals with an agent that belongs to a workspace. They count for it also when they have moved elsewhere for now.
+    fn with_agents_of(&self, workspace: &Workspace) -> HashSet<SessionId> {
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return HashSet::new() };
+        agents.into_iter().filter_map(|agent| agent.session).collect()
     }
 
     /// What runs in the folder of a workspace. None when the system does not tell. Programs can go on in one that is gone.
@@ -519,17 +566,17 @@ impl Sessions {
         // At its prompt, or it waits for the `kw` that asks us.
         let waits = |pid: u32| {
             processes.terminal_of(pid).is_some_and(|now| {
-                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.command))
+                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
             })
         };
-        let is_harmless = |process: &Process, parent: Option<&str>| {
-            is_bystander(&process.command, process.interactive, parent)
-                && (is_ours(&process.command) || waits(process.pid))
+        let is_harmless = |process: &Process, parent: Option<&[String]>| {
+            is_bystander(&process.arguments, process.interactive, parent)
+                && (is_ours(&process.arguments) || waits(process.pid))
         };
         let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
         let mut inside = Inside::default();
         for process in &running {
-            let parent = parents.get(&process.parent).map(|parent| parent.command.as_str());
+            let parent = parents.get(&process.parent).map(|parent| parent.arguments.as_slice());
             let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
             let here = processes.cwd(process.pid).map(is_inside);
             match (terminal, here) {
@@ -550,9 +597,11 @@ impl Sessions {
         Some(inside)
     }
 
-    /// Programs in a folder that do not run in one of our terminals, so we do not end them.
-    pub fn outsiders(&self, workspace: &Workspace) -> Vec<u32> {
-        self.inside(workspace).unwrap_or_default().others
+    /// Programs of a workspace that do not run in one of our terminals, so we do not end them.
+    pub fn outsiders(&self, workspace: &Workspace) -> BTreeSet<u32> {
+        let agents = self.agents.living_in(&workspace.id);
+        let agents = if let Known::Yes(agents) = agents { agents } else { Vec::new() };
+        outside(self.inside(workspace).unwrap_or_default().others, &agents)
     }
 
     /// Workspaces were moved. Terminals that run know where their folder is, the others go along with the workspace. All
@@ -664,6 +713,7 @@ impl Sessions {
         drop(table);
         // A leftover file is harmless and never shown.
         let _ = self.ports.screens.delete(id);
+        self.agents.forget(id);
         self.changes.announce();
         Ok(())
     }
@@ -709,6 +759,11 @@ impl Sessions {
 /// Guards against a circle in a list that was read while processes came and went.
 const MAX_ANCESTORS: usize = 32;
 
+fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
+    let agents = agents.iter().filter(|agent| agent.session.is_none()).filter_map(|agent| agent.pid);
+    programs.into_iter().chain(agents).collect()
+}
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -719,7 +774,19 @@ pub struct TerminalInput {
 impl TerminalInput {
     /// All of it, or nothing when the program has not read what it got before and there is no room for it.
     pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
-        self.terminal.write(bytes).map_err(terminal_failure)
+        self.type_in(bytes).map_err(terminal_failure)?;
+        self.sessions.typed(&self.id, bytes);
+        Ok(())
+    }
+
+    /// Counted together with it, so that nobody takes the line for untouched in between.
+    fn type_in(&self, bytes: &[u8]) -> Result<(), TerminalError> {
+        let mut table = self.sessions.table();
+        let live = table.live.get_mut(&self.id).filter(|live| Arc::ptr_eq(&live.terminal, &self.terminal));
+        let live = live.ok_or(TerminalError::Ended)?;
+        live.terminal.write(bytes)?;
+        live.typed += 1;
+        Ok(())
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -727,13 +794,42 @@ impl TerminalInput {
     pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
         for piece in bytes.chunks(INPUT_PIECE) {
             loop {
-                match self.terminal.write(piece) {
+                match self.type_in(piece) {
                     Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
                     other => break other.map_err(terminal_failure)?,
                 }
             }
         }
+        self.sessions.typed(&self.id, bytes);
         Ok(())
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.id
+    }
+
+    /// Process group that reads what is typed.
+    pub fn foreground(&self) -> Option<u32> {
+        self.terminal.foreground()
+    }
+
+    pub fn is_same_run(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.terminal, &other.terminal)
+    }
+
+    /// How often somebody has typed something into this run.
+    pub fn typing_count(&self) -> u64 {
+        self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
+    }
+
+    /// Presses Enter, unless somebody has typed something since that count. Tells whether it did.
+    pub fn submit_untouched(&self, count: u64) -> Result<bool, Failure> {
+        let table = self.sessions.table();
+        let is_untouched = |live: &&Live| Arc::ptr_eq(&live.terminal, &self.terminal) && live.typed == count;
+        let Some(live) = table.live.get(&self.id).filter(is_untouched) else { return Ok(false) };
+        // Still under the lock, which whoever types next has to wait for.
+        live.terminal.write(b"\r").map_err(terminal_failure)?;
+        Ok(true)
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {
@@ -753,10 +849,16 @@ impl LiveSessions for Sessions {
     fn count_in(&self, workspace: &Workspace) -> Known<Working> {
         let Some(inside) = self.inside(workspace) else { return Known::Unknown };
         let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
-        let table = self.table();
-        terminals
-            .extend(table.live.keys().chain(&table.starting).filter(|id| table.belongs(id, &workspace.id)).cloned());
+        {
+            let table = self.table();
+            let ids = table.live.keys().chain(&table.starting);
+            terminals.extend(ids.filter(|id| table.belongs(id, &workspace.id)).cloned());
+        }
+        // They count also when they have moved elsewhere for now.
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return Known::Unknown };
+        let outside = outside(inside.others, &agents);
+        terminals.extend(agents.into_iter().filter_map(|agent| agent.session));
         let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
-        Known::Yes(Working { terminals: count(terminals.len()), outside: count(inside.others.len()) })
+        Known::Yes(Working { terminals: count(terminals.len()), outside: count(outside.len()) })
     }
 }

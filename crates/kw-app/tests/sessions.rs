@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, TerminalNotice};
@@ -41,7 +42,15 @@ fn setup() -> Setup {
         processes: processes.clone(),
         files: files.clone(),
     };
-    let sessions = Arc::new(Sessions::open(ports, Arc::new(Changes::default()), Vec::new()).unwrap());
+    let agents = AgentPorts {
+        store: ports.store.clone(),
+        clock: ports.clock.clone(),
+        ids: ports.ids.clone(),
+        processes: processes.clone(),
+    };
+    let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
+    // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
+    sessions.agents().scan(&Vec::new, &|_| None);
     Setup { sessions, terminals, processes, files }
 }
 
@@ -72,6 +81,7 @@ fn terminal() -> NewTerminal<'static> {
         workspace: None,
         dir: "/w/app/packages/web".into(),
         command: Vec::new(),
+        first: None,
         name: None,
         size: GridSize::DEFAULT,
     }
@@ -424,6 +434,27 @@ fn given_terminal_that_is_starting_when_ending_all_of_its_workspace_then_it_is_n
     // Then
     assert_eq!((all_gone.recv().unwrap(), now_gone), (false, false));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
+}
+
+/// It counts for its own workspace, so confirming that one's end has to include it.
+#[test]
+fn given_agent_that_works_in_another_folder_for_now_when_ending_all_of_its_workspace_then_its_terminal_ends() {
+    // Given
+    let s = setup();
+    let fix = place(&WorkspaceId::new("ws_fix"), "/w/fix");
+    s.sessions.create(terminal()).unwrap();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_fix"))));
+    s.processes.move_to(200, "/w/app");
+    let counted = s.sessions.count_in(&fix);
+
+    // When
+    let left = s.sessions.end_all_in(&fix, std::time::Duration::ZERO);
+
+    // Then
+    assert_eq!(counted, Known::Yes(Working { terminals: 1, outside: 0 }));
+    assert_eq!((left, s.terminals.terminated.load(Ordering::SeqCst)), (Err(vec![LEADER]), 1));
 }
 
 /// A shell runs loops and `source` itself, so no other process shows that it works.

@@ -1,10 +1,13 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
+use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -12,9 +15,11 @@ use kw_core::project::{self, Project, ProjectKind, Workspace};
 use kw_core::removal::Blocker;
 use kw_core::session::{GridSize, Session};
 
-use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
+use crate::agents::Owner;
+use crate::api::{Caller, Failure, FailureKind, NewAgent, NewSession, Reply, Request, State};
 use crate::changes::Changes;
-use crate::ports::{Attachment, Files, Git, GitError};
+use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
+use crate::prompts::Prompts;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
@@ -29,14 +34,20 @@ struct View {
     archives: Vec<Archive>,
 }
 
+/// Every how many ticks agents are looked at when nobody follows them.
+const RARELY: u32 = 30;
+
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
     view: RwLock<Arc<View>>,
     sessions: Arc<Sessions>,
+    prompts: Prompts,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
+    programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
+    ticks: AtomicU32,
     version: String,
 }
 
@@ -60,8 +71,8 @@ impl From<WorkspaceError> for Failure {
     }
 }
 
-fn listed(pids: &[u32]) -> String {
-    pids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+fn listed<'a>(pids: impl IntoIterator<Item = &'a u32>) -> String {
+    pids.into_iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 impl Engine {
@@ -70,6 +81,7 @@ impl Engine {
         sessions: Arc<Sessions>,
         files: Arc<dyn Files>,
         git: Arc<dyn Git>,
+        programs: Arc<dyn AgentPrograms>,
         changes: Arc<Changes>,
         version: String,
     ) -> Self {
@@ -79,15 +91,20 @@ impl Engine {
             workspaces: Mutex::new(workspaces),
             view: RwLock::new(Arc::new(stored)),
             sessions,
+            prompts: Prompts::default(),
             files,
             git,
+            programs,
             changes,
+            ticks: AtomicU32::new(0),
             version,
         };
         engine.look_again();
         engine.publish(&engine.workspaces());
-        // Worktrees that were created meanwhile around the folder of an old terminal.
-        let folders: BTreeSet<_> = engine.sessions.all().into_iter().map(|session| session.start_dir).collect();
+        // Worktrees that were created meanwhile around the folder of an old terminal or agent.
+        let agents = engine.sessions.agents().all().into_iter().map(|agent| agent.cwd);
+        let folders: BTreeSet<_> =
+            engine.sessions.all().into_iter().map(|session| session.start_dir).chain(agents).collect();
         for folder in &folders {
             // One that cannot be told keeps the owner it had.
             let _ = engine.current_owner_of(folder);
@@ -129,7 +146,9 @@ impl Engine {
             let new = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path)?;
             Some(Move { workspace: new.id.clone(), from: old.path.clone(), to: new.path.clone() })
         });
-        self.sessions.follow(&moves.collect::<Vec<_>>());
+        let moves: Vec<_> = moves.collect();
+        self.sessions.follow(&moves);
+        self.sessions.agents().follow(&moves);
         // A terminal may have been started before its project was added, or outlive its workspace.
         self.assign();
         self.changes.announce();
@@ -143,6 +162,14 @@ impl Engine {
             Some(self.owner_in(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
         self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        // A worktree inside of the one we know. Its `.git` is a file, while that of a repository is a folder.
+        let may_be_other = |dir: &Path| {
+            let around = CanonicalPath::new(dir).ok().and_then(|dir| project::owner(&dir, &view.workspaces));
+            let Some(root) = around.map(|w| w.path.as_path()) else { return false };
+            let between = dir.ancestors().take_while(|above| *above != root);
+            between.map(|above| above.join(".git")).any(|git| self.files.may_exist(&git) && !self.files.is_dir(&git))
+        };
+        self.sessions.agents().assign(started, |dir| self.files.is_dir(dir), may_be_other);
     }
 
     /// Runs a change and publishes the result, also after a failure: part of it may have happened.
@@ -180,6 +207,8 @@ impl Engine {
             workspaces: view.workspaces.clone(),
             archives: view.archives.clone(),
             sessions: self.sessions.all(),
+            agents: self.sessions.agents().all(),
+            limits: self.sessions.agents().limits(),
         }
     }
 
@@ -218,15 +247,21 @@ impl Engine {
         found.max_by_key(|w| (w.present, w.path.as_path().components().count()))
     }
 
-    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
+    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that. When
+    /// git fails, the last known one has to do.
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
+    }
+
+    /// None when git fails, which tells nothing about the folder.
+    fn sure_owner_of(&self, dir: &Path) -> Result<Option<Option<Workspace>>, Failure> {
         let known = self.owner_of(dir)?;
         let place = match self.git.locate(&self.canonical(dir)?) {
             Ok(place) => place,
-            Err(GitError::NotARepository(_)) => return self.owner_without_git(dir, known),
-            Err(_) => return Ok(known),
+            Err(GitError::NotARepository(_)) => return self.owner_without_git(dir, known).map(Some),
+            Err(_) => return Ok(None),
         };
-        let Some(top) = place.toplevel.clone() else { return Ok(known) };
+        let Some(top) = place.toplevel.clone() else { return Ok(Some(known)) };
         let view = self.view();
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found = project_of(&*self.git, &*self.files, &view.projects, &place);
@@ -251,7 +286,7 @@ impl Engine {
         let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
         let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
         if stale.is_empty() && unlisted.is_none() {
-            return Ok(known);
+            return Ok(Some(known));
         }
         for project in stale.iter().map(|w| &w.project).collect::<BTreeSet<_>>() {
             // Its repository may be on a disk that is not there. That must not keep others from having the folder.
@@ -261,7 +296,7 @@ impl Engine {
             }
         }
         unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
-        self.owner_of(dir)
+        self.owner_of(dir).map(Some)
     }
 
     /// For a folder outside of every repository. It may still be listed as a worktree that was deleted in the meantime.
@@ -308,7 +343,7 @@ impl Engine {
         )
     }
 
-    fn create_session(&self, caller: &Caller, new: NewSession) -> Result<Session, Failure> {
+    fn create_session(&self, caller: &Caller, new: NewSession, first: Option<Vec<String>>) -> Result<Session, Failure> {
         let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
         let dir = match (new.dir, &given) {
             (Some(dir), _) if dir.is_absolute() => dir,
@@ -327,12 +362,88 @@ impl Engine {
             workspace: workspace.as_ref(),
             dir,
             command: new.command,
+            first,
             name: new.name,
             size: new.size.unwrap_or(GridSize::DEFAULT),
         })?;
         // The owner may have changed between looking it up and creating the record.
         self.assign();
         self.sessions.get(&session.id)
+    }
+
+    /// Command that starts an agent again. It continues its conversation, unless it never told which one it had.
+    fn again(&self, agent: &Agent) -> Option<Vec<String>> {
+        let options = LaunchOptions {
+            resume: agent.conversation.clone(),
+            extra: self.programs.reporting(agent.kind),
+            ..LaunchOptions::default()
+        };
+        agent.kind.launch(&options).map(|command| self.programs.in_shell(&command))
+    }
+
+    fn start_agent(&self, caller: &Caller, new: NewAgent) -> Result<Session, Failure> {
+        let options = LaunchOptions {
+            prompt: new.prompt,
+            model: new.model,
+            resume: new.resume,
+            extra: self.programs.reporting(new.kind),
+        };
+        let command = new.kind.launch(&options);
+        let command = command
+            .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
+        let session =
+            NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
+        self.create_session(caller, session, Some(self.programs.in_shell(&command)))
+    }
+
+    /// Runs something that asks for the owners of agents. One it was not told is asked for again the next time, and has
+    /// the last known one until then.
+    fn with_owners(&self, run: impl FnOnce(Owner<'_>)) {
+        let is_unsure = Cell::new(false);
+        run(&|dir| {
+            let owner = self.sure_owner_of(dir).ok().flatten();
+            is_unsure.set(is_unsure.get() || owner.is_none());
+            owner.map(|owner| owner.map(|w| w.id))
+        });
+        if is_unsure.get() {
+            self.assign();
+        }
+    }
+
+    /// Looks for new and ended agents.
+    pub fn find_agents(&self) {
+        self.with_owners(|owner| self.sessions.agents().scan(&|| self.sessions.places(), owner));
+    }
+
+    /// Called every few seconds. Looks only now and then while no terminal runs and nobody watches. Whoever asks for the
+    /// agents makes us look anyway.
+    pub fn tick(&self) {
+        let count = self.ticks.fetch_add(1, Ordering::Relaxed);
+        let is_followed = self.sessions.running() > 0 || self.changes.is_watched();
+        if is_followed || count.is_multiple_of(RARELY) {
+            self.find_agents();
+        }
+    }
+
+    /// Asks the given agents for their limits. Fails with the first reason when none could tell.
+    pub fn refresh_limits(&self, kinds: &[AgentKind]) -> Result<(), Failure> {
+        let agents = self.sessions.agents();
+        let mut failure = None;
+        let mut found = false;
+        for kind in kinds {
+            match self.programs.limits(*kind, agents.now()) {
+                Ok(Some(limits)) => {
+                    found = true;
+                    agents.limit(limits);
+                }
+                Ok(None) => {}
+                Err(e) => failure = failure.or(Some(format!("{}: {e}", kind.label()))),
+            }
+        }
+        match failure {
+            Some(message) if !found => Err(Failure::new(FailureKind::Unavailable, message)),
+            _ => Ok(()),
+        }
     }
 
     pub fn attach(
@@ -371,12 +482,15 @@ impl Engine {
             }
             Request::PlanRemoval { workspace, mode } => {
                 self.assign();
+                self.find_agents();
                 let plan = self.workspaces().plan_removal(&workspace, mode)?;
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
             Request::RemoveWorktree { workspace, path, mode, confirmed } => {
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
+                // An agent that somebody started there a moment ago must count.
+                self.find_agents();
                 // Terminals that may be there and that nobody can end. Any other one came after the last look.
                 let mut unclear = 0;
                 if confirmed.contains(&Blocker::LiveSessions) {
@@ -395,6 +509,8 @@ impl Engine {
                         Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                     })?;
                 }
+                // The agents of the terminals that were ended would still count.
+                self.find_agents();
                 let removed = self.change(|w| w.remove_with(&workspace, &path, mode, &confirmed, unclear));
                 let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
                 Reply::Removed {
@@ -416,7 +532,7 @@ impl Engine {
                 self.change(|w| w.discard_archive(&archive))?;
                 Reply::Done
             }
-            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new)?),
+            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None)?),
             Request::RestartSession { session, size } => {
                 // Its worktree may have been moved, and something else may be in the old place. Without git the last known
                 // place has to do.
@@ -428,18 +544,32 @@ impl Engine {
                     let _ = self.change(|w| w.refresh(&project));
                 }
                 let last = self.sessions.get(&session)?;
+                let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
+                let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
-                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
+                let mut dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
+                // Where the shell was last may be a link to somewhere else by now.
+                if self.unmoved(&dir).is_none()
+                    && self.current_owner_of(&self.real(&dir)?)?.map(|w| w.id) != last.workspace
+                {
+                    dir.clone_from(&last.start_dir);
+                }
+                // A folder that had no links on its way, and whose it was.
+                let mut known = (last.start_dir, last.workspace);
+                let (dir, first) = again.map_or((dir, None), |(agent, command)| {
+                    known = (agent.cwd.clone(), agent.workspace.clone());
+                    (agent.cwd.clone(), Some(command))
+                });
                 let dir = self.real(&dir)?;
                 let workspace = self.current_owner_of(&dir)?;
-                // It has no links, so one that is there now has the place of a folder that is gone.
-                let is_replaced = self.unmoved(&last.start_dir).is_none();
-                if is_replaced && workspace.as_ref().map(|w| &w.id) != last.workspace.as_ref() {
+                // A link that is there now has the place of a folder that is gone.
+                let is_replaced = self.unmoved(&known.0).is_none();
+                if is_replaced && workspace.as_ref().map(|w| &w.id) != known.1.as_ref() {
                     let message = "the folder of this terminal is gone, and a link to another worktree has its place. Start \
                                    a new terminal where you want it";
                     return Err(Failure::new(FailureKind::Conflict, message));
                 }
-                self.sessions.restart(&session, dir, workspace.as_ref(), size)?;
+                self.sessions.restart(&session, dir, workspace.as_ref(), size, first)?;
                 self.assign();
                 Reply::Session(self.sessions.get(&session)?)
             }
@@ -462,6 +592,33 @@ impl Engine {
             }
             Request::ResizeSession { session, size } => {
                 self.sessions.resize(&session, size)?;
+                Reply::Done
+            }
+            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new)?),
+            Request::PromptAgent { agent, text, unsure } => {
+                self.prompts.send(&self.sessions, &agent, &text, unsure)?;
+                Reply::Done
+            }
+            Request::SeeAgent { agent } => {
+                self.sessions.agents().see(&agent)?;
+                Reply::Done
+            }
+            Request::FindAgents => {
+                self.find_agents();
+                Reply::Done
+            }
+            Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::ReportEvent { kind, pid, event } => {
+                let places = || self.sessions.places();
+                self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
+                Reply::Done
+            }
+            Request::ReportStatusLine { status } => {
+                self.sessions.agents().status_line(&status);
+                Reply::Done
+            }
+            Request::RefreshLimits => {
+                self.refresh_limits(&self.programs.installed())?;
                 Reply::Done
             }
             Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {

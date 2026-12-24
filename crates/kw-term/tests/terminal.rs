@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use kw_app::ports::{Attachment, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals};
+use kw_core::agent::{Need, Signal};
 use kw_core::session::GridSize;
 use kw_term::PtyTerminals;
 
@@ -358,4 +359,23 @@ fn given_program_when_it_runs_and_ends_then_its_leader_is_known_only_while_it_ru
     // Then
     assert_eq!(terminal.leader(), None);
     assert!(leader.is_some_and(|pid| pid > 1));
+}
+
+#[test]
+fn given_program_that_reports_its_status_when_reading_then_only_reports_about_all_of_it_count() {
+    // Given
+    let report = |fields: &str| format!("printf '\\033]7501;{fields}\\007'");
+    let script = [report("state=working"), report("state=done:id=tests"), report("state=blocked:kind=permission")];
+
+    // When
+    let (_terminal, notices) = start(&script.join("; "));
+
+    // Then
+    let signals: Vec<_> = std::iter::from_fn(|| notices.recv_timeout(PATIENCE).ok())
+        .take_while(|notice| !matches!(notice, TerminalNotice::Exited { .. }))
+        .collect();
+    assert_eq!(
+        signals,
+        [TerminalNotice::Program(Signal::Working), TerminalNotice::Program(Signal::NeedsYou(Need::Permission))]
+    );
 }

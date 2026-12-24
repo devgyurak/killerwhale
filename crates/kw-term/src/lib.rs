@@ -436,6 +436,11 @@ impl Terminal for PtyTerminal {
         child.and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
     }
 
+    fn foreground(&self) -> Option<u32> {
+        let group = rustix::termios::tcgetpgrp(&self.0.master).ok()?;
+        u32::try_from(group.as_raw_nonzero().get()).ok()
+    }
+
     fn terminate(&self) {
         if self.0.terminating.swap(true, Ordering::AcqRel) {
             return;

@@ -1,0 +1,333 @@
+//! Changes to the configuration files of the agents, in a temporary home.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use kw_agents::{HookState, Hooks};
+use kw_core::agent::AgentKind;
+use rstest::rstest;
+use serde_json::Value;
+
+const SETTINGS: &str = r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "say done"
+          }
+        ]
+      }
+    ]
+  },
+  "alpha": true
+}
+"#;
+
+struct Setup {
+    dir: tempfile::TempDir,
+    hooks: Hooks,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let hooks = Hooks {
+        claude: home.join(".claude"),
+        codex: home.join(".codex"),
+        grok: home.join(".grok"),
+        gemini: home.join(".gemini"),
+        pi: home.join(".pi/agent"),
+        cli: home.join("it's here/kw"),
+        backups: home.join("kw/backups"),
+    };
+    Setup { dir, hooks }
+}
+
+impl Setup {
+    fn path(&self, relative: &str) -> PathBuf {
+        self.dir.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, content: &str) -> PathBuf {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Exit code and output of a hook command that gets an event.
+fn run(command: &str) -> (Option<i32>, String) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", command])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // More than a pipe holds, so it only succeeds when somebody reads it.
+    child.stdin.take().unwrap().write_all(&vec![b' '; 1 << 20]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn given_settings_of_the_user_when_installing_and_removing_then_everything_else_is_untouched() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+
+    // When
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    let installed = read(&path);
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    let value: Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(value["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    assert_eq!(value["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert!(installed.find("\"model\"") < installed.find("\"alpha\""), "{installed}");
+    assert_eq!(read(&path), SETTINGS);
+}
+
+#[rstest]
+#[case(AgentKind::Claude)]
+#[case(AgentKind::Codex)]
+#[case(AgentKind::Grok)]
+#[case(AgentKind::Pi)]
+#[case(AgentKind::Gemini)]
+fn given_agent_without_configuration_when_installing_twice_and_removing_then_nothing_is_left(#[case] kind: AgentKind) {
+    // Given
+    let s = setup();
+
+    // When
+    let path = s.hooks.set(kind, true).unwrap();
+    let first = read(&path);
+    s.hooks.set(kind, true).unwrap();
+    let second = read(&path);
+    let state = s.hooks.state(kind).unwrap();
+    s.hooks.set(kind, false).unwrap();
+
+    // Then
+    assert_eq!((first, state), (second, HookState::Installed));
+    assert!(!path.exists());
+    assert_eq!(s.hooks.state(kind).unwrap(), HookState::Missing);
+}
+
+#[rstest]
+#[case::comment("{ // mine\n}")]
+#[case::other_shape(r#"{"hooks": ["mine"]}"#)]
+#[case::other_event_shape(r#"{"hooks": {"Stop": "mine"}}"#)]
+#[case::list("[]")]
+fn given_file_in_an_unexpected_form_when_installing_then_it_is_not_changed(#[case] content: &str) {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", content);
+
+    // When
+    let result = s.hooks.set(AgentKind::Claude, true);
+
+    // Then
+    assert!(result.is_err());
+    assert_eq!(read(&path), content);
+}
+
+#[test]
+fn given_settings_behind_a_link_when_installing_then_the_link_and_the_mode_stay() {
+    // Given
+    let s = setup();
+    let real = s.write("dotfiles/claude.json", SETTINGS);
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::create_dir_all(s.path(".claude")).unwrap();
+    let link = s.path(".claude/settings.json");
+    symlink(&real, &link).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+
+    // Then
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert!(read(&real).contains("killerwhale-hook"));
+    assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    let kept = std::fs::read_dir(s.path("kw/backups")).unwrap().map(|entry| entry.unwrap().path());
+    assert!(kept.into_iter().any(|file| read(&file) == SETTINGS));
+}
+
+/// As with `CLAUDE_CONFIG_DIR`, which some set to have several accounts.
+#[test]
+fn given_two_folders_of_an_agent_when_removing_from_both_then_each_gets_its_own_settings_back() {
+    // Given
+    let s = setup();
+    let other = Hooks { claude: s.path("work"), ..s.hooks.clone() };
+    let files = [s.write(".claude/settings.json", SETTINGS), s.write("work/settings.json", "{\"model\":   \"opus\"}")];
+    let before = [read(&files[0]), read(&files[1])];
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    other.set(AgentKind::Claude, true).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+    other.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!([read(&files[0]), read(&files[1])], before);
+}
+
+#[rstest]
+#[case(AgentKind::Grok, "dotfiles/kw.json")]
+#[case(AgentKind::Pi, "dotfiles/kw.ts")]
+fn given_own_file_behind_a_link_when_removing_then_the_link_stays_and_the_file_does_nothing(
+    #[case] kind: AgentKind,
+    #[case] place: &str,
+) {
+    // Given
+    let s = setup();
+    let link = s.hooks.set(kind, true).unwrap();
+    let real = s.write(place, &read(&link));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&real, &link).unwrap();
+
+    // When
+    s.hooks.set(kind, false).unwrap();
+    let removed = (s.hooks.state(kind).unwrap(), read(&real).contains("spawn") || read(&real).contains("hook"));
+    s.hooks.set(kind, true).unwrap();
+
+    // Then
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(removed, (HookState::Missing, false));
+    assert_eq!(s.hooks.state(kind).unwrap(), HookState::Installed);
+}
+
+#[test]
+fn given_codex_when_installing_then_hooks_have_its_time_limits_and_no_matcher() {
+    // Given
+    let s = setup();
+
+    // When
+    let path = s.hooks.set(AgentKind::Codex, true).unwrap();
+
+    // Then
+    let value: Value = serde_json::from_str(&read(&path)).unwrap();
+    let timeout = |event: &str| value["hooks"][event][0]["hooks"][0]["timeout"].as_u64();
+    assert_eq!((timeout("Interrupt"), timeout("Stop")), (Some(3), Some(10)));
+    // Codex makes the matcher a part of what the user trusts. Orca sets none either.
+    assert_eq!(value["hooks"]["PreToolUse"][0].get("matcher"), None);
+}
+
+#[test]
+fn given_hooks_of_a_program_that_moved_when_installing_again_then_they_are_replaced() {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+    let before = s.hooks.state(AgentKind::Claude).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+
+    // Then
+    assert_eq!((before, s.hooks.state(AgentKind::Claude).unwrap()), (HookState::Outdated, HookState::Installed));
+    assert!(!read(&path).contains("s here/kw"));
+}
+
+#[test]
+fn given_installed_hook_when_the_agent_runs_it_then_it_works_with_and_without_killerwhale() {
+    // Given
+    let s = setup();
+    let path = s.hooks.set(AgentKind::Codex, true).unwrap();
+    let settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
+
+    // When
+    let without = run(command);
+    let cli = s.write("it's here/kw", "#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let with = run(command);
+
+    // Then
+    assert_eq!(without, (Some(0), String::new()));
+    assert_eq!(with, (Some(0), "called hook codex\n".into()));
+}
+
+/// The way somebody who writes by hand formats it, with numbers a computer would change.
+const BY_HAND: &str = "{ \"big\": 12345678901234567890123, \"small\": 1e2,\n\t\"hooks\": {\"PreToolUse\": []} }";
+
+#[rstest]
+#[case::by_hand(BY_HAND)]
+#[case::empty_object("{}")]
+#[case::empty_file("")]
+fn given_settings_nobody_touched_since_when_removing_then_the_file_is_the_same_to_the_letter(#[case] content: &str) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", content);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!(read(&path), content);
+}
+
+#[test]
+fn given_settings_changed_after_the_installation_when_removing_then_the_changes_stay() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", BY_HAND);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    std::fs::write(&path, read(&path).replace("1e2", "3e2")).unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert_eq!(read(&path), "{\n  \"big\": 12345678901234567890123,\n  \"small\": 3e2\n}\n");
+}
+
+#[test]
+fn given_link_to_empty_settings_when_installing_and_removing_then_link_and_file_stay() {
+    // Given
+    let s = setup();
+    let real = s.write("dotfiles/claude.json", "{}");
+    std::fs::create_dir_all(s.path(".claude")).unwrap();
+    let link = s.path(".claude/settings.json");
+    symlink(&real, &link).unwrap();
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    std::fs::write(&real, read(&real) + "\n").unwrap();
+
+    // When
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+
+    // Then
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(read(&real), "{}\n");
+}
+
+#[test]
+fn given_extension_of_somebody_else_when_installing_and_removing_then_it_is_left_alone() {
+    // Given
+    let s = setup();
+    let path = s.write(".pi/agent/extensions/killerwhale.ts", "export default () => {};\n");
+
+    // When
+    let installed = s.hooks.set(AgentKind::Pi, true);
+    let removed = s.hooks.set(AgentKind::Pi, false);
+
+    // Then
+    assert!(installed.is_err() && removed.is_ok());
+    assert_eq!(s.hooks.state(AgentKind::Pi).unwrap(), HookState::Missing);
+    assert_eq!(read(&path), "export default () => {};\n");
+}

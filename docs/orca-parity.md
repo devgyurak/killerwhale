@@ -10,8 +10,9 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | --- | --- | --- | --- |
 | Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | in progress | `kw-core`, `kw-app`, `kw-git` |
 | PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term`, `kw-ipc`, `kw` |
-| Agent launch | `src/main/agent-launch` | candidate | |
-| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | candidate | |
+| Agent launch | `src/main/agent-launch` | in progress | `kw-core`, `kw-agents` |
+| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | in progress | `kw-core`, `kw-app`, `kw-agents` |
+| Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | candidate | |
 | CLI | `src/cli` | in progress | `kw` |
@@ -39,6 +40,16 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Scrollback is kept by libghostty in the daemon, 10,000 lines instead of 1,000 | One terminal state serves restore, attach, and `kw` reads |
 | Emoji in worktree names are dropped; Orca turns them into words | A name table of thousands of entries for a rare case |
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
+| Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
+| A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
+| Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
+| Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
+| Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
+| A lost Enter is repeated once, after 1 to 2 seconds without a report, but not after a command such as `/model`; Orca reads the input line of the agent and tries for up to 20 seconds | Nothing depends on how an agent draws its input line. An agent that is still starting is refused instead |
+| A prompt to an agent that has not told what it is doing, or whose title would not show a question, needs `--unsure`; Orca writes the trust of Codex and Claude itself and then types | We do not change trust, and Enter could give it |
+| While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins. Calls are told apart by id, tool, and input | A prompt typed too early would answer it |
+| Limits come from the agents only | We never touch their tokens |
 | `kw` starts the daemon itself; the `orca` command needs the running app | Agents and scripts work without a window |
 
 ### Subfolder recognition
@@ -49,7 +60,12 @@ Orca fails to recognize an agent started in a subfolder of a git repository (suc
 | --- | --- |
 | An agent is started at the repository root, a direct child folder, or a deep folder | All show as agents of the same workspace |
 | Started in a subfolder of a linked worktree | Belongs to that worktree, not the main repository |
+| `kw agent start --worktree` names a folder below the worktree, also as `.` | Starts in that folder, and belongs to the worktree |
+| git fails while an agent is found in a worktree inside of another one that is not listed yet | Belongs to no workspace until git answers, and never to the one around it |
+| A script of the user starts the agent in another folder, or becomes the agent there with `exec` | The agent belongs to the folder it runs in itself, not to that of the script |
+| An agent starts another one in another worktree | Stays with its own workspace. One that an interpreter runs looks like a script until it has reported through a hook, so before that it is taken for being where one of its own kind is that it has started |
 | The agent `cd`s into a subfolder while running | Keeps being tracked as the same agent |
+| The worktree is moved while the agent runs, also when another worktree takes its old place | Stays with its own workspace. The process tells where it is now, and where the system does not tell, the move does |
 | Entered through a symbolic link or a path with different letter case | Same workspace if the real path is the same. On macOS also when the folder was deleted, made again with its name written differently, or it or a folder above it was renamed that way, as far as the volume ignores letter case |
 | Another registered workspace (submodule, nested repository) is inside the workspace | Belongs to the innermost workspace |
 | The folder of a deleted worktree, also a locked one, was made again as an ordinary folder of the repository around it | Belongs to the repository around it |
@@ -66,7 +82,7 @@ Implementation constraints:
 - Do not compare cwd and workspace paths with `==`. Keep exactly one function in core that compares normalized paths component by component and picks the innermost workspace, and have launch, hook reception, session restore, usage aggregation, and the CLI all use it.
 - Keep the agent's actual cwd in a field separate from the workspace. Do not replace it with the repository root when launching.
 - Do not stop at installing hooks in the project folder. Some agents do not read them when started in a subfolder (table below). Install them where they run regardless of the start folder, and keep a test that starts each supported agent in a subfolder.
-- The function is `kw_core::project::owner`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. The row about a running agent that moves is still to be covered with agent detection.
+- The function is `kw_core::project::owner`. `crates/kw-git/tests/subfolder.rs` covers the rows about folders with real repositories. `crates/kw-app/tests/agents.rs` covers agents: each supported one in a subfolder of a worktree without hooks, the root and folders below it, moving while they run, and outside every workspace. Which workspace a folder belongs to is the same function for agents and terminals, so links, letter case, nested workspaces, and folders of deleted worktrees are covered by the first file. `crates/kw/tests/cli.rs` finds a real process in a subfolder.
 - A feature that uses this path can be changed to `done` only when there is a regression test for every row of the first table.
 
 We checked in a temporary repository whether an agent started in `packages/app` reads project hooks placed at the repository root (2026-12-22).

@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kw_app::ports::{
     Attachment, Change, Clock, Files, HeldFolder, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError,
@@ -58,11 +59,19 @@ impl Screens for MemoryScreens {
 
 /// Time as the test sets it.
 #[derive(Default)]
-pub struct SetClock(pub AtomicU64);
+pub struct SetClock(pub AtomicU64, pub Mutex<Option<Hook>>);
 
 impl Clock for SetClock {
     fn now(&self) -> Millis {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Something can happen meanwhile, which it does once.
+    fn wait(&self, _: Duration) {
+        let hook = self.1.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
@@ -78,10 +87,21 @@ impl Ids for Counter {
 /// First process of every fake terminal.
 pub const LEADER: u32 = 100;
 
+#[derive(Clone)]
+struct Made {
+    process: Process,
+    cwd: PathBuf,
+    session: u32,
+    group: u32,
+    started: u64,
+}
+
 /// Processes a test makes up. `None` stands for a system that does not tell.
 #[derive(Default)]
 pub struct FakeProcesses(
-    Mutex<Option<Vec<(Process, PathBuf, u32)>>>,
+    Mutex<Option<Vec<Made>>>,
+    AtomicU64,
+    AtomicU64,
     Mutex<HashMap<u32, TerminalUse>>,
     Mutex<HashSet<u32>>,
 );
@@ -91,9 +111,27 @@ impl FakeProcesses {
         *self.0.lock().unwrap() = Some(Vec::new());
     }
 
+    /// `command` is split at spaces. The program leads a process group.
     pub fn run(&self, pid: u32, parent: u32, session: u32, command: &str, cwd: &str) {
-        let process = Process { pid, parent, interactive: true, command: command.into() };
-        self.0.lock().unwrap().get_or_insert_default().push((process, cwd.into(), session));
+        let arguments = command.split(' ').map(str::to_owned).collect();
+        let process = Process { pid, parent, interactive: true, arguments };
+        let started = self.1.fetch_add(1, Ordering::SeqCst);
+        let made = Made { process, cwd: cwd.into(), session, group: pid, started };
+        self.0.lock().unwrap().get_or_insert_default().push(made);
+    }
+
+    fn change(&self, pid: u32, change: impl Fn(&mut Made)) {
+        self.0.lock().unwrap().iter_mut().flatten().filter(|made| made.process.pid == pid).for_each(change);
+    }
+
+    /// The program changes its folder. An empty one stands for a system that does not tell.
+    pub fn move_to(&self, pid: u32, cwd: &str) {
+        self.change(pid, |made| made.cwd = cwd.into());
+    }
+
+    /// The program replaces itself by another one, as `exec` does.
+    pub fn become_program(&self, pid: u32, command: &str) {
+        self.change(pid, |made| made.process.arguments = command.split(' ').map(str::to_owned).collect());
     }
 
     /// A program of another user, whose folder the system does not tell.
@@ -103,58 +141,76 @@ impl FakeProcesses {
 
     /// Still in the list, as one that ends right after the system made it.
     pub fn end_once_listed(&self, pid: u32) {
-        self.2.lock().unwrap().insert(pid);
+        self.4.lock().unwrap().insert(pid);
     }
 
     pub fn without_terminal(&self, pid: u32) {
-        let mut all = self.0.lock().unwrap();
-        all.iter_mut().flatten().filter(|(p, ..)| p.pid == pid).for_each(|(p, ..)| p.interactive = false);
+        self.change(pid, |made| made.process.interactive = false);
+    }
+
+    /// The program that started it has ended.
+    pub fn orphan(&self, pid: u32) {
+        self.change(pid, |made| made.process.parent = 1);
+    }
+
+    /// How often the processes were listed.
+    pub fn lists(&self) -> u64 {
+        self.2.load(Ordering::SeqCst)
     }
 
     /// What the terminal of a shell tells. Without this it waits at its prompt.
     pub fn use_terminal(&self, pid: u32, foreground: u32) {
         let now = TerminalUse { foreground, is_own: pid == foreground, reads_keys: false };
-        self.1.lock().unwrap().insert(pid, now);
+        self.3.lock().unwrap().insert(pid, now);
     }
 
     pub fn end(&self, pid: u32) {
-        self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|(p, ..)| p.pid != pid));
+        self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|made| made.process.pid != pid));
     }
 
     pub fn fail(&self) {
         *self.0.lock().unwrap() = None;
     }
 
-    fn find<T>(&self, pid: u32, get: impl Fn(&(Process, PathBuf, u32)) -> T) -> Option<T> {
-        if self.2.lock().unwrap().contains(&pid) {
+    fn find<T>(&self, pid: u32, get: impl Fn(&Made) -> T) -> Option<T> {
+        if self.4.lock().unwrap().contains(&pid) {
             return None;
         }
-        self.0.lock().unwrap().iter().flatten().find(|(p, ..)| p.pid == pid).map(get)
+        self.0.lock().unwrap().iter().flatten().find(|made| made.process.pid == pid).map(get)
     }
 }
 
 impl Processes for FakeProcesses {
     fn list(&self) -> std::io::Result<Vec<Process>> {
+        self.2.fetch_add(1, Ordering::SeqCst);
         let all = self.0.lock().unwrap();
         let all = all.as_ref().ok_or_else(|| std::io::Error::other("not told"))?;
-        Ok(all.iter().map(|(process, ..)| process.clone()).collect())
+        Ok(all.iter().map(|made| made.process.clone()).collect())
     }
 
     fn cwd(&self, pid: u32) -> Option<PathBuf> {
-        self.find(pid, |(_, cwd, _)| cwd.clone()).filter(|cwd| !cwd.as_os_str().is_empty())
+        self.find(pid, |made| made.cwd.clone()).filter(|cwd| !cwd.as_os_str().is_empty())
     }
 
     fn session_of(&self, pid: u32) -> Option<u32> {
-        self.find(pid, |(.., session)| *session)
+        self.find(pid, |made| made.session)
+    }
+
+    fn group_of(&self, pid: u32) -> Option<u32> {
+        self.find(pid, |made| made.group)
+    }
+
+    fn started(&self, pid: u32) -> Option<u64> {
+        self.find(pid, |made| made.started)
     }
 
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
         let waiting = TerminalUse { foreground: pid, is_own: true, reads_keys: true };
-        Some(self.1.lock().unwrap().get(&pid).copied().unwrap_or(waiting))
+        Some(self.3.lock().unwrap().get(&pid).copied().unwrap_or(waiting))
     }
 }
 
-type Hook = Box<dyn FnOnce() + Send>;
+pub type Hook = Box<dyn FnOnce() + Send>;
 type StartHook = Box<dyn FnOnce(&NoticeSink) + Send>;
 
 /// Terminals that run nothing.
@@ -171,9 +227,12 @@ pub struct FakeTerminals {
     /// How many of the next writes find the queue full.
     pub refuse_input: Arc<AtomicU64>,
     pub typed: Arc<Mutex<Vec<u8>>>,
+    /// Process group in front of every terminal.
+    pub front: Arc<AtomicU32>,
 }
 
 struct FakeTerminal {
+    front: Arc<AtomicU32>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
@@ -192,6 +251,7 @@ impl Terminals for FakeTerminals {
             terminated: self.terminated.clone(),
             refuse_input: self.refuse_input.clone(),
             typed: self.typed.clone(),
+            front: self.front.clone(),
         }))
     }
 
@@ -236,6 +296,10 @@ impl Terminal for FakeTerminal {
 
     fn leader(&self) -> Option<u32> {
         Some(LEADER)
+    }
+
+    fn foreground(&self) -> Option<u32> {
+        Some(self.front.load(Ordering::SeqCst))
     }
 
     fn terminate(&self) {

@@ -2,15 +2,18 @@
 
 use std::path::PathBuf;
 
+use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
-use kw_core::id::{ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
+use kw_core::limits::Limits;
 use kw_core::path::any_path;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Raised on every incompatible change of the types below or of the framing.
+/// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
 
 /// Who is asking, from the environment of the client process.
@@ -32,6 +35,20 @@ pub struct NewSession {
     /// Empty means the login shell.
     #[serde(default)]
     pub command: Vec<String>,
+    pub name: Option<String>,
+    pub size: Option<GridSize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAgent {
+    pub kind: AgentKind,
+    #[serde(default, with = "any_path::option")]
+    pub dir: Option<PathBuf>,
+    pub workspace: Option<WorkspaceId>,
+    pub prompt: Option<String>,
+    pub model: Option<String>,
+    /// Conversation to continue. Agents find it only from the folder it was held in.
+    pub resume: Option<String>,
     pub name: Option<String>,
     pub size: Option<GridSize>,
 }
@@ -115,6 +132,37 @@ pub enum Request {
         session: SessionId,
         size: GridSize,
     },
+    /// Starts an agent in a new terminal.
+    StartAgent(NewAgent),
+    /// Types a prompt into the terminal of an agent and submits it.
+    PromptAgent {
+        agent: AgentId,
+        text: String,
+        /// Also when the agent has not told what it is doing.
+        #[serde(default)]
+        unsure: bool,
+    },
+    /// The user has looked at what the agent finished.
+    SeeAgent {
+        agent: AgentId,
+    },
+    /// Looks for agents now instead of within the next seconds.
+    FindAgents,
+    /// Which agents are installed.
+    InstalledAgents,
+    /// An event from a hook, sent by the program the hook runs.
+    ReportEvent {
+        kind: AgentKind,
+        /// Process of the agent.
+        pid: u32,
+        event: Value,
+    },
+    /// What Claude Code gives its status line.
+    ReportStatusLine {
+        status: Value,
+    },
+    /// Asks the agent programs how much of the plan is used.
+    RefreshLimits,
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -136,6 +184,10 @@ pub struct State {
     pub workspaces: Vec<Workspace>,
     pub archives: Vec<Archive>,
     pub sessions: Vec<Session>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub limits: Vec<Limits>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +204,7 @@ pub enum Reply {
     Project(Project),
     Workspace(Workspace),
     Session(Session),
+    Installed(Vec<AgentKind>),
     Plan {
         facts: Box<RemovalFacts>,
         blockers: Vec<Blocker>,
