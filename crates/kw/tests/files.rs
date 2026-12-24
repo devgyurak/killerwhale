@@ -128,6 +128,7 @@ fn given_folder_with_a_worktree_in_it_when_moving_or_deleting_it_then_it_is_refu
         desk.ask(FileAsk::Delete { path: ".worktrees".into() }),
         desk.ask(FileAsk::Delete { path: ".worktrees/fix".into() }),
         desk.ask(FileAsk::Move { from: ".worktrees".into(), to: "elsewhere".into() }),
+        desk.ask(FileAsk::Move { from: "packages/web/main.ts".into(), to: ".git/hooks/post-commit".into() }),
         desk.ask(FileAsk::Delete { path: ".git/config".into() }),
         desk.ask(FileAsk::Delete { path: "".into() }),
         desk.ask(FileAsk::Create { path: ".git/hooks/post-commit".into(), is_folder: false }),
