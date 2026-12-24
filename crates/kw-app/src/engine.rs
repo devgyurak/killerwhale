@@ -35,8 +35,9 @@ use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the end of the daemon waits for a last look at the agents.
-const LAST_LOOK: Duration = Duration::from_secs(2);
+/// How long the end of the daemon waits for a last look at the agents. It takes milliseconds, except on a computer with
+/// far too much to do.
+const LAST_LOOK: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -631,8 +632,7 @@ impl Engine {
     /// would count as ended by themselves.
     pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
         if !self.sessions.is_shut() {
-            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
-            // a computer that shuts down does not wait for long.
+            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting.
             let (tell, told) = mpsc::channel();
             let engine = self.clone();
             std::thread::spawn(move || {
