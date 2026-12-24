@@ -513,6 +513,36 @@ fn given_address_in_the_output_when_clicking_it_then_it_opens_only_with_the_key(
     assert_eq!(*opened.borrow(), expected);
 }
 
+#[test]
+fn given_link_that_the_program_replaces_when_clicking_it_then_the_new_one_is_shown_before_it_opens() {
+    // Given
+    let mut cx = application();
+    let link = |to: &str| format!("\x1b[H\x1b]8;;https://{to}.example\x07click here now\x1b]8;;\x07");
+    let window = open(&mut cx, &link("good"), &sharp(), &Sent::default());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let (view, heard) = (window.entity(&cx).unwrap(), opened.clone());
+    let _listens = cx.update(|cx| {
+        cx.subscribe(&view, move |_, signal, _| {
+            heard.borrow_mut().extend(address(signal));
+        })
+    });
+    let held = held("cmd-a", "ctrl-a");
+    mouse(&mut cx, window, moves(40.0, 8.0, held, None));
+    let before = shot(&mut cx, window.into(), "terminal-link-before");
+
+    // When
+    window.update(&mut cx, |view, _, cx| view.feed(link("evil").as_bytes(), cx)).unwrap();
+    let after = shot(&mut cx, window.into(), "terminal-link-after");
+    window.update(&mut cx, |view, _, _| view.emulator().feed(link("worse").as_bytes())).unwrap();
+    mouse(&mut cx, window, down(40.0, 8.0, held));
+    let first = opened.borrow().len();
+    mouse(&mut cx, window, down(40.0, 8.0, held));
+
+    // Then
+    assert!(before != after);
+    assert_eq!((first, opened.borrow().as_slice()), (0, ["https://worse.example".to_owned()].as_slice()));
+}
+
 fn numbers(count: usize) -> String {
     (0..count).map(|number| format!("line {number}\r\n")).collect()
 }
@@ -570,14 +600,14 @@ fn given_names_with_blanks_and_signs_when_files_are_dropped_then_a_shell_reads_e
     let mut cx = application();
     let sent = Sent::default();
     let window = open(&mut cx, "", &Settings::default(), &sent);
-    let files = ["/a b/it's.txt", "/$(ls)", "/plain-1.rs", "/\u{ac00}"].map(std::path::PathBuf::from);
+    let files = ["/a b/it's.txt", "/$(ls)", "/plain-1.rs", "/\u{ac00}", "/x\nrm\t-rf'"].map(std::path::PathBuf::from);
 
     // When
     let files = ExternalPaths(files.into_iter().collect());
     window.update(&mut cx, |view, window, cx| view.drop_files(&files, window, cx)).unwrap();
 
     // Then
-    assert_eq!(sent.text(), "/a\\ b/it\\'s.txt /\\$\\(ls\\) /plain-1.rs /\u{ac00}");
+    assert_eq!(sent.text(), "/a\\ b/it\\'s.txt /\\$\\(ls\\) /plain-1.rs /\u{ac00} $'/x\\012rm\\011-rf\\''");
 }
 
 #[rstest]

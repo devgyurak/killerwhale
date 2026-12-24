@@ -1462,7 +1462,7 @@ fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of
     let look = TerminalLook { background: Some([1, 2, 3]), ..TerminalLook::default() };
     let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
     desk.opened("se_1");
-    let places = Places { configs: Vec::new(), themes: vec![themes.path().to_path_buf()] };
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
     let shell = desk.shell();
     shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
     desk.does(kw_gui::shell::ChangeLook);
@@ -1669,6 +1669,8 @@ fn follows(desk: &mut Desk, path: &str, line: Option<u32>) {
 #[case::from_the_folder_of_the_terminal("src/app.ts", "file packages/web/src/app.ts")]
 #[case::from_the_root("docs/a.md", "file docs/a.md")]
 #[case::of_a_diff("b/docs/a.md", "file docs/a.md")]
+#[case::of_a_diff_when_both_have_one("b/package.json", "file package.json")]
+#[case::when_both_have_one("package.json", "file packages/web/package.json")]
 fn given_file_named_in_a_terminal_when_following_it_then_it_opens_from_where_it_is(
     #[case] path: &str,
     #[case] expected: &str,
@@ -1680,6 +1682,8 @@ fn given_file_named_in_a_terminal_when_following_it_then_it_opens_from_where_it_
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(root.join("packages/web/src/app.ts"), "a\nb\n").unwrap();
     std::fs::write(root.join("docs/a.md"), "a\n").unwrap();
+    std::fs::write(root.join("package.json"), "{}\n").unwrap();
+    std::fs::write(root.join("packages/web/package.json"), "{}\n").unwrap();
     let mut desk = desk_in(&root);
 
     // When

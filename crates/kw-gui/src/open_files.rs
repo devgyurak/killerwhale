@@ -52,13 +52,10 @@ fn candidates(path: &Path, folder: Option<&Path>, root: Option<&Path>, home: Opt
     if path.is_absolute() {
         return vec![path.to_path_buf()];
     }
+    // These begin at the root, wherever git runs, unless it was told otherwise.
     let bare = ["a", "b"].into_iter().find_map(|side| path.strip_prefix(side).ok());
-    let names = [Some(path), bare];
-    names
-        .into_iter()
-        .flatten()
-        .flat_map(|name| [folder, root].into_iter().flatten().map(move |at| at.join(name)))
-        .collect()
+    let places = [(folder, Some(path)), (root, Some(path)), (root, bare), (folder, bare)];
+    places.into_iter().filter_map(|(at, name)| Some(at?.join(name?))).collect()
 }
 
 impl Shell {
