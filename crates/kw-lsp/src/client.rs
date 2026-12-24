@@ -136,6 +136,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     settings: Value,
+    folders: Value,
     hear: Hear,
 }
 
@@ -148,17 +149,21 @@ fn message(method: &str, params: Value) -> Value {
     json!({"jsonrpc": PROTOCOL, "method": method, "params": params})
 }
 
+/// The folders that somebody works in.
+fn folders(launch: &Launch) -> Value {
+    let name = launch.root.file_name().unwrap_or_default().to_string_lossy();
+    json!([{"uri": uri_of(&launch.root), "name": name}])
+}
+
 /// What this side understands. Snippets, for example, would be typed as they are.
 fn introduction(launch: &Launch) -> Value {
-    let root = uri_of(&launch.root);
-    let name = launch.root.file_name().unwrap_or_default().to_string_lossy();
     let texts = json!(["markdown", "plaintext"]);
     json!({
         "processId": std::process::id(),
         "clientInfo": {"name": "killerwhale"},
-        "rootUri": root,
+        "rootUri": uri_of(&launch.root),
         "rootPath": launch.root.to_string_lossy(),
-        "workspaceFolders": [{"uri": root, "name": name}],
+        "workspaceFolders": folders(launch),
         "initializationOptions": launch.options,
         "capabilities": {
             "general": {"positionEncodings": ["utf-32", "utf-16"]},
@@ -277,6 +282,7 @@ impl Shared {
                 let items = params.get("items").and_then(Value::as_array).map_or(0, Vec::len);
                 Ok(json!(vec![self.settings.clone(); items]))
             }
+            "workspace/workspaceFolders" => Ok(self.folders.clone()),
             // Files are only changed by who sits in front of them.
             "workspace/applyEdit" => Ok(json!({"applied": false})),
             "client/registerCapability"
@@ -286,8 +292,7 @@ impl Shared {
             | "workspace/diagnostic/refresh"
             | "workspace/semanticTokens/refresh"
             | "workspace/inlayHint/refresh"
-            | "workspace/codeLens/refresh"
-            | "workspace/workspaceFolders" => Ok(Value::Null),
+            | "workspace/codeLens/refresh" => Ok(Value::Null),
             _ => Err(json!({"code": -32601, "message": "not supported"})),
         };
         let mut reply = json!({"jsonrpc": PROTOCOL, "id": id});
@@ -472,8 +477,12 @@ impl Client {
             child,
             work: Vec::new(),
         };
-        let shared =
-            Arc::new(Shared { state: Mutex::new(state), settings: launch.settings.clone(), hear: Box::new(hear) });
+        let shared = Arc::new(Shared {
+            state: Mutex::new(state),
+            settings: launch.settings.clone(),
+            folders: folders(launch),
+            hear: Box::new(hear),
+        });
         let (ready, settings) = (Arc::downgrade(&shared), launch.settings.clone());
         let begin: Done = Box::new(move |result| {
             if let Some(shared) = ready.upgrade() {
