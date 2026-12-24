@@ -421,6 +421,8 @@ pub struct TerminalView {
     /// Lines go by while the pointer is held beyond the edge.
     passing: Option<Task<()>>,
     copy_on_select: CopyOnSelect,
+    /// Where the input method was told to show what it composes. None while the keyboard belongs to something else.
+    told: Option<Bounds<Pixels>>,
     /// The user has typed or pasted something here.
     pub was_typed_into: bool,
 }
@@ -477,6 +479,7 @@ impl TerminalView {
             is_near_bar: false,
             passing: None,
             copy_on_select: settings.copy_on_select,
+            told: None,
             was_typed_into: false,
         }
     }
@@ -490,6 +493,16 @@ impl TerminalView {
         // Also those whose text has not changed are shaped with the new font.
         self.rows.clear();
         cx.notify();
+    }
+
+    /// Some input methods, as most on X11, show in a window of their own what they compose, and do not ask where.
+    fn tell_place(&mut self, frame: &Frame, window: &mut Window) {
+        let cursor = frame.cursor.as_ref().filter(|_| self.focus.is_focused(window));
+        let place = cursor.map(|cursor| self.cell_bounds(cursor.column, cursor.row, cursor.width));
+        if place.is_some() && place != self.told {
+            window.invalidate_character_coordinates();
+        }
+        self.told = place;
     }
 
     pub fn emulator(&mut self) -> &mut Emulator {
@@ -1369,7 +1382,10 @@ impl Element for TerminalElement {
         );
         if let Some(frame) = frame {
             // Drawing needs the application, which holds the view.
-            view.update(cx, |view, cx| view.draw(frame, bounds, window, cx));
+            view.update(cx, |view, cx| {
+                view.draw(frame, bounds, window, cx);
+                view.tell_place(frame, window);
+            });
         }
         let (over, target) = (hitbox.clone(), view.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
