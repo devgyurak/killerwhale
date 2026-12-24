@@ -1,0 +1,206 @@
+//! Runs git with a time limit and an output cap, without inherited variables that select a repository.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Result};
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kw_app::ports::GitError;
+use kw_core::environment::is_for_git;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
+
+/// Reads. Long enough for the first status of a large repository.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Checkouts and snapshots, which may download LFS files.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(900);
+const MAX_OUTPUT: usize = 256 * 1024 * 1024;
+const MAX_ERROR: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct Invocation<'a> {
+    pub dir: Option<&'a Path>,
+    pub args: Vec<OsString>,
+    pub env: Vec<(&'static str, OsString)>,
+    pub writes: bool,
+}
+
+impl<'a> Invocation<'a> {
+    pub fn read(dir: &'a Path, args: &[&str]) -> Self {
+        Self { dir: Some(dir), args: args.iter().map(OsString::from).collect(), ..Default::default() }
+    }
+
+    pub fn write(dir: &'a Path, args: &[&str]) -> Self {
+        Self { writes: true, ..Self::read(dir, args) }
+    }
+
+    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
+        self.args.push(arg.as_ref().to_owned());
+        self
+    }
+
+    pub fn env(mut self, key: &'static str, value: impl AsRef<OsStr>) -> Self {
+        self.env.push((key, value.as_ref().to_owned()));
+        self
+    }
+}
+
+pub struct Output {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+pub fn run(
+    program: &OsStr,
+    base_env: &[(String, OsString)],
+    write_limit: Duration,
+    call: Invocation<'_>,
+) -> std::result::Result<Output, GitError> {
+    let name = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut command = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        let text = key.to_string_lossy();
+        if text.starts_with("GIT_") && !is_for_git(&text) {
+            command.env_remove(&key);
+        }
+    }
+    command.envs(base_env.iter().map(|(k, v)| (k, v)));
+    command.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+    if !call.writes {
+        // Do not compete with the user's own git for index.lock.
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    command.envs(call.env.iter().map(|(k, v)| (*k, v)));
+    if let Some(dir) = call.dir {
+        command.current_dir(dir);
+    }
+    command.args(&call.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = command.spawn().map_err(|e| GitError::Unavailable(e.to_string()))?;
+
+    let limit = if call.writes { write_limit } else { READ_TIMEOUT };
+    let Some((status, stdout, stderr)) =
+        collect(&mut child, limit).map_err(|e| GitError::Unavailable(e.to_string()))?
+    else {
+        stop(&mut child);
+        return Err(GitError::TimedOut(name));
+    };
+    if stdout.is_cut_off {
+        return Err(GitError::Failed { command: name, message: "output was too large".into() });
+    }
+    let stderr = String::from_utf8_lossy(&stderr.bytes).trim().to_owned();
+    Ok(Output { success: status.success(), stdout: stdout.bytes, stderr })
+}
+
+/// Keeps up to the limit and discards the rest. git would block if we stopped reading.
+struct Stream {
+    pipe: Option<File>,
+    bytes: Vec<u8>,
+    limit: usize,
+    is_cut_off: bool,
+}
+
+impl Stream {
+    fn new(pipe: Option<impl Into<OwnedFd>>, limit: usize) -> Self {
+        Self { pipe: pipe.map(|pipe| File::from(pipe.into())), bytes: Vec::new(), limit, is_cut_off: false }
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> Result<()> {
+        let Some(pipe) = &mut self.pipe else { return Ok(()) };
+        let size = match pipe.read(buffer) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => return Ok(()),
+            size => size?,
+        };
+        if size == 0 {
+            self.pipe = None;
+        }
+        let room = self.limit.saturating_sub(self.bytes.len()).min(size);
+        self.bytes.extend_from_slice(&buffer[..room]);
+        self.is_cut_off |= room < size;
+        Ok(())
+    }
+}
+
+/// None when the time is up. The pipes normally close with git. A process that a hook left in the background keeps them
+/// open. What git wrote is in the pipe once it has ended, so then it is enough to read until the pipe is empty.
+fn collect(child: &mut Child, limit: Duration) -> Result<Option<(ExitStatus, Stream, Stream)>> {
+    let until = Instant::now() + limit;
+    let mut streams = [Stream::new(child.stdout.take(), MAX_OUTPUT), Stream::new(child.stderr.take(), MAX_ERROR)];
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        // Asked before looking at the pipes, never after.
+        let status = child.try_wait()?;
+        let wait = if status.is_some() { Duration::ZERO } else { Duration::from_millis(20) };
+        let ready = ready(&streams, wait)?;
+        for (stream, _) in streams.iter_mut().zip(ready).filter(|(_, is_ready)| *is_ready) {
+            stream.read(&mut buffer)?;
+        }
+        if let (Some(status), [false, false]) = (status, ready) {
+            let [stdout, stderr] = streams;
+            return Ok(Some((status, stdout, stderr)));
+        }
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+        if streams.iter().all(|stream| stream.pipe.is_none()) {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Which of them can be read without waiting.
+fn ready(streams: &[Stream; 2], wait: Duration) -> Result<[bool; 2]> {
+    let open = streams.iter().enumerate().filter_map(|(at, stream)| Some((at, stream.pipe.as_ref()?)));
+    let (places, mut polled): (Vec<_>, Vec<_>) = open.map(|(at, pipe)| (at, PollFd::new(pipe, PollFlags::IN))).unzip();
+    let mut ready = [false; 2];
+    if polled.is_empty() {
+        return Ok(ready);
+    }
+    let wait = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos().into() };
+    loop {
+        match poll(&mut polled, Some(&wait)) {
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => break,
+        }
+    }
+    for (at, polled) in places.into_iter().zip(&polled) {
+        ready[at] = !polled.revents().is_empty();
+    }
+    Ok(ready)
+}
+
+fn stop(child: &mut Child) {
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        // The group may already be gone. The wait below reaps the child.
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_background_process_that_holds_the_output_when_running_then_all_of_it_arrives_without_waiting() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let script = "sleep 60 & echo $! > pid; head -c 3000000 /dev/zero; echo late >&2";
+
+        // When
+        let output = run(OsStr::new("/bin/sh"), &[], WRITE_TIMEOUT, Invocation::read(folder.path(), &["-c", script]));
+
+        // Then
+        let output = output.unwrap();
+        assert_eq!((output.success, output.stdout.len(), output.stderr.as_str()), (true, 3_000_000, "late"));
+        let left = std::fs::read_to_string(folder.path().join("pid")).unwrap();
+        assert!(Command::new("kill").arg(left.trim()).status().unwrap().success(), "it waited for the process");
+    }
+}

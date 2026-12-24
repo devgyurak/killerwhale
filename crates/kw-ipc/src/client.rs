@@ -1,0 +1,176 @@
+//! The side of the `kw` command and the GUI.
+
+use std::io::{self, BufReader, ErrorKind};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use kw_app::api::{Caller, Failure, PROTOCOL, Reply, Request, State, StreamEvent};
+use kw_core::id::SessionId;
+use kw_core::session::GridSize;
+
+use crate::endpoint::Endpoint;
+use crate::frame::{self, Kind};
+use crate::{Answer, Hello, Side, Welcome};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("the daemon is not running")]
+    NotRunning,
+    #[error(
+        "the running daemon is version {0}, which this program cannot talk to; restart it with `kw daemon restart`"
+    )]
+    OtherVersion(String),
+    #[error("lost the connection to the daemon: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Refused(#[from] Failure),
+}
+
+pub struct Client {
+    input: BufReader<UnixStream>,
+    output: UnixStream,
+    pub daemon_version: String,
+}
+
+/// A change in a terminal, in the order it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalMessage {
+    Output(Vec<u8>),
+    Event(StreamEvent),
+}
+
+pub struct TerminalStream {
+    pub size: GridSize,
+    /// Terminal state when the stream began, in libghostty's snapshot format.
+    pub snapshot: Vec<u8>,
+    input: BufReader<UnixStream>,
+    pub writer: Input,
+}
+
+/// Sends input to an attached terminal. Dropping every copy does not end the stream; `close` does.
+#[derive(Clone)]
+pub struct Input(Arc<Mutex<UnixStream>>);
+
+pub struct StateStream(Client);
+
+impl Client {
+    pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
+        let (mut client, welcome) = Self::greet(endpoint)?;
+        if welcome.protocol != PROTOCOL {
+            return Err(ClientError::OtherVersion(welcome.version));
+        }
+        client.introduce(PROTOCOL, caller)?;
+        client.daemon_version = welcome.version;
+        Ok(client)
+    }
+
+    /// Asks the daemon to end. Works with every version: the greeting, this request and its answer never change.
+    pub fn shut_down(endpoint: &Endpoint, caller: Caller, force: bool) -> Result<(), ClientError> {
+        let (mut client, welcome) = Self::greet(endpoint)?;
+        client.introduce(welcome.protocol, caller)?;
+        client.request(&Request::Shutdown { force }).map(drop)
+    }
+
+    fn greet(endpoint: &Endpoint) -> Result<(Self, Welcome), ClientError> {
+        let output = endpoint.connect().map_err(|e| match e.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => ClientError::NotRunning,
+            _ => ClientError::Io(e),
+        })?;
+        // The socket of a daemon that was killed accepts connections until the system has taken it apart. macOS reports
+        // even settings of a connection that was closed meanwhile as invalid.
+        let gone = |e: io::Error| match e.kind() {
+            ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+            | ErrorKind::InvalidInput => ClientError::NotRunning,
+            _ => ClientError::Io(e),
+        };
+        output.set_read_timeout(Some(Duration::from_secs(10))).map_err(gone)?;
+        let input = BufReader::new(output.try_clone().map_err(gone)?);
+        let mut client = Self { input, output, daemon_version: String::new() };
+        let welcome = frame::read(&mut client.input).and_then(frame::parse).map_err(gone)?;
+        Ok((client, welcome))
+    }
+
+    fn introduce(&mut self, protocol: u32, caller: Caller) -> Result<(), ClientError> {
+        frame::write_json(&mut self.output, &Hello { protocol, caller })?;
+        // Creating a worktree can take minutes.
+        self.output.set_read_timeout(None)?;
+        Ok(())
+    }
+
+    pub fn request(&mut self, request: &Request) -> Result<Reply, ClientError> {
+        frame::write_json(&mut self.output, request)?;
+        self.answer()
+    }
+
+    fn answer(&mut self) -> Result<Reply, ClientError> {
+        match frame::parse(frame::read(&mut self.input)?)? {
+            Answer::Ok(reply) => Ok(reply),
+            Answer::Error(failure) => Err(failure.into()),
+        }
+    }
+
+    pub fn attach(mut self, session: SessionId, size: Option<GridSize>) -> Result<TerminalStream, ClientError> {
+        let Reply::Attached { size } = self.request(&Request::Attach { session, size })? else {
+            return Err(unexpected());
+        };
+        let Some((Kind::Snapshot, snapshot)) = frame::read(&mut self.input)? else { return Err(unexpected()) };
+        let writer = Input(Arc::new(Mutex::new(self.output)));
+        Ok(TerminalStream { size, snapshot, input: self.input, writer })
+    }
+
+    pub fn subscribe(mut self) -> Result<StateStream, ClientError> {
+        frame::write_json(&mut self.output, &Request::Subscribe)?;
+        Ok(StateStream(self))
+    }
+}
+
+fn unexpected() -> ClientError {
+    ClientError::Io(io::Error::new(ErrorKind::InvalidData, "unexpected answer"))
+}
+
+impl StateStream {
+    /// Waits for the next state. The first comes at once.
+    pub fn recv(&mut self) -> Result<State, ClientError> {
+        match self.0.answer()? {
+            Reply::State(state) => Ok(*state),
+            _ => Err(unexpected()),
+        }
+    }
+}
+
+impl TerminalStream {
+    /// Waits for the next change. None when the connection closed.
+    pub fn recv(&mut self) -> Result<Option<TerminalMessage>, ClientError> {
+        loop {
+            match frame::read(&mut self.input)? {
+                Some((Kind::Bytes, body)) if body.is_empty() => {}
+                Some((Kind::Bytes, body)) => return Ok(Some(TerminalMessage::Output(body))),
+                None => return Ok(None),
+                other => return Ok(Some(TerminalMessage::Event(frame::parse::<Side>(other)?.0))),
+            }
+        }
+    }
+}
+
+impl Input {
+    fn with<T>(&self, write: impl FnOnce(&mut UnixStream) -> io::Result<T>) -> Result<T, ClientError> {
+        Ok(write(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))?)
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<(), ClientError> {
+        self.with(|out| frame::write(out, Kind::Bytes, bytes))
+    }
+
+    pub fn resize(&self, size: GridSize) -> Result<(), ClientError> {
+        self.with(|out| frame::write_json(out, &Side(StreamEvent::Resized { size })))
+    }
+
+    /// Ends the stream. The terminal keeps running.
+    pub fn close(&self) {
+        let _ = self.with(|out| out.shutdown(std::net::Shutdown::Both));
+    }
+}

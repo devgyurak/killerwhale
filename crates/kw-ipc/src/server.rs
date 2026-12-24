@@ -1,0 +1,185 @@
+//! The daemon's side.
+
+use std::io::{self, BufReader, BufWriter, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
+
+use kw_app::api::{Caller, Failure, FailureKind, PROTOCOL, Reply, Request, StreamEvent};
+use kw_app::engine::Engine;
+use kw_app::ports::{Attachment, TerminalEvent};
+use kw_app::sessions::TerminalInput;
+
+use crate::endpoint::is_own;
+use crate::frame::{self, Kind};
+use crate::{Answer, Hello, Side, Welcome};
+
+/// Pause between two state updates. Agents that print produce many changes per second.
+const UPDATE_INTERVAL: Duration = Duration::from_millis(40);
+/// Sent on quiet connections, so that a client that is gone is noticed.
+const KEEPALIVE: Duration = Duration::from_secs(20);
+const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
+/// A client that accepts nothing for this long is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Accepts clients until the process ends. `shutdown` runs when a client asks the daemon to end.
+pub fn serve(listener: &UnixListener, engine: &Arc<Engine>, version: &str, shutdown: &Arc<dyn Fn() + Send + Sync>) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Out of file descriptors, most likely. Waiting lets others close.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let (engine, shutdown, version) = (engine.clone(), shutdown.clone(), version.to_owned());
+        // A client that disconnects mid-message is routine, and there is nobody left to tell.
+        let _ = std::thread::Builder::new()
+            .name("client".into())
+            .spawn(move || Connection::open(stream, &version).and_then(|c| c.run(&engine, shutdown.as_ref())));
+    }
+}
+
+struct Connection {
+    input: BufReader<UnixStream>,
+    output: BufWriter<UnixStream>,
+    caller: Caller,
+}
+
+fn answer(result: Result<Reply, Failure>) -> Answer {
+    match result {
+        Ok(reply) => Answer::Ok(reply),
+        Err(failure) => Answer::Error(failure),
+    }
+}
+
+impl Connection {
+    fn open(stream: UnixStream, version: &str) -> io::Result<Self> {
+        if !is_own(&stream)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        stream.set_read_timeout(Some(GREETING_TIMEOUT))?;
+        let mut input = BufReader::new(stream.try_clone()?);
+        let mut output = BufWriter::new(stream);
+        // Answer first: a client of another version learns ours even if we cannot read its greeting.
+        frame::write_json(&mut output, &Welcome { protocol: PROTOCOL, version: version.to_owned() })?;
+        let hello: Hello = frame::parse(frame::read(&mut input)?)?;
+        if hello.protocol != PROTOCOL {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        input.get_ref().set_read_timeout(None)?;
+        Ok(Self { input, output, caller: hello.caller })
+    }
+
+    fn reply(&mut self, result: Result<Reply, Failure>) -> io::Result<()> {
+        frame::write_json(&mut self.output, &answer(result))
+    }
+
+    fn run(mut self, engine: &Arc<Engine>, shutdown: &(dyn Fn() + Send + Sync)) -> io::Result<()> {
+        while let Some(frame) = frame::read(&mut self.input)? {
+            let request = match frame::parse::<Request>(Some(frame)) {
+                Ok(request) => request,
+                Err(e) => {
+                    self.reply(Err(Failure::new(FailureKind::Invalid, format!("unreadable request: {e}"))))?;
+                    continue;
+                }
+            };
+            match request {
+                Request::Attach { session, .. } if self.caller.session.as_ref() == Some(&session) => {
+                    // What it shows would be output of the terminal, which it would show again.
+                    let message = "a terminal cannot show itself";
+                    self.reply(Err(Failure::new(FailureKind::Invalid, message)))?;
+                }
+                Request::Attach { session, size } => match engine.attach(&session, size) {
+                    Ok((attachment, input)) => return self.stream_terminal(&attachment, input),
+                    Err(failure) => self.reply(Err(failure))?,
+                },
+                Request::Subscribe => return self.stream_state(engine),
+                Request::Shutdown { force } => {
+                    if let Err(running) = engine.sessions().shut(force) {
+                        let message = format!("{running} terminals are still running and would end");
+                        self.reply(Err(Failure::new(FailureKind::Conflict, message)))?;
+                        continue;
+                    }
+                    // Nothing can start any more, so it goes on even when nobody waits for the answer.
+                    let _ = self.reply(Ok(Reply::Done));
+                    shutdown();
+                }
+                other => {
+                    let result = engine.handle(&self.caller, other);
+                    self.reply(result)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn stream_state(mut self, engine: &Engine) -> io::Result<()> {
+        loop {
+            // Read before the state, so a change in between is sent again rather than missed.
+            let version = engine.changes().version();
+            self.reply(Ok(Reply::State(Box::new(engine.state()))))?;
+            std::thread::sleep(UPDATE_INTERVAL);
+            engine.changes().wait(version, KEEPALIVE);
+        }
+    }
+
+    fn stream_terminal(mut self, attachment: &Attachment, terminal: Option<TerminalInput>) -> io::Result<()> {
+        self.reply(Ok(Reply::Attached { size: attachment.size }))?;
+        frame::write(&mut self.output, Kind::Snapshot, &attachment.snapshot)?;
+        let Self { mut input, mut output, .. } = self;
+        let watching = Watching { is_on: Arc::new(AtomicBool::new(true)), socket: output.get_ref().try_clone()? };
+        let watched = watching.is_on.clone();
+        std::thread::Builder::new().name("client-input".into()).spawn(move || {
+            let _ = take_input(&mut input, terminal.as_ref(), &watched);
+            // Ends the loop below when the client is gone but the terminal is quiet.
+            let _ = input.get_ref().shutdown(std::net::Shutdown::Both);
+        })?;
+        loop {
+            match attachment.events.recv_timeout(KEEPALIVE) {
+                Ok(TerminalEvent::Output(bytes)) => frame::write(&mut output, Kind::Bytes, &bytes)?,
+                Ok(TerminalEvent::Resized(size)) => side(&mut output, StreamEvent::Resized { size })?,
+                Ok(TerminalEvent::Exited(code)) => return side(&mut output, StreamEvent::Exited { code }),
+                Err(RecvTimeoutError::Timeout) => frame::write(&mut output, Kind::Bytes, b"")?,
+                Err(RecvTimeoutError::Disconnected) => return side(&mut output, StreamEvent::Lagged),
+            }
+        }
+    }
+}
+
+/// An attached client. Once it gets no more output, nothing waits for its input either.
+struct Watching {
+    is_on: Arc<AtomicBool>,
+    socket: UnixStream,
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.is_on.store(false, Ordering::Release);
+        // What was already sent still arrives.
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn side(output: &mut impl Write, event: StreamEvent) -> io::Result<()> {
+    frame::write_json(output, &Side(event))
+}
+
+/// Input and size changes from an attached client.
+fn take_input(
+    input: &mut BufReader<UnixStream>,
+    terminal: Option<&TerminalInput>,
+    watched: &AtomicBool,
+) -> io::Result<()> {
+    while let Some((kind, body)) = frame::read(input)? {
+        let Some(terminal) = terminal else { continue };
+        // Failures mean the terminal has ended, which the client learns from the stream.
+        if kind == Kind::Bytes {
+            let _ = terminal.write_all(&body, || watched.load(Ordering::Acquire));
+        } else if let Ok(StreamEvent::Resized { size }) = serde_json::from_slice::<Side>(&body).map(|side| side.0) {
+            let _ = terminal.resize(size);
+        }
+    }
+    Ok(())
+}

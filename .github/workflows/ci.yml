@@ -47,10 +47,15 @@ jobs:
   rust:
     needs: gates
     if: needs.gates.outputs.rust == 'true'
-    runs-on: macos-latest # the platform where PTY and Ghostty code is developed. Linux is added with the first crate
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/setup_zig.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

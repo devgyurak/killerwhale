@@ -1,0 +1,475 @@
+//! Answers client requests. Holds everything the daemon knows.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::time::{Duration, Instant};
+
+use kw_core::archive::Archive;
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
+use kw_core::path::CanonicalPath;
+use kw_core::project::{self, Project, ProjectKind, Workspace};
+use kw_core::removal::Blocker;
+use kw_core::session::{GridSize, Session};
+
+use crate::api::{Caller, Failure, FailureKind, NewSession, Reply, Request, State};
+use crate::changes::Changes;
+use crate::ports::{Attachment, Files, Git, GitError};
+use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
+use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
+
+/// Longer than it takes to end a program by force.
+const END_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Workspaces as of the last change. Reading it never waits for a running git command.
+#[derive(Default)]
+struct View {
+    projects: Vec<Project>,
+    workspaces: Vec<Workspace>,
+    archives: Vec<Archive>,
+}
+
+pub struct Engine {
+    /// Held during git commands, so changes happen one at a time.
+    workspaces: Mutex<Workspaces>,
+    view: RwLock<Arc<View>>,
+    sessions: Arc<Sessions>,
+    files: Arc<dyn Files>,
+    git: Arc<dyn Git>,
+    changes: Arc<Changes>,
+    version: String,
+}
+
+impl From<WorkspaceError> for Failure {
+    fn from(e: WorkspaceError) -> Self {
+        let kind = match &e {
+            WorkspaceError::NotFound(_) | WorkspaceError::Path { .. } => FailureKind::NotFound,
+            WorkspaceError::Name(_) | WorkspaceError::NotARepository(_) | WorkspaceError::FolderProject => {
+                FailureKind::Invalid
+            }
+            WorkspaceError::NamesExhausted(_)
+            | WorkspaceError::Replaced(_)
+            | WorkspaceError::Moved { .. }
+            | WorkspaceError::Git(GitError::Refused(_)) => FailureKind::Conflict,
+            WorkspaceError::Blocked(_) => FailureKind::Blocked,
+            WorkspaceError::Store(_) | WorkspaceError::Git(_) | WorkspaceError::Corrupt(_) => FailureKind::Unavailable,
+        };
+        let message = e.to_string();
+        let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
+        Self { kind, message, blockers }
+    }
+}
+
+fn listed(pids: &[u32]) -> String {
+    pids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+impl Engine {
+    pub fn new(
+        workspaces: Workspaces,
+        sessions: Arc<Sessions>,
+        files: Arc<dyn Files>,
+        git: Arc<dyn Git>,
+        changes: Arc<Changes>,
+        version: String,
+    ) -> Self {
+        // What was moved while no daemon ran is found by comparing with what was stored.
+        let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
+        let engine = Self {
+            workspaces: Mutex::new(workspaces),
+            view: RwLock::new(Arc::new(stored)),
+            sessions,
+            files,
+            git,
+            changes,
+            version,
+        };
+        engine.look_again();
+        engine.publish(&engine.workspaces());
+        // Worktrees that were created meanwhile around the folder of an old terminal.
+        let folders: BTreeSet<_> = engine.sessions.all().into_iter().map(|session| session.start_dir).collect();
+        for folder in &folders {
+            // One that cannot be told keeps the owner it had.
+            let _ = engine.current_owner_of(folder);
+        }
+        engine
+    }
+
+    /// Worktrees that were deleted while no daemon ran. The terminals of the last run would still count there, even when
+    /// the folder is an ordinary part of the repository around it by now.
+    fn look_again(&self) {
+        let mut workspaces = self.workspaces();
+        let is_lost = |w: &&Workspace| w.present && !self.files.may_exist(&w.path.as_path().join(".git"));
+        let is_git = |id: &ProjectId| workspaces.projects().iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let lost = workspaces.all().iter().filter(is_lost).map(|w| w.project.clone());
+        let outdated: BTreeSet<_> = lost.filter(is_git).collect();
+        for project in &outdated {
+            // Its repository may be on a disk that is not mounted now. Then nothing is known, and nothing changes.
+            let _ = workspaces.refresh(project);
+        }
+    }
+
+    fn workspaces(&self) -> MutexGuard<'_, Workspaces> {
+        self.workspaces.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn view(&self) -> Arc<View> {
+        self.view.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn publish(&self, workspaces: &Workspaces) {
+        let view = View {
+            projects: workspaces.projects().to_vec(),
+            workspaces: workspaces.all().to_vec(),
+            archives: workspaces.archives().to_vec(),
+        };
+        let view = Arc::new(view);
+        let before = std::mem::replace(&mut *self.view.write().unwrap_or_else(PoisonError::into_inner), view.clone());
+        let moves = before.workspaces.iter().filter_map(|old| {
+            let new = view.workspaces.iter().find(|new| new.id == old.id && new.path != old.path)?;
+            Some(Move { workspace: new.id.clone(), from: old.path.clone(), to: new.path.clone() })
+        });
+        self.sessions.follow(&moves.collect::<Vec<_>>());
+        // A terminal may have been started before its project was added, or outlive its workspace.
+        self.assign();
+        self.changes.announce();
+    }
+
+    fn assign(&self) {
+        let view = self.view();
+        // Its links were followed when it started. One that is there now leads somewhere else than the terminal went.
+        let started = |dir: &Path| {
+            let dir = self.unmoved(dir).or_else(|| CanonicalPath::new(dir).ok())?;
+            Some(self.owner_in(&dir, &view.workspaces).map(|w| w.id.clone()))
+        };
+        self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+    }
+
+    /// Runs a change and publishes the result, also after a failure: part of it may have happened.
+    fn change<T>(&self, run: impl FnOnce(&mut Workspaces) -> Result<T, WorkspaceError>) -> Result<T, Failure> {
+        let mut workspaces = self.workspaces();
+        let result = run(&mut workspaces);
+        self.publish(&workspaces);
+        Ok(result?)
+    }
+
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    /// Waits until no worktree is being created or removed, but not forever.
+    pub fn settle(&self, timeout: Duration) {
+        let until = Instant::now() + timeout;
+        let is_busy = || match self.workspaces.try_lock() {
+            Ok(workspaces) => workspaces.is_creating(),
+            Err(e) => matches!(e, TryLockError::WouldBlock),
+        };
+        while is_busy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn sessions(&self) -> &Arc<Sessions> {
+        &self.sessions
+    }
+
+    pub fn state(&self) -> State {
+        let view = self.view();
+        State {
+            projects: view.projects.clone(),
+            workspaces: view.workspaces.clone(),
+            archives: view.archives.clone(),
+            sessions: self.sessions.all(),
+        }
+    }
+
+    /// A folder that had no links on its way, as it is written now. None when it has some now, which lead elsewhere.
+    fn unmoved(&self, dir: &Path) -> Option<CanonicalPath> {
+        let dir = CanonicalPath::new(dir).ok()?;
+        // Somebody may have changed the letter case of a name on the way, which leaves it the same folder.
+        let ignores_case = self.files.ignores_case(dir.as_path());
+        self.files.canonicalize_lossy(dir.as_path()).ok().filter(|now| now.may_have_been(&dir, ignores_case))
+    }
+
+    /// The folder without links. A link on the way may lead somewhere else later, while a program stays where it started.
+    fn real(&self, dir: &Path) -> Result<PathBuf, Failure> {
+        self.canonical(dir).map(|real| real.as_path().to_path_buf())
+    }
+
+    fn canonical(&self, dir: &Path) -> Result<CanonicalPath, Failure> {
+        let failed = |e| Failure::new(FailureKind::Invalid, format!("cannot check {}: {e}", dir.display()));
+        self.files.canonicalize_lossy(dir).map_err(failed)
+    }
+
+    fn owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        let real = self.canonical(dir)?;
+        Ok(self.owner_in(&real, &self.view().workspaces).cloned())
+    }
+
+    /// Also when only the letter case of a name on the way was changed and nobody has looked again since then.
+    fn owner_in<'w>(&self, dir: &CanonicalPath, workspaces: &'w [Workspace]) -> Option<&'w Workspace> {
+        let is_respelled = |w: &&Workspace| {
+            w.present
+                && !w.path.contains(dir)
+                && w.path.may_have_contained(dir, w.ignores_case)
+                && self.files.canonicalize(w.path.as_path()).is_ok_and(|now| now.contains(dir))
+        };
+        let found = workspaces.iter().filter(is_respelled).chain(project::owner(dir, workspaces));
+        found.max_by_key(|w| (w.present, w.path.as_path().components().count()))
+    }
+
+    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that.
+    fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
+        let known = self.owner_of(dir)?;
+        let place = match self.git.locate(&self.canonical(dir)?) {
+            Ok(place) => place,
+            Err(GitError::NotARepository(_)) => return self.owner_without_git(dir, known),
+            Err(_) => return Ok(known),
+        };
+        let Some(top) = place.toplevel.clone() else { return Ok(known) };
+        let view = self.view();
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let found = project_of(&*self.git, &*self.files, &view.projects, &place);
+        // A worktree that was deleted or moved, and its folder made again as a part of the one around it, or as another
+        // worktree, maybe of another project.
+        let is_other_folder = |w: &Workspace| {
+            let now = self.files.identity(w.path.as_path());
+            now.is_some() && w.identity.is_some() && now != w.identity
+        };
+        let is_of_other = |w: &Workspace| found.is_some_and(|project| project.id != w.project);
+        let is_replaced =
+            |w: &Workspace| w.path.may_have_been(&top, w.ignores_case) && (is_of_other(w) || is_other_folder(w));
+        // The folder around it may have another spelling by now, which the workspace has not.
+        let is_part = |w: &Workspace| {
+            top.may_have_contained(&w.path, w.ignores_case) && !w.path.may_have_been(&top, w.ignores_case)
+        };
+        let is_stale = |w: &&Workspace| w.present && is_git(&w.project) && (is_part(w) || is_replaced(w));
+        let real = self.canonical(dir)?;
+        let was_here = |w: &&Workspace| w.path.may_have_contained(&real, w.ignores_case);
+        let stale: Vec<_> = view.workspaces.iter().filter(was_here).filter(is_stale).collect();
+        // One that was gone may be back. Another project may have the folder: somebody added the worktree as a plain folder before we knew it.
+        let is_listed = |id: &ProjectId| view.workspaces.iter().any(|w| w.present && w.path == top && w.project == *id);
+        let unlisted = found.map(|p| p.id.clone()).filter(|id| !is_listed(id));
+        if stale.is_empty() && unlisted.is_none() {
+            return Ok(known);
+        }
+        for project in stale.iter().map(|w| &w.project).collect::<BTreeSet<_>>() {
+            // Its repository may be on a disk that is not there. That must not keep others from having the folder.
+            if self.change(|w| w.refresh(project)).is_err() {
+                let ids: Vec<_> = stale.iter().filter(|w| w.project == *project).map(|w| w.id.clone()).collect();
+                self.change(|w| w.mark_missing(&ids))?;
+            }
+        }
+        unlisted.map_or(Ok(()), |id| self.change(|w| w.refresh(&id)))?;
+        self.owner_of(dir)
+    }
+
+    /// For a folder outside of every repository. It may still be listed as a worktree that was deleted in the meantime.
+    fn owner_without_git(&self, dir: &Path, known: Option<Workspace>) -> Result<Option<Workspace>, Failure> {
+        let (view, real) = (self.view(), self.canonical(dir)?);
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        // The folder may have been made again with its name written differently, which is the same name on macOS.
+        // What is no repository can only have got another spelling.
+        let was_here = |w: &&Workspace| {
+            w.present
+                && w.path.may_have_contained(&real, w.ignores_case)
+                && (is_git(&w.project) || !w.path.contains(&real))
+        };
+        let deepest = view.workspaces.iter().filter(was_here).max_by_key(|w| w.path.as_path().components().count());
+        let Some(stale) = deepest else { return Ok(known) };
+        if !self.files.is_dir(dir) || self.change(|w| w.refresh(&stale.project)).is_err() {
+            return Ok(known.or_else(|| Some(stale.clone())));
+        }
+        self.owner_of(dir)
+    }
+
+    /// Nobody can end programs outside killerwhale without knowing which ones they are.
+    fn with_outsiders(&self, workspace: &WorkspaceId, failure: Failure) -> Failure {
+        if !failure.blockers.contains(&Blocker::OutsidePrograms) {
+            return failure;
+        }
+        let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w)).unwrap_or_default();
+        let message = "programs outside killerwhale run in this worktree, end them first";
+        Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
+    }
+
+    fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
+        let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
+        found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
+    }
+
+    /// Folder a terminal starts in when only the workspace is known.
+    fn start_dir(&self, workspace: &Workspace) -> PathBuf {
+        let view = self.view();
+        let project = view.projects.iter().find(|p| p.id == workspace.project);
+        project.map_or_else(
+            || workspace.path.as_path().to_path_buf(),
+            |project| workspace.start_path(project, |dir| self.files.is_dir(dir)),
+        )
+    }
+
+    fn create_session(&self, caller: &Caller, new: NewSession) -> Result<Session, Failure> {
+        let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
+        let dir = match (new.dir, &given) {
+            (Some(dir), _) if dir.is_absolute() => dir,
+            (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
+                Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
+            })?,
+            (None, Some(workspace)) => self.start_dir(workspace),
+            (None, None) => {
+                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))?
+            }
+        };
+        let dir = self.real(&dir)?;
+        // The folder decides, so a terminal is never listed under a workspace it is not in.
+        let workspace = self.current_owner_of(&dir)?;
+        let session = self.sessions.create(NewTerminal {
+            workspace: workspace.as_ref(),
+            dir,
+            command: new.command,
+            name: new.name,
+            size: new.size.unwrap_or(GridSize::DEFAULT),
+        })?;
+        // The owner may have changed between looking it up and creating the record.
+        self.assign();
+        self.sessions.get(&session.id)
+    }
+
+    pub fn attach(
+        &self,
+        session: &SessionId,
+        size: Option<GridSize>,
+    ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
+        self.sessions.attach(session, size)
+    }
+
+    pub fn handle(&self, caller: &Caller, request: Request) -> Result<Reply, Failure> {
+        Ok(match request {
+            Request::Ping => Reply::Pong { version: self.version.clone(), pid: std::process::id() },
+            Request::State => Reply::State(Box::new(self.state())),
+            Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
+            Request::AddProject { path, as_folder } => {
+                Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
+            }
+            Request::ForgetProject { project } => {
+                // Its terminals keep running and are shown as unregistered.
+                self.change(|w| w.forget_project(&project))?;
+                Reply::Done
+            }
+            Request::RefreshProject { project } => {
+                self.change(|w| w.refresh(&project))?;
+                Reply::Done
+            }
+            Request::CreateWorktree { project, name, base, exact } => {
+                let request = CreateWorktree { name, base, exact };
+                let place = self.change(|w| w.reserve(&project, &request))?;
+                let made = self.git.add_worktree(&place.new_worktree());
+                Reply::Workspace(self.change(|w| {
+                    let id = w.finish(place, made)?;
+                    w.workspace(&id).cloned()
+                })?)
+            }
+            Request::PlanRemoval { workspace, mode } => {
+                self.assign();
+                let plan = self.workspaces().plan_removal(&workspace, mode)?;
+                Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
+            }
+            Request::RemoveWorktree { workspace, path, mode, confirmed } => {
+                let _closing = self.sessions.close(&workspace)?;
+                self.assign();
+                // Terminals that may be there and that nobody can end. Any other one came after the last look.
+                let mut unclear = 0;
+                if confirmed.contains(&Blocker::LiveSessions) {
+                    // As Orca does. Not before it is certain that nothing else is in the way.
+                    let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
+                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
+                    let target = self.workspace(&workspace)?;
+                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                       from outside of the worktree";
+                        return Err(Failure::new(FailureKind::Conflict, message));
+                    }
+                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
+                        let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                                       still run in this worktree";
+                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
+                    })?;
+                }
+                let removed = self.change(|w| w.remove_with(&workspace, &path, mode, &confirmed, unclear));
+                let removed = removed.map_err(|failure| self.with_outsiders(&workspace, failure))?;
+                Reply::Removed {
+                    archive: removed.archive,
+                    leftover: removed.leftover,
+                    dropped: removed.dropped.iter().map(|dir| dir.display().to_string()).collect(),
+                    branch: removed.branch,
+                    preserved: removed.preserved,
+                }
+            }
+            Request::RestoreArchive { archive } => {
+                let (workspace, missing) = self.change(|w| {
+                    let restored = w.restore(&archive)?;
+                    Ok((w.workspace(&restored.workspace)?.clone(), restored.missing))
+                })?;
+                Reply::Restored { workspace: Box::new(workspace), missing }
+            }
+            Request::DiscardArchive { archive } => {
+                self.change(|w| w.discard_archive(&archive))?;
+                Reply::Done
+            }
+            Request::CreateSession(new) => Reply::Session(self.create_session(caller, new)?),
+            Request::RestartSession { session, size } => {
+                // Its worktree may have been moved, and something else may be in the old place. Without git the last known
+                // place has to do.
+                let project = {
+                    let (view, last) = (self.view(), self.sessions.get(&session)?);
+                    view.workspaces.iter().find(|w| Some(&w.id) == last.workspace.as_ref()).map(|w| w.project.clone())
+                };
+                if let Some(project) = project {
+                    let _ = self.change(|w| w.refresh(&project));
+                }
+                let last = self.sessions.get(&session)?;
+                // Agents delete folders they once worked in.
+                let dir = if self.files.is_dir(&last.cwd) { last.cwd } else { last.start_dir.clone() };
+                let dir = self.real(&dir)?;
+                let workspace = self.current_owner_of(&dir)?;
+                // It has no links, so one that is there now has the place of a folder that is gone.
+                let is_replaced = self.unmoved(&last.start_dir).is_none();
+                if is_replaced && workspace.as_ref().map(|w| &w.id) != last.workspace.as_ref() {
+                    let message = "the folder of this terminal is gone, and a link to another worktree has its place. Start \
+                                   a new terminal where you want it";
+                    return Err(Failure::new(FailureKind::Conflict, message));
+                }
+                self.sessions.restart(&session, dir, workspace.as_ref(), size)?;
+                self.assign();
+                Reply::Session(self.sessions.get(&session)?)
+            }
+            Request::RenameSession { session, name } => Reply::Session(self.sessions.rename(&session, name)?),
+            Request::WriteSession { session, text, submit } => {
+                // In one piece: who is told that it failed can send it again without anything arriving twice.
+                let mut text = text.into_bytes();
+                text.extend(submit.then_some(b'\r'));
+                self.sessions.input(&session)?.write_whole(&text)?;
+                Reply::Done
+            }
+            Request::ReadSession { session } => Reply::Text(self.sessions.text(&session)?),
+            Request::StopSession { session } => {
+                self.sessions.stop(&session)?;
+                Reply::Done
+            }
+            Request::ForgetSession { session } => {
+                self.sessions.forget(&session)?;
+                Reply::Done
+            }
+            Request::ResizeSession { session, size } => {
+                self.sessions.resize(&session, size)?;
+                Reply::Done
+            }
+            Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
+                return Err(Failure::new(
+                    FailureKind::Invalid,
+                    "this request changes the connection and has no plain reply",
+                ));
+            }
+        })
+    }
+}

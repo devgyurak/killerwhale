@@ -1007,7 +1007,7 @@ class CrateLayers(unittest.TestCase):
 
 
 class ScratchRepo(unittest.TestCase):
-    """Temporary repository with only the workflow files copied. Checked with real git and real hook processes."""
+    """Temporary repository with a copy of the files the checks read. Checked with real git and real hook processes."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -1018,6 +1018,9 @@ class ScratchRepo(unittest.TestCase):
             shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__", "worktrees"))
         for name in ("AGENTS.md", "CLAUDE.md", ".gitignore"):
             shutil.copy(ROOT / name, self.repo / name)
+        if (ROOT / "crates").is_dir():  # docs hold sync markers that point into the code
+            # Without its manifest a crate is only text: no test here waits for a build of the product.
+            shutil.copytree(ROOT / "crates", self.repo / "crates", ignore=shutil.ignore_patterns("Cargo.toml"))
         self.git("init", "-q", "-b", "main")
         self.commit("init")
 
