@@ -10,10 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use kw_app::awake::Wakefulness;
+use kw_app::awake::{Wakefulness, is_at_work};
 use kw_app::ports::{Hold, Power};
+use kw_core::agent::Agent;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::project::Millis;
 use rstest::rstest;
+use serde_json::{Value, json};
 use support::MemoryStore;
 
 #[derive(Default)]
@@ -88,11 +91,59 @@ fn given_mode_when_looking_twice_then_the_computer_is_kept_awake_once_or_not_at_
     let (awake, power) = opened(mode);
 
     // When
-    let changes = [awake.follow(is_working, Instant::now()), awake.follow(is_working, Instant::now())];
+    let changes = [(); 3].map(|()| awake.follow(is_working, Instant::now()));
 
     // Then
-    assert_eq!((held(&power), changes), (expected, [expected == 1, false]));
+    // It is sure only when the program is still there at the second look.
+    assert_eq!((held(&power), changes), (expected, [false, expected == 1, false]));
     assert_eq!(awake.state(), Awake { mode, is_held: expected == 1 });
+}
+
+#[test]
+fn given_program_that_ends_at_once_when_looking_then_nobody_is_told_that_the_computer_stays_awake() {
+    // Given
+    let (awake, power) = opened(AwakeMode::Always);
+    power.is_lost.store(true, Ordering::SeqCst);
+
+    // When
+    let start = Instant::now();
+    let changes = [0, 2, 32, 34].map(|second| awake.follow(true, start + Duration::from_secs(second)));
+
+    // Then
+    assert_eq!((changes, awake.state().is_held), ([false; 4], false));
+}
+
+const HOUR: Millis = 60 * 60 * 1000;
+
+#[rstest]
+#[case::at_work(json!("se_1"), "working", false, 0, true)]
+#[case::silent_for_long(json!("se_1"), "unknown", true, HOUR, true)]
+#[case::silent_for_too_long(json!("se_1"), "unknown", true, 2 * HOUR, false)]
+#[case::never_heard(json!("se_1"), "unknown", false, 0, false)]
+#[case::at_rest(json!("se_1"), "idle", false, 0, false)]
+#[case::of_another_application(Value::Null, "working", false, 0, false)]
+fn given_agent_when_asking_whether_it_works_then_long_silence_counts_and_other_applications_do_not(
+    #[case] session: Value,
+    #[case] activity: &str,
+    #[case] was_working: bool,
+    #[case] silent: Millis,
+    #[case] expected: bool,
+) {
+    // Given
+    let heard = 1_000_000;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": "ag_1", "kind": "claude", "session": session, "workspace": null, "cwd": "/code", "conversation": null,
+        "pid": 1, "task": null, "started_at": 1, "ended_at": null, "crew": [],
+        "status": {"activity": activity, "source": "hook", "since": heard, "seen": true, "updated": heard,
+            "was_working": was_working},
+    }))
+    .unwrap();
+
+    // When
+    let is_working = is_at_work(&agent, heard + silent);
+
+    // Then
+    assert_eq!(is_working, expected);
 }
 
 #[test]
@@ -117,6 +168,7 @@ fn given_computer_that_is_kept_awake_when_switching_it_off_then_it_may_sleep_als
     let store = Arc::new(MemoryStore::default());
     let power = Arc::new(FakePower::default());
     let awake = Wakefulness::open(store.clone(), power.clone());
+    awake.follow(true, Instant::now());
     awake.follow(true, Instant::now());
 
     // When
@@ -146,6 +198,7 @@ fn given_hold_that_somebody_has_ended_when_looking_then_it_is_taken_again_after_
     // Given
     let (awake, power) = opened(AwakeMode::Agents);
     let start = Instant::now();
+    awake.follow(true, start);
     awake.follow(true, start);
     power.is_lost.store(true, Ordering::SeqCst);
     awake.follow(true, start);

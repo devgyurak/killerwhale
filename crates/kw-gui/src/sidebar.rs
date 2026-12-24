@@ -122,6 +122,14 @@ impl Shell {
                 rows.push(self.project_block(project, own, cx).into_any_element());
             }
         }
+        let mut homeless = store.homeless().peekable();
+        if homeless.peek().is_some() {
+            let about = "These agents run in terminals of killerwhale, in folders of no project.";
+            let head = div().id("no-project").px(px(12.0)).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
+            let head = head.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx));
+            rows.push(head.child("No project").into_any_element());
+            rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
+        }
         if !store.state.archives.is_empty() {
             rows.push(self.archives_row(store.state.archives.len(), cx).into_any_element());
         }

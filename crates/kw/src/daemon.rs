@@ -82,7 +82,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Window::open(store.clone());
-    let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::default()));
+    let awake =
+        Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var("KILLERWHALE_AWAKE_WITH").ok())));
     let git = Arc::new(SystemGit::default());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });

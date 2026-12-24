@@ -76,6 +76,28 @@ fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept(
 }
 
 #[test]
+fn given_agent_at_work_when_looking_then_the_computer_is_kept_awake_as_when_asked_to_always() {
+    // Given
+    let world = World::new();
+    let busy = AGENT.replace("tell Stop", "sleep 60");
+    world.tool("claude", &busy);
+    world.kw("app", &["project", "add"]);
+    let always = [world.kw("", &["awake", "always"]), world.kw("", &["awake"])];
+    world.kw("", &["awake", "agents"]);
+
+    // When
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let before = world.kw("", &["awake"]);
+    world.kw("", &["agent", "send", "claude", "the login"]);
+
+    // Then
+    assert_eq!(always[1], "always  (kept awake)");
+    assert_eq!(before, "agents  (may sleep)");
+    world.until("the computer is kept awake", || world.kw("", &["awake"]) == "agents  (kept awake)");
+}
+
+#[test]
 fn given_group_when_renaming_it_then_its_projects_are_listed_under_the_new_name() {
     // Given
     let world = World::new();
