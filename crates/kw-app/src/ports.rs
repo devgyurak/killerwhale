@@ -126,6 +126,9 @@ pub trait Git: Send + Sync {
     fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError>;
     /// The first entry is the main working tree.
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError>;
+    /// Something else when `worktrees` would say something else by now. Cheap enough to be asked all the time. None when the
+    /// repository cannot be read.
+    fn stamp(&self, repo: &CanonicalPath) -> Option<u64>;
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError>;
     /// Full name of the ref to base new worktrees on, which nothing else can be called. An error when there are no commits.
     fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError>;

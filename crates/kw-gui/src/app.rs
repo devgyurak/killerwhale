@@ -11,6 +11,7 @@ use crate::languages::Installed;
 use crate::link::{Backend, Daemon};
 use crate::shell::{Quit, Shell, bindings};
 use crate::store::Store;
+use crate::theme::Palette;
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, point, px, size};
 use gpui_component::Root;
 use kw_agents::LoginShell;
@@ -76,7 +77,7 @@ fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
     cfg!(target_os = "linux") && !has_wayland && name.is_some_and(|name| !name.is_empty() && name != "none")
 }
 
-fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
+fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     cx.bind_keys(bindings());
@@ -92,12 +93,12 @@ fn open(daemon: Arc<Daemon>, settings: Settings, is_shown: bool, cx: &mut App) {
         if let Some(greeting) = greeting {
             greeting.await;
         }
-        cx.update(|cx| open_window(daemon, settings, &ui, is_shown, cx));
+        cx.update(|cx| open_window(daemon, places, &ui, is_shown, cx));
     })
     .detach();
 }
 
-fn open_window(daemon: Arc<dyn Backend>, settings: Settings, ui: &Ui, is_shown: bool, cx: &mut App) {
+fn open_window(daemon: Arc<dyn Backend>, places: Places, ui: &Ui, is_shown: bool, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(place(ui, cx)),
         window_min_size: Some(size(px(640.0), px(400.0))),
@@ -114,7 +115,13 @@ fn open_window(daemon: Arc<dyn Backend>, settings: Settings, ui: &Ui, is_shown: 
     let starter = Arc::new(Installed::new(LoginShell::of_user()));
     let opened = cx.open_window(options, |window, cx| {
         let store = cx.new(|cx| Store::new(daemon, cx));
-        let shell = cx.new(|cx| Shell::new(store, settings, starter, window, cx));
+        let is_dark = Palette::of(window.appearance()).is_dark;
+        let settings = Settings::load(&places, is_dark);
+        let shell = cx.new(|cx| {
+            let mut shell = Shell::new(store, settings, starter, window, cx);
+            shell.follow_ghostty(places, cx);
+            shell
+        });
         let (handle, to) = (window.window_handle(), shell.downgrade());
         cx.on_system_notification_response(move |response, cx| {
             // The window may have been closed since.
@@ -153,8 +160,7 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
     let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };
     application.run(move |cx| {
-        let is_dark = crate::theme::Palette::of(cx.window_appearance()).is_dark;
-        open(daemon, Settings::load(&places, is_dark), is_shown, cx);
+        open(daemon, places, is_shown, cx);
         then(cx);
     });
     Ok(())

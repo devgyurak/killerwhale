@@ -14,7 +14,7 @@ use kw_core::source_control::{
 };
 use kw_git::SystemGit;
 use rstest::rstest;
-use support::{World, git, git_adapter, read, write};
+use support::{World, git, git_adapter, git_command, read, write};
 
 const FILE: &str = "packages/web/src/main.ts";
 
@@ -94,7 +94,7 @@ impl Repo {
         self.write(FILE, "main\n");
         self.commit_all("main");
         let merge = ["-c", "merge.conflictStyle=merge", "merge", "-q", "topic"];
-        let merged = std::process::Command::new("git").current_dir(&self.root).args(merge).output().unwrap();
+        let merged = git_command(&self.root, &merge).output().unwrap();
         assert!(!merged.status.success());
     }
 

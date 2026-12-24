@@ -1,7 +1,7 @@
 //! Answers client requests. Holds everything the daemon knows.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -35,8 +35,9 @@ use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the end of the daemon waits for a last look at the agents.
-const LAST_LOOK: Duration = Duration::from_secs(2);
+/// How long the end of the daemon waits for a last look at the agents. It takes milliseconds, except on a computer with
+/// far too much to do.
+const LAST_LOOK: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -83,6 +84,8 @@ pub struct Engine {
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
     ticks: AtomicU32,
+    /// What the repositories of the projects looked like when their worktrees were listed last.
+    stamps: Mutex<HashMap<ProjectId, u64>>,
     version: String,
 }
 
@@ -147,6 +150,7 @@ impl Engine {
             programs,
             changes,
             ticks: AtomicU32::new(0),
+            stamps: Mutex::default(),
             version,
         };
         engine.look_again();
@@ -624,8 +628,7 @@ impl Engine {
     /// would count as ended by themselves.
     pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
         if !self.sessions.is_shut() {
-            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
-            // a computer that shuts down does not wait for long.
+            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting.
             let (tell, told) = mpsc::channel();
             let engine = self.clone();
             std::thread::spawn(move || {
@@ -647,7 +650,24 @@ impl Engine {
         if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
         }
+        if self.changes.is_watched() {
+            self.follow_worktrees();
+        }
         self.stay_awake();
+    }
+
+    /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
+    fn follow_worktrees(&self) {
+        let view = self.view();
+        for project in view.projects.iter().filter(|project| project.kind == ProjectKind::Git) {
+            // Taken before git is asked, so that nothing that happens meanwhile is missed.
+            let Some(stamp) = self.git.stamp(&project.root) else { continue };
+            let known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner).insert(project.id.clone(), stamp);
+            if known != Some(stamp) {
+                // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
+                let _ = self.change(|w| w.refresh(&project.id));
+            }
+        }
     }
 
     fn stay_awake(&self) {

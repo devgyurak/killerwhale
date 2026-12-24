@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::agent::AgentKind;
 use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
@@ -61,6 +62,38 @@ impl Default for EditStyle {
     fn default() -> Self {
         Self { wraps: true, saves_alone: false, asks_servers: true }
     }
+}
+
+/// What the user has changed about the terminals in this window. The rest is as their Ghostty has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalLook {
+    /// Red, green, and blue.
+    #[serde(deserialize_with = "or_none")]
+    pub background: Option<[u8; 3]>,
+    /// Name of a theme of Ghostty.
+    #[serde(deserialize_with = "or_none")]
+    pub theme: Option<String>,
+    /// How much larger the letters are, in points. Smaller when negative.
+    #[serde(deserialize_with = "or_none")]
+    pub larger: i8,
+}
+
+/// What a new worktree starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartsWith {
+    Terminal,
+    Agent(AgentKind),
+}
+
+/// The questions a new user is asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirstSteps {
+    /// How many were answered. The others are asked the next time.
+    pub done: usize,
+    pub are_over: bool,
 }
 
 /// Text that was typed and not saved.
@@ -154,6 +187,13 @@ pub struct Ui {
     pub edit: EditStyle,
     #[serde(deserialize_with = "readable")]
     pub files: BTreeMap<WorkspaceId, FilesUi>,
+    #[serde(deserialize_with = "or_none")]
+    pub terminal: TerminalLook,
+    /// None: the user has not chosen, and gets a terminal.
+    #[serde(deserialize_with = "or_none")]
+    pub starts_with: Option<StartsWith>,
+    #[serde(deserialize_with = "or_none")]
+    pub first_steps: FirstSteps,
     /// Commit messages that are not finished.
     #[serde(deserialize_with = "readable")]
     pub messages: BTreeMap<WorkspaceId, String>,

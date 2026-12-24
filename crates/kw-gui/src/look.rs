@@ -1,0 +1,255 @@
+//! How the terminals of this window look, as far as the user wants it other than in their Ghostty.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
+};
+use kw_core::ui::TerminalLook;
+
+use crate::dialogs::{Field, Modal};
+use crate::ghostty::{BACKGROUND, Color, FONT_SIZE, Places, Settings};
+use crate::link::off_thread;
+use crate::shell::Shell;
+use crate::terminal::hsla;
+use crate::theme::Palette;
+
+/// Grounds that text is easy to read on, and what they are called.
+const GROUNDS: [(&str, Color); 9] = [
+    ("Black", Color(0x00, 0x00, 0x00)),
+    ("Ink", Color(0x12, 0x13, 0x16)),
+    ("Graphite", Color(0x1e, 0x1f, 0x22)),
+    ("Slate", Color(0x28, 0x2c, 0x34)),
+    ("Deep sea", Color(0x0d, 0x1b, 0x2a)),
+    ("Forest", Color(0x10, 0x20, 0x1a)),
+    ("Plum", Color(0x23, 0x1a, 0x2b)),
+    ("Paper", Color(0xfa, 0xf8, 0xf3)),
+    ("White", Color(0xff, 0xff, 0xff)),
+];
+const MOST_THEMES: usize = 6;
+const LEAST_LARGER: i8 = -7;
+const MOST_LARGER: i8 = 40;
+
+/// What is typed while somebody changes the look.
+pub(crate) struct LookForm {
+    color: Field,
+    theme: Field,
+    /// None until they are read.
+    themes: Option<Vec<String>>,
+}
+
+impl Shell {
+    /// The settings of Ghostty are read again when the window comes to the front or changes between light and dark.
+    pub fn follow_ghostty(&mut self, places: Places, cx: &mut Context<Self>) {
+        self.places = Rc::new(places);
+        self.wear(cx);
+    }
+
+    pub(crate) fn read_ghostty(&mut self, is_dark: bool, cx: &mut Context<Self>) {
+        if self.places.configs.is_empty() {
+            return;
+        }
+        let places = (*self.places).clone();
+        // A home folder in a network can keep us waiting.
+        let read = off_thread(move || Settings::load(&places, is_dark));
+        cx.spawn(async move |shell, cx| {
+            let Ok(settings) = read.recv().await else { return };
+            // The window is gone.
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.ghostty != settings {
+                    shell.ghostty = settings;
+                    shell.wear(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the look that is chosen now on all terminals.
+    pub(crate) fn wear(&mut self, cx: &mut Context<Self>) {
+        self.look = self.store.read(cx).ui.terminal.clone();
+        self.settings = Rc::new(self.ghostty.clone().changed(&self.look, &self.places));
+        for pane in self.all_panes() {
+            pane.update(cx, |pane, cx| pane.set_look(self.settings.clone(), cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn change_look(&mut self, change: impl FnOnce(&mut TerminalLook), cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            change(&mut store.ui.terminal);
+            store.save(cx);
+        });
+        self.wear(cx);
+    }
+
+    pub(crate) fn enlarge(&mut self, by: i8, cx: &mut Context<Self>) {
+        self.change_look(|look| look.larger = look.larger.saturating_add(by).clamp(LEAST_LARGER, MOST_LARGER), cx);
+    }
+
+    pub(crate) fn look_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> LookForm {
+        let color = self.field("#1e1f22", window, cx, |shell, _, cx| {
+            let Some(form) = shell.modal.as_ref().and_then(Modal::look_form) else { return };
+            if let Some(Color(red, green, blue)) = Color::read(&form.color.input.read(cx).value()) {
+                shell.change_look(|look| look.background = Some([red, green, blue]), cx);
+            }
+            cx.notify();
+        });
+        let theme = self.field("Part of a name", window, cx, |_, _, cx| cx.notify());
+        let places = self.places.clone();
+        let places = (*places).clone();
+        let themes = off_thread(move || places.all_themes());
+        cx.spawn(async move |shell, cx| {
+            let Ok(found) = themes.recv().await else { return };
+            // The window is gone.
+            let _ = shell.update(cx, |shell, cx| {
+                if let Some(form) = shell.modal.as_mut().and_then(Modal::look_form_mut) {
+                    form.themes = Some(found);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        LookForm { color, theme, themes: None }
+    }
+
+    pub(crate) fn ask_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.look_form(window, cx);
+        let before = self.store.read(cx).ui.terminal.clone();
+        self.ask_plain(Modal::Look { form, before }, window, cx);
+    }
+
+    pub(crate) fn look_question(&self, form: &LookForm, before: &TerminalLook, cx: &Context<Self>) -> AnyElement {
+        let is_changed = self.look != TerminalLook::default();
+        let reset = self.button("look-reset", "As in Ghostty", false, cx);
+        let reset = reset.when(!is_changed, |button| button.opacity(0.4));
+        let undo = self.button("look-undo", "Undo", false, cx);
+        let undo = undo.when(self.look == *before, |button| button.opacity(0.4));
+        let before = before.clone();
+        let done = self.button("accept", "Done", true, cx);
+        let buttons = div()
+            .flex()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(reset.on_click(cx.listener(|shell, _, _, cx| {
+                shell.change_look(|look| *look = TerminalLook::default(), cx);
+            })))
+            .child(div().flex_1())
+            .child(undo.on_click(cx.listener(move |shell, _, _, cx| {
+                shell.change_look(|look| *look = before.clone(), cx);
+            })))
+            .child(done.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
+        Self::sheet("Terminal look").child(self.look_choices(form, cx)).child(buttons).into_any_element()
+    }
+
+    pub(crate) fn look_choices(&self, form: &LookForm, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(self.grounds(form, cx))
+            .child(self.sizes(cx))
+            .child(self.themes(form, cx))
+    }
+
+    fn grounds(&self, form: &LookForm, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let now = self.settings.background.unwrap_or(BACKGROUND);
+        let swatches = GROUNDS.into_iter().map(|(name, color)| {
+            let Color(red, green, blue) = color;
+            let is_chosen = color == now;
+            // The sign tells it also to those who cannot tell the colors.
+            let ink = if color.is_light() { gpui::black() } else { gpui::white() };
+            div()
+                .id(SharedString::from(format!("ground-{name}")))
+                .size(px(34.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(color))
+                .border_1()
+                .border_color(if is_chosen { palette.text } else { palette.line })
+                .text_color(ink)
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.change_look(|look| look.background = Some([red, green, blue]), cx);
+                }))
+                .children(is_chosen.then_some("\u{2713}"))
+        });
+        let typed = form.color.input.read(cx).value();
+        let is_wrong = !typed.trim().is_empty() && Color::read(&typed).is_none();
+        let remark = is_wrong.then(|| {
+            div().text_size(px(11.0)).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(heading("Background", now.to_string(), palette))
+            .child(div().flex().gap(px(6.0)).children(swatches))
+            .child(self.labelled("Another color", &form.color, cx))
+            .children(remark)
+    }
+
+    fn sizes(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let size = self.settings.font_size.unwrap_or(FONT_SIZE);
+        let step = |id: &'static str, label: &'static str, by: i8| {
+            self.button(id, label, false, cx).on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(div().flex_1().child(heading("Text size", format!("{size} pt"), palette)))
+            .child(step("smaller", "\u{2212}", -1))
+            .child(step("larger", "+", 1))
+    }
+
+    fn themes(&self, form: &LookForm, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let now = self.look.theme.clone();
+        let all = form.themes.as_deref().unwrap_or_default();
+        let wanted = form.theme.input.read(cx).value().trim().to_lowercase();
+        let found = all.iter().filter(|name| !wanted.is_empty() && name.to_lowercase().contains(&wanted));
+        let chips = found.take(MOST_THEMES).map(|name| {
+            let (name, is_chosen) = (name.clone(), now.as_ref() == Some(name));
+            let chip = div().id(SharedString::from(format!("theme-{name}"))).px(px(8.0)).py(px(3.0)).border_1();
+            chip.border_color(if is_chosen { palette.text } else { palette.line })
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .child(name.clone())
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    let name = name.clone();
+                    // A ground that was chosen before would hide the one of the theme.
+                    shell.change_look(|look| (look.theme, look.background) = (Some(name), None), cx);
+                }))
+        });
+        let chips: Vec<_> = chips.collect();
+        let remark = match form.themes.as_ref().map(Vec::len) {
+            Some(0) => Some("Themes come with Ghostty, and none were found on this computer.".to_owned()),
+            Some(1) if wanted.is_empty() => Some("One theme of Ghostty is there.".to_owned()),
+            Some(count) if wanted.is_empty() => Some(format!("{count} themes of Ghostty are there.")),
+            Some(_) if chips.is_empty() => Some("No theme is called like this.".to_owned()),
+            _ => None,
+        };
+        let remark = remark.map(|text| div().text_size(px(11.0)).text_color(palette.faint).child(text));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(heading("Theme", now.unwrap_or_else(|| "as in Ghostty".to_owned()), palette))
+            .child(self.labelled("Look for one", &form.theme, cx))
+            .child(div().flex().flex_wrap().gap(px(6.0)).children(chips))
+            .children(remark)
+    }
+}
+
+/// What can be chosen, and what is chosen now.
+fn heading(name: &'static str, now: String, palette: Palette) -> Div {
+    let now = div().text_size(px(11.0)).text_color(palette.dim).child(now);
+    div().flex().items_baseline().gap(px(8.0)).child(name).child(now)
+}

@@ -291,9 +291,9 @@ impl Store {
         let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
         self.ui.keep(&known);
         self.ui.project_order.retain(|id| self.state.projects.iter().any(|project| project.id == *id));
-        let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id);
+        let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id && self.is_shown(w));
         if !self.ui.selected.as_ref().is_some_and(is_there) {
-            self.ui.selected = self.state.workspaces.first().map(|w| w.id.clone());
+            self.ui.selected = self.state.workspaces.iter().find(|w| self.is_shown(w)).map(|w| w.id.clone());
         }
         for id in self.state.workspaces.iter().map(|w| w.id.clone()).collect::<Vec<_>>() {
             let terminals = self.terminals(&id);
@@ -301,6 +301,23 @@ impl Store {
                 self.ui.layout(&id, &terminals);
             }
         }
+    }
+
+    /// A worktree whose folder was deleted is out of the way, unless something is left in it. The daemon still knows it,
+    /// because the folder may only be on a disk that is not there now.
+    pub fn is_shown(&self, workspace: &Workspace) -> bool {
+        let id = &workspace.id;
+        workspace.present
+            || workspace.is_main
+            || self.state.sessions.iter().any(|session| session.workspace.as_ref() == Some(id))
+            || self.state.agents.iter().any(|agent| agent.workspace.as_ref() == Some(id))
+            || self.ui.files.get(id).is_some_and(|files| !files.drafts.is_empty())
+            || !self.notes(id).is_empty()
+    }
+
+    /// The worktrees of a project that the window shows.
+    pub fn workspaces_of(&self, project: &ProjectId) -> impl Iterator<Item = &Workspace> {
+        self.state.workspaces.iter().filter(move |w| w.project == *project && self.is_shown(w))
     }
 
     fn terminals(&self, workspace: &WorkspaceId) -> Vec<SessionId> {

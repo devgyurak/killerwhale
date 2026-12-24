@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -17,23 +17,22 @@ use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
-use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
-use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
+use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::project::Millis;
 use kw_core::source_control::Scope;
-use kw_core::ui::{Bounds as WindowPlace, Side};
+use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::Modal;
 use crate::editor::{self, FileView};
-use crate::emulator::BACKGROUND;
 use crate::explorer::Explorer;
 use crate::faces::{Faces, owner_of, picture};
 use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
-use crate::ghostty::Settings;
+use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
 use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
@@ -82,6 +81,8 @@ actions!(
         ShowAgents,
         AddProject,
         ShowArchives,
+        ChangeLook,
+        SetUp,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -108,6 +109,8 @@ pub struct SelectWorkspace(pub usize);
 #[action(namespace = killerwhale, no_json)]
 pub struct SelectTab(pub usize);
 
+const MINUTE: Duration = Duration::from_secs(60);
+
 const NUMBERS: [[&str; 3]; 9] = [
     ["cmd-1", "ctrl-1", "alt-1"],
     ["cmd-2", "ctrl-2", "alt-2"],
@@ -127,6 +130,9 @@ pub fn bindings() -> Vec<KeyBinding> {
     }
     fn in_terminal(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
         KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::CONTEXT))
+    }
+    fn finding(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
+        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::FINDING))
     }
     let mut all = vec![
         bind("cmd-n", "ctrl-shift-n", NewWorktree),
@@ -154,6 +160,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
         bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
         bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
+        // On Linux the other one looks through the output while a terminal has the keyboard, as in Ghostty.
+        bind("cmd-shift-f", "ctrl-alt-f", SearchFiles),
         bind("cmd-p", "ctrl-shift-p", OpenFileByName),
         bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
         bind("cmd-q", "ctrl-shift-q", Quit),
@@ -182,6 +190,14 @@ pub fn bindings() -> Vec<KeyBinding> {
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
+        in_terminal("cmd-f", "ctrl-shift-f", terminal::Find),
+        finding("cmd-f", "ctrl-shift-f", terminal::Find),
+        finding("cmd-g", "f3", terminal::FindOlder),
+        finding("cmd-shift-g", "shift-f3", terminal::FindNewer),
+        in_terminal("cmd-=", "ctrl-=", terminal::Larger),
+        in_terminal("cmd-+", "ctrl-+", terminal::Larger),
+        in_terminal("cmd--", "ctrl--", terminal::Smaller),
+        in_terminal("cmd-0", "ctrl-0", terminal::UsualSize),
     ];
     for (nth, [cmd, ctrl, alt]) in NUMBERS.into_iter().enumerate() {
         all.push(bind(cmd, ctrl, SelectWorkspace(nth)));
@@ -214,7 +230,17 @@ struct Pane {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
+    /// Of the terminals, with what the user has changed here.
     pub(crate) settings: Rc<Settings>,
+    /// As their Ghostty has them, and where that keeps its files.
+    pub(crate) ghostty: Settings,
+    pub(crate) places: Rc<Places>,
+    /// What was changed when `settings` were made.
+    pub(crate) look: TerminalLook,
+    /// Whoever is new here has been asked their questions, or need not be.
+    pub(crate) is_welcomed: bool,
+    /// A project that was just added, and is opened when its folder is known here.
+    pub(crate) awaited: Option<ProjectId>,
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) changes: Entity<ChangesPanel>,
@@ -235,6 +261,8 @@ pub struct Shell {
     reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
+    /// Terminals that rang while they were behind others, until somebody looks.
+    pub(crate) rang: HashSet<SessionId>,
     pub(crate) modal: Option<Modal>,
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
@@ -267,6 +295,11 @@ impl Focusable for Shell {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Some desktops on Linux have no dialog to choose a folder.
+pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
+    format!("The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.")
 }
 
 impl Shell {
@@ -312,8 +345,9 @@ impl Shell {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
+            cx.observe_window_appearance(window, |shell, window, cx| {
                 theme::apply(window, cx);
+                shell.read_ghostty(Palette::get(cx).is_dark, cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
@@ -322,6 +356,7 @@ impl Shell {
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
                 if is_active {
                     shell.take_back(|_, _| true, cx);
+                    shell.read_ghostty(Palette::get(cx).is_dark, cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -345,9 +380,24 @@ impl Shell {
                 std::future::ready(())
             }),
         ];
+        // Times go on while nothing else changes.
+        cx.spawn(async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                if shell.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         Self {
             store,
-            settings: Rc::new(settings),
+            settings: Rc::new(settings.clone()),
+            ghostty: settings,
+            places: Rc::default(),
+            look: TerminalLook::default(),
+            is_welcomed: false,
+            awaited: None,
             panes: HashMap::new(),
             trees,
             changes,
@@ -362,6 +412,7 @@ impl Shell {
             revealed: None,
             reviews: Vec::new(),
             recent: VecDeque::new(),
+            rang: HashSet::new(),
             modal: None,
             asked: 0,
             asked_at: Instant::now(),
@@ -394,6 +445,7 @@ impl Shell {
         let runs: HashMap<_, _> = store.state.sessions.iter().map(|s| (s.id.clone(), s.started_at)).collect();
         if is_live {
             self.panes.retain(|id, _| runs.contains_key(id));
+            self.rang.retain(|id| runs.contains_key(id));
         }
         for (id, pane) in &mut self.panes {
             let run = runs.get(id).copied().unwrap_or(pane.run);
@@ -424,6 +476,11 @@ impl Shell {
             let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
             self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
         }
+        if self.store.read(cx).ui.terminal != self.look {
+            self.wear(cx);
+        }
+        self.enter_awaited(window, cx);
+        self.welcome_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -494,9 +551,18 @@ impl Shell {
         .detach();
     }
 
+    pub(crate) fn all_panes(&self) -> Vec<Entity<TerminalPane>> {
+        self.panes.values().map(|pane| pane.view.clone()).collect()
+    }
+
     /// What the terminal of a tab shows, for tests.
     pub fn link_of(&self, session: &SessionId, cx: &App) -> Option<Link> {
         self.panes.get(session).map(|pane| pane.view.read(cx).link.clone())
+    }
+
+    /// Has the tab of this terminal a bell? For tests.
+    pub fn has_rung(&self, session: &SessionId) -> bool {
+        self.rang.contains(session)
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
@@ -540,6 +606,7 @@ impl Shell {
     ) -> Entity<TerminalPane> {
         self.recent.retain(|id| id != session);
         self.recent.push_back(session.clone());
+        self.rang.remove(session);
         if let Some(pane) = self.panes.get(session) {
             return pane.view.clone();
         }
@@ -550,12 +617,23 @@ impl Shell {
         let id = session.clone();
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
             PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
+            PaneSignal::Open(target) => shell.open_target(&id, target, window, cx),
+            PaneSignal::Rang => shell.ring(&id, cx),
             PaneSignal::UnsafePaste(_) if shell.modal.is_some() => {}
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });
         let pane = Pane { view: view.clone(), run, connection: self.connection, _signals: signals };
         self.panes.insert(session.clone(), pane);
         view
+    }
+
+    fn ring(&mut self, session: &SessionId, cx: &mut Context<Self>) {
+        let content = Content::Terminal(session.clone());
+        let layout = self.store.read(cx).layout();
+        let mut shown = layout.into_iter().flat_map(Layout::groups).filter_map(Group::visible);
+        if !shown.any(|tab| tab.content == content) && self.rang.insert(session.clone()) {
+            cx.notify();
+        }
     }
 
     /// The view of some changes of the selected workspace.
@@ -808,7 +886,7 @@ impl Shell {
         let store = self.store.read(cx);
         let shelves = store.shelves().into_iter().filter(|shelf| shelf.is_open).flat_map(|shelf| shelf.projects);
         let open = shelves.filter(|project| !store.ui.collapsed.contains(&project.id));
-        let own = open.flat_map(|project| store.state.workspaces.iter().filter(|w| w.project == project.id));
+        let own = open.flat_map(|project| store.workspaces_of(&project.id));
         own.map(|workspace| workspace.id.clone()).collect()
     }
 
@@ -824,11 +902,18 @@ impl Shell {
             PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let _ = shell.update(cx, |shell, cx| {
-                for path in paths {
-                    // The daemon takes the repository the folder is in, and says so when there is none.
-                    shell.ask(Request::AddProject { path, as_folder: false }, cx);
+            let Ok(chosen) = chosen.await else { return };
+            // The window is gone.
+            let _ = shell.update(cx, |shell, cx| match chosen {
+                Ok(paths) => {
+                    for path in paths.into_iter().flatten() {
+                        // The daemon takes the repository the folder is in, and says so when there is none.
+                        shell.ask(Request::AddProject { path, as_folder: false }, cx);
+                    }
+                }
+                Err(error) => {
+                    shell.trouble = Some(no_dialog(&error).into());
+                    cx.notify();
                 }
             });
         })
@@ -1314,6 +1399,13 @@ impl Render for Shell {
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ChangeLook, window, cx| shell.ask_look(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &SetUp, window, cx| shell.show_welcome(0, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::Larger, _, cx| shell.enlarge(1, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::Smaller, _, cx| shell.enlarge(-1, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
+                shell.change_look(|look| look.larger = 0, cx);
+            }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]

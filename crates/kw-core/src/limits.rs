@@ -38,6 +38,17 @@ impl LimitWindow {
         }
     }
 
+    /// How long until it is empty again, such as `2d 1h`. Always in whole hours.
+    pub fn left(&self, now: Millis) -> Option<String> {
+        let hours = self.resets_at?.saturating_sub(now) / 3_600_000;
+        Some(match (hours / 24, hours % 24) {
+            (0, 0) => "<1h".to_owned(),
+            (0, hours) => format!("{hours}h"),
+            (days, 0) => format!("{days}d"),
+            (days, hours) => format!("{days}d {hours}h"),
+        })
+    }
+
     fn read(value: &Value, minutes: u32, percent: &str, reset: &str) -> Option<Self> {
         let used = value.get(percent)?.as_f64().filter(|used| used.is_finite())?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=100")]
@@ -118,6 +129,7 @@ impl Limits {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -203,5 +215,23 @@ mod tests {
 
         // Then
         assert_eq!(shown, [80, 0]);
+    }
+
+    #[rstest]
+    #[case::soon(59, "<1h")]
+    #[case::one_hour(119, "1h")]
+    #[case::hours(23 * 60 + 59, "23h")]
+    #[case::one_day(24 * 60, "1d")]
+    #[case::days_and_hours(49 * 60 + 30, "2d 1h")]
+    #[case::whole_week(7 * 24 * 60 - 1, "6d 23h")]
+    fn given_time_until_a_reset_when_showing_it_then_long_ones_have_days(#[case] minutes: u64, #[case] expected: &str) {
+        // Given
+        let window = LimitWindow { minutes: 10_080, used_percent: 50, resets_at: Some(1_000_000 + minutes * 60_000) };
+
+        // When
+        let left = window.left(1_000_000);
+
+        // Then
+        assert_eq!(left.as_deref(), Some(expected));
     }
 }

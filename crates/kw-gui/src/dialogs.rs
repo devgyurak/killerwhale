@@ -20,17 +20,20 @@ use kw_core::notes::Note;
 use kw_core::project::{ProjectKind, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
+use kw_core::ui::{StartsWith, TerminalLook};
 
 use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::editor::{Goal, title};
 use crate::link::off_thread;
+use crate::look::LookForm;
 use crate::open_files::Away;
 use crate::palette::search;
 use crate::questions::Question;
 use crate::shell::{self, NextChoice, PreviousChoice, Shell};
 use crate::store::state_of;
 use crate::theme::Palette;
+use crate::welcome::Welcome;
 
 const MOST_FOUND: usize = 12;
 /// So long it takes to see that a dialog has appeared.
@@ -85,6 +88,13 @@ pub(crate) enum Modal {
         at: usize,
     },
     Archives,
+    /// How terminals look, and how they did before.
+    Look {
+        form: LookForm,
+        before: TerminalLook,
+    },
+    /// What somebody new is asked.
+    Welcome(Box<Welcome>),
     Decision(Question),
     /// Ends a terminal in which something may run.
     Stop(SessionId),
@@ -123,6 +133,22 @@ pub(crate) enum Modal {
 }
 
 impl Modal {
+    pub(crate) fn look_form(&self) -> Option<&LookForm> {
+        match self {
+            Self::Look { form, .. } => Some(form),
+            Self::Welcome(open) => Some(open.look()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn look_form_mut(&mut self) -> Option<&mut LookForm> {
+        match self {
+            Self::Look { form, .. } => Some(form),
+            Self::Welcome(open) => Some(open.look_mut()),
+            _ => None,
+        }
+    }
+
     /// These can appear while the user is typing, or right before the Enter they meant for the terminal. So Enter does
     /// nothing until they have chosen it.
     fn needs_choice(&self) -> bool {
@@ -138,7 +164,8 @@ impl Modal {
             Self::Decision(open) => open.is_ready(),
             Self::Files { names, .. } => names.is_some(),
             Self::Unsaved { is_busy, .. } => !is_busy,
-            Self::Palette { .. } | Self::Archives => true,
+            Self::Welcome(open) => open.is_ready(),
+            Self::Palette { .. } | Self::Archives | Self::Look { .. } => true,
             Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
     }
@@ -253,6 +280,9 @@ fn commands() -> Vec<Entry> {
         command("Back to where you were", || Box::new(shell::GoBack)),
         command("Toggle sidebar", || Box::new(shell::ToggleSidebar)),
         command("Answer the next question of a run", || Box::new(shell::NextDecision)),
+        command("Find in the terminal", || Box::new(crate::terminal::Find)),
+        command("Terminal look: background, theme, text size\u{2026}", || Box::new(shell::ChangeLook)),
+        command("Set up killerwhale: default agent, look, first project\u{2026}", || Box::new(shell::SetUp)),
         command("Archived worktrees", || Box::new(shell::ShowArchives)),
         command("Add project\u{2026}", || Box::new(shell::AddProject)),
     ]
@@ -373,7 +403,10 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                if let Some(Modal::Agent { kinds, .. }) = &mut shell.modal {
+                let usual = shell.store.read(cx).ui.starts_with;
+                if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
+                    // Whoever was quicker with the arrows has nothing to choose from yet.
+                    *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);
                     *kinds = found;
                     cx.notify();
                 }
@@ -453,7 +486,7 @@ impl Shell {
             let state = crate::theme::name(state_of(agent));
             entries.push(entry(text, format!("{place} \u{b7} {state}"), Does::Agent(agent.id.clone())));
         }
-        for workspace in &store.state.workspaces {
+        for workspace in store.state.workspaces.iter().filter(|w| store.is_shown(w)) {
             let project = store.state.projects.iter().find(|p| p.id == workspace.project);
             let project = project.map(|p| p.name.clone()).unwrap_or_default();
             let branch = workspace.branch.clone().unwrap_or_default();
@@ -552,7 +585,7 @@ impl Shell {
                             }
                             store.select(&workspace.id, cx);
                         });
-                        shell.new_terminal(None, window, cx);
+                        shell.start_usual(workspace.id, window, cx);
                     }
                 });
             }
@@ -662,7 +695,17 @@ impl Shell {
                 self.open_file(path, true, goal, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
+            Some(Modal::Look { .. }) => self.dismiss(window, cx),
+            Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Archives) | None => {}
+        }
+    }
+
+    /// Escape, or a click beside the dialog.
+    fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.modal {
+            Some(Modal::Welcome(_)) => self.leave_welcome(cx),
+            _ => self.dismiss(window, cx),
         }
     }
 
@@ -726,7 +769,7 @@ impl Shell {
         let key = event.keystroke.key.as_str();
         let step: isize = match key {
             "escape" => {
-                self.dismiss(window, cx);
+                self.turn_away(window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -817,6 +860,8 @@ impl Shell {
             }
             Modal::Palette { query, entries, found, at } => self.palette_list(query, entries, found, *at, cx),
             Modal::Archives => self.archives_list(cx),
+            Modal::Look { form, before } => self.look_question(form, before, cx),
+            Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -857,6 +902,9 @@ impl Shell {
                 self.question("Paste this text?", text, "Paste", cx)
             }
         };
+        let is_welcome = matches!(modal, Modal::Welcome(_));
+        // Whoever changes the look wants to see the terminals meanwhile.
+        let is_look = matches!(modal, Modal::Look { .. });
         let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
         let sheet = div()
             .id("modal")
@@ -866,14 +914,14 @@ impl Shell {
             .on_key_down(cx.listener(Self::modal_key))
             .on_action(cx.listener(|shell, _: &NextChoice, _, cx| shell.step_with_tab(1, cx)))
             .on_action(cx.listener(|shell, _: &PreviousChoice, _, cx| shell.step_with_tab(-1, cx)))
-            .w(px(520.0))
+            .w(px(if is_welcome { 700.0 } else { 520.0 }))
             .max_h(gpui::relative(0.8))
             .bg(palette.panel)
             .border_1()
             .border_color(palette.line)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|sheet| if is_list { sheet } else { sheet.p(px(18.0)) })
+            .map(|sheet| if is_list { sheet } else { sheet.p(px(if is_welcome { 28.0 } else { 18.0 })) })
             .child(content);
         Some(
             div()
@@ -884,11 +932,11 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .flex()
-                .justify_center()
+                .map(|ground| if is_look { ground.justify_end().pr(px(24.0)) } else { ground.justify_center() })
                 .items_start()
-                .pt(px(96.0))
-                .bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)))
+                .pt(px(if is_welcome { 64.0 } else { 96.0 }))
+                .when(!is_look, |ground| ground.bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 })))
+                .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.turn_away(window, cx)))
                 .child(sheet),
         )
     }

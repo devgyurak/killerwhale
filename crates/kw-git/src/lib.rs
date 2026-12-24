@@ -7,6 +7,7 @@ mod run;
 mod snapshot;
 mod source_control;
 mod sources;
+mod stamp;
 
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -684,6 +685,10 @@ impl Git for SystemGit {
             }
         }
         Ok(list)
+    }
+
+    fn stamp(&self, repo: &CanonicalPath) -> Option<u64> {
+        stamp::stamp(repo.as_path())
     }
 
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError> {

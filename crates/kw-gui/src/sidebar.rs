@@ -107,7 +107,7 @@ impl Shell {
             for project in shelf.projects {
                 let mut own = vec![self.project_row(project, cx).into_any_element()];
                 if !store.ui.collapsed.contains(&project.id) {
-                    for workspace in store.state.workspaces.iter().filter(|w| w.project == project.id) {
+                    for workspace in store.workspaces_of(&project.id) {
                         own.push(self.workspace_row(workspace, cx).into_any_element());
                         own.extend(
                             store.agents_in(&workspace.id).map(|agent| self.agent_row(agent, cx).into_any_element()),
@@ -160,18 +160,15 @@ impl Shell {
         let palette = Palette::get(cx);
         let all = &self.store.read(cx).state.limits;
         let rows = all.iter().map(|limits| {
-            let left = |at: Millis| {
-                let left = at.saturating_sub(now()) / 60_000;
-                if left < 120 { format!("resets in {left}m") } else { format!("resets in {}h", left / 60) }
-            };
-            let windows = limits.windows.iter().map(|window| {
+            let (now, known) = (now(), limits.current(now()));
+            let windows = known.iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
                 // Only what is nearly used up needs somebody.
                 let is_urgent = window.used_percent >= 90;
                 let color = if is_urgent { palette.signal } else { palette.dim };
                 let gauge = div().w(px(26.0)).h(px(3.0)).bg(palette.line);
                 let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                let reset = window.resets_at.filter(|_| is_urgent).map(left);
+                let left = window.left(now).map(|left| format!("{left} left"));
                 div()
                     .flex()
                     .items_center()
@@ -179,10 +176,10 @@ impl Shell {
                     .child(window.label())
                     .child(gauge)
                     .child(div().text_color(color).child(format!("{}%", window.used_percent)))
-                    .children(reset.map(|reset| div().text_color(palette.faint).child(reset)))
+                    .children(left.map(|left| div().text_color(palette.faint).child(left)))
             });
-            let about = limits.windows.iter().map(|window| {
-                let reset = window.resets_at.map(|at| format!(", {}", left(at))).unwrap_or_default();
+            let about = known.iter().map(|window| {
+                let reset = window.left(now).map(|left| format!(", resets in {left}")).unwrap_or_default();
                 format!("{} {}%{reset}", window.label(), window.used_percent)
             });
             let about = format!("{}: {}", limits.kind.label(), about.collect::<Vec<_>>().join(" \u{b7} "));
@@ -407,13 +404,17 @@ impl Shell {
             .on_drag(moved, |moved, _, _, cx| cx.new(|_| Ghost(moved.name.clone())))
             .context_menu(move |menu, _, _| {
                 let id = || menu_id.clone();
-                let (worktree, new, other, none) = (id(), id(), id(), id());
+                let (worktree, new, other, none, again) = (id(), id(), id(), id(), id());
                 let menu = menu.when(is_git, |menu| {
                     let new = Self::does(&shell, "New worktree\u{2026}", move |shell, window, cx| {
                         shell.new_worktree(Some(worktree.clone()), window, cx);
                     });
-                    menu.item(new).separator()
+                    menu.item(new)
                 });
+                let menu = menu.item(Self::does(&shell, "Refresh", move |shell, _, cx| {
+                    shell.ask(Request::RefreshProject { project: again.clone() }, cx);
+                }));
+                let menu = menu.separator();
                 let menu = menu.item(Self::does(&shell, "New group\u{2026}", move |shell, window, cx| {
                     shell.ask_name(Naming::NewGroup(Some(new.clone())), window, cx);
                 }));

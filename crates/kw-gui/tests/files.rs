@@ -696,7 +696,7 @@ fn given_part_of_a_name_with_a_line_when_opening_by_name_then_the_cursor_is_ther
 fn given_text_in_two_files_when_searching_then_both_are_listed() {
     // Given
     let (mut desk, _) = desk(selected("ws_2"));
-    desk.press("cmd-shift-f", "ctrl-shift-f");
+    desk.press("cmd-shift-f", "ctrl-alt-f");
 
     // When
     desk.write("fn ");

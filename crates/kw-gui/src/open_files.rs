@@ -10,7 +10,7 @@ use gpui::{
 use kw_app::api::{FileAnswer, FileAsk, NewSession, Request};
 use kw_core::buffer::SaveBy;
 use kw_core::files::{Names, Target, moved};
-use kw_core::id::WorkspaceId;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::layout::{Content, TabId};
 use kw_core::path::FileName;
 use kw_core::ui::Side;
@@ -20,9 +20,10 @@ use crate::editor::{EditorSignal, FileView, Goal, Sources, title};
 use crate::explorer::{Explorer, ExplorerSignal};
 use crate::files::{Files, Watched};
 use crate::finder::Finder;
+use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::Connection;
-use crate::terminal;
+use crate::{links, terminal};
 
 /// Files without unsaved text that stay ready while nobody sees them, with their history and where the cursor was.
 const MOST_CLEAN: usize = 16;
@@ -40,6 +41,21 @@ pub(crate) type KnownNames = Option<(WorkspaceId, Arc<Names>)>;
 pub(crate) enum Away {
     Trash,
     Forever,
+}
+
+/// Where a file may be that a program has named: from the folder of the terminal, or from the root. `git diff` writes
+/// `a/` and `b/` before names.
+fn candidates(path: &Path, folder: Option<&Path>, root: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+    if let Ok(rest) = path.strip_prefix("~") {
+        return home.map(|home| home.join(rest)).into_iter().collect();
+    }
+    if path.is_absolute() {
+        return vec![path.to_path_buf()];
+    }
+    // These begin at the root, wherever git runs, unless it was told otherwise.
+    let bare = ["a", "b"].into_iter().find_map(|side| path.strip_prefix(side).ok());
+    let places = [(folder, Some(path)), (root, Some(path)), (root, bare), (folder, bare)];
+    places.into_iter().filter_map(|(at, name)| Some(at?.join(name?))).collect()
 }
 
 impl Shell {
@@ -104,6 +120,62 @@ impl Shell {
             return self.open_file(inside.to_path_buf(), false, Some(goal), window, cx);
         }
         self.trouble = Some(format!("This is defined outside of the workspace: {}", path.display()).into());
+        cx.notify();
+    }
+
+    /// Opens what a link in a terminal leads to.
+    pub fn open_target(
+        &mut self,
+        session: &SessionId,
+        target: &links::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (path, goal) = match target {
+            links::Target::Web(address) => return cx.open_url(address),
+            links::Target::File { path, line, column } => {
+                let part = column.map(|column| (column.saturating_sub(1), column.saturating_sub(1)));
+                (path.clone(), line.map(|line| Goal { line, part }))
+            }
+        };
+        let store = self.store.read(cx);
+        let Some(workspace) = store.selected().map(|workspace| workspace.id.clone()) else { return };
+        let session = store.state.sessions.iter().find(|own| own.id == *session);
+        let folder = session.map(|session| session.cwd.clone());
+        let root = store.selected().map(|workspace| workspace.path.as_path().to_path_buf());
+        let places = candidates(&path, folder.as_deref(), root.as_deref(), std::env::home_dir().as_deref());
+        // A folder in a network can keep us waiting.
+        let found = off_thread(move || {
+            places.into_iter().find_map(|place| place.canonicalize().ok().filter(|place| place.is_file()))
+        });
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(found) = found.recv().await else { return };
+            // The window is gone.
+            let _ = shell.update_in(cx, |shell, window, cx| match found {
+                Some(file) => shell.show_found(&workspace, &file, goal, window, cx),
+                None => {
+                    shell.trouble = Some(format!("There is no such file: {}", path.display()).into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_found(
+        &mut self,
+        workspace: &WorkspaceId,
+        file: &Path,
+        goal: Option<Goal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.store.read(cx).selected().filter(|selected| selected.id == *workspace);
+        let Some(root) = selected.map(|selected| selected.path.clone()) else { return };
+        if let Ok(inside) = file.strip_prefix(root.as_path()) {
+            return self.open_file(inside.to_path_buf(), true, goal, window, cx);
+        }
+        self.trouble = Some(format!("This file is outside of the workspace: {}", file.display()).into());
         cx.notify();
     }
 

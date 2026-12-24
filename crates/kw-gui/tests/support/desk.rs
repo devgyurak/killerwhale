@@ -205,7 +205,15 @@ impl Desk {
     pub fn opened(&mut self, session: &str) {
         let daemon = self.daemon.clone();
         wait_for(&mut self.cx, session, |_| daemon.times_opened(session) > 0);
-        self.cx.run_until_parked();
+        self.is_live(session);
+    }
+
+    /// What the daemon has answered is shown. Keys that come before go to what was there until then.
+    pub fn is_live(&mut self, session: &str) {
+        let (shell, session) = (self.shell(), kw_core::id::SessionId::new(session));
+        wait_for(&mut self.cx, "a terminal", |cx| {
+            shell.read_with(cx, |shell, cx| !matches!(shell.link_of(&session, cx), None | Some(Link::Connecting)))
+        });
     }
 
     /// The daemon answers this way. What it does not say is done without an answer.
@@ -300,6 +308,17 @@ impl Desk {
         wait_for(&mut self.cx, "the end", |cx| {
             shell.read_with(cx, |shell, cx| matches!(shell.link_of(&session, cx), Some(Link::Ended(_))))
         });
+    }
+
+    /// The folder that somebody has chosen in the dialog of the system.
+    pub fn adds_first(&mut self, path: &str) {
+        let (shell, path) = (self.shell(), path.into());
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.add_first(path, false, window, cx));
+            })
+            .unwrap();
+        self.cx.run_until_parked();
     }
 
     /// A dialog has everything it shows.

@@ -7,12 +7,14 @@ mod support;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
+use kw_app::ports::Git;
 use kw_app::workspaces::{Owner, WorkspaceError, Workspaces};
 use kw_core::path::CanonicalPath;
 use kw_core::project::ProjectKind;
 #[cfg(target_os = "macos")]
 use kw_core::removal::Blocker;
 use kw_core::removal::RemovalMode;
+use kw_git::SystemGit;
 use rstest::rstest;
 use support::{World, git, write};
 
@@ -55,6 +57,48 @@ fn given_linked_worktree_when_agent_runs_in_its_subfolder_then_it_belongs_to_tha
 
     // Then
     assert_eq!(owner, linked);
+}
+
+/// The repository, a worktree of it, and one that keeps its data elsewhere.
+fn repositories(world: &World) -> [PathBuf; 2] {
+    let repo = world.monorepo("app");
+    git(&repo, &["worktree", "add", "-q", "-b", "fix", world.path("fix").to_str().unwrap()]);
+    let apart = world.monorepo("apart");
+    git(&apart, &["init", "-q", "--separate-git-dir", world.path("data").to_str().unwrap()]);
+    git(&apart, &["worktree", "add", "-q", "-b", "fix", world.path("fix-apart").to_str().unwrap()]);
+    [repo, apart]
+}
+
+fn stamps(repos: &[PathBuf; 2]) -> [Option<u64>; 2] {
+    repos.each_ref().map(|repo| SystemGit::default().stamp(&CanonicalPath::new(repo.clone()).unwrap()))
+}
+
+#[rstest]
+#[case::made(&["worktree", "add", "-q", "-b", "new", "../new-NAME"], true)]
+#[case::removed(&["worktree", "remove", "../fix-NAME"], true)]
+#[case::moved(&["worktree", "move", "../fix-NAME", "../moved-NAME"], true)]
+#[case::locked(&["worktree", "lock", "../fix-NAME"], true)]
+#[case::switched(&["switch", "-q", "-c", "other"], true)]
+#[case::other_branch(&["branch", "other"], false)]
+#[case::commit(&["commit", "-q", "--allow-empty", "-m", "more"], false)]
+fn given_repository_when_somebody_uses_git_then_only_changed_worktrees_are_noticed(
+    #[case] args: &[&str],
+    #[case] is_noticed: bool,
+) {
+    // Given
+    let world = World::new();
+    let repos = repositories(&world);
+    let before = stamps(&repos);
+
+    // When
+    let named = |name: &str| args.iter().map(|arg| arg.replace("-NAME", name)).collect::<Vec<_>>();
+    git(&repos[0], &named("").iter().map(String::as_str).collect::<Vec<_>>());
+    git(&repos[1], &named("-apart").iter().map(String::as_str).collect::<Vec<_>>());
+    let after = stamps(&repos);
+
+    // Then
+    assert_eq!(before.map(|stamp| stamp.is_some()), [true, true]);
+    assert_eq!([before[0] != after[0], before[1] != after[1]], [is_noticed, is_noticed]);
 }
 
 #[test]
