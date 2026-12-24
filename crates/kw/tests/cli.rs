@@ -104,6 +104,28 @@ fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept(
 }
 
 #[test]
+fn given_agent_at_work_when_looking_then_the_computer_is_kept_awake_as_when_asked_to_always() {
+    // Given
+    let world = World::new();
+    let busy = AGENT.replace("tell Stop", "sleep 60");
+    world.tool("claude", &busy);
+    world.kw("app", &["project", "add"]);
+    let always = [world.kw("", &["awake", "always"]), world.kw("", &["awake"])];
+    world.kw("", &["awake", "agents"]);
+
+    // When
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    let before = world.kw("", &["awake"]);
+    world.kw("", &["agent", "send", "claude", "the login"]);
+
+    // Then
+    assert_eq!(always[1], "always  (kept awake)");
+    assert_eq!(before, "agents  (may sleep)");
+    world.until("the computer is kept awake", || world.kw("", &["awake"]) == "agents  (kept awake)");
+}
+
+#[test]
 fn given_group_when_renaming_it_then_its_projects_are_listed_under_the_new_name() {
     // Given
     let world = World::new();
@@ -849,6 +871,36 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     assert!(kill.success() && listed.contains("cut off"), "{listed}");
     world.until_shown(&terminal, "--resume talk-1");
     world.until_listed("idle");
+}
+
+/// A computer that shuts down sends the signal.
+#[rstest]
+#[case::told_to("$KW daemon stop --force")]
+#[case::shutting_down("kill -TERM $PID")]
+fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_cut_off_and_the_agent_goes_on(
+    #[case] end: &str,
+) {
+    // Given
+    let world = World::with_agent();
+    let terminal = world.id("app/packages/web", &["agent", "start", "claude"]);
+    let shell = world.id("app/packages/web", &["terminal", "create"]);
+    world.until_listed("idle");
+    let pid = world.daemon_pid();
+
+    // When
+    let mut ends = Command::new("sh");
+    isolated(&mut ends, &world.path(""));
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
+    let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
+    world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    let state_of = |id: &str| find(&state["sessions"], |session| session["id"] == id)["state"].clone();
+    assert!(has_ended);
+    assert_eq!([state_of(&terminal), state_of(&shell)], ["interrupted", "interrupted"]);
+    world.until_shown(&terminal, "--resume talk-1");
 }
 
 /// The terminal itself was started elsewhere, so its own folder is still there.

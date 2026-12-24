@@ -398,6 +398,7 @@ impl Sessions {
             // its last checkpoint.
             let _ = self.ports.screens.save(id, screen);
         }
+        let is_leaving = table.shut;
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
@@ -413,7 +414,9 @@ impl Sessions {
             }
             TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
             TerminalNotice::Exited { code, .. } => {
-                session.state = SessionState::Exited { code, at: now };
+                // One that ends with the daemon can go on in the next one.
+                session.state =
+                    if is_leaving { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
                 keep = true;
             }
         }
@@ -824,6 +827,7 @@ impl Sessions {
             return Err(running);
         }
         table.shut = true;
+        self.agents.leave();
         Ok(())
     }
 

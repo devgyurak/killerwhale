@@ -929,6 +929,24 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
     assert_eq!((agent.is_alive(), agent.task), (false, None));
 }
 
+/// The daemon ends its terminals first, and may look at the processes while they go.
+#[test]
+fn given_daemon_that_is_ending_when_its_agents_go_then_they_can_continue() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+
+    // When
+    s.agents.leave();
+    s.processes.end(200);
+    s.scan();
+    let agent = open(&s.ports).cut_off_in(&session());
+
+    // Then
+    assert_eq!(agent.and_then(|agent| agent.conversation).as_deref(), Some("c1"));
+}
+
 #[test]
 fn given_agent_in_the_background_when_the_daemon_died_then_the_one_started_last_goes_on() {
     // Given

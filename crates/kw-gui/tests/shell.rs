@@ -992,6 +992,88 @@ fn renames_group(request: &Request, from: &str, to: Option<&str>) -> bool {
     matches!(request, Request::RenameGroup { from: old, to: new } if old == from && new.as_deref() == to)
 }
 
+#[rstest]
+#[case::of_a_new_one("cmd", 0)]
+#[case::of_one_that_is_there("ctrl", 1)]
+fn given_empty_name_of_a_group_when_pressing_enter_then_the_dialog_still_works(
+    #[case] _name: &str,
+    #[case] which: usize,
+) {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    let open: [fn(&mut Desk); 2] = [|desk| desk.choose(120.0, 560.0, 1), |desk| desk.choose(60.0, 128.0, 1)];
+    open[which](&mut desk);
+    desk.press("cmd-a", "ctrl-a");
+    desk.press("backspace", "backspace");
+    desk.press("enter", "enter");
+
+    // When
+    desk.write("Paid");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let shell = desk.shell().clone();
+    assert!(!shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
+    let is_told = desk.daemon.asked(|request| matches!(request, Request::RenameGroup { .. }));
+    assert_eq!((is_told, desk.shelves().iter().any(|(name, _)| name == "Paid")), (which == 1, true));
+}
+
+#[test]
+fn given_ordered_groups_when_another_client_renames_one_then_it_keeps_its_place_and_the_old_name_is_gone() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["group"] = json!("Work");
+    value["projects"][1]["group"] = json!("Play");
+    let ui = Ui { groups: vec!["Work".to_owned(), "Play".to_owned()], ..selected("ws_2") };
+    let mut desk = desk(ui, value.clone());
+
+    // When
+    value["projects"][0]["group"] = json!("Paid");
+    desk.learns(value);
+
+    // Then
+    let expected = [("Paid", ["shop"]), ("Play", ["notes"])];
+    assert_eq!(desk.shelves(), expected.map(|(name, own)| (name.to_owned(), own.map(str::to_owned).to_vec())));
+}
+
+#[test]
+fn given_agent_in_a_terminal_of_no_workspace_when_looking_then_the_window_shows_it() {
+    // Given
+    let mut value = busy();
+    value["sessions"][2]["workspace"] = Value::Null;
+    value["agents"][1]["workspace"] = Value::Null;
+
+    // When
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "no-project");
+    let own = |store: &kw_gui::store::Store| store.homeless().map(|agent| agent.id.to_string()).collect::<Vec<_>>();
+    assert_eq!(desk.store.read_with(&desk.cx, |store, _| own(store)), ["ag_2"]);
+}
+
+#[test]
+fn given_open_syllable_when_the_terminal_is_opened_anew_then_it_is_sent_there() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let mut korean = |key: &str| desk.write(key);
+    ["\u{3134}", "\u{3155}", "\u{3147}"].into_iter().for_each(&mut korean);
+
+    // When
+    desk.daemon.print("se_1", Output::Event(StreamEvent::Lagged));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "a new view", |_| daemon.times_opened("se_1") > 1);
+    desk.cx.run_until_parked();
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(desk.daemon.typed("se_1"), "\u{b155}\r");
+}
+
 #[test]
 fn given_closed_group_when_renaming_and_then_removing_it_then_the_daemon_hears_both_and_projects_stay() {
     // Given

@@ -184,6 +184,7 @@ impl Store {
     fn receive(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::State(state) => {
+                self.follow_groups(&state);
                 self.state = *state;
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
@@ -435,6 +436,22 @@ impl Store {
         self.ui.groups.iter().map(String::as_str).chain(others).collect()
     }
 
+    /// When all projects of a group are together in one that nobody knew, another client has given it that name.
+    fn follow_groups(&mut self, new: &State) {
+        let group = |state: &State, id: &ProjectId| {
+            state.projects.iter().find(|project| project.id == *id).and_then(|project| project.group.clone())
+        };
+        for name in &mut self.ui.groups {
+            let is_in = |project: &&Project| project.group.as_deref() == Some(name.as_str());
+            let own: Vec<_> = self.state.projects.iter().filter(is_in).map(|project| &project.id).collect();
+            let Some(next) = own.first().and_then(|id| group(new, id)) else { continue };
+            let is_new = |project: &Project| project.group.as_ref() != Some(&next);
+            if own.iter().all(|id| group(new, id).as_ref() == Some(&next)) && self.state.projects.iter().all(is_new) {
+                *name = next;
+            }
+        }
+    }
+
     /// Writes down how groups and projects stand now, so that one of them can be moved.
     fn settle_order(&mut self) {
         let groups: Vec<_> = self.groups().into_iter().map(str::to_owned).collect();
@@ -509,12 +526,21 @@ impl Store {
         session.name.clone().filter(|name| !name.is_empty())
     }
 
-    /// Living agents of a workspace, oldest first. One that works in a folder of no project is where its terminal is.
+    /// Living agents of a workspace, oldest first.
     pub fn agents_in(&self, workspace: &WorkspaceId) -> impl Iterator<Item = &Agent> {
-        let own =
-            |agent: &Agent| self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
-        let home = move |agent: &Agent| agent.workspace.clone().or_else(|| own(agent)?.workspace.clone());
-        self.state.agents.iter().filter(move |agent| agent.is_alive() && home(agent).as_ref() == Some(workspace))
+        self.state.agents.iter().filter(move |agent| agent.is_alive() && self.home_of(agent) == Some(workspace))
+    }
+
+    /// Living agents in terminals that belong to no workspace, oldest first.
+    pub fn homeless(&self) -> impl Iterator<Item = &Agent> {
+        let has_home = |agent: &Agent| self.state.workspaces.iter().any(|own| self.home_of(agent) == Some(&own.id));
+        self.state.agents.iter().filter(move |agent| agent.is_alive() && !has_home(agent))
+    }
+
+    /// One that works in a folder of no project is where its terminal is.
+    fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
+        let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
+        agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
     }
 
     /// The agent that has waited longest for the user, after the one that is shown now.

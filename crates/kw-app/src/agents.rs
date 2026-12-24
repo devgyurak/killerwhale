@@ -114,6 +114,8 @@ struct Table {
     limits: BTreeMap<AgentKind, Limits>,
     /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
+    /// The daemon is ending, and the agents in its terminals with it. The next one can continue them.
+    is_leaving: bool,
 }
 
 impl Table {
@@ -933,12 +935,20 @@ impl Agents {
         (due.collect(), table.assigned)
     }
 
+    /// From now on agents end because the daemon does, so they stay recorded as running.
+    pub fn leave(&self) {
+        self.table().is_leaving = true;
+    }
+
     fn finish(&self, gone: &[AgentId]) {
         if gone.is_empty() {
             return;
         }
         let now = self.ports.clock.now();
         let mut table = self.table();
+        if table.is_leaving {
+            return;
+        }
         let mut changes = Vec::new();
         for id in gone {
             match table.records.get_mut(id) {

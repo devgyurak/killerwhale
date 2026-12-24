@@ -1116,7 +1116,10 @@ impl Shell {
             }
         };
         let lid = if cfg!(target_os = "macos") { " Closing the lid still lets it sleep." } else { "" };
-        let about = format!("{about}{lid} Click to change.");
+        // The other mode holds nothing while no agent works.
+        let is_refused = awake.mode == AwakeMode::Always && !awake.is_held;
+        let refusal = if is_refused { " The system does not allow it at the moment." } else { "" };
+        let about = format!("{about}{refusal}{lid} Click to change.");
         div()
             .id("awake")
             .flex_none()

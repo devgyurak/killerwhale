@@ -49,6 +49,8 @@ pub struct TerminalPane {
     focus: FocusHandle,
     /// The user has typed into this run, in a view that was replaced by a new one.
     was_typed_into: bool,
+    /// The program has been started again since what is shown.
+    is_new_run: bool,
     reading: Option<Task<()>>,
 }
 
@@ -70,6 +72,7 @@ impl TerminalPane {
             link: Link::Connecting,
             focus: cx.focus_handle(),
             was_typed_into: false,
+            is_new_run: true,
             reading: None,
         };
         pane.open(true, cx);
@@ -84,6 +87,7 @@ impl TerminalPane {
     pub fn open(&mut self, is_new_run: bool, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
         self.was_typed_into = !is_new_run && self.has_input(cx);
+        self.is_new_run = is_new_run;
         if let Some(view) = self.view().filter(|_| is_new_run) {
             view.update(cx, |view, _| view.was_typed_into = false);
         }
@@ -111,7 +115,13 @@ impl TerminalPane {
         self.link = Link::Live;
         self.was_typed_into = self.has_input(cx);
         let settings = self.settings.clone();
+        // Somebody may be in the middle of a syllable. A new run has nothing to do with it.
+        let old = self.view().filter(|_| !self.is_new_run).cloned();
+        let writing = old.map(|view| view.update(cx, |view, _| view.hand_over()));
         let view = cx.new(|cx| TerminalView::new(emulator, &settings, attached.keyboard, cx));
+        if let Some(writing) = writing {
+            view.update(cx, |view, _| view.take_over(writing));
+        }
         let signals = cx.subscribe(&view, |_, _, signal, cx| match signal {
             TerminalSignal::UnsafePaste(text) => cx.emit(PaneSignal::UnsafePaste(text.clone())),
         });

@@ -215,6 +215,92 @@ fn given_input_method_that_marks_nothing_when_writing_then_whole_syllables_are_s
 }
 
 #[test]
+fn given_long_text_without_other_keys_when_replacing_a_letter_then_its_place_is_still_known() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "$ ", &Settings::default(), &sent);
+    let long: &'static str = "x".repeat(5000).leak();
+
+    // When
+    insert(&mut cx, window, &[(long, None), ("\u{ac00}", None), ("\u{ac04}", Some((5000, 5001)))]);
+    type_keys(&mut cx, window, &[("enter", None)]);
+    insert(&mut cx, window, &[("\u{b098}", None), ("\u{b09c}", Some((5001, 5002)))]);
+    type_keys(&mut cx, window, &[("enter", None)]);
+
+    // Then
+    assert_eq!(sent.text()[5000..], *"\u{ac04}\r\u{b09c}\r");
+}
+
+#[test]
+fn given_sent_text_when_a_letter_in_the_middle_is_written_anew_then_what_follows_it_stays() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "$ ", &Settings::default(), &sent);
+    insert(&mut cx, window, &[("abc", None)]);
+    let mark = |view: &mut TerminalView, window: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>| {
+        gpui::EntityInputHandler::replace_and_mark_text_in_range(view, Some(0..1), "X", None, window, cx);
+        gpui::EntityInputHandler::marked_text_range(view, window, cx)
+    };
+
+    // When
+    let marked = cx
+        .update_window(window.into(), |view, window, cx| {
+            view.downcast::<TerminalView>().unwrap().update(cx, |view, cx| mark(view, window, cx))
+        })
+        .unwrap();
+    compose(&mut cx, window, "Y", true);
+
+    // Then
+    assert_eq!((marked, sent.text()), (Some(0..1), "abc\u{7f}\u{7f}\u{7f}Ybc".to_owned()));
+}
+
+fn leaves(_: &mut TerminalView, window: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>) {
+    window.blur(cx);
+}
+
+fn pastes(view: &mut TerminalView, _: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>) {
+    view.paste("x", false, cx);
+}
+
+fn goes_up(_: &mut TerminalView, window: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>) {
+    window.defer(cx, |window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("up").unwrap(), cx);
+    });
+}
+
+type Does = fn(&mut TerminalView, &mut gpui::Window, &mut gpui::Context<TerminalView>);
+
+#[rstest]
+#[case::keyboard_goes_away(leaves, "\u{ac00}")]
+#[case::pasting(pastes, "\u{ac00}x")]
+#[case::key_of_a_program(goes_up, "\u{ac00}\u{1b}[A")]
+fn given_open_syllable_when_doing_something_else_then_it_is_sent_before(#[case] does: Does, #[case] expected: &str) {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let window = open(&mut cx, "$ ", &Settings::default(), &sent);
+    // It exists only in this test. The toolkit tells about the keyboard only in the one in front.
+    cx.update_window(window.into(), |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    insert(&mut cx, window, &[("\u{3131}", None), ("\u{314f}", None)]);
+    let before = sent.text();
+
+    // When
+    cx.update_window(window.into(), |view, window, cx| {
+        view.downcast::<TerminalView>().unwrap().update(cx, |view, cx| does(view, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, _| window.refresh()).unwrap();
+    cx.run_until_parked();
+
+    // Then
+    assert_eq!((before, sent.text()), (String::new(), expected.to_owned()));
+}
+
+#[test]
 fn given_program_that_wants_every_key_when_writing_korean_then_syllables_are_sent() {
     // Given
     let mut cx = application();

@@ -28,6 +28,8 @@ pub fn isolated(command: &mut Command, home: &Path) {
         .env("HOME", home)
         .env("SHELL", "/bin/sh")
         .env("KILLERWHALE_HOME", home.join("kw"))
+        // The computer of whoever runs the tests may fall asleep.
+        .env("KILLERWHALE_AWAKE_WITH", "cat")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null");
 }
