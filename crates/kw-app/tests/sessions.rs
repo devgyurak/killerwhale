@@ -560,3 +560,20 @@ fn given_programs_inside_a_folder_when_ending_all_there_then_only_our_terminals_
     assert_eq!(left, Err(vec![300, LEADER]));
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn given_terminal_the_user_has_ended_when_the_daemon_ends_before_it_is_gone_then_only_the_others_were_cut_off() {
+    // Given
+    let s = setup();
+    let ids = [s.sessions.create(terminal()).unwrap().id, s.sessions.create(terminal()).unwrap().id];
+    s.sessions.stop(&ids[0]).unwrap();
+
+    // When
+    s.sessions.shut(true).unwrap();
+    s.sessions.stop(&ids[1]).unwrap();
+    s.terminals.sinks.lock().unwrap().iter().for_each(|sink| sink(exit("bye")));
+
+    // Then
+    let states = ids.map(|id| s.sessions.get(&id).unwrap().is_cut_off());
+    assert_eq!(states, [false, true]);
+}

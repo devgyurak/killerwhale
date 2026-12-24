@@ -254,8 +254,9 @@ pub struct Shell {
     pub(crate) modal_focus: FocusHandle,
     /// The button that does something was chosen with the keyboard, in a dialog where Enter alone does nothing.
     pub(crate) is_chosen: bool,
-    /// Terminals that were cut off and started again, with the run that was cut off.
-    brought_back: HashSet<(SessionId, Millis)>,
+    /// Terminals that were cut off and started again, with the run that was cut off and the connection it was tried with.
+    /// A daemon that was ending has refused it, and the next one has not.
+    brought_back: HashSet<(SessionId, Millis, u64)>,
     pub(crate) told: Told,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
@@ -449,7 +450,8 @@ impl Shell {
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
-        let cut_off: Vec<_> = cut_off.map(|session| (session.id.clone(), session.started_at)).collect();
+        let cut_off: Vec<_> =
+            cut_off.map(|session| (session.id.clone(), session.started_at, self.connection)).collect();
         for run in cut_off {
             if self.brought_back.insert(run.clone()) {
                 self.ask(Request::RestartSession { session: run.0, size: None }, cx);

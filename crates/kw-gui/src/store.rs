@@ -424,12 +424,18 @@ impl Store {
         let group = |state: &State, id: &ProjectId| {
             state.projects.iter().find(|project| project.id == *id).and_then(|project| project.group.clone())
         };
+        let mut known = self.ui.groups.clone();
         for name in &mut self.ui.groups {
             let is_in = |project: &&Project| project.group.as_deref() == Some(name.as_str());
             let own: Vec<_> = self.state.projects.iter().filter(is_in).map(|project| &project.id).collect();
             let Some(next) = own.first().and_then(|id| group(new, id)) else { continue };
             let is_new = |project: &Project| project.group.as_ref() != Some(&next);
-            if own.iter().all(|id| group(new, id).as_ref() == Some(&next)) && self.state.projects.iter().all(is_new) {
+            if own.iter().all(|id| group(new, id).as_ref() == Some(&next))
+                && self.state.projects.iter().all(is_new)
+                // Then its projects were put into a group the window has already.
+                && !known.contains(&next)
+            {
+                known.push(next.clone());
                 *name = next;
             }
         }

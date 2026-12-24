@@ -1292,3 +1292,63 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     // Then
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
 }
+
+#[test]
+fn given_terminal_that_an_ending_daemon_did_not_start_again_when_the_next_one_answers_then_it_is_tried_there() {
+    // Given
+    let value = without_agents(cut_off(json!([]), json!(null)));
+    let mut desk = desk(selected("ws_2"), value.clone());
+    let tries = |desk: &Desk| desk.daemon.requests.lock().unwrap().iter().filter(|r| restarts(r, "se_1")).count();
+    desk.asked("starts it again", |request| restarts(request, "se_1"));
+
+    // When
+    let (next, states) = mpsc::channel();
+    *desk.daemon.states.lock().unwrap() = Some(states);
+    desk.states = next;
+    desk.states.send(state(value)).unwrap();
+    let daemon = desk.daemon.clone();
+    let tried = |_: &mut gpui::HeadlessAppContext| {
+        daemon.requests.lock().unwrap().iter().filter(|r| restarts(r, "se_1")).count() > 1
+    };
+    wait_for(&mut desk.cx, "another try", tried);
+    desk.settle();
+
+    // Then
+    assert_eq!(tries(&desk), 2);
+}
+
+#[test]
+fn given_group_the_window_knows_when_the_only_project_of_another_one_goes_there_then_both_groups_stay() {
+    // Given
+    let mut value = grouped();
+    value["projects"][1]["group"] = json!("Play");
+    let mut desk = desk(selected("ws_4"), value.clone());
+    desk.store.update(&mut desk.cx, |store, cx| store.add_group("Paid", cx));
+
+    // When
+    desk.store
+        .update(&mut desk.cx, |store, cx| store.move_into(&kw_core::id::ProjectId::new("pr_1"), Some("Paid"), cx));
+    value["projects"][0]["group"] = json!("Paid");
+    desk.learns(value);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("Play", &["notes"]), ("Work", &[]), ("Paid", &["shop"])]));
+}
+
+#[test]
+fn given_two_groups_when_another_client_puts_both_into_a_new_one_then_that_is_there_once() {
+    // Given
+    let mut value = grouped();
+    value["projects"][1]["group"] = json!("Play");
+    let mut desk = desk(selected("ws_4"), value.clone());
+    desk.store.update(&mut desk.cx, |store, cx| store.add_group("Work", cx));
+
+    // When
+    value["projects"][0]["group"] = json!("Paid");
+    value["projects"][1]["group"] = json!("Paid");
+    desk.learns(value);
+
+    // Then
+    let shelves = desk.shelves();
+    assert_eq!(shelves.iter().filter(|(name, _)| name == "Paid").count(), 1, "{shelves:?}");
+}
