@@ -232,10 +232,23 @@ fn paint(mut path: PathBuilder, points: &[Spot], is_closed: bool, color: Hsla, w
     }
 }
 
+/// Can any part of the line be seen?
+fn is_within(points: &[Spot], area: Bounds<Pixels>) -> bool {
+    let is_apart = points.iter().all(|point| point.x < area.left())
+        || points.iter().all(|point| point.x > area.right())
+        || points.iter().all(|point| point.y < area.top())
+        || points.iter().all(|point| point.y > area.bottom());
+    !is_apart
+}
+
 fn draw(edge: &Edge, origin: Spot, zoom: f32, palette: &Palette, window: &mut Window) {
     let at = |spot: &layout::Point| origin + point(px((spot.x + MARGIN) * zoom), px((spot.y + MARGIN) * zoom));
     let points: Vec<_> = edge.points.iter().map(at).collect();
     let ([first, second, ..], [.., before, last]) = (&points[..], &points[..]) else { return };
+    // Room for the arrow. With hundreds of classes most lines are somewhere else.
+    if !is_within(&points, window.content_mask().bounds.dilate(px(16.0 * zoom))) {
+        return;
+    }
     let color = color(edge.change, palette);
     let pen = || PathBuilder::stroke(if is_changed(edge.change) { px(1.6) } else { px(1.0) });
     let is_dashed = matches!(edge.kind, RelationKind::Implements | RelationKind::Uses);
@@ -734,8 +747,31 @@ impl Render for ClassView {
 #[cfg(test)]
 mod tests {
     use kw_core::classes::{Class, ClassKind, Member, MemberChange, MemberKind, Visibility};
+    use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::through_all_of_it(&[(-50.0, 40.0), (500.0, 60.0)], true)]
+    #[case::only_a_corner(&[(-50.0, -50.0), (-50.0, 10.0), (5.0, 10.0)], true)]
+    #[case::beside(&[(150.0, 10.0), (190.0, 90.0)], false)]
+    #[case::before(&[(-10.0, 10.0), (-90.0, 90.0)], false)]
+    #[case::above(&[(10.0, -10.0), (90.0, -40.0)], false)]
+    #[case::below(&[(10.0, 110.0), (90.0, 140.0)], false)]
+    fn given_line_when_looking_at_a_part_of_the_picture_then_it_is_drawn_unless_it_is_elsewhere(
+        #[case] points: &[(f32, f32)],
+        #[case] expected: bool,
+    ) {
+        // Given
+        let area = Bounds::new(point(px(0.0), px(0.0)), gpui::size(px(100.0), px(100.0)));
+        let points: Vec<_> = points.iter().map(|(x, y)| point(px(*x), px(*y))).collect();
+
+        // When
+        let is_drawn = is_within(&points, area);
+
+        // Then
+        assert_eq!(is_drawn, expected);
+    }
 
     fn member(name: &str, change: Change) -> MemberChange {
         let member = Member {
