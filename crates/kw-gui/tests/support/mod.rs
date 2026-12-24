@@ -14,6 +14,7 @@ use gpui::{AnyWindowHandle, HeadlessAppContext};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
+use kw_gui::assets::Assets;
 use kw_gui::emulator::Emulator;
 use kw_gui::ghostty::Settings;
 use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed};
@@ -29,7 +30,7 @@ pub fn application() -> HeadlessAppContext {
     let text = gpui_platform_apple::AppleTextSystem::new();
     #[cfg(not(target_os = "macos"))]
     let text = gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans");
-    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(()), gpui_platform::current_headless_renderer)
+    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(Assets), gpui_platform::current_headless_renderer)
 }
 
 /// A terminal that has shown this.

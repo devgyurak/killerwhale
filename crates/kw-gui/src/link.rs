@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use kw_app::api::{Caller, Failure, FailureKind, Reply, Request, State, StreamEvent};
 use kw_core::id::SessionId;
@@ -14,6 +15,9 @@ use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 const QUEUE: usize = 64;
 /// Keys and pastes that may wait for a program that does not read.
 const MOST_TYPED: usize = 1024;
+
+/// Reading and writing how the window looks takes a moment, and nobody notices when it does not work.
+const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
 /// What the window needs from a daemon.
 pub trait Backend: Send + Sync + 'static {
@@ -143,7 +147,12 @@ impl Daemon {
 
 impl Backend for Daemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
-        self.connect(false)?.request(&request).map_err(failure)
+        let mut client = self.connect(false)?;
+        // Everything else may take as long as the work it asks for.
+        if matches!(request, Request::Ui | Request::SaveUi { .. }) {
+            client.wait_at_most(LONGEST_LOOK).map_err(failure)?;
+        }
+        client.request(&request).map_err(failure)
     }
 
     fn follow(&self, may_start: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {

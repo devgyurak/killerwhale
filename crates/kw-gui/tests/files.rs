@@ -529,6 +529,7 @@ fn given_no_trash_when_deleting_a_file_then_it_stays_until_the_user_agrees() {
     shot(&mut desk.cx, desk.window.into(), "delete-forever");
 
     // When
+    desk.pass(500);
     desk.press("tab", "tab");
     desk.press("enter", "enter");
     desk.settle();
@@ -552,6 +553,7 @@ fn given_another_dialog_when_the_trash_fails_then_its_keys_do_not_delete_the_fil
     drop(slow);
     desk.asked("the trash", |request| matches!(request, Request::Files { ask: FileAsk::Trash { .. }, .. }));
     desk.settle();
+    desk.pass(500);
     desk.press("tab", "tab");
     desk.press("enter", "enter");
     desk.settle();

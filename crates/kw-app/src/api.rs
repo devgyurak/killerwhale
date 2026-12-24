@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
+use kw_core::awake::{Awake, AwakeMode};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
@@ -299,6 +300,20 @@ pub enum Request {
     RefreshProject {
         project: ProjectId,
     },
+    /// Puts a project under a name, or takes it out of its group.
+    GroupProject {
+        project: ProjectId,
+        group: Option<String>,
+    },
+    /// Gives a group another name, or takes all projects out of it.
+    RenameGroup {
+        from: String,
+        to: Option<String>,
+    },
+    /// When the computer is kept from falling asleep.
+    StayAwake {
+        mode: AwakeMode,
+    },
     CreateWorktree {
         project: ProjectId,
         name: String,
@@ -528,6 +543,8 @@ pub struct State {
     pub limits: Vec<Limits>,
     #[serde(default)]
     pub teams: Overview,
+    #[serde(default)]
+    pub awake: Awake,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,7 +558,7 @@ pub enum Reply {
     State(Box<State>),
     /// None when the folder belongs to no registered workspace.
     Owner(Option<Workspace>),
-    Project(Project),
+    Project(Box<Project>),
     Workspace(Workspace),
     Session(Session),
     Installed(Vec<AgentKind>),

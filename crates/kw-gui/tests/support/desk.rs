@@ -3,21 +3,27 @@
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 
-use gpui::{Action, AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
+use gpui::{
+    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+};
 use gpui_component::Root;
 use kw_app::api::{Failure, Reply, Request, State};
+use kw_core::id::SessionId;
 use kw_core::languages::Tool;
 use kw_core::layout::{Content, Tab};
+use kw_core::project::Project;
 use kw_core::session::Session;
 use kw_core::ui::Ui;
 use kw_gui::ghostty::{Color, Settings};
 use kw_gui::languages::{Hear, NotStarted, Starter};
+use kw_gui::pane::Link;
 use kw_gui::shell::{Shell, bindings};
 use kw_gui::store::{Store, now};
 use kw_lsp::Client;
 use serde_json::{Value, json};
 
-use super::{FakeDaemon, application, wait_for};
+use super::{FakeDaemon, application, shot, wait_for};
 
 pub struct Desk {
     pub cx: HeadlessAppContext,
@@ -148,7 +154,7 @@ fn open_with(
     before(&daemon);
     let screen =
         "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
-    daemon.screens.lock().unwrap().insert(kw_core::id::SessionId::new("se_1"), screen.to_owned());
+    daemon.screens.lock().unwrap().insert(SessionId::new("se_1"), screen.to_owned());
     let mut cx = application();
     let backend = daemon.clone();
     let mut store = None;
@@ -223,14 +229,94 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
+    /// From the top left corner of the window.
+    pub fn click(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+                let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Carries what is at one place to another one.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32), name: &str) {
+        let place = |(x, y): (f32, f32)| point(px(x), px(y));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let moved =
+            |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
+        let position = place(from);
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
+        let near = place((from.0 + 6.0, from.1 + 6.0));
+        for event in [PlatformInput::MouseDown(down), moved(near), moved(place(to)), moved(place(to))] {
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.cx.run_until_parked();
+        }
+        shot(&mut self.cx, self.window.into(), name);
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// The projects of each group, as the sidebar shows them.
+    pub fn shelves(&self) -> Vec<(String, Vec<String>)> {
+        self.store.read_with(&self.cx, |store, _| {
+            let shelves = store.shelves().into_iter();
+            let names = |projects: Vec<&Project>| projects.into_iter().map(|p| p.name.clone()).collect();
+            shelves.map(|shelf| (shelf.name.unwrap_or_default().to_owned(), names(shelf.projects))).collect()
+        })
+    }
+
+    /// The tabs of each part of the window.
+    pub fn parts(&self) -> Vec<Vec<String>> {
+        let name = |tab: &Tab| match &tab.content {
+            Content::Terminal(session) => session.to_string(),
+            _ => "other".to_owned(),
+        };
+        self.store.read_with(&self.cx, |store, _| {
+            store.layout().unwrap().groups().iter().map(|group| group.tabs.iter().map(name).collect()).collect()
+        })
+    }
+
+    /// Chooses the nth entry of the menu that a right click opens.
+    pub fn choose(&mut self, x: f32, y: f32, nth: usize) {
+        self.click(MouseButton::Right, x, y);
+        for _ in 0..nth {
+            self.press("down", "down");
+        }
+        self.press("enter", "enter");
+    }
+
+    /// The window has heard that the program of a terminal is over.
+    pub fn ends(&mut self, session: &str) {
+        let (shell, session) = (self.shell(), SessionId::new(session));
+        wait_for(&mut self.cx, "the end", |cx| {
+            shell.read_with(cx, |shell, cx| matches!(shell.link_of(&session, cx), Some(Link::Ended(_))))
+        });
+    }
+
     /// A dialog has everything it shows.
     pub fn is_asked(&mut self) {
         let shell = self.shell();
         wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));
     }
 
-    /// Lets other threads hand over what they have, to see that nothing happens.
+    /// Everything the window has asked for until now has arrived at the daemon, to see that something was not asked for.
     pub fn settle(&mut self) {
+        let marks = |daemon: &FakeDaemon| {
+            let requests = daemon.requests.lock().unwrap();
+            requests.iter().filter(|request| matches!(request, Request::State)).count()
+        };
+        let before = marks(&self.daemon);
+        self.store.update(&mut self.cx, |store, cx| store.ask(Request::State, cx));
+        let daemon = self.daemon.clone();
+        wait_for(&mut self.cx, "the mark", |_| marks(&daemon) > before);
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
     }

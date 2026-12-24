@@ -61,6 +61,36 @@ fn given_monorepo_when_working_from_a_subfolder_then_terminal_belongs_to_its_wor
 }
 
 #[test]
+fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept() {
+    // Given
+    let world = World::new();
+    let before = world.kw("", &["awake"]);
+
+    // When
+    world.kw("", &["awake", "off"]);
+    world.kw("", &["daemon", "stop"]);
+
+    // Then
+    assert_eq!(before, "agents  (may sleep)");
+    assert_eq!(world.kw("", &["awake"]), "off  (may sleep)");
+}
+
+#[test]
+fn given_group_when_renaming_it_then_its_projects_are_listed_under_the_new_name() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["project", "group", "app", "Work"]);
+
+    // When
+    world.kw("", &["project", "rename-group", "Work", "Paid"]);
+
+    // Then
+    assert!(world.kw("", &["project", "list"]).ends_with("(Paid)"));
+    assert!(world.refusal("", &["project", "rename-group", "Work", "Other"]).contains("Work"));
+}
+
+#[test]
 fn given_running_terminal_when_client_is_gone_then_it_can_be_read_written_and_waited_for() {
     // Given
     let world = World::new();

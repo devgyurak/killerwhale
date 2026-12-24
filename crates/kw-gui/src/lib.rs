@@ -3,16 +3,19 @@
 //! The daemon owns everything that lasts. The window shows its state, sends requests, and can end at any time.
 
 pub mod app;
+pub mod assets;
 pub mod changes;
 pub mod classes;
 pub mod dialogs;
 pub mod editor;
 pub mod emulator;
 pub mod explorer;
+pub mod faces;
 pub mod files;
 pub mod finder;
 pub mod ghostty;
 pub mod graph;
+mod hangul;
 pub mod keys;
 pub mod languages;
 pub mod link;

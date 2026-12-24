@@ -146,6 +146,10 @@ impl Shell {
     /// The user has clicked on a notification.
     pub fn answer_news(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
+        // What it is about is still in the sidebar when the dialog is gone.
+        if self.modal.is_some() {
+            return;
+        }
         let state = &self.store.read(cx).state;
         if state.agents.iter().any(|agent| agent.id.as_str() == tag) {
             self.show_agent(&AgentId::new(tag), window, cx);

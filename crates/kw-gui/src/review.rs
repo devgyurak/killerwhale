@@ -19,6 +19,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree};
 use kw_core::ui::ReviewStyle;
 
+use crate::assets::arrow;
 use crate::classes::{ClassSignal, ClassView};
 use crate::link::{Shared, off_thread};
 use crate::notes::{Notes, NotesSignal};
@@ -527,11 +528,7 @@ impl Review {
                 review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
                 cx.notify();
             }))
-            .child(div().w(px(8.0)).text_color(palette.faint).child(if section.is_folded {
-                "\u{25b8}"
-            } else {
-                "\u{25be}"
-            }))
+            .child(arrow(!section.is_folded, px(12.0), palette.dim))
             .child(div().w(px(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))

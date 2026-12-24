@@ -36,6 +36,13 @@ pub struct Ink {
     pub is_struck: bool,
 }
 
+impl Ink {
+    /// Also a blank shows it.
+    pub fn has_line(&self) -> bool {
+        self.underline.is_some() || self.is_struck
+    }
+}
+
 /// Characters that are next to each other and look the same.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {

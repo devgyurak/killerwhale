@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kw_core::archive::Archive;
+use kw_core::forge::Forge;
 use kw_core::id::{ArchiveId, ProjectId, WorkspaceId};
 use kw_core::name::{self, NameError};
 use kw_core::path::CanonicalPath;
@@ -262,8 +263,11 @@ impl Workspaces {
             start_dir,
             base_ref: None,
             branch_prefix: None,
+            group: None,
+            forge: None,
             added_at: self.ports.clock.now(),
         };
+        let project = Project { forge: self.forge_of(&project), ..project };
         let found = self.scan(&project)?;
         let taken = self.taken_over(&project.id, &found);
         let mut changes = self.deleted(&taken);
@@ -319,13 +323,44 @@ impl Workspaces {
         Ok(())
     }
 
+    /// What git told before stays when it does not answer.
+    fn forge_of(&self, project: &Project) -> Option<Forge> {
+        match project.kind {
+            ProjectKind::Git => {
+                self.ports.git.remotes(&project.root).map_or_else(|_| project.forge.clone(), |all| Forge::of(&all))
+            }
+            ProjectKind::Folder => None,
+        }
+    }
+
+    /// Puts a project under a name, together with others that have the same one. A group is gone with its last project.
+    pub fn group_project(&mut self, id: &ProjectId, group: Option<&str>) -> Result<(), WorkspaceError> {
+        let project = Project { group: group.and_then(project::group_name), ..self.project(id)?.clone() };
+        self.ports.store.commit(&[put(PROJECT, id.as_str(), &project)?])?;
+        self.projects.iter_mut().filter(|p| p.id == *id).for_each(|p| *p = project.clone());
+        Ok(())
+    }
+
+    /// Gives a group another name, which another group may have already, or takes all projects out of it.
+    pub fn rename_group(&mut self, from: &str, to: Option<&str>) -> Result<(), WorkspaceError> {
+        let to = to.and_then(project::group_name);
+        let mut projects = self.projects.clone();
+        projects.iter_mut().filter(|p| p.group.as_deref() == Some(from)).for_each(|p| p.group.clone_from(&to));
+        let changed = projects.iter().zip(&self.projects).filter(|(new, old)| new != old);
+        let changes = changed.map(|(new, _)| put(PROJECT, new.id.as_str(), new)).collect::<Result<Vec<_>, _>>()?;
+        self.ports.store.commit(&changes)?;
+        self.projects = projects;
+        Ok(())
+    }
+
     /// Matches git's current list. If git fails, the known list stays as it is.
     pub fn refresh(&mut self, id: &ProjectId) -> Result<(), WorkspaceError> {
-        let mut project = self.project(id)?.clone();
-        let respelled = respelled(&*self.ports.files, &project.root);
-        if let Some(root) = &respelled {
-            project.root = root.clone();
+        let known = self.project(id)?.clone();
+        let mut project = known.clone();
+        if let Some(root) = respelled(&*self.ports.files, &project.root) {
+            project.root = root;
         }
+        project.forge = self.forge_of(&project);
         let next = self.scan(&project)?;
         let before: Vec<_> = self.workspaces.iter().filter(|w| w.project == *id).cloned().collect();
         let taken = self.taken_over(id, &next);
@@ -336,13 +371,13 @@ impl Workspaces {
         for workspace in next.iter().filter(|w| !before.contains(w)) {
             changes.push(put(WORKSPACE, workspace.id.as_str(), workspace)?);
         }
-        if respelled.is_some() {
+        if project != known {
             changes.push(put(PROJECT, project.id.as_str(), &project)?);
         }
         if !changes.is_empty() {
             self.ports.store.commit(&changes)?;
         }
-        self.projects.iter_mut().filter(|p| p.id == *id).for_each(|p| p.root = project.root.clone());
+        self.projects.iter_mut().filter(|p| p.id == *id).for_each(|p| *p = project.clone());
         self.drop_projects(&taken);
         self.workspaces.retain(|w| w.project != *id);
         self.workspaces.extend(next);

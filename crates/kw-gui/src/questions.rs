@@ -64,10 +64,11 @@ impl Shell {
         let decisions = &self.store.read(cx).state.teams.decisions;
         let Some(decision) = decisions.iter().find(|decision| decision.id == *id).cloned() else { return };
         let own = self.field("Your own answer", window, cx, |_, _, cx| cx.notify());
-        own.input.update(cx, |input, cx| input.focus(window, cx));
+        let input = own.input.clone();
         let run = Some(decision.run.clone());
-        self.modal =
-            Some(Modal::Decision(Question { decision, chosen: None, own, is_busy: true, is_over: false, error: None }));
+        let question = Question { decision, chosen: None, own, is_busy: true, is_over: false, error: None };
+        let asked = self.show(Modal::Decision(question), window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
         // The state has only the beginning of long questions.
         let backend = self.store.read(cx).backend().clone();
         let details = off_thread(move || backend.request(Request::ShowRun { run }));
@@ -77,7 +78,7 @@ impl Shell {
             // The window may be gone.
             let _ = shell.update(cx, |shell, cx| {
                 let Some(Modal::Decision(open)) = &mut shell.modal else { return };
-                if open.decision.id != id {
+                if shell.asked != asked {
                     return;
                 }
                 open.is_busy = false;
@@ -114,11 +115,7 @@ impl Shell {
         let Some(answer) = open.answer(cx).filter(|_| open.is_ready()) else { return };
         (open.is_busy, open.error) = (true, None);
         let request = Request::Decide { decision: open.decision.id.clone(), answer };
-        self.run_modal(request, window, cx, |shell, _, window, cx| {
-            if matches!(shell.modal, Some(Modal::Decision(_))) {
-                shell.dismiss(window, cx);
-            }
-        });
+        self.run_modal(request, window, cx, |_, _, _, _, _| {});
     }
 
     pub(crate) fn decision_question(&self, open: &Question, cx: &Context<Self>) -> AnyElement {

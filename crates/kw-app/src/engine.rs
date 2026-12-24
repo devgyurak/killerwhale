@@ -22,6 +22,7 @@ use crate::api::{
     Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
+use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
@@ -52,6 +53,7 @@ pub struct Parts {
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
     pub window: Arc<Window>,
+    pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
     pub working_trees: WorkingTrees,
@@ -69,6 +71,7 @@ pub struct Engine {
     prompts: Prompts,
     teams: Teams,
     window: Arc<Window>,
+    awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
     working_trees: WorkingTrees,
@@ -114,6 +117,7 @@ impl Engine {
             sessions,
             teams,
             window,
+            awake,
             files,
             git,
             working_trees,
@@ -131,6 +135,7 @@ impl Engine {
             prompts: Prompts::default(),
             teams,
             window,
+            awake,
             files,
             git,
             working_trees,
@@ -251,6 +256,7 @@ impl Engine {
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
             teams: self.teams.overview(),
+            awake: self.awake.state(),
         }
     }
 
@@ -617,6 +623,14 @@ impl Engine {
         if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
         }
+        self.stay_awake();
+    }
+
+    fn stay_awake(&self) {
+        let is_working = self.sessions.agents().all().iter().any(is_at_work);
+        if self.awake.follow(is_working, Instant::now()) {
+            self.changes.announce();
+        }
     }
 
     /// Tells resting agents about their mail. Called often, because an agent may wait for it.
@@ -659,7 +673,8 @@ impl Engine {
             Request::State => Reply::State(Box::new(self.state())),
             Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
             Request::AddProject { path, as_folder } => {
-                Reply::Project(self.change(|w| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned()))?)
+                let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
+                Reply::Project(Box::new(self.change(added)?))
             }
             Request::ForgetProject { project } => {
                 // Its terminals keep running and are shown as unregistered.
@@ -668,6 +683,20 @@ impl Engine {
             }
             Request::RefreshProject { project } => {
                 self.change(|w| w.refresh(&project))?;
+                Reply::Done
+            }
+            Request::GroupProject { project, group } => {
+                self.change(|w| w.group_project(&project, group.as_deref()))?;
+                Reply::Done
+            }
+            Request::RenameGroup { from, to } => {
+                self.change(|w| w.rename_group(&from, to.as_deref()))?;
+                Reply::Done
+            }
+            Request::StayAwake { mode } => {
+                self.awake.set(mode)?;
+                self.stay_awake();
+                self.changes.announce();
                 Reply::Done
             }
             Request::CreateWorktree { project, name, base, exact } => {

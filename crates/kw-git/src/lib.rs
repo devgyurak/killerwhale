@@ -15,6 +15,7 @@ use std::time::Duration;
 use ignored::{Ignored, Kept, Seen};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};
 use kw_core::archive::{Archive, Snapshot};
+use kw_core::forge::Remote;
 use kw_core::git::{ChangeKind, ListedWorktree, Status, parse_status, parse_worktree_list};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
@@ -670,6 +671,17 @@ impl Git for SystemGit {
         } else {
             "the repository has no commits yet; create the first commit and try again".into()
         }))
+    }
+
+    fn remotes(&self, repo: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
+        // Not from the settings directly: they may contain names for the beginning of an address.
+        let output = self.ok(Invocation::read(repo.as_path(), &["remote", "-v"]))?;
+        let remote = |line: &str| {
+            let (name, rest) = line.split_once('\t')?;
+            let (url, _) = rest.split_once(" (fetch)")?;
+            Some(Remote { name: name.to_owned(), url: url.to_owned() })
+        };
+        Ok(text(&output).lines().filter_map(remote).collect())
     }
 
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {

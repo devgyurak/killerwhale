@@ -11,6 +11,7 @@ use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::files::{Entry, Found, Search};
+use kw_core::forge::Remote;
 use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::limits::Limits;
@@ -128,6 +129,7 @@ pub trait Git: Send + Sync {
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError>;
     /// Full name of the ref to base new worktrees on, which nothing else can be called. An error when there are no commits.
     fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError>;
+    fn remotes(&self, repo: &CanonicalPath) -> Result<Vec<Remote>, GitError>;
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError>;
     fn add_worktree(&self, new: &NewWorktree<'_>) -> Result<(), GitError>;
     fn inspect(&self, worktree: &CanonicalPath) -> WorktreeInspection;
@@ -308,6 +310,16 @@ pub trait Files: Send + Sync {
 pub trait HeldFolder: Send + Sync {
     /// Where it is now, without links. None when it was deleted or that cannot be told.
     fn path(&self) -> Option<PathBuf>;
+}
+
+/// Keeps the computer awake until it is dropped.
+pub trait Hold: Send {
+    /// False when it has ended by itself.
+    fn is_held(&mut self) -> bool;
+}
+
+pub trait Power: Send + Sync {
+    fn hold(&self) -> std::io::Result<Box<dyn Hold>>;
 }
 
 /// Terminals and other programs working in a workspace.

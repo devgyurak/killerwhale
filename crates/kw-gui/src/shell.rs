@@ -4,20 +4,22 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla,
+    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
 };
 use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
+use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
-use kw_core::layout::{Content, Edge, Layout, Step};
+use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::project::Millis;
 use kw_core::source_control::Scope;
@@ -28,6 +30,7 @@ use crate::dialogs::Modal;
 use crate::editor::{self, FileView};
 use crate::emulator::BACKGROUND;
 use crate::explorer::Explorer;
+use crate::faces::{Faces, owner_of, picture};
 use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::Settings;
@@ -82,6 +85,7 @@ actions!(
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
+        ReviewClasses,
         ShowFiles,
         SearchFiles,
         OpenFileByName,
@@ -147,6 +151,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
         bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
         bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
+        bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
         bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
         bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
         bind("cmd-p", "ctrl-shift-p", OpenFileByName),
@@ -231,8 +236,15 @@ pub struct Shell {
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
     pub(crate) modal: Option<Modal>,
+    /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
+    pub(crate) asked: u64,
+    pub(crate) asked_at: Instant,
+    /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
+    pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
     pub(crate) is_zoomed: bool,
+    /// Where the tab that is being dragged would go.
+    pub(crate) drop_at: Option<(GroupId, Option<Edge>)>,
     has_sidebar: bool,
     /// Where the user was before they went to an agent that waited.
     back: Option<SessionId>,
@@ -350,8 +362,12 @@ impl Shell {
             reviews: Vec::new(),
             recent: VecDeque::new(),
             modal: None,
+            asked: 0,
+            asked_at: Instant::now(),
+            faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
+            drop_at: None,
             has_sidebar: true,
             back: None,
             connection: 0,
@@ -412,6 +428,7 @@ impl Shell {
             self.focus_tab(window, cx);
         }
         self.bring_back(cx);
+        self.look_for_faces(cx);
         self.notice_answered(cx);
         self.tell_news(window, cx);
         self.notice(window, cx);
@@ -438,6 +455,46 @@ impl Shell {
                 self.ask(Request::RestartSession { session: run.0, size: None }, cx);
             }
         }
+    }
+
+    /// Asks for the pictures of owners that are new here, one after the other.
+    fn look_for_faces(&mut self, cx: &mut Context<Self>) {
+        let Some(Faces(find)) = cx.try_global::<Faces>().cloned() else { return };
+        let forges = self.store.read(cx).state.projects.iter().filter_map(|project| project.forge.as_ref());
+        let mut owners: Vec<_> = forges.filter_map(owner_of).filter(|owner| !self.faces.contains_key(owner)).collect();
+        owners.sort();
+        owners.dedup();
+        if owners.is_empty() {
+            return;
+        }
+        self.faces.extend(owners.iter().map(|owner| (owner.clone(), None)));
+        let (tell, found) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            for owner in owners {
+                let face = find(&owner).and_then(picture);
+                // The window is gone.
+                if tell.send_blocking((owner, face)).is_err() {
+                    return;
+                }
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            while let Ok((owner, face)) = found.recv().await {
+                let kept = shell.update(cx, |shell, cx| {
+                    shell.faces.insert(owner, face);
+                    cx.notify();
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What the terminal of a tab shows, for tests.
+    pub fn link_of(&self, session: &SessionId, cx: &App) -> Option<Link> {
+        self.panes.get(session).map(|pane| pane.view.read(cx).link.clone())
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
@@ -491,6 +548,7 @@ impl Shell {
         let id = session.clone();
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
             PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
+            PaneSignal::UnsafePaste(_) if shell.modal.is_some() => {}
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });
         let pane = Pane { view: view.clone(), run, connection: self.connection, _signals: signals };
@@ -562,6 +620,14 @@ impl Shell {
         self.open_tab(Content::Review(scope.clone()), window, cx);
         if let (Some(view), Some(file)) = (self.review_of(&scope, cx), file) {
             view.update(cx, |view, cx| view.show(file, cx));
+        }
+    }
+
+    /// The changes as a diagram of classes.
+    fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review(Scope::Uncommitted, None, window, cx);
+        if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
+            view.update(cx, |view, cx| view.style(|style| style.shows_classes = true, cx));
         }
     }
 
@@ -686,12 +752,8 @@ impl Shell {
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);
-        match &agent.session {
-            Some(session) => self.show_session(&session.clone(), window, cx),
-            None => {
-                self.trouble = Some("this agent runs in a terminal of another application".into());
-                cx.notify();
-            }
+        if let Some(session) = &agent.session {
+            self.show_session(session, window, cx);
         }
     }
 
@@ -742,7 +804,8 @@ impl Shell {
     /// As the sidebar shows them.
     fn workspaces_in_order(&self, cx: &App) -> Vec<WorkspaceId> {
         let store = self.store.read(cx);
-        let open = store.state.projects.iter().filter(|project| !store.ui.collapsed.contains(&project.id));
+        let shelves = store.shelves().into_iter().filter(|shelf| shelf.is_open).flat_map(|shelf| shelf.projects);
+        let open = shelves.filter(|project| !store.ui.collapsed.contains(&project.id));
         let own = open.flat_map(|project| store.state.workspaces.iter().filter(|w| w.project == project.id));
         own.map(|workspace| workspace.id.clone()).collect()
     }
@@ -784,19 +847,19 @@ impl Shell {
     pub(crate) fn start_agent(
         &mut self,
         kind: AgentKind,
+        workspace: WorkspaceId,
         prompt: Option<String>,
         notes: Vec<Note>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(place) = self.place(cx) else { return };
         let said = (!notes.is_empty()).then(|| describe(&notes));
         let prompt =
             Some(prompt.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
         let new = NewAgent {
             kind,
             dir: None,
-            workspace: place.workspace,
+            workspace: Some(workspace),
             prompt,
             model: None,
             resume: None,
@@ -901,6 +964,10 @@ impl Shell {
                 button("changes", "Changes")
                     .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Changes, cx))),
             )
+            .child(
+                button("classes", "Classes")
+                    .on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))),
+            )
             .child(button("agents", "Agents").on_click(cx.listener(|shell, _, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             })))
@@ -982,28 +1049,7 @@ impl Shell {
         ];
         let counts: Vec<_> = counts.into_iter().map(|(state, name)| (state, count(state), name)).collect();
         let questions = store.state.teams.decisions.len();
-        let limits = store.state.limits.iter().map(|limits| {
-            let windows = limits.windows.iter().map(|window| {
-                let used = f32::from(window.used_percent) / 100.0;
-                // Only what is nearly used up needs somebody.
-                let color = if window.used_percent >= 90 { palette.signal } else { palette.dim };
-                let gauge = div().w(px(36.0)).h(px(3.0)).bg(palette.line);
-                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(window.label())
-                    .child(gauge)
-                    .child(div().text_color(color).child(format!("{}%", window.used_percent)))
-                    .children(window.used_percent.ge(&90).then_some(window.resets_at).flatten().map(|at| {
-                        let left = at.saturating_sub(crate::store::now()) / 60_000;
-                        let left = if left < 120 { format!("{left}m") } else { format!("{}h", left / 60) };
-                        div().text_color(palette.faint).child(format!("resets in {left}"))
-                    }))
-            });
-            div().flex().items_center().gap(px(8.0)).child(limits.kind.label()).children(windows)
-        });
+        let limits = self.limits(cx);
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some("connecting\u{2026}".to_owned()),
@@ -1021,11 +1067,23 @@ impl Shell {
             .border_color(palette.line)
             .text_size(px(11.0))
             .text_color(palette.dim)
+            // They may be cut off when the window is narrow, and what follows may not.
+            .children((!limits.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(px(16.0))
+                    .children(limits)
+                    .child(div().flex_none().w(px(1.0)).h(px(12.0)).bg(palette.line))
+            }))
             .children(connection.map(|text| div().text_color(palette.danger).child(text)))
             .children(counts.into_iter().filter(|(_, count, _)| *count > 0).map(|(state, count, name)| {
                 div()
                     .id(name)
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
@@ -1035,13 +1093,39 @@ impl Shell {
             }))
             .children((questions > 0).then(|| {
                 let text = if questions == 1 { "1 question".to_owned() } else { format!("{questions} questions") };
-                let item = div().id("questions").flex().items_center().gap(px(6.0)).cursor_pointer();
+                let item = div().id("questions").flex().flex_none().items_center().gap(px(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
             }))
             .child(div().flex_1())
-            .children(limits)
+            .child(self.awake(cx))
+    }
+
+    /// Tells whether the computer may fall asleep. A click goes to the next choice.
+    fn awake(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let awake = self.store.read(cx).state.awake;
+        let (text, about, next) = match awake.mode {
+            AwakeMode::Off => ("Sleep allowed", "The computer may fall asleep while agents work.", AwakeMode::Agents),
+            AwakeMode::Agents => {
+                ("Awake with agents", "The computer does not fall asleep while an agent works.", AwakeMode::Always)
+            }
+            AwakeMode::Always => {
+                ("Always awake", "The computer does not fall asleep while killerwhale runs.", AwakeMode::Off)
+            }
+        };
+        let lid = if cfg!(target_os = "macos") { " Closing the lid still lets it sleep." } else { "" };
+        let about = format!("{about}{lid} Click to change.");
+        div()
+            .id("awake")
+            .flex_none()
+            .cursor_pointer()
+            .text_color(if awake.is_held { palette.text } else { palette.faint })
+            .hover(|style| style.text_color(palette.text))
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+            .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::StayAwake { mode: next }, cx)))
+            .child(text)
     }
 
     /// Something above everything else that the user can act on.
@@ -1219,6 +1303,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewChanges, window, cx| {
                 shell.review(Scope::Uncommitted, None, window, cx);
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReviewClasses, window, cx| shell.review_classes(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewBranch, window, cx| {
                 shell.review(Scope::Since(None), None, window, cx);
             }))

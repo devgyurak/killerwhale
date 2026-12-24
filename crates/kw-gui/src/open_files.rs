@@ -242,7 +242,8 @@ impl Shell {
         let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
         if self.unsaved(&workspace, &file.0, cx).contains(&file.0) {
             let modal = Modal::Unsaved { workspace, tab, path: file.0, is_busy: false, error: None };
-            return self.ask_plain(modal, window, cx);
+            self.ask_plain(modal, window, cx);
+            return;
         }
         self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
         self.focus_tab(window, cx);

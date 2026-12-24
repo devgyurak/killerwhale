@@ -9,10 +9,10 @@ use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
 use kw_core::graph::NodeState;
-use kw_core::id::{AgentId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
 use kw_core::notes::Note;
-use kw_core::project::{Millis, Workspace};
+use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
 
@@ -59,15 +59,50 @@ pub struct Store {
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     is_unsaved: bool,
-    /// How often the look was sent.
-    saves: u64,
-    /// Number of the save that was stored last. Held while one is stored, so an older one never replaces a newer one.
-    stored: Arc<Mutex<u64>>,
+    saver: mpsc::Sender<Look>,
     _release: Subscription,
     _following: Task<()>,
 }
 
 impl EventEmitter<Trouble> for Store {}
+
+/// How the window looks, on its way to the daemon.
+struct Look {
+    ui: Box<Ui>,
+    done: mpsc::Sender<()>,
+}
+
+/// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
+/// sent.
+fn save_looks(backend: Shared) -> mpsc::Sender<Look> {
+    let (saver, looks) = mpsc::channel::<Look>();
+    std::thread::spawn(move || {
+        while let Ok(first) = looks.recv() {
+            let newest = looks.try_iter().last().unwrap_or(first);
+            // The next change saves it again.
+            drop(backend.request(Request::SaveUi { ui: newest.ui }));
+            // Nobody waits for it, unless the application ends.
+            let _ = newest.done.send(());
+        }
+    });
+    saver
+}
+
+/// Moves one to the place of another. Those in between make room.
+fn put_at<T: PartialEq>(all: &mut Vec<T>, one: &T, onto: &T) {
+    let place = |wanted: &T| all.iter().position(|own| own == wanted);
+    if let (Some(from), Some(to)) = (place(one), place(onto)) {
+        let one = all.remove(from);
+        all.insert(to, one);
+    }
+}
+
+/// Projects that stand together. Those without a name come first.
+pub struct Shelf<'a> {
+    pub name: Option<&'a str>,
+    pub is_open: bool,
+    pub projects: Vec<&'a Project>,
+}
 
 /// What an agent does, as a mark shows it.
 pub fn state_of(agent: &Agent) -> NodeState {
@@ -106,6 +141,7 @@ impl Store {
                 std::thread::sleep(TRY_AGAIN);
             }
         });
+        let saver = save_looks(backend.clone());
         let following = cx.spawn(async move |store, cx| {
             while woken.recv().await.is_ok() {
                 let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -126,8 +162,7 @@ impl Store {
             may_start,
             saving: None,
             is_unsaved: false,
-            saves: 0,
-            stored: Arc::default(),
+            saver,
             _release: cx.on_release(|store, _| store.save_now()),
             _following: following,
         }
@@ -150,6 +185,8 @@ impl Store {
         match update {
             Update::State(state) => {
                 self.state = *state;
+                // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
+                self.state.agents.retain(|agent| agent.session.is_some());
                 self.connection = Connection::Live;
                 self.remember();
                 if self.is_ready {
@@ -228,6 +265,7 @@ impl Store {
         let archived = self.state.archives.iter().map(|archive| archive.workspace.id.clone());
         let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
         self.ui.keep(&known);
+        self.ui.project_order.retain(|id| self.state.projects.iter().any(|project| project.id == *id));
         let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id);
         if !self.ui.selected.as_ref().is_some_and(is_there) {
             self.ui.selected = self.state.workspaces.first().map(|w| w.id.clone());
@@ -301,20 +339,9 @@ impl Store {
 
     fn send_ui(&mut self) -> mpsc::Receiver<()> {
         self.is_unsaved = false;
-        self.saves += 1;
-        let (backend, ui) = (self.backend.clone(), Box::new(self.ui.clone()));
-        let (number, stored) = (self.saves, self.stored.clone());
         let (done, is_done) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut stored = stored.lock().unwrap_or_else(PoisonError::into_inner);
-            if *stored < number {
-                *stored = number;
-                // The next change saves it again.
-                drop(backend.request(Request::SaveUi { ui }));
-            }
-            // Nobody waits for it, unless the application ends.
-            let _ = done.send(());
-        });
+        // The thread lives as long as the sender.
+        let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), done });
         is_done
     }
 
@@ -365,9 +392,112 @@ impl Store {
         session.is_cut_off() && agent.map_or(session.command.is_empty(), |agent| agent.conversation.is_some())
     }
 
-    /// Living agents of a workspace, oldest first.
+    /// The projects as the sidebar shows them.
+    pub fn shelves(&self) -> Vec<Shelf<'_>> {
+        let place = |project: &&Project| self.ui.project_order.iter().position(|id| *id == project.id);
+        let mut projects: Vec<_> = self.state.projects.iter().collect();
+        // New ones come last. Of those, the oldest is first.
+        projects.sort_by_key(|project| place(project).unwrap_or(usize::MAX));
+        let own = |name: Option<&str>| projects.iter().filter(|p| p.group.as_deref() == name).copied().collect();
+        let shelf = |name| Shelf { name: Some(name), is_open: self.is_group_open(name), projects: own(Some(name)) };
+        let first = Shelf { name: None, is_open: true, projects: own(None) };
+        let first = Some(first).filter(|shelf| !shelf.projects.is_empty());
+        first.into_iter().chain(self.groups().into_iter().map(shelf)).collect()
+    }
+
+    fn is_group_open(&self, name: &str) -> bool {
+        !self.ui.collapsed_groups.contains(name)
+    }
+
+    /// Those the user has made in their order, and then what else projects are in, by name.
+    pub fn groups(&self) -> Vec<&str> {
+        let used = self.state.projects.iter().filter_map(|project| project.group.as_deref());
+        let made = |name: &&str| self.ui.groups.iter().any(|own| own == name);
+        let mut others: Vec<_> = used.filter(|name| !made(name)).collect::<BTreeSet<_>>().into_iter().collect();
+        others.sort_by_key(|name| name.to_lowercase());
+        self.ui.groups.iter().map(String::as_str).chain(others).collect()
+    }
+
+    /// Writes down how groups and projects stand now, so that one of them can be moved.
+    fn settle_order(&mut self) {
+        let groups: Vec<_> = self.groups().into_iter().map(str::to_owned).collect();
+        let order = self.shelves().into_iter().flat_map(|shelf| shelf.projects).map(|p| p.id.clone()).collect();
+        (self.ui.groups, self.ui.project_order) = (groups, order);
+    }
+
+    pub fn add_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.settle_order();
+        if !self.ui.groups.iter().any(|own| own == name) {
+            self.ui.groups.push(name.to_owned());
+        }
+        self.save(cx);
+    }
+
+    /// The daemon has given a group another name, or taken all projects out of it.
+    pub fn group_renamed(&mut self, from: &str, to: Option<&str>, cx: &mut Context<Self>) {
+        self.settle_order();
+        let is_taken = to.is_some_and(|to| to != from && self.ui.groups.iter().any(|own| own == to));
+        match to.filter(|_| !is_taken) {
+            Some(to) => self.ui.groups.iter_mut().filter(|own| *own == from).for_each(|own| to.clone_into(own)),
+            None => self.ui.groups.retain(|own| own != from),
+        }
+        if self.ui.collapsed_groups.remove(from)
+            && let Some(to) = to.filter(|_| !is_taken)
+        {
+            self.ui.collapsed_groups.insert(to.to_owned());
+        }
+        // The next state of the daemon says the same. Until then the old name would come back.
+        for project in self.state.projects.iter_mut().filter(|project| project.group.as_deref() == Some(from)) {
+            project.group = to.map(str::to_owned);
+        }
+        self.save(cx);
+    }
+
+    /// Gives a group the place of another one.
+    pub fn move_group(&mut self, name: &str, onto: &str, cx: &mut Context<Self>) {
+        self.settle_order();
+        put_at(&mut self.ui.groups, &name.to_owned(), &onto.to_owned());
+        self.save(cx);
+    }
+
+    /// Gives a project the place of another one, also in its group.
+    pub fn move_project(&mut self, id: &ProjectId, onto: &ProjectId, cx: &mut Context<Self>) {
+        let group =
+            |id: &ProjectId| self.state.projects.iter().find(|p| p.id == *id).map(|project| project.group.clone());
+        let (Some(own), Some(group)) = (group(id), group(onto)) else { return };
+        self.settle_order();
+        if own == group {
+            put_at(&mut self.ui.project_order, id, onto);
+        } else {
+            self.ui.project_order.retain(|other| other != id);
+            let at = self.ui.project_order.iter().position(|other| other == onto).unwrap_or(0);
+            self.ui.project_order.insert(at, id.clone());
+            self.ask(Request::GroupProject { project: id.clone(), group }, cx);
+        }
+        self.save(cx);
+    }
+
+    /// Puts a project at the end of a group.
+    pub fn move_into(&mut self, id: &ProjectId, group: Option<&str>, cx: &mut Context<Self>) {
+        self.settle_order();
+        self.ui.project_order.retain(|other| other != id);
+        self.ui.project_order.push(id.clone());
+        self.ask(Request::GroupProject { project: id.clone(), group: group.map(str::to_owned) }, cx);
+        self.save(cx);
+    }
+
+    /// What the user has called a terminal.
+    pub fn given_name(&self, session: Option<&SessionId>) -> Option<String> {
+        let session = self.state.sessions.iter().find(|known| Some(&known.id) == session)?;
+        session.name.clone().filter(|name| !name.is_empty())
+    }
+
+    /// Living agents of a workspace, oldest first. One that works in a folder of no project is where its terminal is.
     pub fn agents_in(&self, workspace: &WorkspaceId) -> impl Iterator<Item = &Agent> {
-        self.state.agents.iter().filter(move |agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace))
+        let own =
+            |agent: &Agent| self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
+        let home = move |agent: &Agent| agent.workspace.clone().or_else(|| own(agent)?.workspace.clone());
+        self.state.agents.iter().filter(move |agent| agent.is_alive() && home(agent).as_ref() == Some(workspace))
     }
 
     /// The agent that has waited longest for the user, after the one that is shown now.

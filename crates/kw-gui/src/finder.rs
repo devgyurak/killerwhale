@@ -15,6 +15,7 @@ use kw_app::api::{FileAnswer, FileAsk};
 use kw_core::files::{Cut, Found, FoundLine, Search};
 use kw_core::id::WorkspaceId;
 
+use crate::assets::arrow;
 use crate::editor::Goal;
 use crate::files::Files;
 use crate::store::Store;
@@ -219,7 +220,7 @@ impl Finder {
                 let file = &found.files[at];
                 let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let folder = file.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
-                let sign = if self.folded.contains(&at) { "\u{25b8}" } else { "\u{25be}" };
+                let sign = arrow(!self.folded.contains(&at), px(12.0), palette.dim);
                 row.id(("found-file", at))
                     .pl(px(10.0))
                     .cursor_pointer()
@@ -230,7 +231,7 @@ impl Finder {
                         }
                         cx.notify();
                     }))
-                    .child(div().w(px(10.0)).flex_none().text_color(palette.dim).child(sign))
+                    .child(sign)
                     .child(div().flex_none().max_w(px(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(folder),
