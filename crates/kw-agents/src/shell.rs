@@ -1,6 +1,8 @@
 //! Running programs the way the user's terminal finds them, and running anything with a time limit.
 
+use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -11,6 +13,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 const MAX_OUTPUT: usize = 4 << 20;
+/// Told apart from what startup files print.
+const VARIABLES: &[u8] = b"killerwhale-variables:";
 
 /// The shell of the user. It reads their whole configuration, where version managers put programs on the PATH.
 #[derive(Debug, Clone)]
@@ -32,6 +36,21 @@ impl LoginShell {
     pub fn of_user() -> Self {
         let home = std::env::home_dir().filter(|home| home.is_dir()).unwrap_or_else(|| "/".into());
         Self::new(std::env::var("SHELL").ok(), home)
+    }
+
+    /// Everything a program finds in its environment when the user starts it from a terminal. Takes as long as their
+    /// startup files do.
+    pub fn variables(&self) -> Result<Vec<(OsString, OsString)>> {
+        let script = "printf 'killerwhale-variables:'; command env -0";
+        let output = run(&mut self.script(script, script, &[]), b"", Duration::from_secs(15))?;
+        let start = output.windows(VARIABLES.len()).rposition(|part| part == VARIABLES);
+        let start = start.ok_or_else(|| Error::other("the shell of the user did not tell its variables"))?;
+        let own = output[start + VARIABLES.len()..].split(|byte| *byte == 0);
+        let pair = |own: &[u8]| {
+            let at = own.iter().position(|byte| *byte == b'=')?;
+            Some((OsString::from_vec(own[..at].to_vec()), OsString::from_vec(own[at + 1..].to_vec())))
+        };
+        Ok(own.filter_map(pair).collect())
     }
 
     pub(crate) fn home(&self) -> &Path {

@@ -16,7 +16,7 @@ use kw_core::path::FileName;
 use kw_core::ui::Side;
 
 use crate::dialogs::Modal;
-use crate::editor::{EditorSignal, FileView, Goal, title};
+use crate::editor::{EditorSignal, FileView, Goal, Sources, title};
 use crate::explorer::{Explorer, ExplorerSignal};
 use crate::files::{Files, Watched};
 use crate::finder::Finder;
@@ -62,10 +62,17 @@ impl Shell {
             self.files_open.push(open);
             return view;
         }
-        let (files, store, font) = (self.files.clone(), self.store.clone(), terminal::font(&self.settings, cx));
-        let place = (workspace.clone(), path.to_path_buf());
-        let view = cx.new(|cx| FileView::new(place, files, store, font, window, cx));
-        let signals = cx.subscribe(&view, |shell, view, EditorSignal::Edited, cx| {
+        let (sources, font) = (self.sources(), terminal::font(&self.settings, cx));
+        let store = self.store.read(cx);
+        let own = store.state.workspaces.iter().find(|own| own.id == *workspace);
+        // One that is not there has no files, and nothing is asked about them.
+        let root = own.map(|own| own.path.as_path().to_path_buf()).unwrap_or_default();
+        let place = (workspace.clone(), root, path.to_path_buf());
+        let view = cx.new(|cx| FileView::new(place, sources, font, window, cx));
+        let signals = cx.subscribe_in(&view, window, |shell, view, signal, window, cx| {
+            if let EditorSignal::Go { path, goal } = signal {
+                return shell.go_to(&view.read(cx).workspace.clone(), path, *goal, window, cx);
+            }
             let (workspace, content) = {
                 let view = view.read(cx);
                 (view.workspace.clone(), Content::File(FileName(view.path.clone())))
@@ -83,6 +90,41 @@ impl Shell {
         self.files.update(cx, |files, cx| files.forget(workspace, path, cx));
         self.watch_files(cx);
         view
+    }
+
+    fn sources(&self) -> Sources {
+        Sources { files: self.files.clone(), store: self.store.clone(), languages: self.languages.clone() }
+    }
+
+    /// Shows a place that is told by a whole path.
+    fn go_to(&mut self, workspace: &WorkspaceId, path: &Path, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.store.read(cx).selected().filter(|selected| selected.id == *workspace);
+        let Some(root) = selected.map(|selected| selected.path.clone()) else { return };
+        if let Ok(inside) = path.strip_prefix(root.as_path()) {
+            return self.open_file(inside.to_path_buf(), false, Some(goal), window, cx);
+        }
+        self.trouble = Some(format!("This is defined outside of the workspace: {}", path.display()).into());
+        cx.notify();
+    }
+
+    /// Brings back the tools of the file in front. They may have ended while nobody looked at it.
+    pub(crate) fn consult_shown(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let content = store.layout().and_then(|layout| layout.current()).map(|tab| &tab.content);
+        let shown = match (content, &store.ui.selected) {
+            (Some(Content::File(file)), Some(workspace)) => {
+                self.files_open.iter().find(|open| Self::is_view_of(open, workspace, &file.0, cx))
+            }
+            _ => None,
+        };
+        let shown = shown.map(|open| open.view.clone());
+        let id = shown.as_ref().map(Entity::entity_id);
+        if self.consulted != id {
+            self.consulted = id;
+            if let Some(view) = shown {
+                view.update(cx, FileView::consult);
+            }
+        }
     }
 
     /// Lets go of files that have no tab any more, and of those nobody has looked at for long.

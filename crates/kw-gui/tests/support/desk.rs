@@ -1,16 +1,20 @@
 //! The main window with a daemon that the test plays.
 
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 
-use gpui::{AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
+use gpui::{Action, AppContext, Entity, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use gpui_component::Root;
 use kw_app::api::{Failure, Reply, Request, State};
+use kw_core::languages::Tool;
 use kw_core::layout::{Content, Tab};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
 use kw_gui::ghostty::{Color, Settings};
+use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::shell::{Shell, bindings};
 use kw_gui::store::{Store, now};
+use kw_lsp::Client;
 use serde_json::{Value, json};
 
 use super::{FakeDaemon, application, wait_for};
@@ -96,6 +100,24 @@ pub fn desk_with(
     value: Value,
     answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
 ) -> Desk {
+    desk_with_tools(ui, value, answer, Arc::new(NoTools))
+}
+
+/// Nothing is installed.
+struct NoTools;
+
+impl Starter for NoTools {
+    fn start(&self, _: &'static Tool, _: &Path, _: Hear) -> Result<Client, NotStarted> {
+        Err(NotStarted::NotInstalled)
+    }
+}
+
+pub fn desk_with_tools(
+    ui: Ui,
+    value: Value,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+    starter: Arc<dyn Starter>,
+) -> Desk {
     let (daemon, states) = FakeDaemon::new();
     let reply = move |request: &Request| match request {
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
@@ -114,7 +136,7 @@ pub fn desk_with(
         cx.bind_keys(bindings());
         let own = cx.new(|cx| Store::new(backend, cx));
         store = Some(own.clone());
-        let shell = cx.new(|cx| Shell::new(own, settings, window, cx));
+        let shell = cx.new(|cx| Shell::new(own, settings, starter, window, cx));
         cx.new(|cx| Root::new(shell, window, cx))
     });
     let (window, store) = (window.unwrap(), store.unwrap());
@@ -132,6 +154,12 @@ impl Desk {
     pub fn press(&mut self, mac: &'static str, other: &'static str) {
         let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { mac } else { other }).unwrap();
         self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    pub fn does(&mut self, action: impl Action) {
+        let action = Box::new(action);
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_action(action, cx)).unwrap();
         self.cx.run_until_parked();
     }
 

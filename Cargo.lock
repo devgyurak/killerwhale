@@ -3701,9 +3701,11 @@ dependencies = [
  "gpui_platform_apple",
  "gpui_renderer_wgpu",
  "image",
+ "kw-agents",
  "kw-app",
  "kw-core",
  "kw-ipc",
+ "kw-lsp",
  "kw-term",
  "libghostty-vt",
  "lsp-types",
@@ -3742,6 +3744,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kw-lsp"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "lsp-types",
+ "rstest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

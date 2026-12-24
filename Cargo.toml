@@ -18,6 +18,7 @@ kw-classes = { path = "crates/kw-classes" }
 kw-git = { path = "crates/kw-git" }
 kw-host = { path = "crates/kw-host" }
 kw-ipc = { path = "crates/kw-ipc" }
+kw-lsp = { path = "crates/kw-lsp" }
 kw-store = { path = "crates/kw-store" }
 kw-term = { path = "crates/kw-term" }
 

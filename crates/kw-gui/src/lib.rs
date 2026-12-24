@@ -13,6 +13,7 @@ pub mod finder;
 pub mod ghostty;
 pub mod graph;
 pub mod keys;
+pub mod languages;
 pub mod link;
 pub mod notes;
 pub mod open_files;

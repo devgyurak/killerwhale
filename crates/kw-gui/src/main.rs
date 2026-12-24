@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
+use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
 use kw_gui::ghostty::{Places, Settings};
+use kw_gui::languages::Installed;
 use kw_gui::link::{Backend, Daemon};
 use kw_gui::shell::{Quit, Shell, bindings};
 use kw_gui::store::Store;
@@ -52,9 +54,10 @@ fn open(daemon: Arc<dyn Backend>, settings: Settings, cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
+    let starter = Arc::new(Installed::new(LoginShell::of_user()));
     let opened = cx.open_window(options, |window, cx| {
         let store = cx.new(|cx| Store::new(daemon, cx));
-        let shell = cx.new(|cx| Shell::new(store, settings, window, cx));
+        let shell = cx.new(|cx| Shell::new(store, settings, starter, window, cx));
         cx.new(|cx| Root::new(shell, window, cx))
     });
     cx.spawn(async move |cx| {

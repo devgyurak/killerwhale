@@ -11,6 +11,7 @@ pub mod files;
 pub mod git;
 pub mod graph;
 pub mod id;
+pub mod languages;
 pub mod layout;
 pub mod limits;
 pub mod name;

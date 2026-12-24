@@ -30,7 +30,7 @@ docs = ["docs/architecture.md"]
 
 [[rule]]
 why = "Workspaces, sessions, storage"
-code = ["crates/kw-core/**", "crates/kw-app/**", "crates/kw-git/**", "crates/kw-classes/**", "crates/kw-store/**", "crates/kw-host/**"]
+code = ["crates/kw-core/**", "crates/kw-app/**", "crates/kw-git/**", "crates/kw-classes/**", "crates/kw-store/**", "crates/kw-host/**", "crates/kw-lsp/**"]
 docs = ["docs/architecture.md"]
 
 [[rule]]

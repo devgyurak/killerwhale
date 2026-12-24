@@ -3,17 +3,20 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowControlArea, actions, div, px,
+    Action, App, AppContext, Context, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
 };
+use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, SessionId, WorkspaceId};
+use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::source_control::Scope;
@@ -27,6 +30,7 @@ use crate::explorer::Explorer;
 use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::Settings;
+use crate::languages::{Languages, Starter, touched};
 use crate::open_files::{KnownNames, OpenFile};
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{self, Review, ReviewSignal};
@@ -81,6 +85,8 @@ actions!(
         OpenFileByName,
         SaveAll,
         ToggleSaveAlone,
+        ToggleServers,
+        RestartServers,
         Quit,
     ]
 );
@@ -147,6 +153,11 @@ pub fn bindings() -> Vec<KeyBinding> {
             Some(editor::CONTEXT),
         ),
         KeyBinding::new("alt-z", editor::ToggleFileWrap, Some(editor::CONTEXT)),
+        KeyBinding::new("f8", editor::NextProblem, Some(editor::CONTEXT)),
+        KeyBinding::new("shift-f8", editor::PreviousProblem, Some(editor::CONTEXT)),
+        KeyBinding::new("shift-alt-f", editor::FormatFile, Some(editor::CONTEXT)),
+        KeyBinding::new("f12", GoToDefinition, Some(editor::CONTEXT)),
+        KeyBinding::new("ctrl-space", ShowCompletions, Some(editor::CONTEXT)),
         KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
         KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
         KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
@@ -201,6 +212,11 @@ pub struct Shell {
     /// Looked at last at the end.
     pub(crate) files_open: Vec<OpenFile>,
     pub(crate) names: KnownNames,
+    pub(crate) languages: Entity<Languages>,
+    /// The view of a file that was in front last.
+    pub(crate) consulted: Option<EntityId>,
+    /// What was not committed at the last look, to find out which files somebody has changed.
+    stamps: (Option<WorkspaceId>, HashMap<PathBuf, u64>),
     /// The file that the explorer was opened at.
     pub(crate) revealed: Option<(WorkspaceId, PathBuf)>,
     /// Looked at last at the end.
@@ -229,7 +245,13 @@ impl Focusable for Shell {
 }
 
 impl Shell {
-    pub fn new(store: Entity<Store>, settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        settings: Settings,
+        starter: Arc<dyn Starter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         theme::apply(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -238,6 +260,7 @@ impl Shell {
         let files = cx.new(|_| Files::new(backend));
         let explorer = cx.new(|cx| Explorer::new(store.clone(), files.clone(), trees.clone(), cx));
         let finder = cx.new(|cx| Finder::new(store.clone(), files.clone(), window, cx));
+        let languages = cx.new(|_| Languages::new(starter));
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             // A shell that is gone has nothing to lose.
@@ -297,6 +320,9 @@ impl Shell {
             finder,
             files_open: Vec::new(),
             names: None,
+            languages,
+            consulted: None,
+            stamps: (None, HashMap::new()),
             revealed: None,
             reviews: Vec::new(),
             recent: VecDeque::new(),
@@ -344,6 +370,12 @@ impl Shell {
         self.forget_files(cx);
         self.reveal_shown(cx);
         if self.store.read(cx).is_ready() {
+            let asks = self.store.read(cx).ui.edit.asks_servers;
+            if self.languages.read(cx).is_on() != asks {
+                self.languages.update(cx, |languages, cx| languages.set_on(asks, cx));
+                self.consulted = None;
+            }
+            self.consult_shown(cx);
             let workspaces = &self.store.read(cx).state.workspaces;
             let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
             self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
@@ -448,12 +480,28 @@ impl Shell {
     }
 
     /// Hands the newest state of the working tree to the views of its changes.
-    fn follow_tree(&self, cx: &mut Context<Self>) {
+    fn follow_tree(&mut self, cx: &mut Context<Self>) {
+        self.tell_changes(cx);
         for open in &self.reviews {
             let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
             if let Some(tree) = tree {
                 open.view.update(cx, |view, cx| view.follow(&tree, cx));
             }
+        }
+    }
+
+    /// Language servers hear which files agents and others have written.
+    fn tell_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.store.read(cx).selected() else { return };
+        let (id, root) = (Some(workspace.id.clone()), workspace.path.clone());
+        let tree = self.trees.read(cx).of(&workspace.id).and_then(|known| known.tree.clone());
+        let Some(tree) = tree else { return };
+        let stamps = tree.files.iter().map(|file| (file.path.clone(), file.stamp)).collect();
+        let (known, old) = std::mem::replace(&mut self.stamps, (id, stamps));
+        // Nothing is known about the time before the first look.
+        if known == self.stamps.0 {
+            let touched = touched(&old, &self.stamps.1);
+            self.languages.update(cx, |languages, _| languages.changed_on_disk(root.as_path(), &touched));
         }
     }
 
@@ -468,13 +516,20 @@ impl Shell {
     /// git is asked only while somebody sees what it says.
     fn watch_tree(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let is_reviewed = store.layout().is_some_and(|layout| {
+        // Language servers hear from us what others write.
+        let asks_servers = store.ui.edit.asks_servers;
+        let is_wanted = |content: &Content| match content {
+            Content::Review(scope) => matches!(scope, Scope::Uncommitted | Scope::Since(_)),
+            Content::File(file) => asks_servers && language_id(&file.0).is_some(),
+            _ => false,
+        };
+        let is_shown = store.layout().is_some_and(|layout| {
             let shown = layout.groups().into_iter().filter_map(|group| group.visible());
-            shown.into_iter().any(|tab| matches!(tab.content, Content::Review(Scope::Uncommitted | Scope::Since(_))))
+            shown.into_iter().any(|tab| is_wanted(&tab.content))
         });
         // The names of files have the colors of their changes.
         let needs_marks = matches!(store.ui.side, Some(Side::Changes | Side::Files));
-        let is_seen = store.connection == Connection::Live && (needs_marks || is_reviewed);
+        let is_seen = store.connection == Connection::Live && (needs_marks || is_shown);
         let watched = store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone());
         self.trees.update(cx, |trees, cx| trees.watch(watched, cx));
     }
@@ -1038,6 +1093,17 @@ impl Render for Shell {
                     store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
                     store.save(cx);
                 });
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleServers, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.ui.edit.asks_servers = !store.ui.edit.asks_servers;
+                    store.save(cx);
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &RestartServers, _, cx| {
+                shell.languages.update(cx, Languages::restart);
+                shell.consulted = None;
+                shell.consult_shown(cx);
             }))
             .on_action(cx.listener(|shell, _: &Quit, window, cx| {
                 if shell.may_leave(window, cx) {

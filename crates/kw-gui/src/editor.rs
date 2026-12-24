@@ -1,5 +1,7 @@
 //! A file in a tab: read, edited, and saved without losing what others write into it.
 
+use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -11,7 +13,8 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
-use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
+use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
+use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
 use gpui_component::{Rope, RopeExt};
 use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
@@ -20,8 +23,11 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::FileName;
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
+use kw_lsp::{Ability, path_of};
+use lsp_types::{ShowDocumentParams, TextEdit};
 
 use crate::files::{FileNews, Files};
+use crate::languages::{Helper, LanguageNews, Languages};
 use crate::store::Store;
 use crate::syntax::{draw, language, usual_indent};
 use crate::theme::Palette;
@@ -30,13 +36,15 @@ pub const CONTEXT: &str = "File";
 /// How soon unsaved text is kept for the next start.
 const KEEP_AFTER: Duration = Duration::from_millis(500);
 const SAVE_ALONE_AFTER: Duration = Duration::from_secs(1);
+/// How soon language servers get a new text.
+const CONSULT_AFTER: Duration = Duration::from_millis(150);
 const TEXT: f32 = 12.5;
 const LINE: f32 = 19.0;
 
 const STALE: &str = "This file changed on disk since your edits. Compare, reload, or overwrite it.";
 const NOT_UTF8: &str = "This file is not UTF-8 text. It can only be read, because saving it would lose bytes.";
 
-actions!(killerwhale, [Save, ToggleFileWrap]);
+actions!(killerwhale, [Save, ToggleFileWrap, FormatFile, NextProblem, PreviousProblem]);
 
 /// A place in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +58,16 @@ pub struct Goal {
 pub enum EditorSignal {
     /// Something was typed, so the tab is no longer only for a look.
     Edited,
+    /// The user wants to see a place in another file. The path is absolute.
+    Go { path: PathBuf, goal: Goal },
+}
+
+/// Where a view gets everything from.
+#[derive(Clone)]
+pub struct Sources {
+    pub files: Entity<Files>,
+    pub store: Entity<Store>,
+    pub languages: Entity<Languages>,
 }
 
 struct Open {
@@ -75,8 +93,13 @@ struct Compared {
 pub struct FileView {
     pub workspace: WorkspaceId,
     pub path: PathBuf,
+    /// The folder of the workspace.
+    root: PathBuf,
+    /// The whole path, for those who answer questions about the text.
+    place: Rc<RefCell<PathBuf>>,
     files: Entity<Files>,
     store: Entity<Store>,
+    languages: Entity<Languages>,
     font: Font,
     shown: Shown,
     /// The file was deleted, or something else is in its place.
@@ -89,11 +112,14 @@ pub struct FileView {
     waiting: Vec<async_channel::Sender<()>>,
     error: Option<SharedString>,
     goal: Option<Goal>,
+    /// What the tools say, at its place in the text as it is now.
+    problems: Vec<(Range<usize>, Diagnostic)>,
+    consulting: Option<Task<()>>,
     keeping: Option<Task<()>>,
     saving_alone: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
-    _news: Subscription,
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<EditorSignal> for FileView {}
@@ -135,9 +161,8 @@ fn shifted(at: usize, old: &Range<usize>, new: &Range<usize>) -> usize {
 
 impl FileView {
     pub fn new(
-        (workspace, path): (WorkspaceId, PathBuf),
-        files: Entity<Files>,
-        store: Entity<Store>,
+        (workspace, root, path): (WorkspaceId, PathBuf, PathBuf),
+        Sources { files, store, languages }: Sources,
         font: Font,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -147,12 +172,23 @@ impl FileView {
                 view.hear(&news.state, window, cx);
             }
         });
+        let advice = cx.subscribe(&languages, |view, _, news: &LanguageNews, cx| {
+            if news.path.as_ref().is_none_or(|path| *path == *view.place.borrow()) {
+                view.check(cx);
+            }
+        });
+        let end = cx.on_release(|view, cx| {
+            view.languages.update(cx, |languages, _| languages.close(&view.place.borrow()));
+        });
         let draft = store.read(cx).ui.files.get(&workspace).and_then(|files| files.draft(&path)).cloned();
         let mut view = Self {
             workspace,
+            place: Rc::new(RefCell::new(root.join(&path))),
             path,
+            root,
             files,
             store,
+            languages,
             font,
             shown: Shown::Loading,
             is_gone: false,
@@ -162,11 +198,13 @@ impl FileView {
             waiting: Vec::new(),
             error: None,
             goal: None,
+            problems: Vec::new(),
+            consulting: None,
             keeping: None,
             saving_alone: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
-            _news: news,
+            _events: [news, advice, end],
         };
         if let Some(draft) = draft {
             view.open(Buffer::restored(&draft), draft.text, window, cx);
@@ -209,12 +247,21 @@ impl FileView {
         let language = language(&self.path).unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
         let wraps = self.store.read(cx).ui.edit.wraps;
+        let helper = Rc::new(Helper { languages: self.languages.clone(), path: self.place.clone() });
+        let go = self.going(cx);
         let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut editor = EditorState::new(window, cx)
                 .language(language)
                 .tab_size(TabSize { tab_size: indent.width, hard_tabs: indent.has_tabs })
                 .soft_wrap(wraps)
-                .default_value(text)
+                .default_value(text);
+            let lsp = editor.lsp_mut();
+            lsp.completion_provider = Some(helper.clone());
+            lsp.hover_provider = Some(helper.clone());
+            lsp.definition_provider = Some(helper);
+            lsp.show_document = Some(go);
+            lsp.set_completion_highlighter(Rc::new(highlight_characters));
+            editor
         });
         let events = [
             cx.subscribe_in(&editor, window, |view, _, event, _, cx| {
@@ -228,6 +275,7 @@ impl FileView {
         let had_focus = self.focus.is_focused(window);
         self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, _events: events });
         self.measure(cx);
+        self.consult(cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -251,6 +299,12 @@ impl FileView {
         if self.is_dirty() && !was_dirty {
             cx.emit(EditorSignal::Edited);
         }
+        self.check(cx);
+        self.consulting = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(CONSULT_AFTER).await;
+            // Without a view nobody wants to know.
+            let _ = view.update(cx, Self::consult);
+        }));
         self.keeping = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(KEEP_AFTER).await;
             // Without a view there is nothing to keep: whoever closed it has decided that.
@@ -351,6 +405,8 @@ impl FileView {
         if let (Shown::Text(open), Next::Show) = (&self.shown, next) {
             let text = open.buffer.text().unwrap_or_default().to_owned();
             replace(&open.editor, &text, window, cx);
+            self.consult(cx);
+            self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
         }
         self.measure(cx);
         self.keep_draft(cx);
@@ -408,7 +464,10 @@ impl FileView {
     pub fn let_go(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         self.is_held = false;
         if let Some(path) = path {
+            self.languages.update(cx, |languages, _| languages.close(&self.place.borrow()));
+            self.place.replace(self.root.join(&path));
             self.path = path;
+            self.consult(cx);
             let language = language(&self.path).unwrap_or("plaintext");
             if let Shown::Text(open) = &self.shown {
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
@@ -499,6 +558,9 @@ impl FileView {
                 }
                 (self.error, self.compared, self.is_gone) = (None, None, false);
                 self.measure(cx);
+                self.consult(cx);
+                // With letters typed meanwhile it is not the text on the disk. Tools read that one themselves.
+                self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
                 self.keep_draft(cx);
                 cx.notify();
                 Ok(())
@@ -550,6 +612,142 @@ impl FileView {
         self.compared = Some(Rc::new(Compared { disk, mine, rows }));
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Hands the text to the tools of its language, and starts those that do not run.
+    pub fn consult(&mut self, cx: &mut Context<Self>) {
+        self.consulting = None;
+        let Shown::Text(open) = &self.shown else { return };
+        let text = open.editor.read(cx).text().to_string();
+        self.languages.update(cx, |languages, cx| languages.show(&self.root, &self.place.borrow(), &text, cx));
+    }
+
+    /// Shows what the tools have found. They were asked about an older text while somebody types, so everything after
+    /// the change moves along.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &self.shown else { return };
+        cx.notify();
+        let now = open.editor.read(cx).text().clone();
+        let mut problems = Vec::new();
+        for found in self.languages.read(cx).found(&self.place.borrow()) {
+            if found.problems.is_empty() {
+                continue;
+            }
+            let change = (!is_text(&now, &found.text)).then(|| difference(&found.text, &now.to_string()));
+            let asked = Rope::from(&*found.text);
+            let place = |at| {
+                let at = asked.position_to_offset(&at);
+                change.as_ref().map_or(at, |(old, new)| shifted(at, old, new)).min(now.len())
+            };
+            problems.extend(found.problems.iter().map(|item| {
+                let range = place(item.range.start)..place(item.range.end);
+                let mut item = Diagnostic::from(item.clone());
+                item.range = now.offset_to_position(range.start)..now.offset_to_position(range.end);
+                (range, item)
+            }));
+        }
+        if problems.is_empty() && self.problems.is_empty() {
+            return;
+        }
+        // The editor looks for them in this order.
+        problems.sort_by_key(|(range, _)| (range.start, Reverse(range.end)));
+        self.problems = problems;
+        open.editor.update(cx, |editor, cx| {
+            if let Some(shown) = editor.diagnostics_mut() {
+                shown.reset(&now);
+                shown.extend(self.problems.iter().map(|(_, item)| item.clone()));
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn problems(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.problems.iter().map(|(_, item)| item)
+    }
+
+    /// What the tools of this file do.
+    pub fn status(&self, cx: &App) -> Option<SharedString> {
+        self.languages.read(cx).status(&self.place.borrow())
+    }
+
+    /// What is wrong where the cursor is.
+    fn problem_here(&self, cx: &App) -> Option<&Diagnostic> {
+        let at = self.editor()?.read(cx).selected_range().start;
+        let mut here = self.problems.iter().filter(|(range, _)| range.start <= at && at <= range.end);
+        here.next_back().map(|(_, item)| item)
+    }
+
+    /// Goes to the next problem or the one before, and begins again at the other end.
+    pub fn go_to_problem(&mut self, is_forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &self.shown else { return };
+        let at = open.editor.read(cx).selected_range().start;
+        let mut starts = self.problems.iter().map(|(range, _)| range.start);
+        let next = if is_forward {
+            starts.clone().find(|start| *start > at).or_else(|| starts.next())
+        } else {
+            starts.clone().rfind(|start| *start < at).or_else(|| starts.next_back())
+        };
+        if let Some(next) = next {
+            open.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(next..next, cx);
+                editor.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    /// Lets the formatter of the language write the text anew. Nothing changes when somebody types meanwhile.
+    pub fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &self.shown else { return };
+        if open.buffer.is_lossy {
+            return;
+        }
+        let (text, indent) = (open.editor.read(cx).text().clone(), open.editor.read(cx).indent_tab_size());
+        let path = self.place.borrow().clone();
+        let able = self.languages.update(cx, |languages, _| languages.able(Ability::Format, &path, &text));
+        let Some(client) = able.into_iter().next() else {
+            self.error = Some("No program that formats this file is running.".into());
+            return cx.notify();
+        };
+        let answer = client.format(&path, indent.tab_size, indent.hard_tabs);
+        cx.spawn_in(window, async move |view, cx| {
+            let answer = answer.recv().await;
+            // Without a view there is nothing to format.
+            let _ = view.update_in(cx, |view, window, cx| match (&view.shown, answer) {
+                (Shown::Text(open), Ok(Ok(edits))) => {
+                    let editor = open.editor.clone();
+                    if *editor.read(cx).text() == text && !edits.is_empty() {
+                        replace(&editor, &formatted(&text, edits), window, cx);
+                        view.edited(cx);
+                    }
+                }
+                (_, Ok(Err(kw_lsp::Fault::Refused(why)))) => {
+                    view.error = Some(format!("The file was not formatted: {why}").into());
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Follows a definition into another file. The editor goes to one in its own text by itself.
+    fn going(&self, cx: &Context<Self>) -> ShowDocumentHandler {
+        let view = cx.weak_entity();
+        Rc::new(move |document: &ShowDocumentParams, _, cx| {
+            let Some(path) = path_of(document.uri.as_str()) else { return false };
+            let at = document.selection.unwrap_or_default().start;
+            let goal = Goal { line: at.line + 1, part: Some((at.character, at.character)) };
+            // A view that is gone has nobody who follows.
+            view.update(cx, |view, cx| {
+                let is_other = path != *view.place.borrow();
+                if is_other {
+                    cx.emit(EditorSignal::Go { path, goal });
+                }
+                is_other
+            })
+            .unwrap_or(false)
+        })
     }
 
     /// Long lines go on in the next row, or do not.
@@ -654,6 +852,44 @@ impl FileView {
             .into_any_element()
     }
 
+    /// The mark of a problem. Each has its own shape, like the states of agents.
+    fn sign(severity: DiagnosticSeverity, palette: Palette) -> Div {
+        let (sign, color) = match severity {
+            DiagnosticSeverity::Error => ("\u{d7}", palette.danger),
+            DiagnosticSeverity::Warning => ("\u{25b3}", palette.text),
+            DiagnosticSeverity::Info | DiagnosticSeverity::Hint => ("\u{2013}", palette.dim),
+        };
+        div().flex_none().text_color(color).child(sign)
+    }
+
+    /// Says what is wrong at the cursor, so that nobody needs the mouse for that.
+    fn advice(&self, cx: &Context<Self>) -> Option<Div> {
+        let palette = Palette::get(cx);
+        let problem = self.problem_here(cx)?;
+        let row = div().flex().flex_none().gap(px(8.0)).px(px(12.0)).py(px(4.0)).bg(palette.panel);
+        let row = row.border_t_1().border_color(palette.line).text_size(px(12.0)).max_h(px(120.0)).overflow_hidden();
+        let source = [problem.source.clone(), problem.code.clone()].into_iter().flatten();
+        let source = source.map(String::from).collect::<Vec<_>>().join(" ");
+        Some(
+            row.child(Self::sign(problem.severity, palette))
+                .child(div().flex_1().min_w_0().child(problem.message.clone()))
+                .child(div().flex_none().text_color(palette.dim).child(source)),
+        )
+    }
+
+    fn counts(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let palette = Palette::get(cx);
+        let count = |wanted| self.problems().filter(|problem| problem.severity == wanted).count();
+        let kinds = [DiagnosticSeverity::Error, DiagnosticSeverity::Warning];
+        let kinds = kinds.map(|kind| (kind, count(kind))).into_iter().filter(|(_, count)| *count > 0);
+        let parts = kinds
+            .map(|(kind, count)| div().flex().gap(px(3.0)).child(Self::sign(kind, palette)).child(count.to_string()));
+        let parts: Vec<_> = parts.collect();
+        let row = div().id("problems").flex().flex_none().gap(px(8.0)).cursor_pointer().children(parts);
+        let go = cx.listener(|view, _, window, cx| view.go_to_problem(true, window, cx));
+        (!self.problems.is_empty()).then(|| row.on_click(go))
+    }
+
     fn footer(&self, open: &Open, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let editor = open.editor.read(cx);
@@ -677,6 +913,12 @@ impl FileView {
             .text_size(px(11.0))
             .text_color(palette.dim)
             .child(div().flex_1().min_w_0().truncate().child(self.path.display().to_string()))
+            .children(self.counts(cx))
+            .children(
+                self.status(cx).map(|status| {
+                    div().flex_none().max_w(px(260.0)).truncate().text_color(palette.faint).child(status)
+                }),
+            )
             .children(self.is_saving.then(|| part("Saving\u{2026}".to_owned())))
             .children((selected > 0).then(|| part(format!("{selected} selected"))))
             .child(part(format!("Ln {}, Col {}", at.line + 1, at.character + 1)))
@@ -684,6 +926,24 @@ impl FileView {
             .child(part(form.join(" ")))
             .child(part(editor.language_name().to_string()))
     }
+}
+
+/// The text with these edits, whose places are all those of the old text.
+fn formatted(text: &Rope, mut edits: Vec<TextEdit>) -> String {
+    // Two at the same place keep their order.
+    edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+    let (whole, mut new, mut done) = (text.to_string(), String::new(), 0);
+    for edit in edits {
+        let range = text.position_to_offset(&edit.range.start)..text.position_to_offset(&edit.range.end);
+        // They must not overlap. One that does is left out.
+        if range.start < done || range.end < range.start {
+            continue;
+        }
+        new.push_str(&whole[done..range.start]);
+        new.push_str(&edit.new_text);
+        done = range.end;
+    }
+    new + &whole[done..]
 }
 
 /// Changes only what differs.
@@ -728,12 +988,15 @@ impl Render for FileView {
                 div().size_full().flex().items_center().justify_center().child(remark).into_any_element()
             }
         };
-        let footer = match &self.shown {
-            Shown::Text(open) => Some(self.footer(open, cx)),
-            _ => None,
+        let (advice, footer) = match &self.shown {
+            Shown::Text(open) => (self.advice(cx), Some(self.footer(open, cx))),
+            _ => (None, None),
         };
         div()
             .key_context(CONTEXT)
+            .on_action(cx.listener(|view, _: &FormatFile, window, cx| view.format(window, cx)))
+            .on_action(cx.listener(|view, _: &NextProblem, window, cx| view.go_to_problem(true, window, cx)))
+            .on_action(cx.listener(|view, _: &PreviousProblem, window, cx| view.go_to_problem(false, window, cx)))
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -741,6 +1004,7 @@ impl Render for FileView {
             .bg(palette.ground)
             .children(self.banner(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .children(advice)
             .children(footer)
     }
 }
@@ -776,6 +1040,30 @@ mod tests {
         // Then
         assert_eq!(format!("{}{}{}", &old[..before.start], &new[after.clone()], &old[before.end..]), new);
         assert_eq!((before, after), expected);
+    }
+
+    #[test]
+    fn given_edits_of_a_formatter_when_applying_them_then_all_places_are_those_of_the_old_text() {
+        // Given
+        let edit = |start: (u32, u32), end: (u32, u32), text: &str| TextEdit {
+            range: lsp_types::Range {
+                start: lsp_types::Position::new(start.0, start.1),
+                end: lsp_types::Position::new(end.0, end.1),
+            },
+            new_text: text.to_owned(),
+        };
+        let edits = vec![
+            edit((1, 0), (1, 2), "    "),
+            edit((0, 1), (0, 1), "b"),
+            edit((0, 1), (0, 1), "c"),
+            edit((1, 1), (1, 3), "overlaps"),
+        ];
+
+        // When
+        let text = formatted(&Rope::from("ad\n  x\n"), edits);
+
+        // Then
+        assert_eq!(text, "abcd\n    x\n");
     }
 
     #[rstest]
