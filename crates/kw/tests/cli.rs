@@ -819,6 +819,61 @@ fn given_folder_renamed_in_letter_case_only_when_refreshing_then_its_terminals_s
     assert_eq!(owner(), before);
 }
 
+#[cfg(target_os = "macos")]
+#[rstest]
+#[case::repository("dev/app", "dev/App", "dev/App/trees/fix")]
+#[case::folder_around_everything("dev", "Dev", "Dev/app/trees/fix")]
+fn given_archive_when_its_repository_was_renamed_in_letter_case_only_then_it_can_be_restored(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] dir: &str,
+) {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("dev")).unwrap();
+    std::fs::rename(world.path("app"), world.path("dev/app")).unwrap();
+    let project = world.id("dev/app", &["project", "add", "."]);
+    world.git("dev/app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    std::fs::write(world.path("dev/app/trees/fix/unsaved.txt"), "work").unwrap();
+    world.kw("", &["worktree", "rm", "fix"]);
+    let archive = world.id("", &["worktree", "archives"]);
+    std::fs::rename(world.path(from), world.path(to)).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+
+    // When
+    world.kw("", &["worktree", "restore", &archive]);
+
+    // Then
+    assert_eq!(std::fs::read_to_string(world.path(dir).join("unsaved.txt")).unwrap(), "work");
+    let listed = world.kw(&format!("{dir}/packages/web"), &["worktree", "current"]);
+    assert!(listed.contains(world.path(dir).to_str().unwrap()), "{listed}");
+}
+
+/// Nobody has asked from inside, and something else changes.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_repository_renamed_in_letter_case_only_when_another_project_is_added_then_its_terminals_stay() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add", "."]);
+    std::fs::create_dir(world.path("notes")).unwrap();
+    let terminal = world.id("app/packages/web", &["terminal", "create", "--", "sleep", "60"]);
+    let owner = || {
+        let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+        find(&state["sessions"], |s| s["id"] == terminal.as_str())["workspace"].clone()
+    };
+    let before = owner();
+    std::fs::rename(world.path("app"), world.path("App")).unwrap();
+
+    // When
+    world.kw("notes", &["project", "add", "--folder", "."]);
+
+    // Then
+    assert!(before.is_string());
+    assert_eq!(owner(), before);
+}
+
 /// Nobody has refreshed anything: whoever asks from inside gets the right answer.
 #[cfg(target_os = "macos")]
 #[rstest]
