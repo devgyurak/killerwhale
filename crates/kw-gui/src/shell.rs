@@ -19,7 +19,7 @@ use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
-use kw_core::layout::{Content, Edge, GroupId, Layout, Step};
+use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::project::Millis;
 use kw_core::source_control::Scope;
@@ -257,6 +257,8 @@ pub struct Shell {
     reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
+    /// Terminals that rang while they were behind others, until somebody looks.
+    pub(crate) rang: HashSet<SessionId>,
     pub(crate) modal: Option<Modal>,
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
@@ -396,6 +398,7 @@ impl Shell {
             revealed: None,
             reviews: Vec::new(),
             recent: VecDeque::new(),
+            rang: HashSet::new(),
             modal: None,
             asked: 0,
             asked_at: Instant::now(),
@@ -428,6 +431,7 @@ impl Shell {
         let runs: HashMap<_, _> = store.state.sessions.iter().map(|s| (s.id.clone(), s.started_at)).collect();
         if is_live {
             self.panes.retain(|id, _| runs.contains_key(id));
+            self.rang.retain(|id| runs.contains_key(id));
         }
         for (id, pane) in &mut self.panes {
             let run = runs.get(id).copied().unwrap_or(pane.run);
@@ -542,6 +546,11 @@ impl Shell {
         self.panes.get(session).map(|pane| pane.view.read(cx).link.clone())
     }
 
+    /// Has the tab of this terminal a bell? For tests.
+    pub fn has_rung(&self, session: &SessionId) -> bool {
+        self.rang.contains(session)
+    }
+
     /// Finished work counts as seen when its terminal is in front of the user.
     fn notice(&self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() {
@@ -583,6 +592,7 @@ impl Shell {
     ) -> Entity<TerminalPane> {
         self.recent.retain(|id| id != session);
         self.recent.push_back(session.clone());
+        self.rang.remove(session);
         if let Some(pane) = self.panes.get(session) {
             return pane.view.clone();
         }
@@ -594,12 +604,22 @@ impl Shell {
         let signals = cx.subscribe_in(&view, window, move |shell, _, signal, window, cx| match signal {
             PaneSignal::Ended { code, was_typed_into } => shell.ended(&id, *code, *was_typed_into, cx),
             PaneSignal::Open(target) => shell.open_target(&id, target, window, cx),
+            PaneSignal::Rang => shell.ring(&id, cx),
             PaneSignal::UnsafePaste(_) if shell.modal.is_some() => {}
             PaneSignal::UnsafePaste(text) => shell.ask_paste(id.clone(), text.clone(), window, cx),
         });
         let pane = Pane { view: view.clone(), run, connection: self.connection, _signals: signals };
         self.panes.insert(session.clone(), pane);
         view
+    }
+
+    fn ring(&mut self, session: &SessionId, cx: &mut Context<Self>) {
+        let content = Content::Terminal(session.clone());
+        let layout = self.store.read(cx).layout();
+        let mut shown = layout.into_iter().flat_map(Layout::groups).filter_map(Group::visible);
+        if !shown.any(|tab| tab.content == content) && self.rang.insert(session.clone()) {
+            cx.notify();
+        }
     }
 
     /// The view of some changes of the selected workspace.

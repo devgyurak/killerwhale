@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kw_core::session::GridSize;
-use kw_gui::emulator::{CellSize, Emulator, Mark, Matches, Press, Scroll, Spot, UnsafePaste};
+use kw_gui::emulator::{CellSize, Copied, Deeds, Emulator, Mark, Matches, Press, Scroll, Spot, UnsafePaste};
 use kw_gui::ghostty::{BoldColor, Color, OptionAsAlt, Settings};
 use kw_gui::links::Target;
 use libghostty_vt::Terminal;
@@ -399,4 +399,40 @@ fn given_shell_that_tells_its_prompts_when_jumping_then_the_command_before_is_on
 
     // Then
     assert!(first.ends_with("two"), "{first}");
+}
+
+fn copied(text: &str, is_primary: bool) -> Deeds {
+    Deeds { rang: false, copied: Some(Copied { text: text.to_owned(), is_primary }) }
+}
+
+#[rstest]
+#[case::clipboard("\x1b]52;c;aGkg7JWI\x07", copied("hi \u{c548}", false))]
+#[case::middle_button("\x1b]52;p;aGk=\x1b\\", copied("hi", true))]
+#[case::question_what_it_holds("\x1b]52;c;?\x07", Deeds::default())]
+#[case::nothing("\x1b]52;c;\x07", Deeds::default())]
+#[case::not_text("\x1b]52;c;//79\x07", Deeds::default())]
+#[case::bell("a\x07b", Deeds { rang: true, copied: None })]
+#[case::end_of_a_title("\x1b]2;name\x07", Deeds::default())]
+fn given_program_when_it_rings_or_copies_then_it_is_told_once(#[case] output: &str, #[case] expected: Deeds) {
+    // Given
+    let mut emulator = emulator("");
+
+    // When
+    let told = [emulator.feed(output.as_bytes()), emulator.feed(b"more")];
+
+    // Then
+    assert_eq!(told, [expected, Deeds::default()]);
+}
+
+#[test]
+fn given_user_who_keeps_programs_from_copying_when_one_does_then_nothing_is_told() {
+    // Given
+    let settings = Settings { keeps_clipboard: true, ..Settings::default() };
+    let mut emulator = emulator_with("", &settings);
+
+    // When
+    let told = emulator.feed(b"\x1b]52;c;aGk=\x07");
+
+    // Then
+    assert_eq!(told, Deeds::default());
 }

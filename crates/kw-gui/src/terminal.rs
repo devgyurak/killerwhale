@@ -23,7 +23,9 @@ use libghostty_vt::style::Underline;
 use unicode_width::UnicodeWidthChar as _;
 
 use crate::boxes::{self, Shape, Step};
-use crate::emulator::{CellSize, Cursor, Emulator, Frame, Ink, Link, Mark, Press, Row, Run, Scroll, Spot, UnsafePaste};
+use crate::emulator::{
+    CellSize, Copied, Cursor, Deeds, Emulator, Frame, Ink, Link, Mark, Press, Row, Run, Scroll, Spot, UnsafePaste,
+};
 use crate::ghostty::{Adjust, Color, CopyOnSelect, CursorShape, FONT_SIZE, Settings};
 use crate::links::Target;
 use crate::theme::Palette;
@@ -64,6 +66,8 @@ pub enum TerminalSignal {
     UnsafePaste(String),
     /// The user has followed a link.
     Open(Target),
+    /// The program wants to be looked at.
+    Rang,
 }
 
 pub fn hsla(color: Color) -> Hsla {
@@ -493,7 +497,16 @@ impl TerminalView {
     }
 
     pub fn feed(&mut self, output: &[u8], cx: &mut Context<Self>) {
-        self.emulator.feed(output);
+        let Deeds { rang, copied } = self.emulator.feed(output);
+        if rang {
+            cx.emit(TerminalSignal::Rang);
+        }
+        match copied {
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Some(Copied { text, is_primary: true }) => cx.write_to_primary(ClipboardItem::new_string(text)),
+            Some(Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => {}
+        }
         cx.notify();
     }
 

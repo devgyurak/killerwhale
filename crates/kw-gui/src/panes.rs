@@ -14,7 +14,7 @@ use kw_core::id::SessionId;
 use kw_core::layout::{Axis, Content, Edge, Group, GroupId, Layout, Node, Tab, TabId};
 use kw_core::session::Session;
 
-use crate::assets::{icon, icon_of};
+use crate::assets::{BELL, icon, icon_of};
 use crate::editor;
 use crate::pane::Link;
 use crate::review::name_of;
@@ -378,6 +378,7 @@ impl Shell {
             Content::File(file) => self.look_of(file, cx),
             _ => (false, false),
         };
+        let has_rung = matches!(content, Content::Terminal(session) if self.rang.contains(session));
         let label: SharedString = label.into();
         let group_id = group.id;
         let shell = cx.weak_entity();
@@ -452,6 +453,7 @@ impl Shell {
                     .when(is_gone, |label| label.line_through().text_color(palette.faint))
                     .child(label),
             )
+            .children(has_rung.then(|| icon(BELL, px(12.0), palette.text)))
             .children(is_unsaved.then(|| div().flex_none().size(px(7.0)).rounded_full().bg(palette.text)))
             .child(close)
             .context_menu(move |menu, _, _| {

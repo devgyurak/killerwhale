@@ -31,6 +31,7 @@ pub enum PaneSignal {
     UnsafePaste(String),
     /// The user has followed a link.
     Open(Target),
+    Rang,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +136,7 @@ impl TerminalPane {
         let signals = cx.subscribe(&view, |_, _, signal, cx| match signal {
             TerminalSignal::UnsafePaste(text) => cx.emit(PaneSignal::UnsafePaste(text.clone())),
             TerminalSignal::Open(target) => cx.emit(PaneSignal::Open(target.clone())),
+            TerminalSignal::Rang => cx.emit(PaneSignal::Rang),
         });
         self.view = Some((view, signals));
     }

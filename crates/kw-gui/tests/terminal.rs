@@ -680,3 +680,17 @@ fn given_older_output_when_going_to_the_begin_of_the_line_then_the_newest_is_sho
     assert_eq!((oldest, offset(&mut cx, window)), (0, newest));
     assert_eq!(sent.text(), "\u{1}");
 }
+
+#[test]
+fn given_program_that_copies_when_its_output_arrives_then_the_clipboard_has_the_text() {
+    // Given
+    let mut cx = application();
+    let window = open(&mut cx, "", &sharp(), &Sent::default());
+
+    // When
+    window.update(&mut cx, |view, _, cx| view.feed(b"\x1b]52;c;aGk=\x07", cx)).unwrap();
+
+    // Then
+    let text = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
+    assert_eq!(text.as_deref(), Some("hi"));
+}
