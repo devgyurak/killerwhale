@@ -930,13 +930,13 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
 }
 
 #[test]
-fn given_agent_that_had_started_another_one_when_the_daemon_died_then_the_first_one_goes_on() {
+fn given_agent_in_the_background_when_the_daemon_died_then_the_one_started_last_goes_on() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
     s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
     s.clock.0.store(5, Ordering::SeqCst);
-    s.processes.run(300, 200, LEADER, "codex", "/w/app");
+    s.processes.run(300, LEADER, LEADER, "codex", "/w/app");
     s.scan();
     s.report(300, &json!({"hook_event_name": "SessionStart", "session_id": "c2"}));
 
@@ -944,7 +944,7 @@ fn given_agent_that_had_started_another_one_when_the_daemon_died_then_the_first_
     let agent = open(&s.ports).cut_off_in(&session()).unwrap();
 
     // Then
-    assert_eq!(agent.conversation.as_deref(), Some("c1"));
+    assert_eq!(agent.conversation.as_deref(), Some("c2"));
 }
 
 /// None when nobody can tell.

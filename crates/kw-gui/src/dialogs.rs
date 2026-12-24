@@ -18,7 +18,7 @@ use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use crate::link::off_thread;
 use crate::palette::search;
 use crate::questions::Question;
-use crate::shell::{self, Shell};
+use crate::shell::{self, NextChoice, PreviousChoice, Shell};
 use crate::store::state_of;
 use crate::theme::Palette;
 
@@ -480,32 +480,44 @@ impl Shell {
                 }
                 return;
             }
-            "down" | "tab" => 1,
+            "down" => 1,
             "up" => -1,
             _ => return,
         };
+        if self.step_choice(step, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Tab goes to the next choice, and in dialogs without one to the next field, which the toolkit does.
+    fn step_with_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if !self.step_choice(step, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Returns whether there is something to choose.
+    fn step_choice(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
         if self.modal.as_ref().is_some_and(Modal::needs_choice) {
             self.is_chosen = !self.is_chosen;
-            cx.stop_propagation();
             cx.notify();
-            return;
+            return true;
         }
         if let Some(Modal::Decision(open)) = &mut self.modal {
             open.step(step);
-            cx.stop_propagation();
             cx.notify();
-            return;
+            return true;
         }
         let (at, count) = match &mut self.modal {
             Some(Modal::Palette { at, found, .. }) => (at, found.len().min(MOST_FOUND)),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
-            _ => return,
+            _ => return false,
         };
         if count > 0 {
             *at = at.saturating_add_signed(if step < 0 { step.saturating_add_unsigned(count) } else { step }) % count;
         }
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 
     pub(crate) fn button(
@@ -565,7 +577,10 @@ impl Shell {
             .id("modal")
             .occlude()
             .track_focus(&self.modal_focus)
+            .key_context("Dialog")
             .on_key_down(cx.listener(Self::modal_key))
+            .on_action(cx.listener(|shell, _: &NextChoice, _, cx| shell.step_with_tab(1, cx)))
+            .on_action(cx.listener(|shell, _: &PreviousChoice, _, cx| shell.step_with_tab(-1, cx)))
             .w(px(520.0))
             .max_h(gpui::relative(0.8))
             .bg(palette.panel)

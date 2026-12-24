@@ -678,7 +678,7 @@ fn given_program_in_a_terminal_when_closing_its_tab_then_it_ends_only_after_the_
     desk.press("enter", "enter");
     desk.settle();
     let ended_early = desk.daemon.asked(|request| closes(request, "se_1", true));
-    desk.press("down", "down");
+    desk.press("tab", "tab");
     desk.press("enter", "enter");
 
     // Then
@@ -729,6 +729,7 @@ fn given_terminal_that_was_cut_off_when_it_should_not_go_on_by_itself_then_it_wa
 
 #[rstest]
 #[case::second_option(&["down", "down"], "", "The Postgres of the compose file")]
+#[case::with_tab(&["tab"], "", "SQLite in a temporary folder")]
 #[case::own_words(&["down"], "none", "none")]
 fn given_question_of_a_run_when_the_user_answers_then_the_run_gets_what_they_said(
     #[case] keys: &[&'static str],

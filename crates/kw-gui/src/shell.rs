@@ -60,6 +60,8 @@ actions!(
         AddProject,
         ShowArchives,
         NextDecision,
+        NextChoice,
+        PreviousChoice,
         Quit,
     ]
 );
@@ -114,6 +116,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-shift-up", "ctrl-shift-up", PreviousWorkspace),
         bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
         bind("cmd-q", "ctrl-shift-q", Quit),
+        KeyBinding::new("tab", NextChoice, Some("Dialog")),
+        KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog")),
         in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
         in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
         in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
