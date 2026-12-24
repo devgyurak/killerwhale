@@ -240,6 +240,57 @@ fn given_run_that_only_prints_an_answer_when_it_reports_then_it_is_no_agent() {
     assert_eq!(s.agents.all(), []);
 }
 
+/// A script of the user that is called like the agent, and adds something to its command line.
+#[rstest]
+#[case::found_together(false, "claude -p review")]
+#[case::script_found_first(true, "claude -p review")]
+#[case::installed_with_node(false, "node /opt/bin/claude --print review")]
+fn given_script_that_only_has_an_answer_printed_when_looking_then_it_is_no_agent_until_it_starts_one(
+    #[case] is_slow: bool,
+    #[case] once: &str,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    is_slow.then(|| s.scan());
+
+    // When
+    s.processes.run(201, 200, LEADER, once, "/w/fix/packages/web");
+    s.processes.join(201, 200);
+    s.report(201, &json!({"hook_event_name": "SessionStart"}));
+    s.scan();
+    let printing = s.agents.all();
+    s.processes.end(201);
+    s.processes.run(202, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(202, 200);
+    s.scan();
+
+    // Then
+    assert_eq!(printing, []);
+    let agent = s.only();
+    assert_eq!((agent.pid, agent.workspace), (Some(200), Some(WorkspaceId::new("ws_fix"))));
+}
+
+#[test]
+fn given_agent_below_a_script_when_it_has_an_answer_printed_then_it_stays() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "claude", "/w/fix/packages/web");
+    s.processes.join(201, 200);
+    s.scan();
+    let before = s.only();
+
+    // When
+    s.processes.run(202, 201, LEADER, "/bin/zsh -c 'claude -p hi'", "/w/app");
+    s.processes.run(203, 202, LEADER, "claude -p hi", "/w/app");
+    s.scan();
+
+    // Then
+    let now = s.only();
+    assert_eq!((now.id, now.workspace, now.ended_at), (before.id, Some(WorkspaceId::new("ws_fix")), None));
+}
+
 /// git never answers in a repository of somebody else.
 #[test]
 fn given_workspace_that_can_never_be_told_when_looking_again_and_again_then_it_is_asked_for_less_and_less() {
