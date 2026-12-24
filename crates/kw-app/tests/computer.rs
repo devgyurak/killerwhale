@@ -53,6 +53,8 @@ struct World {
     effect: Option<Effect>,
     /// Text is not taken without keys.
     only_keys: bool,
+    /// The field says that it takes no text after it has taken a part of it.
+    takes_a_part: bool,
     can_select: bool,
     can_scroll: bool,
     has_pictures: bool,
@@ -114,6 +116,7 @@ impl Default for World {
             position: Some(0.5),
             effect: None,
             only_keys: false,
+            takes_a_part: false,
             can_select: true,
             can_scroll: true,
             has_pictures: true,
@@ -273,6 +276,10 @@ impl Desktop for Fake {
         let mut world = self.0.lock().unwrap();
         if world.only_keys {
             return Err(Refusal::new(Code::ValueNotSettable, "only keys"));
+        }
+        if world.takes_a_part {
+            world.act("insert a part".to_owned());
+            return Err(Refusal::new(Code::ValueNotSettable, "not all of it").after_input());
         }
         world.insert(element, text);
         world.act(format!("insert into {element}"));
@@ -465,7 +472,8 @@ fn given_applications_when_one_is_named_then_the_right_window_is_read(
     let state = Bench::state(bench.computer.answer("agent", Ask::State { target, look: Look::default() }));
 
     // Then
-    assert_eq!(state.map(|state| state.window.id.unwrap()).map_err(|why| why.code), expected);
+    let seen = state.map(|state| (state.app.pid, state.window.id.unwrap())).map_err(|why| why.code);
+    assert_eq!(seen, expected.map(|window| (EDITOR, window)));
 }
 
 #[test]
@@ -491,6 +499,8 @@ fn given_password_manager_when_anything_is_asked_then_it_is_refused_before_it_is
 #[case::new_in_background("Mail", false, true, Delivery::Background, &["launch Mail"])]
 #[case::new_in_front("Mail", true, true, Delivery::Foreground, &["launch Mail"])]
 #[case::running("Notes", false, false, Delivery::Background, &[])]
+#[case::running_in_front("Browser", false, false, Delivery::Background, &[])]
+#[case::running_and_wanted_in_front("Browser", true, false, Delivery::Foreground, &[])]
 fn given_application_when_launched_then_one_that_runs_is_left_alone(
     #[case] name: &str,
     #[case] activate: bool,
@@ -1285,4 +1295,39 @@ fn given_value_in_another_form_when_set_then_it_counts_when_it_means_the_same(
 
     // Then
     assert_eq!(state.is_ok(), expected, "{state:?}");
+}
+
+#[test]
+fn given_field_that_took_a_part_of_the_text_when_typing_then_the_text_is_not_sent_again() {
+    // Given
+    let mut bench = Bench::seen(|world| world.takes_a_part = true);
+
+    // When
+    let refusal = bench.act(Act::Type { element: None, text: "pay 100".to_owned() }).unwrap_err();
+
+    // Then
+    assert!(refusal.may_have_happened);
+    assert_eq!(bench.log(), ["insert a part"]);
+}
+
+/// A list that stands before the row at the same depth is not around it, whether the window or only a part was read last.
+#[rstest]
+#[case::whole_window(None)]
+#[case::part_of_it(Some(7))]
+fn given_list_next_to_a_row_when_the_row_is_scrolled_then_the_list_stays(#[case] part: Option<usize>) {
+    // Given
+    let mut bench = Bench::seen(|world| {
+        world.nodes.push(Node { actions: vec!["scroll up".to_owned()], ..node(8, 1, Kind::Group, "group", "notes") });
+        world.nodes.push(node(9, 2, Kind::Group, "group", "today"));
+        world.nodes.push(node(10, 3, Kind::ScrollArea, "scroll area", ""));
+        world.nodes.push(node(11, 2, Kind::Row, "row", "second note"));
+    });
+    bench.look(Look { element: part, ..Look::default() }).unwrap();
+
+    // When
+    let state = bench.act(Act::Scroll { place: Place::Element(10), direction: Direction::Up, pages: 1.0 }).map(drop);
+
+    // Then
+    assert_eq!(state, Ok(()));
+    assert_eq!(bench.log(), ["scroll 8 Up 1"]);
 }
