@@ -65,6 +65,17 @@ impl Setup {
         self.agents.scan(&places, &owner);
     }
 
+    /// `meanwhile` happens when the owner of `/unsure` is looked up, which nobody can tell.
+    fn scan_unsure(&self, meanwhile: impl Fn()) {
+        self.agents.scan(&places, &|dir| {
+            if dir != Path::new("/unsure") {
+                return owner(dir);
+            }
+            meanwhile();
+            None
+        });
+    }
+
     fn report(&self, pid: u32, event: &serde_json::Value) {
         self.agents.report(AgentKind::Claude, pid, event, &places, &owner);
     }
@@ -269,6 +280,75 @@ fn given_script_that_only_has_an_answer_printed_when_looking_then_it_is_no_agent
     assert_eq!(printing, []);
     let agent = s.only();
     assert_eq!((agent.pid, agent.workspace), (Some(200), Some(WorkspaceId::new("ws_fix"))));
+}
+
+/// Asking git for the workspace of another agent holds the look up meanwhile.
+#[rstest]
+#[case::script_not_known(false)]
+#[case::script_taken_for_an_agent(true)]
+fn given_agent_that_reports_while_a_look_has_an_older_list_when_the_look_goes_on_then_the_agent_stays(
+    #[case] is_known: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "codex", "/unsure");
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    is_known.then(|| s.scan_unsure(|| {}));
+    s.processes.run(201, 200, LEADER, "claude -p prepare", "/w/app");
+    s.processes.join(201, 200);
+    (!is_known).then(|| s.scan_unsure(|| {}));
+
+    // When
+    s.scan_unsure(|| {
+        s.processes.end(201);
+        s.processes.end(202);
+        s.processes.run(202, 200, LEADER, "claude", "/w/app/packages");
+        s.processes.join(202, 200);
+        s.report(202, &json!({"hook_event_name": "SessionStart", "session_id": "conversation-1"}));
+    });
+
+    // Then
+    let agents = s.agents.all();
+    let agent = agents.iter().find(|agent| agent.pid == Some(200)).unwrap();
+    assert_eq!((agent.conversation.as_deref(), agent.ended_at), (Some("conversation-1"), None));
+}
+
+#[test]
+fn given_agent_behind_a_program_nobody_knows_when_its_script_has_an_answer_printed_then_it_stays() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "caffeinate -i claude", "/w/app");
+    s.processes.run(202, 201, LEADER, "claude", "/w/app");
+    [201, 202].map(|pid| s.processes.join(pid, 200));
+    s.scan();
+    let before = s.only().id;
+
+    // When
+    s.processes.run(203, 200, LEADER, "claude -p title", "/w/app");
+    s.processes.join(203, 200);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.id, agent.ended_at), (before, None));
+}
+
+#[test]
+fn given_run_below_a_script_that_only_prints_when_it_reports_often_then_the_processes_are_listed_once() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "claude -p review", "/w/app");
+    s.processes.join(201, 200);
+    s.scan();
+    let before = s.processes.lists();
+
+    // When
+    (0..5).for_each(|_| s.report(201, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"})));
+
+    // Then
+    assert_eq!(s.processes.lists() - before, 1);
 }
 
 #[test]
