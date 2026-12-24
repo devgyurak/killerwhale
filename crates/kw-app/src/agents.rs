@@ -217,6 +217,26 @@ fn family(processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) 
     }
 }
 
+/// The process that is the agent, as a hook of `pid` tells. A script that only starts the agent has no hooks, so it is the
+/// one that speaks, unless it was itself started by the agent. None when that is open: what prints a single answer may
+/// have been started by the agent or by a script.
+fn speaking<'a>(processes: &HashMap<u32, &'a Process>, root: u32, pid: u32, kind: AgentKind) -> Option<&'a Process> {
+    let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
+    let mut line: Vec<_> = line.copied().collect();
+    line.truncate(line.iter().position(|process| process.pid == root)? + 1);
+    // A shell of the agent may run the hook.
+    line.retain(|process| process.pid == root || recognize(&process.arguments) == Some(kind));
+    let is_agent = |process: &&&Process| !runs_once(kind, &process.arguments);
+    let program = line.iter().rev().filter(is_agent).find(|process| !is_script(&process.arguments));
+    program.or_else(|| line.first().filter(is_agent)).copied()
+}
+
+/// Is one of these processes somewhere below the other one?
+fn is_below(processes: &HashMap<u32, &Process>, pid: u32, other: u32) -> bool {
+    let line = std::iter::successors(processes.get(&pid), |process| processes.get(&process.parent)).take(ANCESTORS);
+    line.skip(1).any(|process| process.pid == other)
+}
+
 /// The process that is the agent itself, below the scripts that started it. They may have started it in another folder.
 fn itself<'a>(processes: &HashMap<u32, &'a Process>, root: &'a Process, kind: AgentKind) -> &'a Process {
     let mut process = root;
@@ -294,12 +314,10 @@ impl Agents {
     /// An event from a hook of the agent whose process is `pid`.
     pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
         self.forget_reused(pid);
-        if !self.is_known(pid) && !self.look_up(kind, pid, event, places, owner) {
-            return;
-        }
+        let is_known = self.is_known(pid);
         // Which of the processes speaks does not matter once that is settled.
-        if self.is_open(pid) {
-            self.look_up(kind, pid, event, places, owner);
+        if (!is_known || self.is_open(pid)) && !self.look_up(kind, pid, event, places, owner) && !is_known {
+            return;
         }
         let now = self.ports.clock.now();
         let mut table = self.table();
@@ -339,7 +357,8 @@ impl Agents {
     fn is_open(&self, pid: u32) -> bool {
         let mut table = self.table();
         let root = table.by_pid(pid).and_then(|agent| agent.pid);
-        root.and_then(|root| table.itself.get(&root)).is_some_and(|body| !body.is_settled)
+        let body = root.and_then(|root| table.itself.get(&root));
+        body.is_some_and(|body| !body.is_settled || Some(pid) == root && body.pid != pid)
     }
 
     /// Finds the agent a hook speaks for. False when it is none of ours.
@@ -365,14 +384,14 @@ impl Agents {
         };
         let Some(process) = by_pid.get(&root) else { return false };
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        // A shell of the agent may run the hook. Whoever speaks is the agent, and no script that starts one.
-        let mut line = std::iter::successors(by_pid.get(&pid), |process| by_pid.get(&process.parent)).take(ANCESTORS);
-        let speaker = line.find(|process| process.pid == root || recognize(&process.arguments) == Some(kind));
-        let speaker = speaker.copied().unwrap_or(process);
-        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, speaker, kind, said, &places, owner) };
-        if self.is_open(root) {
-            let known = self.table().itself.get(&root).copied();
-            self.take_folder(root, known, Body { is_settled: true, ..self.body(process, speaker) }, owner);
+        let speaker = speaking(&by_pid, root, pid, kind);
+        let own = speaker.unwrap_or_else(|| itself(&by_pid, process, kind));
+        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
+        let known = self.table().itself.get(&root).copied();
+        // One that was started by the agent may have spoken before it.
+        let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
+        if speaker.is_some() && known.is_some_and(is_news) {
+            self.take_folder(root, known, Body { is_settled: true, ..self.body(process, own) }, owner);
         }
         self.remember(pid, started, met, root);
         met == Met::Yes
