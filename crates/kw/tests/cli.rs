@@ -1657,6 +1657,30 @@ fn given_shell_above_its_start_when_only_that_folder_goes_to_another_worktree_th
     );
 }
 
+#[test]
+fn given_shell_outside_of_its_worktree_when_that_is_moved_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    for_each_worktree(&world, &["fix", "new"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/fix}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let terminal = world.id("app/trees/fix", &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix.");
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+    std::fs::create_dir(world.path("app/archive")).unwrap();
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "archive/fix"]);
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+
+    // Then
+    let sessions: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "terminal", "list"])).unwrap();
+    let session = find(&sessions, |session| session["id"] == terminal.as_str());
+    let folder = |name: &str| session[name].as_str().unwrap().rsplit_once("/app/").unwrap().1.to_owned();
+    assert_eq!([folder("start_dir"), folder("cwd")], ["archive/fix".to_owned(), "trees".to_owned()]);
+}
+
 fn for_each_worktree(world: &World, names: &[&str]) {
     for name in names {
         world.git("app", &["worktree", "add", "-q", "-b", name, &format!("trees/{name}")]);

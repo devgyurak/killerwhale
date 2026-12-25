@@ -22,6 +22,8 @@ pub const INTERVAL: Millis = 300_000;
 const MOST_MODELS: usize = 4;
 /// Reports of the same window differ slightly in when it resets.
 const SAME_RESET: Millis = 60_000;
+/// More accounts than anybody uses side by side.
+const MOST_LEFT: usize = 32;
 /// How long the account of an agent at work counts for more than the one a new program gets.
 const HEARD: Millis = 3 * INTERVAL;
 
@@ -49,8 +51,8 @@ pub struct Limits {
     /// When an agent at work has last told about these windows by itself.
     #[serde(skip)]
     pub heard: Option<Millis>,
-    /// What was shown before the windows here took its place, because it was about another account, or about windows the
-    /// provider has ended early. An idle session goes on repeating it.
+    /// What was shown before and gave way, because it was about another account, or about windows the provider has ended
+    /// early. Idle sessions go on repeating it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LimitWindow>,
 }
@@ -402,7 +404,10 @@ impl Limits {
         }
         answer.heard = self.heard;
         // After that nothing of another account is left to stay.
-        answer.left = std::mem::take(if is_parted { &mut self.windows } else { &mut self.left });
+        answer.left = if is_parted { self.leave(now) } else { std::mem::take(&mut self.left) };
+        if is_parted {
+            self.windows.clear();
+        }
         let is_same_plan = self.plan.is_none() || answer.plan.is_none() || self.plan == answer.plan;
         if answer.omits_models && is_same_plan {
             let goes_on = |own: &LimitWindow| answer.windows.iter().any(|new| new.is_same(own) && new.ends_with(own));
@@ -437,26 +442,38 @@ impl Limits {
         (own.abs_diff(other) > SAME_RESET).then(|| other.cmp(&own))
     }
 
-    /// Does it say no more than what was left behind?
+    /// Everything that has given way until now, with what is shown.
+    fn leave(&self, now: Millis) -> Vec<LimitWindow> {
+        let mut left = self.windows.clone();
+        let is_new = |old: &&LimitWindow| !self.windows.iter().any(|own| own.is_same(old) && own.ends_with(old));
+        let is_open = |window: &LimitWindow| window.resets_at.is_none_or(|at| at > now);
+        left.extend(self.left.iter().filter(is_new).cloned());
+        left.retain(is_open);
+        left.truncate(MOST_LEFT);
+        left
+    }
+
+    /// Does it say no more than what has given way before?
     fn is_left_behind(&self, report: &Self) -> bool {
-        let is_old = |window: &LimitWindow| {
-            self.left.iter().any(|left| {
-                let is_older = left.resets_at.zip(window.resets_at).is_some_and(|(left, own)| own < left);
-                left.is_same(window)
-                    && if window.ends_with(left) { window.used_percent <= left.used_percent } else { is_older }
-            })
+        let is_told = |window: &LimitWindow| {
+            let is_over = window.resets_at.is_some_and(|at| at <= report.updated);
+            let is_known = |left: &LimitWindow| {
+                left.is_same(window) && left.ends_with(window) && window.used_percent <= left.used_percent
+            };
+            is_over || self.left.iter().any(is_known)
         };
-        report.windows.iter().all(is_old)
+        report.windows.iter().all(is_told)
     }
 
     /// Combines with a newer report. Several sessions report, and an idle one repeats what it saw long ago.
     pub fn merge(&mut self, newer: Self) -> bool {
         match self.parted(&newer, newer.updated) {
+            Some(_) if self.is_left_behind(&newer) => return false,
             // Of two accounts at work one is shown, and not both in turn.
-            Some(Ordering::Less) if self.is_heard(newer.updated) || self.is_left_behind(&newer) => return false,
+            Some(Ordering::Less) if self.is_heard(newer.updated) => return false,
             // Nothing of the other account may stay.
             Some(_) => {
-                let left = std::mem::take(&mut self.windows);
+                let left = self.leave(newer.updated);
                 *self = Self { left, ..newer };
                 return true;
             }
@@ -744,6 +761,50 @@ mod tests {
         // Then
         assert_eq!((changed, shown_then), (false, vec![("week".to_owned(), 1)]));
         assert_eq!((is_another_at_work, shown(&limits)), (true, vec![("week".to_owned(), 91)]));
+    }
+
+    /// What is shown every minute for two hours, while `told` says who tells something then.
+    fn followed(first: Limits, told: impl Fn(Millis) -> Vec<Limits>) -> Vec<u8> {
+        let mut limits = first;
+        let minute = |minute: Millis| {
+            told(minute).into_iter().for_each(|report| {
+                limits.merge(report);
+            });
+            limits.windows[0].used_percent
+        };
+        (1..=120).map(minute).collect()
+    }
+
+    fn at(minute: Millis, used: u8, ends_in_hours: Millis) -> Limits {
+        told_by_agent(used, ends_in_hours * HOUR - minute * 60_000, START + minute * 60_000)
+    }
+
+    #[test]
+    fn given_idle_session_of_an_account_that_ends_later_when_it_repeats_itself_then_the_one_at_work_stays() {
+        // Given
+        let at_work = |minute: Millis| at(minute, 80 + u8::try_from(minute / 8).unwrap(), 30);
+        let idle = |minute: Millis| minute.is_multiple_of(7).then(|| at(minute, 6, 50));
+
+        // When
+        let shown = followed(at_work(0), |minute| idle(minute).into_iter().chain([at_work(minute)]).collect());
+
+        // Then
+        let of_the_idle_one = shown.iter().filter(|used| **used == 6).count();
+        assert!(of_the_idle_one <= 20, "{shown:?}");
+        assert!(!shown[30..].contains(&6), "{shown:?}");
+    }
+
+    #[test]
+    fn given_several_idle_sessions_when_an_account_that_ends_first_is_at_work_then_it_is_shown() {
+        // Given
+        let idle = |minute: Millis| [at(minute, 6, 50), at(minute, 40, 40)];
+        let at_work = |minute: Millis| at(minute, 60 + u8::try_from(minute / 10).unwrap(), 20);
+
+        // When
+        let shown = followed(at(0, 6, 50), |minute| idle(minute).into_iter().chain([at_work(minute)]).collect());
+
+        // Then
+        assert!(shown[40..].iter().all(|used| *used >= 60), "{shown:?}");
     }
 
     #[test]
