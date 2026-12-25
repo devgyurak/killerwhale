@@ -120,6 +120,7 @@ fn open_window(daemon: Arc<dyn Backend>, places: Places, ui: &Ui, is_shown: bool
         let shell = cx.new(|cx| {
             let mut shell = Shell::new(store, settings, starter, window, cx);
             shell.follow_ghostty(places, cx);
+            shell.follow_menus(cx);
             shell
         });
         let (handle, to) = (window.window_handle(), shell.downgrade());

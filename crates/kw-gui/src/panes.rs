@@ -7,6 +7,7 @@ use gpui::{
     relative,
 };
 use gpui_component::menu::ContextMenuExt;
+use gpui_component::tooltip::Tooltip;
 use kw_app::api::{FailureKind, Request};
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
@@ -18,7 +19,7 @@ use crate::assets::{BELL, icon, icon_of};
 use crate::editor;
 use crate::pane::Link;
 use crate::review::name_of;
-use crate::shell::Shell;
+use crate::shell::{Shell, Zoom};
 use crate::store::state_of;
 use crate::theme::Palette;
 
@@ -26,6 +27,15 @@ use crate::theme::Palette;
 struct Border {
     path: Vec<usize>,
     at: usize,
+}
+
+/// Other parts of the window beside one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Beside {
+    Nothing,
+    Shown,
+    /// So many, while this one has all the room.
+    Hidden(usize),
 }
 
 /// A tab while it is dragged.
@@ -87,10 +97,13 @@ impl Shell {
         if is_empty {
             return self.no_tabs(cx);
         }
-        let several = layout.groups().len() > 1;
+        let count = layout.groups().len();
         match layout.focused().filter(|_| self.is_zoomed) {
-            Some(group) => self.group(group, true, several, window, cx),
-            None => self.node(&layout.root, &[], layout.focus, several, window, cx),
+            Some(group) => self.group(group, true, Beside::Hidden(count - 1), window, cx),
+            None => {
+                let beside = if count > 1 { Beside::Shown } else { Beside::Nothing };
+                self.node(&layout.root, &[], layout.focus, beside, window, cx)
+            }
         }
     }
 
@@ -112,11 +125,11 @@ impl Shell {
     }
 
     fn no_tabs(&self, cx: &Context<Self>) -> AnyElement {
-        let terminal = self.button("empty-terminal", "New terminal", true, cx);
+        let terminal = self.button("empty-terminal", "New terminal", false, cx);
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
-        let agent = self.button("empty-agent", "Start agent\u{2026}", false, cx);
+        let agent = self.button("empty-agent", "Start agent\u{2026}", true, cx);
         let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx)));
-        let buttons = div().flex().gap(px(8.0)).child(terminal).child(agent).into_any_element();
+        let buttons = div().flex().gap(px(8.0)).child(agent).child(terminal).into_any_element();
         self.message("Nothing runs here", vec![buttons], cx)
     }
 
@@ -125,13 +138,13 @@ impl Shell {
         node: &Node,
         path: &[usize],
         focus: GroupId,
-        several: bool,
+        beside: Beside,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let (axis, parts) = match node {
-            Node::Group(group) => return self.group(group, group.id == focus, several, window, cx),
+            Node::Group(group) => return self.group(group, group.id == focus, beside, window, cx),
             Node::Split { axis, parts } => (*axis, parts),
         };
         let is_row = axis == Axis::Row;
@@ -141,7 +154,7 @@ impl Shell {
         let mut children = Vec::new();
         for (at, part) in parts.iter().enumerate() {
             let inner = [path, &[at]].concat();
-            let content = self.node(&part.node, &inner, focus, several, window, cx);
+            let content = self.node(&part.node, &inner, focus, beside, window, cx);
             let share = relative(shares[at] / whole);
             let border = (at + 1 < parts.len()).then(|| {
                 let handle = div().id(SharedString::from(format!("border-{path:?}-{at}"))).absolute();
@@ -191,7 +204,7 @@ impl Shell {
         &mut self,
         group: &Group,
         is_focused: bool,
-        several: bool,
+        beside: Beside,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -222,6 +235,7 @@ impl Shell {
             .border_b_1()
             .border_color(palette.line)
             .child(bar)
+            .children(self.zoomed(beside, cx))
             .child(self.tab_buttons(id, cx));
         let visible = group.visible().map(|tab| tab.content.clone());
         let is_terminal = matches!(visible, Some(Content::Terminal(_)));
@@ -261,11 +275,32 @@ impl Shell {
                     .when(is_terminal, |part| part.bg(self.terminal_ground()))
                     .relative()
                     .child(
-                        div().size_full().when(several && !is_focused, |content| content.opacity(0.7)).child(content),
+                        div()
+                            .size_full()
+                            .when(beside == Beside::Shown && !is_focused, |content| content.opacity(0.7))
+                            .child(content),
                     )
                     .children(cx.has_active_drag().then(|| self.drop_place(id, cx))),
             )
             .into_any_element()
+    }
+
+    /// Tells that there is more than what is shown. A click brings it back.
+    fn zoomed(&self, beside: Beside, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Beside::Hidden(count @ 1..) = beside else { return None };
+        let palette = Palette::get(cx);
+        let sign = div().id("zoomed").flex().flex_none().items_center().h_full().px(px(10.0)).cursor_pointer();
+        let sign = sign.border_l_1().border_color(palette.line).bg(palette.selected).text_size(px(11.0));
+        let about = "Show all parts of the window again";
+        Some(
+            sign.hover(|style| style.bg(palette.hover))
+                .tooltip(move |window, cx| Tooltip::new(about).action(&Zoom, None).build(window, cx))
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.is_zoomed = false;
+                    cx.notify();
+                }))
+                .child(format!("Zoomed \u{b7} {count} hidden")),
+        )
     }
 
     /// Opens something new in this part of the window, or beside it.
@@ -282,7 +317,7 @@ impl Shell {
                 .cursor_pointer()
                 .text_color(palette.dim)
                 .hover(|style| style.bg(palette.hover).text_color(palette.text))
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.focus(group), cx));
                     shell.new_terminal(edge, window, cx);
@@ -388,6 +423,7 @@ impl Shell {
         };
         let close = div()
             .id(SharedString::from(format!("close-{id:?}")))
+            .flex_none()
             .px(px(4.0))
             .text_color(palette.faint)
             .hover(|style| style.text_color(palette.text))
@@ -400,7 +436,9 @@ impl Shell {
             .id(SharedString::from(format!("tab-{id:?}")))
             .relative()
             .flex()
-            .flex_none()
+            // With little room they get narrower first. The button that closes them stays in sight.
+            .flex_shrink(1.0)
+            .min_w(px(96.0))
             .items_center()
             .gap(px(7.0))
             .max_w(px(260.0))
@@ -447,6 +485,7 @@ impl Shell {
             .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .when(is_preview, |label| label.italic())

@@ -9,7 +9,8 @@ use std::process::Command;
 use kw_app::api::{Edit, FileName, Look, Reply, Request};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::WorkspaceId;
-use kw_core::source_control::{Comparison, Content, Versions};
+use kw_core::pull_request::{PullAnswer, PullDraft};
+use kw_core::source_control::{Comparison, Content, Distance, Exchange, Versions};
 use support::{World, isolated};
 
 fn git(world: &World, dir: &str, args: &[&str]) -> String {
@@ -164,4 +165,177 @@ fn given_plain_folder_inside_a_repository_when_looking_at_changes_then_the_repos
 
     // Then
     assert!(refusal.contains("a folder without source control"), "{refusal}");
+}
+
+/// Two repositories: one to push to, which calls itself one of GitHub, and `gh` that knows one pull request once the file
+/// `pull` is there.
+fn publish(world: &World) {
+    git(world, "", &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    let remote = world.path("remote.git").display().to_string();
+    let address = "https://github.com/acme/shop.git";
+    git(world, "app", &["remote", "add", "origin", address]);
+    // Nothing fetches in here, so nothing asks the real one.
+    git(world, "app", &["config", "remote.origin.pushurl", &remote]);
+    git(world, "app", &["push", "-q", "origin", "main"]);
+    let found = r#"[{"number":7,"title":"Fix","url":"https://github.com/acme/shop/pull/7","state":"OPEN","baseRefName":"main","headRefOid":"c1","headRepositoryOwner":{"login":"acme"}}]"#;
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" >> gh-args\n[ \"$2\" = create ] && touch pull && echo https://github.com/acme/shop/pull/7 && exit\n[ -e pull ] && echo '{found}' || echo '[]'\n",
+        world.path("").display()
+    );
+    world.tool("gh", &script);
+}
+
+fn look(world: &World, workspace: &WorkspaceId, look: Look) -> Reply {
+    world.client().request(&Request::Look { workspace: workspace.clone(), look }).unwrap()
+}
+
+fn create(world: &World, workspace: &WorkspaceId, base: &str) -> Result<Reply, String> {
+    create_called(world, workspace, base, "Fix it")
+}
+
+fn create_called(world: &World, workspace: &WorkspaceId, base: &str, title: &str) -> Result<Reply, String> {
+    let (workspace, base, title) = (workspace.clone(), base.to_owned(), title.to_owned());
+    let request = Request::CreatePullRequest { workspace, base, title, body: String::new(), draft: false };
+    world.client().request(&request).map_err(|e| e.to_string())
+}
+
+/// A worktree called `fix` from the main branch of the project one can push to.
+fn world_with_remote() -> (World, WorkspaceId, String) {
+    let world = World::new();
+    git(&world, "app", &["config", "user.name", "t"]);
+    git(&world, "app", &["config", "user.email", "t@example.invalid"]);
+    publish(&world);
+    world.kw("app", &["project", "add"]);
+    let made = world.kw("app", &["--json", "worktree", "create", "fix", "--base", "origin/main"]);
+    let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+    let dir = made["value"]["path"].as_str().unwrap().to_owned();
+    let id = WorkspaceId::new(made["value"]["id"].as_str().unwrap());
+    (world, id, dir)
+}
+
+#[test]
+fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_a_second_one() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    std::fs::write(std::path::Path::new(&dir).join("packages/web/new.ts"), "new\n").unwrap();
+
+    // When
+    let unpublished = look(&world, &id, Look::PullRequest);
+    let dirty = create(&world, &id, "main").unwrap_err();
+    edit(&world, &id, stage("packages/web/new.ts")).unwrap();
+    edit(&world, &id, Edit::Commit { message: "Add it\n\nSo that it is there.".into() }).unwrap();
+    let unpushed = create(&world, &id, "main").unwrap_err();
+    edit(&world, &id, Edit::Exchange { exchange: Exchange::Push }).unwrap();
+    let none = look(&world, &id, Look::PullRequest);
+    let draft = look(&world, &id, Look::PullDraft);
+    let into_itself = create(&world, &id, "fix").unwrap_err();
+    let made = create(&world, &id, "main").unwrap();
+    let again = create(&world, &id, "main").unwrap_err();
+    let found = look(&world, &id, Look::PullRequest);
+
+    // Then
+    let nothing = [PullAnswer::Unpublished, PullAnswer::None].map(Reply::PullRequest);
+    assert_eq!([unpublished, none], nothing);
+    assert!(dirty.contains("commit or discard") && unpushed.contains("push the branch first"), "{dirty} {unpushed}");
+    assert!(into_itself.contains("into itself"), "{into_itself}");
+    let text = PullDraft { title: "Add it".into(), body: "So that it is there.".into(), base: "main".into() };
+    assert_eq!(draft, Reply::PullDraft(text));
+    assert_eq!(made, Reply::Text("https://github.com/acme/shop/pull/7".into()));
+    assert!(again.contains("there is one already: https://github.com/acme/shop/pull/7"), "{again}");
+    assert!(format!("{found:?}").contains("number: 7"), "{found:?}");
+    let args = std::fs::read_to_string(world.path("gh-args")).unwrap();
+    assert_eq!(args.lines().filter(|arg| *arg == "create").count(), 1, "{args}");
+    let created = args.split_once("create\n").and_then(|(_, rest)| rest.split("\npr\n").next());
+    assert!(created.is_some_and(|args| args.contains("--head=fix\n")), "{args}");
+}
+
+#[test]
+fn given_branch_that_is_not_what_the_remote_has_when_creating_a_pull_request_then_it_says_what_to_do_first() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    let commit = |name: &str| {
+        std::fs::write(std::path::Path::new(&dir).join(name), "new\n").unwrap();
+        git(&world, &dir, &["add", "."]);
+        git(&world, &dir, &["commit", "-qm", name]);
+    };
+    commit("one");
+    edit(&world, &id, Edit::Exchange { exchange: Exchange::Push }).unwrap();
+
+    // When
+    let nameless = create_called(&world, &id, "main", " ").unwrap_err();
+    commit("two");
+    let ahead = create(&world, &id, "main").unwrap_err();
+    edit(&world, &id, Edit::Exchange { exchange: Exchange::Push }).unwrap();
+    git(&world, &dir, &["checkout", "-q", "-B", "fix", "HEAD~1"]);
+    let behind = create(&world, &id, "main").unwrap_err();
+    git(&world, &dir, &["branch", "--unset-upstream"]);
+    let alone = create(&world, &id, "main").unwrap_err();
+
+    // Then
+    assert!(nameless.contains("the title is empty"), "{nameless}");
+    assert!(ahead.contains("push the commits first"), "{ahead}");
+    assert!(behind.contains("pull first"), "{behind}");
+    assert!(alone.contains("push the branch first"), "{alone}");
+    let args = std::fs::read_to_string(world.path("gh-args")).unwrap_or_default();
+    assert!(!args.lines().any(|arg| arg == "create"), "{args}");
+}
+
+#[test]
+fn given_base_on_a_remote_when_merging_it_then_what_is_new_there_is_fetched_first() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    let remote = world.path("remote.git").display().to_string();
+    git(&world, "app", &["remote", "set-url", "origin", &remote]);
+    git(&world, "", &["clone", "-q", &remote, "theirs"]);
+    std::fs::write(world.path("theirs/theirs.txt"), "t\n").unwrap();
+    git(&world, "theirs", &["add", "."]);
+    git(&world, "theirs", &["-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-qm", "theirs"]);
+    git(&world, "theirs", &["push", "-q", "origin", "main"]);
+
+    // When
+    let base = distance(look(&world, &id, Look::Digest)).map(|distance| distance.base);
+    edit(&world, &id, Edit::MergeBase).unwrap();
+
+    // Then
+    assert_eq!(base.as_deref(), Some("refs/remotes/origin/main"));
+    assert!(std::path::Path::new(&dir).join("theirs.txt").exists());
+}
+
+#[test]
+fn given_project_elsewhere_when_asking_for_its_pull_request_then_gh_is_not_asked() {
+    // Given
+    let (world, id, _) = world_with_worktree();
+    world.tool("gh", &format!("#!/bin/sh\ntouch '{}'\n", world.path("asked").display()));
+
+    // When
+    let answer = look(&world, &id, Look::PullRequest);
+
+    // Then
+    assert_eq!(answer, Reply::PullRequest(PullAnswer::Elsewhere));
+    assert!(!world.path("asked").exists());
+}
+
+fn distance(reply: Reply) -> Option<Distance> {
+    let Reply::Digest(digest) = reply else { panic!("{reply:?}") };
+    digest.distance
+}
+
+#[test]
+fn given_new_commit_in_the_base_when_merging_it_then_the_worktree_has_it_and_the_digest_and_list_know() {
+    // Given
+    let (world, id, dir) = world_with_worktree();
+    std::fs::write(world.path("app/main.txt"), "m\n").unwrap();
+    git(&world, "app", &["add", "."]);
+    git(&world, "app", &["commit", "-qm", "main"]);
+
+    // When
+    let before = distance(look(&world, &id, Look::Digest)).map(|distance| distance.behind);
+    edit(&world, &id, Edit::MergeBase).unwrap();
+    let after = distance(look(&world, &id, Look::Digest)).map(|distance| distance.behind);
+
+    // Then
+    assert_eq!((before, after), (Some(1), Some(0)));
+    assert!(world.path(&dir).join("main.txt").exists());
+    let head = git(&world, &dir, &["rev-parse", "HEAD"]);
+    assert!(world.kw("", &["--json", "worktree", "list"]).contains(&head));
 }

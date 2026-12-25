@@ -13,9 +13,12 @@ use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worke
 pub use kw_core::path::FileName;
 use kw_core::path::any_path;
 use kw_core::project::{Millis, Project, Workspace};
+use kw_core::pull_request::{PullAnswer, PullDraft};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
-use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
@@ -134,6 +137,14 @@ pub enum Look {
     Log {
         most: u32,
     },
+    /// How far it has come, in a few numbers.
+    Digest,
+    /// Branches to start another one from.
+    Branches,
+    /// The pull request of its branch. Asks GitHub.
+    PullRequest,
+    /// Text for a new pull request.
+    PullDraft,
     /// Changes class by class, or the classes there are.
     Classes {
         query: ClassQuery,
@@ -164,6 +175,8 @@ pub enum Edit {
     Exchange {
         exchange: Exchange,
     },
+    /// Merges what is new in the branch the worktree was made from.
+    MergeBase,
 }
 
 /// A file or folder, and the mark it had when the client last heard of it.
@@ -352,6 +365,16 @@ pub enum Request {
     Edit {
         workspace: WorkspaceId,
         edit: Edit,
+    },
+    /// Makes one on GitHub for the branch, which has to be pushed. Answered with its address.
+    CreatePullRequest {
+        workspace: WorkspaceId,
+        /// Branch it goes into, as the remote calls it.
+        base: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        draft: bool,
     },
     Files {
         workspace: WorkspaceId,
@@ -602,6 +625,10 @@ pub enum Reply {
     Versions(Box<Versions>),
     ChangeSet(Box<ChangeSet>),
     Log(Vec<Commit>),
+    Digest(Digest),
+    Branches(Vec<Branch>),
+    PullRequest(PullAnswer),
+    PullDraft(PullDraft),
     Classes(ClassAnswer),
     Text(String),
     Run(Run),

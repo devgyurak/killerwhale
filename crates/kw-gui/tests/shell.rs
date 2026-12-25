@@ -144,7 +144,7 @@ fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
     picture
         .enumerate_pixels()
-        .any(|(x, y, color)| x < width / 3 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
+        .any(|(x, y, color)| x > width / 2 && y > height - 46 && color[0] > 165 && color[1] < 60 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -718,14 +718,14 @@ fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_ask
     let before = shot(&mut desk.cx, desk.window.into(), "refresh");
 
     // When
-    desk.click(MouseButton::Left, 21.0, 708.0);
-    desk.click(MouseButton::Left, 21.0, 708.0);
+    desk.click(MouseButton::Left, 1028.0, 708.0);
+    desk.click(MouseButton::Left, 1028.0, 708.0);
 
     // Then
     desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
     assert_eq!(questions(&mut desk), 1);
     let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
-    assert_ne!(before.get_pixel(2 * 21, 2 * 705), after.get_pixel(2 * 21, 2 * 705), "it looks the same as before");
+    assert_ne!(before.get_pixel(2 * 1028, 2 * 705), after.get_pixel(2 * 1028, 2 * 705), "it looks the same as before");
 }
 
 #[rstest]
@@ -743,7 +743,7 @@ fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_a
     desk.opened("se_1");
 
     // When
-    desk.click(MouseButton::Left, 21.0, 708.0);
+    desk.click(MouseButton::Left, 1028.0, 708.0);
 
     // Then
     assert_eq!(questions(&mut desk), expected);
@@ -763,8 +763,9 @@ fn given_agent_that_does_not_tell_when_looking_then_its_icon_stands_in_the_statu
 
     // Then
     let with = shot(&mut desk.cx, desk.window.into(), "untold");
-    let left = |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 0, 1396, 120, 40).to_image();
-    assert_ne!(left(with), left(without));
+    let beside_the_button =
+        |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 1800, 1396, 230, 40).to_image();
+    assert!(beside_the_button(with) != beside_the_button(without));
 }
 
 /// Nearly used up, until this time.

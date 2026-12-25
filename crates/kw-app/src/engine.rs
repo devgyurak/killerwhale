@@ -26,7 +26,7 @@ use crate::api::{
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
-use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
+use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError, NewPull};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
@@ -754,6 +754,14 @@ impl Engine {
         self.sessions.attach(session, size)
     }
 
+    /// What a worktree was made from.
+    fn base_of(&self, workspace: &Workspace, project: &Project) -> Result<String, Failure> {
+        match &workspace.base_ref {
+            Some(base) => Ok(base.clone()),
+            None => Ok(self.git.default_base(&project.root)?),
+        }
+    }
+
     pub fn handle(&self, caller: &Caller, request: Request) -> Result<Reply, Failure> {
         Ok(match request {
             Request::Ping => Reply::Pong { version: self.version.clone(), pid: std::process::id() },
@@ -858,22 +866,29 @@ impl Engine {
             }
             Request::Look { workspace, look } => {
                 let (workspace, project) = self.working_tree(&workspace)?;
-                let base = || match workspace.base_ref {
-                    Some(base) => Ok(base),
-                    None => Ok(self.git.default_base(&project.root)?),
-                };
-                self.working_trees.look(&workspace.path, look, base)?
+                let base = || self.base_of(&workspace, &project);
+                self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?
             }
             Request::Edit { workspace, edit } => {
-                let moves_branch = matches!(edit, Edit::Commit { .. } | Edit::Exchange { exchange: Exchange::Pull });
+                let moves_branch =
+                    matches!(edit, Edit::Commit { .. } | Edit::MergeBase | Edit::Exchange { exchange: Exchange::Pull });
                 let place = || self.working_tree(&workspace).map(|(workspace, _)| workspace.path);
-                let result = self.working_trees.edit(&workspace, place, edit);
+                let base = || {
+                    let (workspace, project) = self.working_tree(&workspace)?;
+                    self.base_of(&workspace, &project)
+                };
+                let result = self.working_trees.edit(&workspace, place, edit, base);
                 if moves_branch && let Ok((_, project)) = self.working_tree(&workspace) {
                     // Only what is shown about the branch. It is read again anyway.
                     let _ = self.change(|w| w.refresh(&project.id));
                 }
                 result?;
                 Reply::Done
+            }
+            Request::CreatePullRequest { workspace, base, title, body, draft } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let new = NewPull { owner: String::new(), branch: String::new(), base, title, body, is_draft: draft };
+                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), new)?)
             }
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;

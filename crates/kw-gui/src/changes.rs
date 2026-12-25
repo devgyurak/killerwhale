@@ -11,10 +11,13 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use kw_app::api::{Edit, FileName};
+use kw_core::forge::Forge;
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
-use kw_core::source_control::{Area, ChangedFile, Discard, Exchange, Primary, WorkingTree, primary};
+use kw_core::pull_request::PullAnswer;
+use kw_core::source_control::{Area, ChangedFile, Discard, Exchange, Primary, WorkingTree, primary, short_ref};
 
+use crate::outcomes::{Outcomes, describe, open_pull, pull_part, tone_of};
 use crate::review::{color_of, counts, letter};
 use crate::sheet::Key;
 use crate::store::Store;
@@ -30,6 +33,10 @@ pub enum ChangesSignal {
     Discard(WorkspaceId, Vec<Discard>),
     /// Show the file as it is now, to edit it.
     Open(PathBuf),
+    /// Show everything since the branch left its base.
+    ReviewBranch,
+    /// Ask what a pull request of this worktree says.
+    CreatePull(WorkspaceId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +103,7 @@ pub fn describe_discard(files: &[Discard]) -> (String, String) {
 pub struct ChangesPanel {
     store: Entity<Store>,
     trees: Entity<Trees>,
+    outcomes: Entity<Outcomes>,
     message: Entity<TextareaState>,
     /// Whose message is in the field.
     shown: Option<WorkspaceId>,
@@ -116,11 +124,18 @@ impl Focusable for ChangesPanel {
 }
 
 impl ChangesPanel {
-    pub fn new(store: Entity<Store>, trees: Entity<Trees>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        trees: Entity<Trees>,
+        outcomes: Entity<Outcomes>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Commit message"));
         let subscriptions = vec![
             cx.observe_in(&store, window, |panel, _, window, cx| panel.follow(window, cx)),
             cx.observe(&trees, |_, _, cx| cx.notify()),
+            cx.observe(&outcomes, |_, _, cx| cx.notify()),
             cx.subscribe_in(&message, window, |panel, _, event, window, cx| match event {
                 InputEvent::PressEnter { secondary: true, .. } => panel.act(window, cx),
                 InputEvent::Change => panel.keep_message(cx),
@@ -130,6 +145,7 @@ impl ChangesPanel {
         let mut panel = Self {
             store,
             trees,
+            outcomes,
             message,
             shown: None,
             busy: HashMap::new(),
@@ -186,11 +202,15 @@ impl ChangesPanel {
         }
         self.busy.insert(workspace.clone(), name);
         self.errors.remove(&workspace);
+        let is_far = matches!(edit, Edit::Commit { .. } | Edit::Exchange { .. } | Edit::MergeBase);
         let panel = cx.weak_entity();
         self.trees.update(cx, |trees, cx| {
             trees.edit(workspace.clone(), edit, cx, move |_, result, cx| {
                 let _ = panel.update(cx, |panel, cx| {
                     panel.busy.remove(&workspace);
+                    if is_far {
+                        panel.outcomes.update(cx, |outcomes, cx| outcomes.renew(&workspace, cx));
+                    }
                     match result {
                         Ok(()) => then(panel, cx),
                         Err(why) => drop(panel.errors.insert(workspace, why)),
@@ -391,6 +411,68 @@ impl ChangesPanel {
             .on_click(move |_, _, cx| panel.update(cx, |_, cx| cx.emit(ChangesSignal::Review(None))))
     }
 
+    /// What comes after the commits: looking at all of them, taking what is new in the base, and the pull request.
+    fn next_steps(&self, tree: &WorkingTree, cx: &Context<Self>) -> Option<Div> {
+        let (store, outcomes) = (self.store.read(cx), self.outcomes.read(cx));
+        let workspace = store.state.workspaces.iter().find(|known| Some(&known.id) == self.shown.as_ref())?;
+        let palette = Palette::get(cx);
+        let is_busy = self.busy.contains_key(&workspace.id);
+        let step = |id: &'static str, label: String, hint: String| {
+            let step =
+                div().id(id).flex_none().max_w_full().px(px(8.0)).py(px(3.0)).border_1().border_color(palette.line);
+            let step = step.truncate().text_size(px(11.0)).child(label);
+            step.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
+        };
+        let does = |step: Stateful<Div>| step.cursor_pointer().hover(|style| style.bg(palette.hover));
+        let distance = outcomes.digest(&workspace.id).and_then(|digest| digest.distance.as_ref());
+        let base = distance.map(|distance| short_ref(&distance.base).to_owned()).unwrap_or_default();
+        let has_own = distance.is_some_and(|distance| distance.ahead > 0);
+        let has_new = distance.filter(|distance| distance.behind > 0 && !workspace.is_main && tree.operation.is_none());
+        let review = distance.filter(|_| has_own).map(|distance| {
+            let commits = if distance.ahead == 1 { "commit" } else { "commits" };
+            let hint = format!("Everything since {base}: {} {commits}, and what is not committed", distance.ahead);
+            does(step("review-branch", "Review branch".to_owned(), hint))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesSignal::ReviewBranch)))
+        });
+        let merge = has_new.map(|distance| {
+            let hint = format!("Merges what is new in {base} into this branch");
+            let merge = step("merge-base", format!("Merge {base} ({} new)", distance.behind), hint);
+            if is_busy {
+                return merge.opacity(0.4);
+            }
+            does(merge).on_click(cx.listener(|panel, _, _, cx| {
+                panel.edit("Merging\u{2026}", Edit::MergeBase, cx, |_, _| {});
+            }))
+        });
+        let project = store.state.projects.iter().find(|project| project.id == workspace.project);
+        let is_github = project.and_then(|project| project.forge.as_ref()).is_some_and(Forge::is_github);
+        let answer = outcomes.pull(&workspace.id).filter(|_| is_github);
+        let pull = match answer {
+            Some(PullAnswer::Found(pull)) => {
+                let (text, tone) = pull_part(pull);
+                let label = format!("{text}  {}", pull.title);
+                let (url, hint) = (pull.url.clone(), describe(None, Some(pull)).join("\n"));
+                let link = does(step("pull-request", label, hint)).text_color(tone_of(tone, &palette));
+                Some(link.on_click(move |_, _, cx| open_pull(&url, cx)))
+            }
+            // A branch without a commit of its own has nothing to ask for.
+            Some(PullAnswer::None | PullAnswer::Unpublished) if has_own && !is_busy => {
+                let hint = "Asks for the title and the text first".to_owned();
+                let new = does(step("create-pull", "Create pull request\u{2026}".to_owned(), hint));
+                let id = workspace.id.clone();
+                Some(new.on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesSignal::CreatePull(id.clone())))))
+            }
+            _ => None,
+        };
+        let trouble = outcomes.trouble().filter(|_| is_github && answer.is_none()).map(|why| {
+            let text = div().w_full().text_size(px(11.0)).text_color(palette.dim);
+            text.child(format!("Nothing is known about a pull request: {why}"))
+        });
+        let is_empty = review.is_none() && merge.is_none() && pull.is_none() && trouble.is_none();
+        let steps = div().flex().flex_wrap().gap(px(6.0)).children(review).children(merge).children(pull);
+        (!is_empty).then(|| steps.children(trouble))
+    }
+
     fn footer(&self, tree: Option<&WorkingTree>, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let workspace = self.shown.as_ref();
@@ -459,6 +541,7 @@ impl ChangesPanel {
             .child(message)
             .children(error)
             .child(div().flex().items_center().gap(px(8.0)).child(hint).child(button))
+            .children(tree.and_then(|tree| self.next_steps(tree, cx)))
     }
 }
 

@@ -21,6 +21,7 @@ pub mod notes;
 pub mod orchestration;
 pub mod path;
 pub mod project;
+pub mod pull_request;
 pub mod removal;
 pub mod session;
 pub mod source_control;

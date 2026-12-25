@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::{FileAnswer, FileAsk};
 use kw_app::files::{Place, WorkFiles};
-use kw_app::ports::{FileError, FileRead, FileTree, GitError, SourceControl, Written};
+use kw_app::ports::{FileError, FileRead, FileTree, GitError, Published, SourceControl, Written};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 
 /// Has no trash, and searches until it is told to stop.
 struct Disk {
@@ -112,6 +114,27 @@ impl SourceControl for NoGit {
     }
     fn log(&self, _: &CanonicalPath, _: u32) -> Asked<Vec<Commit>> {
         no_git()
+    }
+    fn digest(&self, _: &CanonicalPath, _: Option<&str>) -> Asked<Digest> {
+        no_git()
+    }
+    fn full_name(&self, _: &CanonicalPath, _: &str) -> Asked<String> {
+        no_git()
+    }
+    fn branches(&self, _: &CanonicalPath) -> Asked<Vec<Branch>> {
+        no_git()
+    }
+    fn merge(&self, _: &CanonicalPath, _: &str) -> Asked<()> {
+        no_git()
+    }
+    fn published(&self, _: &CanonicalPath) -> Asked<Option<Published>> {
+        no_git()
+    }
+    fn messages(&self, _: &CanonicalPath, _: &str) -> Asked<Vec<String>> {
+        no_git()
+    }
+    fn pull_template(&self, _: &CanonicalPath) -> Option<String> {
+        None
     }
 }
 

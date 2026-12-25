@@ -602,6 +602,14 @@ impl Store {
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
     }
 
+    /// Agents of our terminals that are like this, the one that has been so for longest first.
+    pub fn agents_like(&self, is_like: impl Fn(&Agent) -> bool) -> Vec<&Agent> {
+        let all = self.state.agents.iter().filter(|agent| agent.is_alive() && agent.session.is_some());
+        let mut all: Vec<_> = all.filter(|agent| is_like(agent)).collect();
+        all.sort_by_key(|agent| (agent.status.since, agent.started_at));
+        all
+    }
+
     /// The agent that has waited longest for the user, after the one that is shown now.
     pub fn next_waiting(&self, shown: Option<&SessionId>) -> Option<&Agent> {
         let mut waiting: Vec<_> =

@@ -85,8 +85,16 @@ fn draw(edges: &[Edge], origin: Point<Pixels>, palette: Palette, window: &mut Wi
     }
 }
 
+/// All of its time. The sidebar shows for how long an agent has been as it is now.
 fn took(node: &Node, now: Millis) -> String {
-    ago(node.started_at, node.ended_at.unwrap_or(now))
+    match node.ended_at {
+        Some(end) if end.saturating_sub(node.started_at) < 60_000 => "took less than 1m".to_owned(),
+        Some(end) => format!("took {}", ago(node.started_at, end)),
+        None => match ago(node.started_at, now) {
+            new if new == "now" => "just started".to_owned(),
+            time => format!("up {time}"),
+        },
+    }
 }
 
 impl Shell {
@@ -171,7 +179,7 @@ impl Shell {
                     .child(palette.mark(node.state))
                     .children(node.agent.map(|kind| icon(icon_of(kind), px(12.0), palette.text)))
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
-                    .child(div().text_size(px(11.0)).text_color(palette.faint).child(took(node, now))),
+                    .child(div().flex_none().text_size(px(11.0)).text_color(palette.faint).child(took(node, now))),
             )
             .child(div().truncate().text_size(px(11.0)).text_color(palette.dim).child(detail))
     }

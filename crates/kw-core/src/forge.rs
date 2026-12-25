@@ -10,6 +10,7 @@ pub struct Forge {
     pub repo: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
     pub url: String,
@@ -18,7 +19,7 @@ pub struct Remote {
 impl Forge {
     /// From an address that git understands. Passwords in it are not kept. Folders, and groups inside of groups, have no
     /// owner in this sense.
-    fn read(url: &str) -> Option<Self> {
+    pub fn read(url: &str) -> Option<Self> {
         let (host, path) = match url.split_once("://") {
             Some(("https" | "http" | "ssh" | "git", rest)) => rest.split_once('/')?,
             Some(_) => return None,
@@ -36,6 +37,11 @@ impl Forge {
         };
         let is_known = !host.is_empty() && is_name(owner) && is_name(repo);
         is_known.then(|| Self { host, owner: owner.to_owned(), repo: repo.to_owned() })
+    }
+
+    /// GitHub, or a server of it that a company runs.
+    pub fn is_github(&self) -> bool {
+        self.host == "github.com" || self.host.starts_with("github.")
     }
 
     /// A fork counts as the project it comes from, unless it has a name of its own.
@@ -81,6 +87,22 @@ mod tests {
         // Then
         let expected = Forge { host: "github.com".into(), owner: "acme".into(), repo: "shop".into() };
         assert_eq!(forge, Some(expected));
+    }
+
+    #[rstest]
+    #[case::github("https://github.com/acme/shop", true)]
+    #[case::server_of_a_company("git@github.acme.com:web/shop.git", true)]
+    #[case::other("https://gitlab.com/acme/shop", false)]
+    #[case::name_that_looks_alike("https://notgithub.com/acme/shop", false)]
+    fn given_address_when_asking_whether_it_is_github_then_the_host_decides(#[case] url: &str, #[case] expected: bool) {
+        // Given
+        let forge = Forge::read(url);
+
+        // When
+        let is_github = forge.map(|forge| forge.is_github());
+
+        // Then
+        assert_eq!(is_github, Some(expected));
     }
 
     #[rstest]

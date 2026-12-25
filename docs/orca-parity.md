@@ -78,6 +78,11 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Clean filters and text conversions of git are not applied in comparisons, and pointers of Git LFS are shown as text | They run programs of the repository while somebody only looks |
 | A push to a fork keeps the branch that is followed; Orca makes it follow the fork | The user has set up two places on purpose, one to pull from and one to push to |
 | A push never goes to a branch with another name, unless the refspec of the remote says so; Orca does that for remotes other than `origin` and `upstream` when it is not their main branch | Which branch is the main one has to be asked over the network there |
+| The list of worktrees shows changed lines, commits ahead and behind, uncommitted files, and conflicts; Orca shows only the pull request and its checks there | What several agents have done should be visible without opening each worktree |
+| "Merge base" merges what the worktree was made from; Orca has only a rebase | A merge rewrites no commits |
+| Pull requests of GitHub only, through `gh`; Orca also has GitLab, Bitbucket, Azure DevOps, and Gitea | GitHub first. The port takes others |
+| The dialog for a new worktree starts with Enter; Orca wants Command or Control with it | One line is the usual prompt. Shift+Enter begins another |
+| A permission and a question have their own words in the list; in Orca both look the same | A permission takes a second, a question needs thought |
 | No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
 | Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |

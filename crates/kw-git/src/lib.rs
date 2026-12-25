@@ -1,6 +1,7 @@
 //! Works on repositories through the user's git binary.
 
 mod converted;
+mod github;
 mod ignored;
 mod program;
 mod run;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub use github::GitHub;
 use ignored::{Ignored, Kept, Seen};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};
 use kw_core::archive::{Archive, Snapshot};

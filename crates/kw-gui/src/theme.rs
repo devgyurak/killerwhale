@@ -6,7 +6,10 @@ use std::sync::Arc;
 use gpui::{App, Global, Hsla, IntoElement, ParentElement, Styled, Window, WindowAppearance, div, px, rgb};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode};
+use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
+
+use crate::store::state_of;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -78,10 +81,10 @@ impl Palette {
             selected: rgb(0x0034_302a).into(),
             line: rgb(0x0036_322c).into(),
             text: rgb(0x00ea_e5db).into(),
-            dim: rgb(0x00a3_9c90).into(),
-            faint: rgb(0x006e_685e).into(),
+            dim: rgb(0x00bd_b6a9).into(),
+            faint: rgb(0x00a0_998c).into(),
             signal: rgb(0x00ff_7a1a).into(),
-            danger: rgb(0x00e5_5a50).into(),
+            danger: rgb(0x00f0_756b).into(),
             added: rgb(0x0093_b37c).into(),
             added_ground: rgb(0x001f_2a1c).into(),
             added_word: rgb(0x0036_4d2d).into(),
@@ -100,10 +103,10 @@ impl Palette {
             selected: rgb(0x00df_d8c9).into(),
             line: rgb(0x00d6_cfbf).into(),
             text: rgb(0x0023_201b).into(),
-            dim: rgb(0x0067_6156).into(),
-            faint: rgb(0x0094_8d80).into(),
-            signal: rgb(0x00d9_5300).into(),
-            danger: rgb(0x00b9_2c26).into(),
+            dim: rgb(0x004d_483f).into(),
+            faint: rgb(0x0062_5c51).into(),
+            signal: rgb(0x00a2_3d00).into(),
+            danger: rgb(0x00ae_2620).into(),
             added: rgb(0x004c_6b1f).into(),
             added_ground: rgb(0x00e9_f0dc).into(),
             added_word: rgb(0x00cb_deb1).into(),
@@ -166,5 +169,50 @@ pub fn name(state: NodeState) -> &'static str {
         NodeState::Failed => "failed",
         NodeState::Stopped => "stopped",
         NodeState::Unknown => "has not told what it does",
+    }
+}
+
+/// What an agent does, in words. Also whether it waits for a permission or for an answer.
+pub fn doing(agent: &Agent) -> &'static str {
+    match (state_of(agent), agent.status.activity) {
+        (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => "asks for permission",
+        (NodeState::NeedsYou, Activity::NeedsYou(Need::Question)) => "asks a question",
+        (state, _) => name(state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Rgba;
+    use rstest::rstest;
+
+    use super::*;
+
+    fn light_of(color: Hsla) -> f32 {
+        let color = Rgba::from(color);
+        let part = |part: f32| if part <= 0.03928 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b)
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (light_of(a), light_of(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The limit of the accessibility guidelines (WCAG 2, AA) for small text.
+    #[rstest]
+    #[case::dark(Palette::dark())]
+    #[case::light(Palette::light())]
+    fn given_any_ground_when_writing_small_text_on_it_then_it_can_be_read(#[case] palette: Palette) {
+        // Given
+        let grounds = [palette.ground, palette.panel, palette.hover, palette.selected];
+        let inks = [palette.text, palette.dim, palette.faint, palette.signal, palette.danger];
+
+        // When
+        let all = grounds.iter().flat_map(|ground| inks.map(|ink| contrast(ink, *ground)));
+        let worst = all.fold(f32::MAX, f32::min);
+
+        // Then
+        assert!(worst >= 4.5, "{worst}");
     }
 }

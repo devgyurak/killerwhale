@@ -6,12 +6,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use kw_app::ports::{GitError, SourceControl};
-use kw_core::git::ChangeKind;
+use kw_app::ports::{Git, GitError, Published, SourceControl};
+use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
-    Area, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Discard, Exchange, Operation, Versions,
-    WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
+    Area, Branch, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Digest, Discard, Distance, Exchange,
+    LineCount, Operation, Versions, WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
 };
 
 use crate::run::Invocation;
@@ -23,6 +23,10 @@ const MAX_FILE: u64 = 10 * 1024 * 1024;
 const BINARY_PROBE: usize = 8192;
 /// Paths in one command line, far below every limit of a system.
 const MOST_ARGUMENTS: usize = 200;
+/// More than anybody looks through. The ones with the last commits are kept.
+const MOST_BRANCHES: &str = "--count=2000";
+const MOST_MESSAGES: &str = "--max-count=100";
+const TEMPLATE_CHARS: usize = 20_000;
 /// Another git may be at work, for example of an agent.
 const LOCK_TRIES: u32 = 15;
 const LOCK_PAUSE: Duration = Duration::from_millis(200);
@@ -160,7 +164,7 @@ impl SystemGit {
             left -= size;
             if let Ok(Content::Text(content)) = self.on_disk(worktree, &file.path) {
                 let added = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-                file.lines = Some(kw_core::source_control::LineCount { added, removed: 0 });
+                file.lines = Some(LineCount { added, removed: 0 });
             }
         }
     }
@@ -546,6 +550,132 @@ impl SourceControl for SystemGit {
         Ok(ChangeSet::new(Comparison::Between(parent, commit), files))
     }
 
+    fn digest(&self, worktree: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError> {
+        let dir = worktree.as_path();
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+        let status = self.parse(self.ok(Invocation::read(dir, &args))?)?;
+        let count = |wanted: fn(&FileChange) -> bool| {
+            u32::try_from(status.changes.iter().filter(|change| wanted(change)).count()).unwrap_or(u32::MAX)
+        };
+        let new: Vec<_> =
+            status.changes.iter().filter(|change| change.unstaged == Some(ChangeKind::Untracked)).collect();
+        let distance = match base {
+            Some(base) if self.commit_of(dir, base)?.is_some() => self.distance(worktree, base, &new)?,
+            _ => None,
+        };
+        Ok(Digest {
+            uncommitted: count(|change| change.unstaged != Some(ChangeKind::Ignored)),
+            conflicts: count(|change| change.conflict.is_some()),
+            operation: self.operation(dir)?,
+            distance,
+            branch: status.branch,
+            upstream: status.upstream,
+            ahead: status.ahead,
+            behind: status.behind,
+        })
+    }
+
+    fn full_name(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError> {
+        if name.starts_with("refs/") || name.starts_with('-') {
+            return Ok(name.to_owned());
+        }
+        let args = ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", name];
+        let output = self.call(Invocation::read(worktree.as_path(), &args))?;
+        let full = text(&output.stdout);
+        let full = full.lines().find(|line| line.starts_with("refs/"));
+        Ok(full.unwrap_or(name).to_owned())
+    }
+
+    fn branches(&self, worktree: &CanonicalPath) -> Result<Vec<Branch>, GitError> {
+        let format = "--format=%(refname)%09%(committerdate:unix)%09%(symref)";
+        let args = ["for-each-ref", "--sort=-committerdate", MOST_BRANCHES, format, "refs/heads", "refs/remotes"];
+        let output = text(&self.ok(Invocation::read(worktree.as_path(), &args))?);
+        let branch = |line: &str| {
+            let [name, time, leads_to] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+            // `origin/HEAD` is another name for one of the others.
+            leads_to.is_empty().then(|| Some(Branch { name: name.to_owned(), time: time.parse().ok()? }))?
+        };
+        Ok(output.lines().filter_map(branch).collect())
+    }
+
+    fn merge(&self, worktree: &CanonicalPath, base: &str) -> Result<(), GitError> {
+        let dir = worktree.as_path();
+        if let Some(operation) = self.operation(dir)? {
+            return refused(format!("finish or abort the {} first", operation.label()));
+        }
+        if self.symbolic_ref(dir, "HEAD")?.is_none() {
+            return refused("no branch is checked out");
+        }
+        if let Some(followed) = base.strip_prefix("refs/remotes/") {
+            let remotes = text(&self.ok(Invocation::read(dir, &["remote"]))?);
+            // Names of remotes can have slashes.
+            let remote =
+                remotes.lines().find(|remote| followed.strip_prefix(remote).is_some_and(|r| r.starts_with('/')));
+            if let Some(remote) = remote {
+                self.ok(Invocation::write(dir, &["fetch", "--quiet", "--end-of-options", remote]))?;
+            }
+        }
+        self.existing_commit(worktree, base)?;
+        let call = Invocation::write(dir, &["merge", "--quiet", "--no-edit", "--end-of-options", base]);
+        let output = self.call(call)?;
+        if output.success {
+            return Ok(());
+        }
+        let status = self.parse(self.ok(Invocation::read(dir, &["status", "--porcelain=v2", "-z", "--branch"]))?)?;
+        match status.changes.iter().filter(|change| change.conflict.is_some()).count() {
+            // git tells some reasons as if they were its answer.
+            0 if output.stderr.is_empty() => Err(failed("merge", text(&output.stdout))),
+            0 => Err(failed("merge", output.stderr)),
+            1 => refused("one file has a conflict; resolve it and commit, or run `git merge --abort`"),
+            count => {
+                refused(format!("{count} files have conflicts; resolve them and commit, or run `git merge --abort`"))
+            }
+        }
+    }
+
+    fn published(&self, worktree: &CanonicalPath) -> Result<Option<Published>, GitError> {
+        let dir = worktree.as_path();
+        let Some(branch) = self.symbolic_ref(dir, "HEAD")? else { return Ok(None) };
+        let short = |name: &str| name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
+        let (name, there, is_following) = match self.push_target(dir, &short(&branch)) {
+            Ok(target) => target,
+            Err(GitError::Refused(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let branch = short(&there);
+        if !is_following && self.commit_of(dir, &format!("refs/remotes/{name}/{branch}"))?.is_none() {
+            return Ok(None);
+        }
+        let remote = self.remotes(worktree)?.into_iter().find(|remote| remote.name == name);
+        Ok(remote.map(|remote| Published { remote, branch }))
+    }
+
+    fn messages(&self, worktree: &CanonicalPath, base: &str) -> Result<Vec<String>, GitError> {
+        let from = self.fork_point(worktree, base)?;
+        let range = format!("{from}..HEAD");
+        let args = ["log", "-z", "--no-merges", "--no-show-signature", "--format=%B", MOST_MESSAGES, &range, "--"];
+        let output = self.ok(Invocation::read(worktree.as_path(), &args))?;
+        let messages =
+            output.split(|byte| *byte == 0).map(|message| String::from_utf8_lossy(message).trim().to_owned());
+        Ok(messages.filter(|message| !message.is_empty()).collect())
+    }
+
+    fn pull_template(&self, worktree: &CanonicalPath) -> Option<String> {
+        let folders = [".github", "", "docs"].map(|folder| worktree.as_path().join(folder));
+        let file = folders.iter().find_map(|folder| {
+            let names = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
+            names.into_iter().find(|path| {
+                let name = path.file_name().unwrap_or_default().to_ascii_lowercase();
+                name == "pull_request_template.md" || name == "pull_request_template.txt"
+            })
+        })?;
+        let path = file.strip_prefix(worktree.as_path()).ok()?;
+        match self.on_disk(worktree, path) {
+            Ok(Content::Text(text)) => Some(text.chars().take(TEMPLATE_CHARS).collect()),
+            _ => None,
+        }
+    }
+
     fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError> {
         let dir = worktree.as_path();
         if self.commit_of(dir, "HEAD")?.is_none() {
@@ -559,23 +689,58 @@ impl SourceControl for SystemGit {
 }
 
 impl SystemGit {
+    /// None when both have no commit in common.
+    fn distance(
+        &self,
+        worktree: &CanonicalPath,
+        base: &str,
+        new: &[&FileChange],
+    ) -> Result<Option<Distance>, GitError> {
+        let dir = worktree.as_path();
+        let from = match self.fork_point(worktree, base) {
+            Ok(from) => from,
+            Err(GitError::Refused(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let sides = format!("{base}...HEAD");
+        let counts = text(&self.ok(Invocation::read(dir, &["rev-list", "--left-right", "--count", &sides, "--"]))?);
+        let count = |at: usize| counts.split_whitespace().nth(at).and_then(|count| count.parse().ok());
+        let (Some(behind), Some(ahead)) = (count(0), count(1)) else {
+            return Err(failed("rev-list", "its counts cannot be read"));
+        };
+        let known = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
+        let mut new: Vec<_> = new.iter().map(|change| new_file(change.path.clone())).collect();
+        self.count_new_lines(worktree, &mut new);
+        let mut lines = LineCount::default();
+        for count in known.values().copied().chain(new.iter().filter_map(|file| file.lines)) {
+            lines.added = lines.added.saturating_add(count.added);
+            lines.removed = lines.removed.saturating_add(count.removed);
+        }
+        Ok(Some(Distance { base: base.to_owned(), ahead, behind, lines }))
+    }
+
     fn status_of_new(&self, worktree: &CanonicalPath) -> Result<Vec<ChangedFile>, GitError> {
         let output = self.ok(Invocation::read(
             worktree.as_path(),
             &["ls-files", "-z", "--others", "--exclude-standard", "--full-name"],
         ))?;
-        let new = output.split(|byte| *byte == 0).filter(|record| !record.is_empty()).map(|record| ChangedFile {
-            path: output_path(record),
-            original: None,
-            area: Area::Changes,
-            kind: ChangeKind::Untracked,
-            conflict: None,
-            submodule: None,
-            lines: None,
-            stamp: 0,
-            on_disk: 0,
-        });
-        Ok(new.collect())
+        let new = output.split(|byte| *byte == 0).filter(|record| !record.is_empty());
+        Ok(new.map(|record| new_file(output_path(record))).collect())
+    }
+}
+
+/// A file git does not know.
+fn new_file(path: PathBuf) -> ChangedFile {
+    ChangedFile {
+        path,
+        original: None,
+        area: Area::Changes,
+        kind: ChangeKind::Untracked,
+        conflict: None,
+        submodule: None,
+        lines: None,
+        stamp: 0,
+        on_disk: 0,
     }
 }
 
