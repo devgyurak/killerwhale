@@ -28,6 +28,7 @@ pub mod open_files;
 pub mod palette;
 pub mod pane;
 pub mod panes;
+mod permissions;
 mod questions;
 pub mod review;
 pub mod sheet;

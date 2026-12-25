@@ -29,6 +29,7 @@ use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::open_files::Away;
 use crate::palette::search;
+use crate::permissions::Allowed;
 use crate::questions::Question;
 use crate::shell::{self, NextChoice, PreviousChoice, Shell};
 use crate::store::state_of;
@@ -95,6 +96,7 @@ pub(crate) enum Modal {
     },
     /// What somebody new is asked.
     Welcome(Box<Welcome>),
+    Computer(Allowed),
     Decision(Question),
     /// Ends a terminal in which something may run.
     Stop(SessionId),
@@ -165,6 +167,7 @@ impl Modal {
             Self::Files { names, .. } => names.is_some(),
             Self::Unsaved { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
+            Self::Computer(open) => open.is_ready(),
             Self::Palette { .. } | Self::Archives | Self::Look { .. } => true,
             Self::Stop(_) | Self::Paste { .. } | Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -284,6 +287,7 @@ fn commands() -> Vec<Entry> {
         command("Terminal look: background, theme, text size\u{2026}", || Box::new(shell::ChangeLook)),
         command("Set up killerwhale: default agent, look, first project\u{2026}", || Box::new(shell::SetUp)),
         command("Archived worktrees", || Box::new(shell::ShowArchives)),
+        command("Permissions for computer use", || Box::new(shell::ShowPermissions)),
         command("Add project\u{2026}", || Box::new(shell::AddProject)),
     ]
 }
@@ -697,6 +701,7 @@ impl Shell {
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
+            Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Archives) | None => {}
         }
     }
@@ -862,6 +867,7 @@ impl Shell {
             Modal::Archives => self.archives_list(cx),
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
+            Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }

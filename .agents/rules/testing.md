@@ -8,7 +8,7 @@ paths:
 - Names are `given_<situation>_when_<action>_then_<result>`, bodies are `// Given` → `// When` → `// Then`. Failure assertions may combine into `// When / Then`.
 - Do not use `if`, `for`, `while`, `loop`, or `match` inside test functions. For multiple inputs, split the test or use `rstest`'s `#[case]`.
 - Do not wait with `sleep`. Use a helper that waits for a condition (with a time limit) or a fake clock.
-- `#[ignore]` is forbidden. Put tests that need real Ghostty or agent CLIs behind the `live-ghostty` and `live-agents` cargo features, and report whether you ran them.
+- `#[ignore]` is forbidden. Put tests that need real Ghostty, agent CLIs, or windows of other applications behind the `live-ghostty`, `live-agents`, and `live-desktop` cargo features (the last one through `scripts/live_desktop.sh`), and report whether you ran them.
 - Write expected values as literals. Do not compute expected values with product code. The test must fail if the fix is reverted.
 - core unit tests go in `#[cfg(test)]` inside the module; adapters are verified in `crates/<name>/tests/` with temporary git repositories, real PTYs, and temporary sockets. Do not mock git or the file system.
 - Pass `HOME`, `XDG_*`, `GIT_CONFIG_GLOBAL`, and `GIT_CONFIG_SYSTEM` to child processes as temporary values. Do not change the test process's environment variables.
