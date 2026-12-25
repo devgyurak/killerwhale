@@ -17,6 +17,7 @@ use kw_core::session::Session;
 
 use crate::assets::{BELL, CLOSE, PLUS, SPLIT_DOWN, SPLIT_RIGHT, icon, icon_of};
 use crate::editor;
+use crate::file_icons::file_icon;
 use crate::pane::Link;
 use crate::review::name_of;
 use crate::shell::{Shell, Zoom};
@@ -402,6 +403,10 @@ impl Shell {
             Content::File(file) => self.look_of(file, cx),
             _ => (false, false),
         };
+        let picture = match content {
+            Content::File(file) => Some(file_icon(&file.0)),
+            _ => None,
+        };
         let has_rung = matches!(content, Content::Terminal(session) if self.rang.contains(session));
         let label: SharedString = label.into();
         let group_id = group.id;
@@ -446,6 +451,7 @@ impl Shell {
             })
             .children(state.map(|state| palette.mark(state)))
             .children(kind.map(|kind| icon(icon_of(kind), dp(13.0), palette.text)))
+            .children(picture)
             .child(
                 div()
                     .flex_1()

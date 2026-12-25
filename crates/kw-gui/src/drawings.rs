@@ -1,0 +1,190 @@
+//! Drawings (SVG) that anybody may have made.
+//!
+//! A few letters of one can ask for any amount of time and memory, in more ways than can be counted before. Therefore
+//! a process of its own draws each of them, and ends itself when it needs too much. The window only gets the pixels.
+
+#![allow(unsafe_code)]
+
+use std::io::{Cursor, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Arc, LazyLock, mpsc};
+use std::time::{Duration, Instant};
+
+use gpui::{App, Global, SvgRenderer, SvgSize};
+use image::RgbaImage;
+use kw_core::markdown::STACK;
+use usvg::{ImageHrefResolver, Options, Tree, WriteOptions, fontdb};
+
+/// The word that asks the program of the window for a drawing instead of a window.
+pub const ARGUMENT: &str = "--draw";
+/// Of the picture. More cannot be seen in the column of a text.
+const MOST_PIXELS: f32 = 4_000_000.0;
+/// What a picture of this size takes, with rows and columns that are not whole.
+const MOST_BYTES: u64 = 17_000_000;
+/// With the fonts of the computer.
+const MOST_MEMORY: u64 = 512 * 1024 * 1024;
+/// Of the processor. It is the same on a computer that is busy.
+const MOST_WORK: Duration = Duration::from_secs(5);
+/// Also when it waits for something.
+const LONGEST: Duration = Duration::from_secs(30);
+/// What finding fonts and libraries needs. The rest of the environment is nobody's business there.
+const NEEDED: [&str; 8] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CACHE_HOME",
+    "FONTCONFIG_FILE",
+    "FONTCONFIG_PATH",
+    "LD_LIBRARY_PATH",
+];
+/// Memory grows by a few megabytes in this time.
+const LOOK: Duration = Duration::from_millis(5);
+
+static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    Arc::new(fonts)
+});
+
+/// Which program draws, when it is not this one.
+pub struct Painter(pub PathBuf);
+
+impl Global for Painter {}
+
+pub fn painter(cx: &App) -> Option<PathBuf> {
+    // On Linux this is the program that runs, also when an update has replaced its file.
+    let own = || if cfg!(target_os = "linux") { Some("/proc/self/exe".into()) } else { std::env::current_exe().ok() };
+    cx.try_global::<Painter>().map(|painter| painter.0.clone()).or_else(own)
+}
+
+/// The pixels of a drawing, as the graphics card wants them. None when it is none, or needs too much. Waits for the
+/// other process.
+pub fn draw(bytes: &[u8], painter: &Path) -> Option<RgbaImage> {
+    draw_within(bytes, painter, LONGEST + Duration::from_secs(5))
+}
+
+/// The other process ends itself in time. This is for a program that is not the one it should be.
+pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<RgbaImage> {
+    // Most files that are no picture are no drawing either.
+    if !bytes.windows(3).any(|part| part == b"svg") {
+        return None;
+    }
+    let mut command = Command::new(painter);
+    command.arg(ARGUMENT).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.env_clear().envs(NEEDED.iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
+    let mut process = command.spawn().ok()?;
+    let (input, output) = (process.stdin.take(), process.stdout.take());
+    let (done, answer) = mpsc::channel();
+    let bytes = bytes.to_vec();
+    let talk = move || {
+        // It reads everything before it answers. When it ends earlier, there is no answer to read.
+        input?.write_all(&bytes).ok()?;
+        let mut answer = Vec::new();
+        output?.take(MOST_BYTES).read_to_end(&mut answer).ok()?;
+        Some(answer)
+    };
+    let talking = std::thread::Builder::new().name("drawing".into()).spawn(move || {
+        // Whoever has asked may have given up.
+        let _ = done.send(talk());
+    });
+    let answer = talking.ok().and_then(|_| answer.recv_timeout(longest).ok()).flatten();
+    if answer.is_none() {
+        // It may have ended already.
+        let _ = process.kill();
+    }
+    // All of the answer is here, or it writes to nobody, or it is killed: it ends in any case.
+    if !process.wait().is_ok_and(|status| status.success()) {
+        return None;
+    }
+    let answer = answer?;
+    let (width, rest) = answer.split_first_chunk()?;
+    let (height, pixels) = rest.split_first_chunk()?;
+    // None when there are not as many pixels as it says.
+    let (width, height) = (u32::from_le_bytes(*width), u32::from_le_bytes(*height));
+    (pixels.len() as u64 == u64::from(width) * u64::from(height) * 4).then_some(())?;
+    RgbaImage::from_raw(width, height, pixels.to_vec())
+}
+
+/// Draws what comes in, writes the pixels, and ends. For the other process.
+pub fn serve() -> ExitCode {
+    std::thread::spawn(watch);
+    // Whoever reads a drawing goes down with every level of it.
+    let work = std::thread::Builder::new().stack_size(STACK).spawn(|| {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).ok()?;
+        let answer = pixels(&text)?;
+        let mut output = std::io::stdout();
+        output.write_all(&answer).and_then(|()| output.flush()).ok()
+    });
+    let is_done = work.is_ok_and(|work| work.join().is_ok_and(|done| done.is_some()));
+    if is_done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn pixels(text: &str) -> Option<Vec<u8>> {
+    // It would open every file that the drawing names.
+    let nothing = ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) };
+    // Reading the fonts of the computer takes a moment.
+    let fonts = if text.contains("text") { FONTS.clone() } else { Arc::default() };
+    let options = Options { image_href_resolver: nothing, fontdb: fonts, ..Options::default() };
+    let tree = Tree::from_str(text, &options).ok()?;
+    // gpui draws each twice as large, for dense screens.
+    let scale = (MOST_PIXELS / (tree.size().width() * 2.0 * tree.size().height() * 2.0)).sqrt().min(1.0);
+    // gpui would read files, too. It gets what is left without them.
+    let read = tree.to_string(&WriteOptions::default());
+    let drawings = SvgRenderer::new(Arc::new(()));
+    let image = drawings.render_parsed(&drawings.parse_svg(read.as_bytes()).ok()?, SvgSize::ScaleFactor(scale)).ok()?;
+    let mut answer = Cursor::new(Vec::new());
+    for side in [image.size(0).width.0, image.size(0).height.0] {
+        answer.write_all(&u32::try_from(side).ok()?.to_le_bytes()).ok()?;
+    }
+    answer.write_all(image.as_bytes(0)?).ok()?;
+    Some(answer.into_inner())
+}
+
+/// Ends the process when it needs too much. Nothing in it has to be cleaned up.
+fn watch() {
+    let start = Instant::now();
+    loop {
+        let is_too_much = needs().is_none_or(|(memory, work)| memory > MOST_MEMORY || work > MOST_WORK);
+        if is_too_much || start.elapsed() > LONGEST {
+            // SAFETY: It takes a plain number and does not come back. Unlike `exit`, it waits for no lock that the
+            // other thread may hold.
+            unsafe { libc::_exit(1) };
+        }
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// The memory of this process, and the time of the processor.
+fn needs() -> Option<(u64, Duration)> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: The pointer is to a place of the right size, which the call fills when it returns zero.
+    let usage = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init()
+    };
+    let time = |time: libc::timeval| {
+        let (seconds, rest) = (u64::try_from(time.tv_sec).ok()?, u64::try_from(time.tv_usec).ok()?);
+        Some(Duration::from_secs(seconds) + Duration::from_micros(rest))
+    };
+    Some((memory(&usage)?, time(usage.ru_utime)? + time(usage.ru_stime)?))
+}
+
+/// The most that it has had.
+#[cfg(target_os = "macos")]
+fn memory(usage: &libc::rusage) -> Option<u64> {
+    u64::try_from(usage.ru_maxrss).ok()
+}
+
+/// What it has now. The most that it has had begins with the memory of the window, which has started it.
+#[cfg(not(target_os = "macos"))]
+fn memory(_: &libc::rusage) -> Option<u64> {
+    let about = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = about.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+    let kilobytes: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kilobytes * 1024)
+}

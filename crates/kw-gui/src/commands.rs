@@ -122,6 +122,8 @@ pub const COMMANDS: &[Command] = commands! {
     View changes: "Changes", Everywhere ["cmd+shift+g"] ["ctrl+shift+g"] => shell::ToggleChanges;
     View zoom: "Zoom the terminal, or show all again", Everywhere ["cmd+shift+enter"] ["ctrl+shift+enter"] => shell::Zoom;
     View wrap_file: "Wrap long lines in files", Editor ["alt+z"] ["alt+z"] => editor::ToggleFileWrap, on if |on| on.edit.wraps;
+    View markdown_preview: "Preview of Markdown, or its source", Editor ["cmd+shift+v"] ["ctrl+shift+v"] => editor::TogglePreview;
+    View preview_markdown_first: "Open Markdown files with their preview", Everywhere [] [] => shell::TogglePreviewFirst, on if |on| on.edit.previews;
     View larger_text: "Larger text in the window", Everywhere ["cmd+=", "cmd++"] ["ctrl+=", "ctrl++"] => shell::LargerText;
     View smaller_text: "Smaller text in the window", Everywhere ["cmd+-"] ["ctrl+-"] => shell::SmallerText;
     View usual_text: "Usual size of text in the window", Everywhere ["cmd+0"] ["ctrl+0"] => shell::UsualText;
@@ -235,7 +237,7 @@ mod tests {
     #[test]
     fn given_settings_that_are_on_when_making_the_menus_then_just_these_are_checked() {
         // Given
-        let edit = EditStyle { wraps: false, saves_alone: true, asks_servers: true };
+        let edit = EditStyle { wraps: false, saves_alone: true, previews: false, asks_servers: true };
         let switches = Switches { edit, has_comebacks: true };
 
         // When

@@ -21,25 +21,28 @@ workspace = true
 
 [dependencies]
 async-channel.workspace = true
+data-url.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
+image.workspace = true
 kw-agents.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
 kw-ipc.workspace = true
 kw-lsp.workspace = true
 kw-term.workspace = true
+libc.workspace = true
 libghostty-vt.workspace = true
 log.workspace = true
 lsp-types.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
+usvg.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
-image.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

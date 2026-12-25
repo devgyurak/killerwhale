@@ -23,6 +23,9 @@ fn main() -> ExitCode {
         println!("killerwhale {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if std::env::args_os().nth(1).is_some_and(|word| word == kw_gui::drawings::ARGUMENT) {
+        return kw_gui::drawings::serve();
+    }
     if log::set_logger(&Drawing).is_ok() {
         log::set_max_level(log::LevelFilter::Error);
     }

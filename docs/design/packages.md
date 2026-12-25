@@ -20,7 +20,7 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 ## In both
 
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
-- `assets/licenses` has those of what the terminal library brings along.
+- `assets/licenses` has those of what the terminal library brings along, and of the icons of files.
 - The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux.
 - `assets/logo/README.md` tells what the other files of the logo are for.
 

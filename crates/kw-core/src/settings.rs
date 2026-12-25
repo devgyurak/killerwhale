@@ -98,7 +98,7 @@ fn color(text: &str) -> Option<[u8; 3]> {
     Some([part(0)?, part(2)?, part(4)?])
 }
 
-const ENTRIES: [Entry; 12] = [
+const ENTRIES: [Entry; 13] = [
     Entry {
         table: None,
         name: "text_size",
@@ -161,6 +161,7 @@ const ENTRIES: [Entry; 12] = [
     },
     switch!("editor", "wrap", edit.wraps),
     switch!("editor", "save_automatically", edit.saves_alone),
+    switch!("editor", "markdown_preview", edit.previews),
     switch!("editor", "language_servers", edit.asks_servers),
     switch!("changes", "side_by_side", review.is_split),
     switch!("changes", "wrap", review.wraps),

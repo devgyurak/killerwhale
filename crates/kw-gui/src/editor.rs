@@ -11,7 +11,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, uniform_list,
+    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
@@ -20,7 +20,8 @@ use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
 use kw_core::diff::{Row, Text, Whitespace, compare, rows};
 use kw_core::id::WorkspaceId;
-use kw_core::path::FileName;
+use kw_core::markdown::{FileLink, Link, is_markdown, link};
+use kw_core::path::{FileName, one_line};
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
 use kw_lsp::{Ability, path_of};
@@ -29,9 +30,12 @@ use lsp_types::{ShowDocumentParams, TextEdit};
 use crate::assets::{CLOSE, MINUS, WARNING, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
+use crate::links;
+use crate::preview::{self, Checked, Preview};
 use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
 use crate::theme::{self, Palette, dp};
+use crate::tool::toggle;
 
 pub const CONTEXT: &str = "File";
 /// How soon unsaved text is kept for the next start.
@@ -45,7 +49,7 @@ const LINE: f32 = 19.0;
 const STALE: &str = "This file changed on disk since your edits. Compare, reload, or overwrite it.";
 const NOT_UTF8: &str = "This file is not UTF-8 text. It can only be read, because saving it would lose bytes.";
 
-actions!(killerwhale, [Save, ToggleFileWrap, FormatFile, NextProblem, PreviousProblem]);
+actions!(killerwhale, [Save, ToggleFileWrap, FormatFile, NextProblem, PreviousProblem, TogglePreview]);
 
 /// A place in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,19 @@ pub enum EditorSignal {
     Edited,
     /// The user wants to see a place in another file. The path is absolute.
     Go { path: PathBuf, goal: Goal },
+    /// The user follows a link.
+    Follow(FileLink),
+    /// Something that the user should know, but not in the way of the text.
+    Trouble(SharedString),
+}
+
+/// How a file with Markdown is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Source,
+    /// The source, and beside it what readers see.
+    Both,
+    Preview,
 }
 
 /// Where a view gets everything from.
@@ -124,6 +141,18 @@ pub struct FileView {
     saving_alone: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    /// What the user has chosen for this file, or what it needed.
+    reading: Option<Reading>,
+    preview: Option<Preview>,
+    /// Why there is no preview.
+    obstacle: Option<SharedString>,
+    /// Reads the text for the preview, and whether that is an old one by now.
+    checking: Option<Task<()>>,
+    is_outdated: bool,
+    /// The name of a place that is shown as soon as the text is there.
+    wanted: Option<String>,
+    /// The cursor the preview has followed.
+    followed: usize,
     _events: [Subscription; 3],
 }
 
@@ -132,7 +161,9 @@ impl EventEmitter<EditorSignal> for FileView {}
 impl Focusable for FileView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.shown {
-            Shown::Text(open) if self.compared.is_none() => open.editor.focus_handle(cx),
+            Shown::Text(open) if self.compared.is_none() && self.reading(cx) != Reading::Preview => {
+                open.editor.focus_handle(cx)
+            }
             _ => self.focus.clone(),
         }
     }
@@ -210,12 +241,26 @@ impl FileView {
             saving_alone: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
+            reading: None,
+            preview: None,
+            obstacle: None,
+            checking: None,
+            is_outdated: false,
+            wanted: None,
+            followed: 0,
             _events: [news, advice, end],
         };
         if let Some(draft) = draft {
+            // Whoever typed it goes on.
+            view.reading = Some(Reading::Source);
             view.open(Buffer::restored(&draft), draft.text, window, cx);
         }
         view
+    }
+
+    /// Is this the file with this whole path?
+    pub fn is_at(&self, path: &Path) -> bool {
+        *self.place.borrow() == path
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -254,6 +299,10 @@ impl FileView {
     }
 
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            // There is nothing to read yet.
+            self.reading.get_or_insert(Reading::Source);
+        }
         let language = language(&self.path).unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
         let wraps = self.store.read(cx).settings.edit.wraps;
@@ -280,7 +329,10 @@ impl FileView {
                 }
             }),
             // The line that tells where the cursor is.
-            cx.observe(&editor, |_, _, cx| cx.notify()),
+            cx.observe(&editor, |view, _, cx| {
+                view.follow_cursor(cx);
+                cx.notify();
+            }),
         ];
         let had_focus = self.focus.is_focused(window);
         let shows_lossy = buffer.is_lossy;
@@ -292,6 +344,10 @@ impl FileView {
         }
         if let Some(goal) = self.goal.take() {
             self.select(goal, cx);
+        }
+        match self.wanted.take() {
+            Some(name) => self.show_place(name, cx),
+            None => self.refresh_preview(cx),
         }
         cx.notify();
     }
@@ -314,7 +370,10 @@ impl FileView {
         self.consulting = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(CONSULT_AFTER).await;
             // Without a view nobody wants to know.
-            let _ = view.update(cx, Self::consult);
+            let _ = view.update(cx, |view, cx| {
+                view.refresh_preview(cx);
+                view.consult(cx);
+            });
         }));
         let wait = moment(&mut self.typed_since, KEEP_AFTER, cx);
         self.keeping = Some(cx.spawn(async move |view, cx| {
@@ -428,6 +487,7 @@ impl FileView {
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
             replace(&open.editor, &text, window, cx);
             open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
+            self.refresh_preview(cx);
             self.consult(cx);
             self.languages.update(cx, |languages, _| languages.saved(&self.place.borrow()));
         }
@@ -437,6 +497,7 @@ impl FileView {
 
     /// Shows a place, now or as soon as the text is there.
     pub fn go(&mut self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_source(cx);
         let Shown::Text(open) = &self.shown else {
             self.goal = Some(goal);
             return;
@@ -497,6 +558,8 @@ impl FileView {
             self.languages.update(cx, |languages, _| languages.close(&self.place.borrow()));
             self.place.replace(self.root.join(&path));
             self.path = path;
+            // Its pictures and links are looked for from the new folder. It may even be no Markdown any more.
+            self.preview = None;
             self.consult(cx);
             let language = language(&self.path).unwrap_or("plaintext");
             if let Shown::Text(open) = &self.shown {
@@ -722,6 +785,7 @@ impl FileView {
                 editor.set_selected_range(next..next, cx);
                 editor.focus(window, cx);
             });
+            self.show_source(cx);
             cx.notify();
         }
     }
@@ -797,6 +861,186 @@ impl FileView {
             .rounded(theme::ROUND)
             .border_color(palette.line);
         button.cursor_pointer().hover(|style| style.bg(palette.hover)).child(label)
+    }
+
+    pub fn reading(&self, cx: &App) -> Reading {
+        if !is_markdown(&self.path) {
+            return Reading::Source;
+        }
+        let usual = if self.store.read(cx).settings.edit.previews { Reading::Preview } else { Reading::Source };
+        self.reading.unwrap_or(usual)
+    }
+
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
+    }
+
+    /// Why the preview shows nothing of the file.
+    pub fn obstacle(&self) -> Option<&SharedString> {
+        self.obstacle.as_ref()
+    }
+
+    pub fn read_as(&mut self, reading: Reading, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.focus.contains_focused(window, cx);
+        self.reading = Some(reading);
+        self.refresh_preview(cx);
+        if had_focus {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Before something in the source is shown.
+    fn show_source(&mut self, cx: &mut Context<Self>) {
+        if self.reading(cx) == Reading::Preview {
+            self.reading = Some(Reading::Source);
+            cx.notify();
+        }
+    }
+
+    /// Draws what is typed or written by others, as far as somebody sees it.
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &self.shown else { return };
+        if self.reading(cx) == Reading::Source {
+            // The setting may bring the preview back.
+            self.is_outdated = true;
+            return;
+        }
+        if self.checking.is_some() {
+            // One after the other, however fast somebody types.
+            self.is_outdated = true;
+            return;
+        }
+        self.is_outdated = false;
+        let checked = preview::check(open.editor.read(cx).text().to_string());
+        self.checking = Some(cx.spawn(async move |view, cx| {
+            let checked = checked.await;
+            // Without a view nobody reads it.
+            let _ = view.update(cx, |view, cx| view.show_preview(checked, cx));
+        }));
+    }
+
+    fn show_preview(&mut self, checked: Result<Checked, SharedString>, cx: &mut Context<Self>) {
+        self.checking = None;
+        match checked {
+            Ok(checked) => {
+                self.obstacle = None;
+                match &mut self.preview {
+                    Some(preview) => preview.show(checked, cx),
+                    None => self.preview = Some(Preview::new(checked, cx)),
+                }
+            }
+            Err(obstacle) => (self.preview, self.obstacle) = (None, Some(obstacle)),
+        }
+        if self.is_outdated {
+            self.refresh_preview(cx);
+        } else if let Some(name) = self.wanted.take()
+            && let Some(preview) = &mut self.preview
+            && !preview.go(&name)
+        {
+            let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
+            cx.emit(EditorSignal::Trouble(trouble.into()));
+        }
+        cx.notify();
+    }
+
+    fn follow_cursor(&mut self, cx: &App) {
+        let Shown::Text(open) = &self.shown else { return };
+        let at = open.editor.read(cx).selected_range().start;
+        if std::mem::replace(&mut self.followed, at) != at
+            && self.reading(cx) == Reading::Both
+            && let Some(preview) = &mut self.preview
+        {
+            preview.follow(at);
+        }
+    }
+
+    /// Shows the place with this name, now or as soon as the text is there.
+    pub fn show_place(&mut self, name: String, cx: &mut Context<Self>) {
+        if !is_markdown(&self.path) {
+            return;
+        }
+        self.wanted = Some(name);
+        if !matches!(self.shown, Shown::Text(_)) {
+            return;
+        }
+        if self.reading(cx) == Reading::Source {
+            self.reading = Some(Reading::Preview);
+        }
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    fn follow_link(&mut self, address: &str, cx: &mut Context<Self>) {
+        let place = self.place.borrow().clone();
+        match link(address, place.parent().unwrap_or(&self.root)) {
+            Some(Link::Place(name)) => self.show_place(name, cx),
+            Some(Link::File(link)) => cx.emit(EditorSignal::Follow(link)),
+            Some(Link::Web(address)) => match links::Target::read(&address) {
+                Some(links::Target::Web(address)) => cx.open_url(&address),
+                _ => {
+                    let trouble = "This address was not opened: it has letters that hide where it leads";
+                    cx.emit(EditorSignal::Trouble(trouble.into()));
+                }
+            },
+            None => {}
+        }
+    }
+
+    fn readings(&self, reading: Reading, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let button = |id, label, own| {
+            toggle(id, label, reading == own, palette)
+                .on_click(cx.listener(move |view, _, window, cx| view.read_as(own, window, cx)))
+        };
+        let bar = div().flex().flex_none().items_center().gap(dp(6.0)).h(dp(30.0)).px(dp(12.0));
+        bar.text_size(theme::SMALL)
+            .border_b_1()
+            .border_color(palette.line)
+            .child(button("source", "Source", Reading::Source))
+            .child(button("both", "Side by side", Reading::Both))
+            .child(button("preview", "Preview", Reading::Preview))
+    }
+
+    fn draw_preview(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // The setting may have been changed since the text came.
+        let is_ready = self.preview.is_some() || self.obstacle.is_some();
+        if (self.is_outdated || !is_ready) && self.checking.is_none() {
+            self.refresh_preview(cx);
+        }
+        if let Some(obstacle) = &self.obstacle {
+            return Self::remark("There is no preview of this file", obstacle.clone(), cx);
+        }
+        let place = self.place.borrow().clone();
+        let mono = self.font.family.clone();
+        let view = cx.weak_entity();
+        let follow = move |address: &SharedString, _: &mut Window, cx: &mut App| {
+            // Without a view there is no link.
+            let _ = view.update(cx, |view, cx| view.follow_link(address, cx));
+        };
+        let folder = place.parent().unwrap_or(&self.root);
+        let Some(preview) = &mut self.preview else { return div().into_any_element() };
+        preview.draw(folder, &self.root, mono, follow, window, cx)
+    }
+
+    /// Stands where a text would.
+    fn remark(title: impl Into<SharedString>, text: SharedString, cx: &App) -> AnyElement {
+        let palette = Palette::get(cx);
+        let remark = div().flex().flex_col().gap(dp(6.0)).items_center().px(dp(24.0)).text_center();
+        let remark = remark.child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()));
+        let remark = remark.child(div().text_color(palette.dim).child(text));
+        div().size_full().flex().items_center().justify_center().child(remark).into_any_element()
+    }
+
+    fn draw_editor(&self, open: &Open) -> AnyElement {
+        Editor::new(&open.editor)
+            .appearance(false)
+            .bordered(false)
+            .readonly(open.buffer.is_lossy)
+            .font_family(self.font.family.clone())
+            .text_size(dp(TEXT))
+            .size_full()
+            .into_any_element()
     }
 
     /// What the user has to decide or to know, above the text.
@@ -930,7 +1174,7 @@ impl FileView {
         (!self.problems.is_empty()).then(|| row.on_click(go))
     }
 
-    fn footer(&self, open: &Open, cx: &Context<Self>) -> Div {
+    fn footer(&self, open: &Open, reading: Reading, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let editor = open.editor.read(cx);
         let at = editor.cursor_position();
@@ -960,8 +1204,10 @@ impl FileView {
                 div().flex_initial().min_w_0().max_w(dp(260.0)).truncate().text_color(palette.faint).child(status)
             }))
             .children(self.is_saving.then(|| part("Saving\u{2026}".to_owned())))
-            .children((selected > 0).then(|| part(format!("{selected} selected"))))
-            .child(part(format!("Ln {}, Col {}", at.line + 1, at.character + 1)))
+            .children((selected > 0 && reading != Reading::Preview).then(|| part(format!("{selected} selected"))))
+            .children(
+                (reading != Reading::Preview).then(|| part(format!("Ln {}, Col {}", at.line + 1, at.character + 1))),
+            )
             .child(part(indent))
             .child(part(form.join(" ")))
             .child(part(editor.language_name().to_string()))
@@ -1007,29 +1253,32 @@ fn replace(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &m
 }
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
+        let reading = self.reading(cx);
+        let shows_text = matches!(self.shown, Shown::Text(_)) && self.compared.is_none();
+        let preview = (shows_text && reading != Reading::Source).then(|| self.draw_preview(window, cx));
+        let readings = (shows_text && is_markdown(&self.path)).then(|| self.readings(reading, cx));
         let content = match (&self.shown, &self.compared) {
             (Shown::Text(_), Some(compared)) => self.comparison(compared, cx),
-            (Shown::Text(open), None) => Editor::new(&open.editor)
-                .appearance(false)
-                .bordered(false)
-                .readonly(open.buffer.is_lossy)
-                .font_family(self.font.family.clone())
-                .text_size(dp(TEXT))
-                .size_full()
-                .into_any_element(),
+            (Shown::Text(open), None) => match preview {
+                None => self.draw_editor(open),
+                Some(preview) if reading == Reading::Preview => preview,
+                Some(preview) => {
+                    let half = || div().flex_1().flex_basis(px(0.0)).min_w_0().h_full();
+                    let right = half().border_l_1().border_color(palette.line).child(preview);
+                    div().size_full().flex().child(half().child(self.draw_editor(open))).child(right).into_any_element()
+                }
+            },
             (Shown::Loading, _) => div().into_any_element(),
-            (Shown::Remark(text), _) => {
-                let name = self.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let remark = div().flex().flex_col().gap(dp(6.0)).items_center();
-                let remark = remark.child(div().font_weight(FontWeight::SEMIBOLD).child(name));
-                let remark = remark.child(div().text_color(palette.dim).child(text.clone()));
-                div().size_full().flex().items_center().justify_center().child(remark).into_any_element()
-            }
+            (Shown::Remark(text), _) => Self::remark(title(&self.path), text.clone(), cx),
         };
         let (advice, footer) = match &self.shown {
-            Shown::Text(open) => (self.advice(cx), Some(self.footer(open, cx))),
+            Shown::Text(open) => {
+                // There is no cursor in a preview.
+                let advice = (reading != Reading::Preview).then(|| self.advice(cx)).flatten();
+                (advice, Some(self.footer(open, reading, cx)))
+            }
             _ => (None, None),
         };
         div()
@@ -1037,12 +1286,24 @@ impl Render for FileView {
             .on_action(cx.listener(|view, _: &FormatFile, window, cx| view.format(window, cx)))
             .on_action(cx.listener(|view, _: &NextProblem, window, cx| view.go_to_problem(true, window, cx)))
             .on_action(cx.listener(|view, _: &PreviousProblem, window, cx| view.go_to_problem(false, window, cx)))
+            .on_action(cx.listener(|view, _: &TogglePreview, window, cx| {
+                let is_shown = view.reading(cx) == Reading::Preview;
+                view.read_as(if is_shown { Reading::Source } else { Reading::Preview }, window, cx);
+            }))
+            .on_key_down(cx.listener(|view, event, window, cx| {
+                if view.reading(cx) == Reading::Preview
+                    && view.preview.as_ref().is_some_and(|preview| preview.press(event, window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(palette.ground)
             .children(self.banner(cx))
+            .children(readings)
             .child(div().flex_1().min_h_0().child(content))
             .children(advice)
             .children(footer)

@@ -92,6 +92,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
 | Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
+| Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
+| Pictures from the web in Markdown | Not loaded, and there is no setting for it yet. Orca loads them. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
 
 ## Window
@@ -114,6 +117,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search, and the keys for editing stay with the fields. Orca only does the last for its chat |
 | Pictures of owners | Fetched from github.com, as in Orca, which tells GitHub that this computer has a repository of that owner. There is no switch for it yet |
 | Icons of harnesses | Shapes of the brands in the color of the text. Those of Gemini and Cursor are drawn by us after theirs, because Orca has only pixels for them |
+| Icons of files | Those of Material Icon Theme (MIT), one for each language and tool, in their colors. Orca has one drawing for each kind of file, all in one color, which says little about a list of sources |
 
 ## Computer use
 

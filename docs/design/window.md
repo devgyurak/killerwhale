@@ -169,7 +169,10 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Icons
 
-- Icons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
+- Icons of buttons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
+- Before the name of a file stands the icon of its language or tool, in its own colors, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
+- These pictures are from Material Icon Theme. Their orange is a little darker here, so that Rust and Swift do not look like something that calls the user.
+- They have three quiet colors: one for code, one for data and settings, one for pictures, sound, and fonts. Everything else has the color of quiet text, and what git ignores is fainter.
 - Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
 
 ### Motion

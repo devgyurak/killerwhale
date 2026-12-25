@@ -118,6 +118,7 @@ actions!(
         SearchFiles,
         OpenFileByName,
         SaveAll,
+        TogglePreviewFirst,
         ToggleSaveAlone,
         ToggleServers,
         ToggleComebacks,
@@ -1583,6 +1584,9 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &SaveAll, window, cx| shell.save_files(true, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, _, cx| {
                 shell.change_edit(|edit| edit.wraps = !edit.wraps, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &TogglePreviewFirst, _, cx| {
+                shell.change_edit(|edit| edit.previews = !edit.previews, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSaveAlone, _, cx| {
                 shell.change_edit(|edit| edit.saves_alone = !edit.saves_alone, cx);

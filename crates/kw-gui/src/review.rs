@@ -21,13 +21,14 @@ use kw_core::ui::ReviewStyle;
 
 use crate::assets::{DOWN, UP, arrow};
 use crate::classes::{ClassSignal, ClassView};
+use crate::file_icons::file_icon;
 use crate::link::{Shared, off_thread};
 use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::{self, Palette, dp};
-use crate::tool::tool;
+use crate::tool::{toggle, tool};
 
 pub const CONTEXT: &str = "Review";
 const LINE: f32 = 19.0;
@@ -558,6 +559,7 @@ impl Review {
             }))
             .child(arrow(!section.is_folded, dp(12.0), palette.dim))
             .child(div().w(dp(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(file_icon(path))
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {
@@ -747,19 +749,7 @@ impl Review {
             lines.map(count).fold(0, u32::saturating_add)
         };
         let lines = LineCount { added: sum(|lines| lines.added), removed: sum(|lines| lines.removed) };
-        let toggle = |id: &'static str, label: &'static str, is_on: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(dp(7.0))
-                .py(dp(2.0))
-                .rounded(theme::ROUND)
-                .cursor_pointer()
-                .text_color(if is_on { palette.text } else { palette.dim })
-                .when(is_on, |button| button.bg(palette.selected))
-                .hover(|style| style.text_color(palette.text))
-                .child(label)
-        };
+        let toggle = |id, label, is_on| toggle(id, label, is_on, palette);
         let ReviewStyle { is_split, wraps, shows_whitespace, shows_classes } = self.style;
         let is_part = self.only.is_some();
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);

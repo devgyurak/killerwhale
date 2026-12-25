@@ -22,6 +22,7 @@ use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
 use crate::assets::{COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
+use crate::file_icons::{file_icon, folder_icon};
 use crate::files::Files;
 use crate::review::{color_of, letter};
 use crate::store::Store;
@@ -540,6 +541,11 @@ impl Explorer {
             RowKind::File { is_link: true, .. } => Some(icon(OUTSIDE, dp(12.0), palette.dim).into_any_element()),
             _ => None,
         };
+        let faint = if is_ignored { 0.5 } else { 1.0 };
+        let picture = match row.kind {
+            RowKind::Folder { is_open, .. } => folder_icon(is_open).opacity(faint).into_any_element(),
+            _ => file_icon(&row.path).opacity(faint).into_any_element(),
+        };
         let is_selected = self.selected.as_ref() == Some(&row.path);
         let (own, folder) = (row.clone(), Self::folder_of(Some(row)));
         let (explorer, shown) = (cx.weak_entity(), row.clone());
@@ -549,6 +555,7 @@ impl Explorer {
             .when(is_selected, |row| row.bg(palette.selected))
             .when(!is_selected, |row| row.hover(|style| style.bg(palette.hover)))
             .child(div().w(dp(12.0)).flex_none().text_color(palette.dim).children(sign))
+            .child(picture)
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             // A folder only has the color: it did not change itself.
             .children(mark.filter(|_| !row.is_folder()).map(|kind| div().flex_none().child(letter(kind))))

@@ -4,6 +4,7 @@ In short:
 
 - Files are read and saved by the daemon, never outside of the workspace.
 - The editor checks code with the language servers the user has installed.
+- Markdown opens as its readers see it, with the source beside it or in its place.
 - Unsaved text is kept by the daemon and blocks the removal of a worktree.
 
 `Files` requests list, read, find, and change the files of a workspace, with or without git. <!-- sync: crates/kw-app/src/files.rs::WorkFiles --> Paths begin at the root of the workspace.
@@ -59,6 +60,18 @@ In short:
 - While a file is moved or deleted, nothing writes it. <!-- sync: crates/kw-gui/src/editor.rs::FileView -->
 - Files with unsaved text and the sixteen seen last stay in memory. <!-- sync: crates/kw-gui/src/open_files.rs::MOST_CLEAN=16 -->
 - The window does not close without the daemon while text is unsaved, unless the user gives it up.
+
+### Markdown
+
+- A tab of a Markdown file has three views: Source, Side by side, and Preview. <!-- sync: crates/kw-gui/src/editor.rs::Reading --> It opens with the preview, and with the source when it is empty, has unsaved text from before, or is opened at a line.
+- `cmd+shift+v`, on Linux `ctrl+shift+v`, changes between the source and the preview. `markdown_preview = false` below `[editor]` opens the source first.
+- The preview shows front matter, tables, task lists, footnotes, code in colors with a button to copy it, HTML, and the notes of GitHub such as `[!NOTE]`. It can only be read; text in it can be selected and copied.
+- It follows what is typed or written by an agent after the first pause, and stays where the reader is. The library would read only the end of a text that has grown, and could see something else in it than in the whole text, so it always gets all of it. Beside the source the preview goes along with the cursor. <!-- sync: crates/kw-gui/src/preview.rs::Preview -->
+- **Links.** A heading in this or another file goes on top, `file.rs#L10` and `file.rs:10:5` open at the line, and a web page opens in the browser. The address is shown before the click. Anything else, such as another scheme, does nothing. <!-- sync: crates/kw-core/src/markdown.rs::link -->
+- **Pictures.** Those in the text itself, and files of the workspace up to 20 MiB, never behind a link that leads out of it. The window reads them one after the other on another thread, and looks every two seconds whether one has changed. <!-- sync: crates/kw-gui/src/pictures.rs::stamp_of --> Pictures in the web are not loaded: a request would tell whoever wrote the text who reads it, and an agent could put what it has read into the address. Their description is shown instead.
+- **Pictures that use up the memory.** An animation stands still, more than 64 million pixels are not decoded, and as many are kept for one text. Those that nobody has seen for the longest time go first.
+- **Drawings (SVG).** A few letters of one can ask for any amount of time and memory, in more ways than can be counted before. So a process of its own draws each of them, `killerwhale --draw`, and the window only gets the pixels. <!-- sync: crates/kw-gui/src/drawings.rs::draw --> That process ends itself after 512 MiB, 5 seconds of the processor, or 30 seconds in all, and the description is shown instead. <!-- sync: crates/kw-gui/src/drawings.rs::watch --> After 20 seconds for files that turned out to be no picture, a text gets no more drawings until it is opened again. It opens no files that a drawing names, so a picture in a drawing is left out.
+- **Texts that would end the window.** Whoever draws Markdown goes down with every level, so a hostile file could use up the stack, and again with every start that opens it. A thread with a large stack reads each text first, with the options of the library that draws it: with others it would see another text. Front matter is read as a plain text as well, because that library does so at first. <!-- sync: crates/kw-core/src/markdown.rs::read --> There is no preview, and the window says why, for more than 1 MiB, 20,000 lines, or 64 levels, and for a part with more than 128 KiB of text or 20,000 pieces. Code may be longer, except for one line of it.
 
 ### Language servers
 

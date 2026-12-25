@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Hsla, IntoElement, Rems, SharedString, Styled, svg};
 use kw_core::agent::AgentKind;
 
+use crate::file_icons;
+
 /// Where the icon of a kind of agent is.
 pub fn icon_of(kind: AgentKind) -> &'static str {
     match kind {
@@ -25,6 +27,7 @@ pub const CHECK: &str = "check.svg";
 pub const CLASSES: &str = "classes.svg";
 pub const CLOSE: &str = "close.svg";
 pub const COLLAPSE: &str = "collapse.svg";
+pub const COPY: &str = "copy.svg";
 pub const CREW: &str = "crew.svg";
 pub const DOWN: &str = "down.svg";
 pub const FOLDER: &str = "folder.svg";
@@ -75,6 +78,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         CLOSE => include_bytes!("../assets/close.svg"),
         CLOSED => include_bytes!("../assets/closed.svg"),
         COLLAPSE => include_bytes!("../assets/collapse.svg"),
+        COPY => include_bytes!("../assets/copy.svg"),
         CREW => include_bytes!("../assets/crew.svg"),
         DOWN => include_bytes!("../assets/down.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),
@@ -94,7 +98,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         UNDO => include_bytes!("../assets/undo.svg"),
         UP => include_bytes!("../assets/up.svg"),
         WARNING => include_bytes!("../assets/warning.svg"),
-        _ => return None,
+        _ => return file_icons::picture(path),
     })
 }
 

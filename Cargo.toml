@@ -61,7 +61,7 @@ gpui-component = { version = "1.1.0", features = [
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui_platform_apple = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # Compares lines, with the heuristics of git. Fast also where a simple comparison takes quadratic time.
 imara-diff = { version = "0.2", default-features = false }
 indexmap = { version = "2", features = ["serde"] }
@@ -77,6 +77,14 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSFileManager", "NSLocale", "NSString", "NSURL"] }
+# Reads the headings of a Markdown file as gpui-component does, which draws them with the same library.
+markdown = "1.0"
+# What gpui-component reads HTML in Markdown with, to know how deep it is before that. Already built in.
+html5ever = "0.27"
+# These two are also built in by gpui: pictures inside of a text, and drawings before it gets them.
+data-url = "0.3"
+usvg = "0.49"
+markup5ever_rcdom = "0.3"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "param", "process", "pty", "stdio", "system", "termios"] }
 serde = { version = "1", features = ["derive"] }
