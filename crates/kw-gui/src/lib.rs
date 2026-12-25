@@ -46,6 +46,7 @@ pub mod store;
 pub mod syntax;
 pub mod terminal;
 pub mod theme;
+mod title_bar;
 mod tool;
 pub mod trees;
 mod turns;

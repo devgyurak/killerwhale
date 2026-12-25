@@ -181,6 +181,9 @@ pub struct Ui {
     pub review: ReviewStyle,
     #[serde(deserialize_with = "or_none")]
     pub side: Option<Side>,
+    /// What the panel on the right had when it was hidden.
+    #[serde(deserialize_with = "or_none")]
+    pub last_side: Option<Side>,
     #[serde(deserialize_with = "or_none")]
     pub side_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]
@@ -241,6 +244,20 @@ impl Ui {
         let layout = self.layouts.entry(workspace.clone()).or_default();
         layout.follow(terminals);
         layout
+    }
+
+    /// Hides the panel on the right, which has the same again the next time.
+    pub fn hide_side(&mut self) {
+        self.last_side = self.side.take().or(self.last_side);
+    }
+
+    /// Hides the panel on the right, or shows what it had last.
+    pub fn flip_side(&mut self) {
+        if self.side.is_some() {
+            self.hide_side();
+        } else {
+            self.side = Some(self.last_side.unwrap_or(Side::Files));
+        }
     }
 
     /// Forgets the layouts of workspaces that nothing can bring back.
@@ -373,6 +390,26 @@ mod tests {
         // Then
         assert_eq!((read.sidebar_width, read.bounds), (Some(280), None));
         assert_eq!(read.layouts.keys().collect::<Vec<_>>(), [&WorkspaceId::new("ws_2")]);
+    }
+
+    #[rstest]
+    #[case::never_shown(None, None, Some(Side::Files), None)]
+    #[case::hidden(None, Some(Side::Search), Some(Side::Search), Some(Side::Search))]
+    #[case::shown(Some(Side::Changes), Some(Side::Files), None, Some(Side::Changes))]
+    fn given_panel_when_flipping_it_then_it_is_hidden_or_has_what_it_had_last(
+        #[case] side: Option<Side>,
+        #[case] last_side: Option<Side>,
+        #[case] expected: Option<Side>,
+        #[case] remembered: Option<Side>,
+    ) {
+        // Given
+        let mut ui = Ui { side, last_side, ..Ui::default() };
+
+        // When
+        ui.flip_side();
+
+        // Then
+        assert_eq!((ui.side, ui.last_side), (expected, remembered));
     }
 
     #[test]

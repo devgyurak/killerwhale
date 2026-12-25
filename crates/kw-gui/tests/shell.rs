@@ -15,13 +15,13 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Content, Tab};
+use kw_core::layout::{Axis, Content, Node, Tab};
 use kw_core::notes::Note;
 use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
-use kw_core::ui::{Draft, FilesUi, FirstSteps, TerminalLook, Ui};
+use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
@@ -33,7 +33,7 @@ use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
+use support::desk::{Desk, busy, desk, desk_of, desk_with, facts, opening, selected, session, state};
 use support::{shot, wait_for};
 
 fn creates(request: &Request, wanted: &str, called: &str) -> bool {
@@ -1266,6 +1266,119 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
 
     // Then
     assert_eq!(desk.parts(), [vec!["se_1", "se_2"], vec!["se_9"]]);
+}
+
+/// Middles of what stands on the right of the title bar.
+const MORE: (f32, f32) = (848.0, 17.0);
+const PANEL: (f32, f32) = (1156.0, 17.0);
+
+/// Chooses the nth entry of the menu beside the button for agents.
+fn make(desk: &mut Desk, nth: usize) {
+    desk.click(MouseButton::Left, MORE.0, MORE.1);
+    shot(&mut desk.cx, desk.window.into(), "title-bar-menu");
+    for _ in 0..nth {
+        desk.press("down", "down");
+    }
+    desk.press("enter", "enter");
+}
+
+/// How the window is split.
+fn axis(desk: &Desk) -> Option<Axis> {
+    desk.store.read_with(&desk.cx, |store, _| match store.layout()?.root {
+        Node::Split { axis, .. } => Some(axis),
+        Node::Group(_) => None,
+    })
+}
+
+#[rstest]
+#[case::right(2, Axis::Row)]
+#[case::down(3, Axis::Column)]
+fn given_menu_beside_the_agent_when_choosing_a_split_then_a_terminal_is_on_that_side(
+    #[case] nth: usize,
+    #[case] expected: Axis,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.starts("se_9");
+
+    // When
+    make(&mut desk, nth);
+    desk.opened("se_9");
+
+    // Then
+    assert_eq!(axis(&desk), Some(expected));
+    assert_eq!(desk.parts(), [vec!["se_1", "se_2"], vec!["se_9"]]);
+}
+
+#[rstest]
+#[case::changes(("cmd-shift-g", "ctrl-shift-g"), Side::Changes)]
+#[case::files(("cmd-shift-e", "ctrl-shift-e"), Side::Files)]
+fn given_panel_that_its_own_key_has_hidden_when_pressing_the_key_for_any_panel_then_it_is_there_again(
+    #[case] (mac, other): (&'static str, &'static str),
+    #[case] expected: Side,
+) {
+    // Given
+    let mut desk = desk(Ui { last_side: Some(Side::Search), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let side = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.side);
+    desk.press(mac, other);
+    desk.press(mac, other);
+    let hidden = side(&desk);
+
+    // When
+    desk.press("cmd-l", "ctrl-shift-l");
+
+    // Then
+    assert_eq!((hidden, side(&desk)), (None, Some(expected)));
+}
+
+#[test]
+fn given_no_worktree_when_clicking_on_the_button_of_the_panel_then_it_is_kept_for_later() {
+    // Given
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { side: Some(Side::Changes), first_steps, ..Ui::default() }, nothing_yet());
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+
+    // Then
+    let sides = desk.store.read_with(&desk.cx, |store, _| (store.ui.side, store.ui.last_side));
+    assert_eq!(sides, (Some(Side::Changes), None));
+}
+
+#[test]
+fn given_smallest_window_and_long_name_of_a_project_when_clicking_on_the_button_of_the_panel_then_it_is_there() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["name"] = json!("a-project-with-a-name-of-forty-letters-x");
+    let mut desk = desk_of((640.0, 460.0), selected("ws_2"), value, |_| None);
+    desk.opened("se_1");
+    shot(&mut desk.cx, desk.window.into(), "title-bar-narrow");
+
+    // When
+    desk.click(MouseButton::Left, 616.0, 17.0);
+
+    // Then
+    assert_eq!(desk.store.read_with(&desk.cx, |store, _| store.ui.side), Some(Side::Files));
+}
+
+#[test]
+fn given_panel_with_the_changes_when_clicking_on_its_button_twice_then_it_goes_and_has_them_again() {
+    // Given
+    let mut desk = desk(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let side = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.side);
+
+    // When
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+    let hidden = side(&desk);
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+    shot(&mut desk.cx, desk.window.into(), "title-bar-panel");
+
+    // Then
+    assert_eq!((hidden, side(&desk)), (None, Some(Side::Changes)));
 }
 
 #[test]

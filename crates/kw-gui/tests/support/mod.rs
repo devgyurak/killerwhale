@@ -74,7 +74,9 @@ pub fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, name: &str) ->
         // Only to look at them: a test that counts requests sees more of them after a change of the colors.
         if std::env::var_os("KW_GUI_DARK").is_some() {
             cx.update_window(window, |_, window, cx| theme::paint(Palette::dark(), window, cx)).unwrap();
-            cx.run_until_parked();
+            // Code gets its new colors on another thread.
+            let until = Instant::now() + Duration::from_millis(500);
+            wait_for(cx, "the colors", |_| Instant::now() > until);
             cx.capture_screenshot(window).unwrap().save(folder.join(format!("{name}-dark.png"))).unwrap();
             cx.update_window(window, |_, window, cx| theme::paint(Palette::light(), window, cx)).unwrap();
         }

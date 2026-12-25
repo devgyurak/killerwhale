@@ -10,10 +10,9 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use gpui_component::input::{GoToDefinition, ShowCompletions};
-use gpui_component::tooltip::Tooltip;
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Activity, Agent, Need};
 use kw_core::awake::AwakeMode;
@@ -26,7 +25,6 @@ use kw_core::project::Millis;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
 
-use crate::assets::{self, PLUS, icon};
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::{Briefing, Modal};
 use crate::editor::{self, FileView};
@@ -62,7 +60,7 @@ const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
 const MOST_HIDDEN: usize = 8;
 /// Room for the buttons macOS draws into the title bar.
-const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
+pub(crate) const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
 pub(crate) const BAR: f32 = 34.0;
 /// The content is a sheet that lies a step higher than what is around it, with this much space at its sides.
 pub(crate) const GAP: Pixels = px(6.0);
@@ -85,6 +83,7 @@ actions!(
         PreviousTab,
         Zoom,
         ToggleSidebar,
+        TogglePanel,
         OpenPalette,
         NextWaiting,
         GoBack,
@@ -170,6 +169,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("ctrl-shift-tab", "ctrl-shift-tab", PreviousTab),
         bind("cmd-shift-enter", "ctrl-shift-enter", Zoom),
         bind("cmd-b", "ctrl-shift-b", ToggleSidebar),
+        bind("cmd-l", "ctrl-shift-l", TogglePanel),
         bind("cmd-k", "ctrl-shift-k", OpenPalette),
         bind("cmd-j", "ctrl-shift-j", OpenPalette),
         bind("cmd-shift-u", "ctrl-shift-u", NextWaiting),
@@ -394,7 +394,7 @@ pub struct Shell {
     /// Where the tab that is being dragged would go.
     pub(crate) drop_at: Option<(GroupId, Option<Edge>)>,
     /// The user wants it.
-    has_sidebar: bool,
+    pub(crate) has_sidebar: bool,
     /// There is no room for it beside the content, and the user looks at it for a moment.
     pub(crate) is_sidebar_over: bool,
     /// Asks the system whether the user wants less motion. Nothing moves before somebody told how to ask.
@@ -867,7 +867,7 @@ impl Shell {
         self.review(Scope::Since(None), None, window, cx);
     }
 
-    fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
             view.update(cx, |view, cx| view.style(|style| style.shows_classes = true, cx));
@@ -1205,140 +1205,32 @@ impl Shell {
         });
     }
 
-    fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let palette = Palette::get(cx);
-        let store = self.store.read(cx);
-        let place = store.selected().map(|workspace| {
-            let project = store.state.projects.iter().find(|p| p.id == workspace.project).map(|p| p.name.clone());
-            let branch = workspace.branch.clone().unwrap_or_default();
-            (
-                project.unwrap_or_default(),
-                workspace.name.clone(),
-                branch,
-                workspace.path.as_path().display().to_string(),
-            )
-        });
-        let button = |id: &'static str, label: &'static str, about: &'static str, action: Box<dyn Action>| {
-            let label = Some(label).filter(|label| !label.is_empty());
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.0))
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(theme::ROUND)
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.text).bg(palette.hover))
-                .tooltip(move |window, cx| Tooltip::new(about).action(action.as_ref(), None).build(window, cx))
-                .children(label)
-        };
-        // Whether it is shown now must be seen without a click.
-        let toggle = |button: Stateful<Div>, is_on: bool| {
-            button
-                .text_color(if is_on { palette.text } else { palette.dim })
-                .when(is_on, |own| own.bg(palette.selected))
-        };
-        let side = store.ui.side.filter(|_| store.selected().is_some());
-        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
-        let shows_classes = store.ui.review.shows_classes && matches!(front, Some(Content::Review(_)));
-        let space = || div().flex_none().w(px(8.0));
-        let sidebar = button("toggle-sidebar", "", "Sidebar", Box::new(ToggleSidebar));
-        let sidebar =
-            sidebar.child(icon(assets::SIDEBAR, px(15.0), if self.has_sidebar { palette.text } else { palette.dim }));
-        let make = |id, label: &'static str, about, action| {
-            let button = button(id, "", about, action).bg(palette.panel).text_color(palette.text);
-            button.child(icon(PLUS, px(12.0), palette.dim)).child(label)
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(BAR))
-            .pl(px(BUTTONS))
-            .pr(px(8.0))
-            .window_control_area(WindowControlArea::Drag)
-            .child(sidebar.on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx))))
-            .when_some(place, |bar, (project, workspace, branch, path)| {
-                let name = div().min_w_0().truncate().text_ellipsis_middle();
-                bar.child(div().flex_none().text_color(palette.dim).child(project))
-                    .child(div().flex_none().text_color(palette.faint).child("/"))
-                    .child(name.font_weight(gpui::FontWeight::SEMIBOLD).child(workspace.clone()))
-                    .when(branch != workspace, |bar| {
-                        let name = div().min_w_0().truncate().text_ellipsis_middle();
-                        bar.child(name.text_color(palette.dim).child(branch))
-                    })
-                    .child(gives_way(div().truncate().text_size(theme::SMALL).text_color(palette.faint).child(path)))
-            })
-            .child(div().flex_1())
-            .child(
-                make("start-agent", "Agent", "Start an agent here", Box::new(StartAgent))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx))),
-            )
-            .child(
-                make("new-terminal", "Terminal", "Open a terminal here", Box::new(NewTerminal))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx))),
-            )
-            .child(space())
-            .child(
-                toggle(
-                    button("agents", "Agents", "All agents of the project, in a tab", Box::new(ShowAgents)),
-                    matches!(front, Some(Content::Agents)),
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))),
-            )
-            .child(
-                toggle(
-                    button(
-                        "merges",
-                        "Merges",
-                        "The worktrees in the order to merge them, in a tab",
-                        Box::new(ShowMerges),
-                    ),
-                    matches!(front, Some(Content::Merges)),
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))),
-            )
-            .child(
-                toggle(
-                    button("classes", "Classes", "Diagram of the changed classes, in a tab", Box::new(ReviewClasses)),
-                    shows_classes,
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))),
-            )
-            .child(space())
-            .child(
-                toggle(
-                    button("files", "Files", "Files of the project, beside the terminals", Box::new(ShowFiles)),
-                    side == Some(Side::Files),
-                )
-                .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Files, cx))),
-            )
-            .child(
-                toggle(
-                    button(
-                        "changes",
-                        "Changes",
-                        "What is not committed, beside the terminals",
-                        Box::new(ToggleChanges),
-                    ),
-                    side == Some(Side::Changes),
-                )
-                .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Changes, cx))),
-            )
-    }
-
-    /// Whatever the panel shows, a click on the button of what it shows hides it.
+    /// Whatever the panel shows, the key of what it shows hides it.
     fn toggle_panel(&mut self, side: Side, cx: &mut Context<Self>) {
         if self.store.read(cx).ui.side == Some(side) {
             self.store.update(cx, |store, cx| {
-                store.ui.side = None;
+                store.ui.hide_side();
                 store.save(cx);
             });
         } else {
             self.show_side(side, cx);
+        }
+    }
+
+    /// Hides the panel on the right, or shows what it had last.
+    pub(crate) fn flip_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody would see what changes.
+        if self.store.read(cx).selected().is_none() {
+            return;
+        }
+        self.store.update(cx, |store, cx| {
+            store.ui.flip_side();
+            store.save(cx);
+        });
+        self.reveal_shown(cx);
+        // The keyboard may have been in what is hidden now.
+        if self.store.read(cx).ui.side.is_none() {
+            self.focus_tab(window, cx);
         }
     }
 
@@ -1385,7 +1277,7 @@ impl Shell {
     }
 
     /// In a narrow window it lies over the content until the user goes somewhere.
-    fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.has_sidebar && !self.fits(window, cx).sidebar {
             self.is_sidebar_over = !self.is_sidebar_over;
         } else {
@@ -1683,6 +1575,7 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSidebar, window, cx| shell.toggle_sidebar(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &TogglePanel, window, cx| shell.flip_panel(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
