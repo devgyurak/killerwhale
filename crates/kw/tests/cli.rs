@@ -7,7 +7,7 @@ mod support;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -952,6 +952,31 @@ fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restart
     // Then
     assert!(kill.success());
     assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+/// Some agents run their hooks in a shell of their own, which is then the parent.
+#[test]
+fn given_hook_that_is_not_run_by_the_agent_itself_when_it_names_the_agent_then_the_event_counts_for_that_one() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\necho $$ > \"$HOME/agent.new\"\nmv \"$HOME/agent.new\" \"$HOME/agent\"\nread -r line\n",
+    );
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until("the agent runs", || world.path("agent").exists());
+    world.until_listed("app");
+    let pid = std::fs::read_to_string(world.path("agent")).unwrap();
+    let mut hook = world.command(&world.path("app"), &["hook", "claude", "UserPromptSubmit", pid.trim()]);
+
+    // When
+    let mut running = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    running.stdin.take().unwrap().write_all(br#"{"session_id":"talk-1","prompt":"mend the login"}"#).unwrap();
+    let code = running.wait().unwrap().code();
+
+    // Then
+    assert_eq!(code, Some(0));
+    world.until_listed("working");
 }
 
 #[test]

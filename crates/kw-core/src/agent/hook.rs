@@ -59,16 +59,19 @@ fn subagent<'a>(kind: AgentKind, payload: &'a Value, origin: Origin<'a>) -> Opti
         if let Some(child) = text(payload, &["subagentType"]) {
             return Some((text(payload, &["subagentId"]).or(session)?, Some(child)));
         }
-        // Not all of its events have the type.
+        // Not all of its events have the type. A subagent never has the conversation of the agent.
+        let session = session.filter(|_| origin.conversation != session);
         let member = origin.crew?.members().iter().find(|member| Some(member.id.as_str()) == session)?;
         return Some((&member.id, member.kind.as_deref()));
     }
     if kind == AgentKind::Copilot && text(payload, &["agent_id", "agentId"]).is_none() {
-        // Without subagents, another session is a new one of the agent itself.
+        // Without subagents, another session is a new one of the agent itself. The end of a turn is never the first that
+        // is heard of one, and not all subagents tell their start.
         let has_crew = origin.crew.is_some_and(|crew| !crew.members().is_empty());
-        let begins = matches!(event_name(payload)?.as_str(), "sessionstart" | "userpromptsubmit");
+        let event = event_name(payload)?;
+        let begins = matches!(event.as_str(), "sessionstart" | "userpromptsubmit");
         let is_other = origin.conversation.is_some() && origin.conversation != session;
-        return session.filter(|_| has_crew && is_other && !begins).map(|id| (id, None));
+        return session.filter(|_| (has_crew || event == "stop") && is_other && !begins).map(|id| (id, None));
     }
     None
 }
@@ -366,8 +369,10 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         // Compacting restarts the session in the middle of a turn.
         "sessionstart" => (text(payload, &["source"]) != Some("compact")).then_some(Signal::Started),
         "userpromptsubmit" | "beforeagent" | "beforeagentstart" | "agentstart" => Some(Signal::NewTurn),
-        // Copilot also sends it for what is allowed without asking.
-        "permissionrequest" if kind == AgentKind::Copilot && !asks() => Some(Signal::Requested),
+        // Copilot also sends it for what is allowed without asking, and not for everything it asks about. So every tool
+        // that has begun may be the one, except those that only wait for a subagent.
+        "permissionrequest" if kind == AgentKind::Copilot && !asks() => Some(Signal::Pending),
+        "pretooluse" if kind == AgentKind::Copilot && !asks() && called(payload).is_none() => Some(Signal::Requested),
         "permissionrequest" if kind != AgentKind::Copilot => Some(Signal::NeedsYou(Need::Permission)),
         "pretooluse" | "beforetool" | "toolcall" | "toolexecutionstart" | "permissionrequest" => {
             if asks() {
@@ -384,7 +389,8 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
             finished(Outcome::Interrupted)
         }
         "stop" | "afteragent" | "agentend" => finished(Outcome::Completed),
-        "erroroccurred" if payload.get("recoverable") == Some(&Value::Bool(true)) => working(),
+        // It goes on. Nobody has answered anything by that.
+        "erroroccurred" if payload.get("recoverable") == Some(&Value::Bool(true)) => None,
         "stopfailure" | "erroroccurred" => finished(Outcome::Failed),
         "stopcancelled" | "interrupt" => finished(Outcome::Interrupted),
         "postcompact" if text(payload, &["trigger"]) == Some("manual") => finished(Outcome::Completed),
@@ -394,12 +400,12 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
 }
 
 /// The tool call or dialog an event is about. Not every event of a call has its id, but all have its input.
-fn call(event: &str, payload: &Value) -> Call {
+fn call(kind: AgentKind, event: &str, payload: &Value) -> Call {
     // These have no id, and are over only when they say so.
     let dialog = match event {
         "elicitation" | "elicitationresult" => Some("elicitation"),
         "notification" if topic(payload) == "elicitationdialog" => Some("elicitation"),
-        "notification" if topic(payload) == "permissionprompt" => Some("permission"),
+        "notification" if kind == AgentKind::Copilot && topic(payload) == "permissionprompt" => Some("permission"),
         "uipromptstart" | "uipromptend" => Some("prompt"),
         _ => None,
     };
@@ -493,10 +499,18 @@ pub fn shorten(payload: &Value) -> Value {
 
 /// None when the payload is not a hook event.
 pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option<HookReport> {
+    // Grok sends some that do not say they are from a subagent long after it has ended. It does not work again by that.
+    let has_ended = |id: &str| {
+        let member = origin.crew?.members().iter().find(|member| member.id == id)?;
+        Some(!member.is_alive())
+    };
+    let is_late = is_grok(kind)
+        && text(payload, &["subagentType"]).is_none()
+        && text(payload, &["sessionId", "session_id"]).and_then(has_ended) == Some(true);
     let payload = &*with_subagent(kind, payload, origin);
     let event = event_name(payload)?;
     let signal = signal(kind, &event, payload);
-    let call = call(&event, payload);
+    let call = call(kind, &event, payload);
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
     let is_own = match kind {
@@ -508,7 +522,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         cwd: text(payload, &["cwd", "workspaceRoot"]).filter(|dir| dir.starts_with('/')).map(PathBuf::from),
         task: prompt.and_then(task),
         signal,
-        crew: crew(kind, &event, payload),
+        crew: crew(kind, &event, payload).filter(|_| !is_late),
         call,
     })
 }
@@ -925,6 +939,60 @@ mod tests {
         assert_eq!(report.signal, Some(Signal::Working));
     }
 
+    #[test]
+    fn given_end_of_a_turn_in_another_conversation_of_copilot_when_reading_then_it_is_never_the_agents_own() {
+        // Given
+        let event = json!({"hook_event_name": "Stop", "session_id": "c2"});
+        let read = |conversation| {
+            super::read_hook(AgentKind::Copilot, &event, Origin { conversation, crew: Some(&Crew::default()) }).unwrap()
+        };
+
+        // When
+        let (known, unknown) = (read(Some("c1")), read(None));
+
+        // Then
+        assert_eq!(known.signal, Some(Signal::ChildFinished { background: true }));
+        assert_eq!((known.crew, unknown.signal), (None, Some(DONE)));
+    }
+
+    #[test]
+    fn given_grok_when_a_subagent_has_ended_or_shares_the_conversation_then_events_neither_revive_nor_replace_it() {
+        // Given
+        let mut crew = Crew::default();
+        let start = |id: &str| CrewEvent::Started { id: id.into(), kind: None, by: None, task: None };
+        [start("a1"), CrewEvent::Ended { id: "a1".into() }, start("c1")].into_iter().for_each(|event| {
+            crew.apply(event, 0);
+        });
+        let origin = Origin { conversation: Some("c1"), crew: Some(&crew) };
+        let event = |name: &str, session: &str| json!({"hookEventName": name, "sessionId": session});
+
+        // When
+        let late = super::read_hook(AgentKind::Grok, &event("post_tool_use", "a1"), origin).unwrap();
+        let own = super::read_hook(AgentKind::Grok, &event("stop", "c1"), origin).unwrap();
+
+        // Then
+        assert_eq!((late.crew, late.signal), (None, Some(Signal::ChildWorking)));
+        assert_eq!(own.signal, Some(DONE));
+    }
+
+    #[test]
+    fn given_permission_grok_asks_for_when_its_tool_goes_on_then_it_is_answered() {
+        // Given
+        let ask = json!({"hookEventName": "notification", "notificationType": "permission_prompt", "sessionId": "c1", "message": "allow it?"});
+        let done = json!({"hookEventName": "post_tool_use", "sessionId": "c1", "toolName": "bash"});
+        let mut status = Status::found(0);
+
+        // When
+        let activities = [ask, done].map(|event| {
+            let report = read_hook(AgentKind::Grok, &shorten(&event)).unwrap();
+            status.apply_call(report.signal.unwrap(), &report.call, Source::Hook, 1);
+            status.activity
+        });
+
+        // Then
+        assert_eq!(activities, [Activity::NeedsYou(Need::Permission), Activity::Working]);
+    }
+
     /// Copilot says that somebody has to allow something, but not what. Enter would answer it.
     #[rstest]
     #[case::other_tool(&[("make", "PermissionRequest"), ("", "Notification"), ("ls", "PostToolUse")], true)]
@@ -937,6 +1005,21 @@ mod tests {
         &[("ls", "PermissionRequest"), ("ls", "PostToolUse"), ("make", "PermissionRequest"), ("", "Notification"), ("make", "PostToolUse")], false)]
     #[case::refused(&[("make", "PermissionRequest"), ("", "Notification"), ("make", "PostToolUseFailure")], false)]
     #[case::unknown_tool(&[("", "Notification"), ("ls", "PostToolUse")], true)]
+    #[case::tool_without_a_request(
+        &[("ls", "PreToolUse"), ("ls", "PermissionRequest"), ("read", "PreToolUse"), ("", "Notification"), ("ls", "PostToolUse")], true)]
+    #[case::tool_without_a_request_that_is_done(
+        &[("read", "PreToolUse"), ("", "Notification"), ("read", "PostToolUse")], false)]
+    #[case::one_of_two_that_are_alike(
+        &[("make", "PreToolUse"), ("make", "PreToolUse"), ("", "Notification"), ("make", "PostToolUse")], true)]
+    #[case::both_that_are_alike(
+        &[("make", "PreToolUse"), ("make", "PreToolUse"), ("", "Notification"), ("make", "PostToolUse"), ("make", "PostToolUse")], false)]
+    #[case::one_call_told_twice(
+        &[("make", "PreToolUse"), ("make", "PermissionRequest"), ("", "Notification"), ("make", "PostToolUse")], false)]
+    #[case::error_it_gets_over(&[("make", "PermissionRequest"), ("", "Notification"), ("", "ErrorOccurred")], true)]
+    #[case::left_over_from_another_turn(
+        &[("ls", "PreToolUse"), ("", "UserPromptSubmit"), ("make", "PreToolUse"), ("", "Notification"), ("make", "PostToolUse")], false)]
+    #[case::left_over_from_another_session(
+        &[("ls", "PreToolUse"), ("", "SessionStart"), ("make", "PreToolUse"), ("", "Notification"), ("make", "PostToolUse")], false)]
     #[case::end_of_the_turn(&[("make", "PermissionRequest"), ("", "Notification"), ("", "Stop")], false)]
     #[case::allowed_in_an_earlier_turn(
         &[("ls", "PermissionRequest"), ("", "Stop"), ("make", "PermissionRequest"), ("", "Notification"), ("make", "PostToolUse")], false)]
@@ -947,14 +1030,15 @@ mod tests {
         // Given
         let event = |(command, name): &(&str, &str)| {
             let tool = (!command.is_empty()).then_some("bash");
-            json!({"hook_event_name": name, "tool_name": tool, "tool_input": {"command": command}, "notification_type": "permission_prompt"})
+            let input = tool.map(|_| json!({"command": command}));
+            json!({"hook_event_name": name, "tool_name": tool, "tool_input": input, "notification_type": "permission_prompt", "recoverable": true})
         };
         let reports = events.iter().map(|it| read_hook(AgentKind::Copilot, &shorten(&event(it))).unwrap());
         let mut status = Status::found(0);
 
         // When
         reports.for_each(|report| {
-            status.apply_call(report.signal.unwrap(), &report.call, Source::Hook, 1);
+            report.signal.map(|signal| status.apply_call(signal, &report.call, Source::Hook, 1));
         });
 
         // Then
@@ -963,10 +1047,11 @@ mod tests {
 
     #[rstest]
     #[case::prompt(json!({"event": "userPromptSubmitted", "sessionId": "c1", "prompt": "fix it"}), Signal::NewTurn)]
-    #[case::allowed_tool(json!({"event": "PermissionRequest", "tool_name": "bash"}), Signal::Requested)]
+    #[case::tool(json!({"event": "PreToolUse", "tool_name": "bash"}), Signal::Requested)]
+    #[case::tool_that_waits_for_a_subagent(json!({"event": "PreToolUse", "tool_name": "task"}), Signal::Working)]
+    #[case::allowed_tool(json!({"event": "PermissionRequest", "tool_name": "bash"}), Signal::Pending)]
     #[case::question(json!({"event": "PermissionRequest", "tool_name": "ask_user"}), Signal::NeedsYou(Need::Question))]
     #[case::permission(json!({"event": "Notification", "notification_type": "permission_prompt"}), Signal::Notified)]
-    #[case::passing_error(json!({"event": "ErrorOccurred", "recoverable": true}), Signal::Working)]
     #[case::error(json!({"event": "ErrorOccurred", "recoverable": false}), Signal::Finished { outcome: Outcome::Failed, background: false })]
     #[case::end(json!({"event": "agentStop"}), DONE)]
     fn given_event_of_copilot_when_reading_then_it_tells_what_copilot_does(

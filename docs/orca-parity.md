@@ -53,7 +53,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
 | Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
-| A permission Copilot asks for stays open until the tools that may have asked are done; Orca ends it with the next event of any tool | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
+| A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
