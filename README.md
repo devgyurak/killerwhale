@@ -1,64 +1,203 @@
-# killerwhale
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/horizontal-reversed.svg" />
+    <img src="assets/logo/svg/horizontal.svg" alt="killerwhale" width="440" />
+  </picture>
+</h1>
 
-A development environment for working with coding agents: worktrees, terminals, agents, and their changes in one window. Written in Rust, with the terminal of Ghostty inside. It runs on macOS and Linux.
+<p align="center">
+  Run coding agents side by side, each in its own git worktree.<br />
+  Close the window and they keep working.
+</p>
 
-killerwhale follows the features of [Orca](https://github.com/stablyai/orca), but is a separate program. Both can run on one computer without noticing each other.
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT-23201B?style=flat" alt="License: MIT" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux-23201B?style=flat" alt="Platforms: macOS and Linux" />
+  <img src="https://img.shields.io/badge/built%20with-Rust-23201B?style=flat" alt="Built with Rust" />
+</p>
 
-## What it does
+<p align="center">
+  <a href="#get-started">Get started</a> · <a href="#features">Features</a> · <a href="#command-line">Command line</a> · <a href="docs/architecture.md">Architecture</a>
+</p>
 
-- **Projects and worktrees.** Create a worktree for each task and clean it up again. A removed worktree is kept as an archive that can be brought back, unless you delete it for good.
-- **Terminals that stay.** A background process keeps them, so they go on when the window is closed. After a crash or a restart of the computer, tabs, folders, and old output are there again.
-- **Agents.** Claude Code, Codex, Grok, Pi, and others are recognized wherever they start inside a repository, also deep in a monorepo. You see who works, who is done, and who needs you.
-- **Teams of agents.** A coordinator gives tasks to workers in their own worktrees. A graph shows which agent has started which, subagents included.
-- **Changes.** Side by side or in one column, with notes that go back to an agent. A class diagram shows a change class by class.
-- **An editor** with colors, search, and language servers for the languages you have tools for.
-- **Computer use.** Agents can read and operate windows of other applications, if you allow it.
-- **Limits.** How much of your plans is used.
+<p align="center">
+  <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
+</p>
 
-## Build and start
+killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
 
-You need Rust, which `rust-toolchain.toml` selects, git, and Python 3.11 or later. On macOS also the command line tools of Xcode. On Debian and Ubuntu:
+> [!NOTE]
+> This is version 0.1.0 and under development. There are no releases to download yet, but one command builds the app for your computer.
+
+## Why killerwhale
+
+- **Agents outlive the window.** A background process owns the terminals. Close the window, or let it crash, and the work goes on.
+- **You see who needs you.** Orange means that an agent waits for you, and nothing else in the window has that color.
+- **Agents are found wherever they start.** Deep in a monorepo, or in a terminal of another program, they belong to the right worktree.
+- **Work is hard to lose.** Removing a worktree archives it with everything that is not committed. When something cannot be checked, nothing is removed.
+- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents change only when you install the hooks.
+
+## Get started
+
+You need git, [Rust](https://rustup.rs) (the version comes from `rust-toolchain.toml`), Python 3.11 or later, and at least one coding agent.
+
+On macOS, install the command line tools of Xcode with `xcode-select --install`. The Python that comes with them is too old. On Debian and Ubuntu:
 
 ```bash
 sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers
 ```
 
-The window needs Vulkan. On a computer without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3)
-and worked with those of Debian 13 (Mesa 25.0).
-
-Then:
+Then build the package:
 
 ```bash
-scripts/setup_zig.sh          # once: downloads the compiler of the terminal into this repository
-python3 scripts/package.py    # makes target/package/killerwhale.app, or an archive on Linux
+git clone https://github.com/devgyurak/killerwhale.git
+cd killerwhale
+scripts/setup_zig.sh          # once: fetches Zig, which builds the terminal library
+python3 scripts/package.py    # prints where the package is
 ```
 
-Move the app to where you keep yours, or unpack the archive with `tar -xzf <archive> -C ~/.local`. While developing, `cargo run -p kw-gui` opens the window after `cargo build -p kw`.
+- **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
+- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
-The app is signed only for the computer that built it. macOS stops it on others until somebody signs it with a certificate of Apple.
+The window asks which agent you use most, how terminals should look, and for your first project. After that, **Agent** at the top starts an agent in the selected worktree.
+
+## Features
+
+<table>
+<tr>
+<td width="45%" valign="middle">
+
+### Agents and their subagents
+
+See who works, who is done, and who waits for you. The Agents tab draws who started whom, down to the subagents.
+
+An agent can also coordinate others: it splits a goal into tasks and gives each one to a worker in a worktree of its own.
+
+</td>
+<td width="55%">
+<img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Changes, class by class
+
+Review changes line by line and leave notes that go back to the agent. Or switch to a class diagram that shows which classes, members, and relations are new or gone.
+
+The diagram reads Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust, and Go.
+
+</td>
+<td width="55%">
+<img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### From worktree to pull request
+
+Below each worktree stands what came of it: changed lines, commits to push, conflicts, and its pull request with the state of the checks.
+
+Commit, push, and open the pull request from the window. It uses your own `gh`, and a pull request is only made once you have confirmed its text.
+
+</td>
+<td width="55%">
+<img src="assets/readme/pull-request.png" alt="The dialog for a new pull request with a title, a description, and the branch to merge into" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### An editor with language servers
+
+Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded.
+
+</td>
+<td width="55%">
+<img src="assets/readme/editor.png" alt="The editor with a Rust file and an error from rust-analyzer below it" width="100%" />
+</td>
+</tr>
+</table>
+
+And also:
+
+- **Worktrees** with ten ports of their own each, so dev servers do not collide.
+- **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
+- **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
+- **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
+- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew.
+- **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
+
+## Supported agents
+
+Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+
+They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
+
+Claude Code and Pi report what they do when you start them from killerwhale. For the others, and for agents you start in other terminals, install the hooks:
+
+```bash
+kw hooks install    # Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode
+kw hooks remove     # takes exactly those entries out again
+```
+
+Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`kw` does everything the window does, and agents use it too. In the app it is at `killerwhale.app/Contents/MacOS/kw`.
+`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `~/.local/bin`.
 
 ```bash
-kw project add .                # the repository that contains this folder
-kw worktree create fix-login    # a worktree with its own branch
-kw agent start claude           # an agent in the current folder
-kw status                       # projects, worktrees, terminals
-kw hooks --help                 # let agents you start yourself report as well
+kw project add .                          # the repository that contains this folder
+kw worktree create fix-login              # a worktree with its own branch
+kw agent start claude "Fix the login" --worktree fix-login
+kw status                                 # projects, worktrees, and terminals
+kw agent tree                             # who works for whom
+kw changes fix-login                      # what has changed
+kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
+
+`kw --help` lists everything, and `--json` prints JSON for scripts. `kw guide` tells agents how to work together, and `kw computer guide` how to operate other applications.
+
+## Keyboard shortcuts
+
+| Action | macOS | Linux |
+| --- | --- | --- |
+| Command palette | <kbd>⌘ K</kbd> | <kbd>Ctrl Shift K</kbd> |
+| Go to the next agent that waits for you | <kbd>⌘ ⇧ U</kbd> | <kbd>Ctrl Shift U</kbd> |
+| New worktree | <kbd>⌘ N</kbd> | <kbd>Ctrl Shift N</kbd> |
+| Start an agent | <kbd>⌘ ⌥ T</kbd> | <kbd>Ctrl Alt T</kbd> |
+| New terminal | <kbd>⌘ T</kbd> | <kbd>Ctrl Shift T</kbd> |
+| Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
+| Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
+| Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
 
 ## Your data
 
-Everything is in `~/.killerwhale`, or in the folder `KILLERWHALE_HOME` names. Settings of agents are changed only when you install the hooks, and `kw hooks` takes them out again. Your Ghostty settings are only read.
+Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-Computer use needs your permission. On macOS the window asks for it under "Permissions for computer use" in the command palette.
+By itself, killerwhale uses the network for three things:
 
-## More
+- pictures of repository owners from GitHub
+- the state of your pull requests, asked with your own `gh` while the window is in front
+- your plan limits, which the programs of the agents ask their providers for
 
-- [Structure and decisions](docs/architecture.md)
-- [What is ported from Orca, and what differs](docs/orca-parity.md)
-- [How agents work on this repository](docs/agentic-workflow.md)
+Computer use needs your permission. On macOS the window asks for it under "Permissions for computer use" in the command palette. Password managers are refused, and password fields are never read.
 
-[MIT](LICENSE). Work of others: [NOTICE.md](NOTICE.md).
+## Development
+
+```bash
+cargo build -p kw && cargo run -p kw-gui    # the window with a debug build
+cargo nextest run --workspace               # all tests
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+- [Architecture](docs/architecture.md): how it is built, and which decisions are open
+- [Orca parity](docs/orca-parity.md): what is ported, what differs, and why
+- [Agentic workflow](docs/agentic-workflow.md): the checks that run on every change
+- [AGENTS.md](AGENTS.md): the rules for everybody who changes code here, people and agents
+
+## License
+
+[MIT](LICENSE). Work of others is listed in [NOTICE.md](NOTICE.md).
