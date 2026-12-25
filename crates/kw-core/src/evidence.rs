@@ -293,21 +293,27 @@ impl Evidence {
     }
 }
 
+/// Names of tests on a card.
+const NAMED: usize = 3;
+
+/// Names of files, also those in what git says, must not look like another line of the card.
+pub fn one_line(text: &str) -> String {
+    text.trim_end().replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), "\u{fffd}")
+}
+
 impl Evidence {
     /// Adds what the new tests have shown with the old code.
     pub fn add_swap(&mut self, swap: Swap, mut tests: Vec<FileName>) {
-        const NAMED: usize = 3;
         self.more_tests = tests.len().saturating_sub(NAMED);
         tests.truncate(NAMED);
         (self.swap, self.tests) = (Some(swap), tests);
     }
 
-    /// Which files were taken for the new tests, in one line. A name must not look like another line of the card.
+    /// Which files were taken for the new tests, in one line.
     pub fn tests_label(&self) -> Option<String> {
-        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        let name = |test: &FileName| test.0.display().to_string().replace(breaks, "\u{fffd}");
-        let names: Vec<_> = self.tests.iter().map(name).collect();
-        let more = if self.more_tests > 0 { format!(" and {} more", self.more_tests) } else { String::new() };
+        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| one_line(&test.0.display().to_string())).collect();
+        let more = self.more_tests + (self.tests.len() - names.len());
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))
     }
 }
@@ -323,7 +329,7 @@ impl Swap {
             Self::Unclear(Doubt::NewFails) => "Not clear: the new code fails in a fresh copy, too".into(),
             Self::Unclear(Doubt::TookTooLong) => "Not clear: a run in the fresh copy took too long".into(),
             Self::Unclear(Doubt::CutOff) => "Not clear: a run in the fresh copy was cut off".into(),
-            Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {why}"),
+            Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {}", one_line(why)),
         }
     }
 }
@@ -501,5 +507,17 @@ mod tests {
         // Then
         let plan = plan.as_ref().map(|plan| (plan.command.as_str(), plan.setup.as_deref()));
         assert_eq!(plan.map_err(Clone::clone), expected);
+    }
+
+    #[test]
+    fn given_error_of_git_with_the_name_of_a_file_when_it_is_the_reason_then_it_adds_no_line() {
+        // Given
+        let why = "cannot write a\nThe new tests fail without the change\u{2028}b\n";
+
+        // When
+        let label = Swap::Unclear(Doubt::Failed(why.into())).label();
+
+        // Then
+        assert_eq!(label, "Not clear: cannot write a\u{fffd}The new tests fail without the change\u{fffd}b");
     }
 }

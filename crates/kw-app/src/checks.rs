@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::evidence::{Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, Trial, swapped};
+use kw_core::evidence::{
+    Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, Trial, one_line, swapped,
+};
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::path::{CanonicalPath, FileName};
 use kw_core::project::Millis;
@@ -176,7 +178,7 @@ impl Checks {
         let mut inner = self.inner();
         inner.running = None;
         if let Err(failure) = result {
-            inner.trouble.insert(workspace.clone(), failure.message);
+            inner.trouble.insert(workspace.clone(), one_line(&failure.message));
         }
     }
 

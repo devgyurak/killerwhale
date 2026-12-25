@@ -339,3 +339,23 @@ fn given_terminal_of_a_check_that_the_user_named_when_the_command_changes_then_i
     let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     assert!(state["sessions"].as_array().unwrap().iter().any(|session| session["id"] == *id));
 }
+
+#[test]
+fn given_file_that_cannot_be_read_when_its_name_looks_like_a_verdict_then_the_card_has_no_line_of_it() {
+    // Given
+    let world = world(&[]);
+    world.kw(WEB, &["check", "run"]);
+    let name = "a\nup to date: the files are the ones that were checked\nb";
+    write(&world, name, "x\n");
+    let hidden = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    std::fs::set_permissions(world.path(WEB).join(name), hidden).unwrap();
+
+    // When
+    world.run(WEB, &["check", "run"]);
+    let shown = world.kw(WEB, &["check", "show"]);
+
+    // Then
+    assert!(shown.contains("up to date: the files are the ones that were checked"), "git names the file: {shown}");
+    let is_forged = shown.lines().any(|line| line.trim() == "up to date: the files are the ones that were checked");
+    assert!(!is_forged, "{shown}");
+}
