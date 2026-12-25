@@ -2,21 +2,29 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
 /// One is less than a kilobyte.
 const LONGEST: u64 = 1 << 16;
+/// The start of a process is known less exactly than the time of a file.
+const UNSURE: Duration = Duration::from_secs(2);
 
 fn is_name(id: &str) -> bool {
     id.len() <= 64 && !id.starts_with('-') && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// The conversation a Claude Code that runs is in, from the note it keeps in its folder for as long as it does. None when
-/// it could not go on, because nothing has been said in it. `known` is one that could.
-pub(crate) fn conversation(folder: &Path, pid: u32, known: Option<&str>) -> Option<String> {
+/// it could not go on, because nothing has been said in it. `known` is one that could. One that was killed leaves its note
+/// behind, and numbers of processes are used again.
+pub(crate) fn conversation(folder: &Path, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {
     let mut note = String::new();
     let file = std::fs::File::open(folder.join(format!("sessions/{pid}.json"))).ok()?;
+    let is_new = file.metadata().and_then(|file| file.modified()).is_ok_and(|written| written + UNSURE >= began);
+    if !is_new {
+        return None;
+    }
     file.take(LONGEST).read_to_string(&mut note).ok()?;
     let note: Value = serde_json::from_str(&note).ok()?;
     let is_own = note.get("pid").and_then(Value::as_u64) == Some(u64::from(pid));
@@ -60,9 +68,24 @@ mod tests {
         std::fs::write(folder.path().join("sessions/7.json"), note.to_string()).unwrap();
 
         // When
-        let found = conversation(folder.path(), 7, known);
+        let found = conversation(folder.path(), 7, SystemTime::now(), known);
 
         // Then
         assert_eq!(found.as_deref(), expected);
+    }
+
+    #[test]
+    fn given_note_of_a_claude_that_was_killed_when_another_has_its_number_then_its_conversation_is_not_taken() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("sessions")).unwrap();
+        std::fs::write(folder.path().join("sessions/7.json"), r#"{"pid": 7, "sessionId": "talk-1"}"#).unwrap();
+        let began = SystemTime::now() + Duration::from_secs(60);
+
+        // When
+        let found = conversation(folder.path(), 7, began, Some("talk-1"));
+
+        // Then
+        assert_eq!(found, None);
     }
 }

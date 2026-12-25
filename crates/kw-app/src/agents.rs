@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use kw_core::agent::{
     Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
@@ -255,8 +256,8 @@ impl Sign {
 
 type Signs = HashMap<AgentId, Sign>;
 
-/// Finds the conversation of the agent with this process, given the one it had before.
-type Conversations<'a> = &'a dyn Fn(AgentKind, u32, Option<&str>) -> Option<String>;
+/// Finds the conversation of the agent with this process and its start, given the one it had before.
+type Conversations<'a> = &'a dyn Fn(AgentKind, u32, SystemTime, Option<&str>) -> Option<String>;
 
 /// What a process has to do with agents.
 #[derive(Debug, PartialEq, Eq)]
@@ -790,9 +791,8 @@ impl Agents {
         let silent: Vec<_> = silent.collect();
         drop(table);
         for (id, kind, pid, known) in silent {
-            let Some(found) = find(kind, pid, known.as_deref()).filter(|found| known.as_ref() != Some(found)) else {
-                continue;
-            };
+            let found = self.ports.processes.began(pid).and_then(|began| find(kind, pid, began, known.as_deref()));
+            let Some(found) = found.filter(|found| known.as_ref() != Some(found)) else { continue };
             let mut table = self.table();
             // It may have ended or spoken meanwhile.
             let is_silent = |agent: &&mut Agent| agent.is_alive() && !agent.status.hooked;

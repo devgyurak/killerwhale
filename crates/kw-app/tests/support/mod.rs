@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kw_app::ports::{
     Attachment, Change, Clock, Files, HeldFolder, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError,
@@ -217,6 +217,10 @@ impl Processes for FakeProcesses {
 
     fn started(&self, pid: u32) -> Option<u64> {
         self.find(pid, |made| made.started)
+    }
+
+    fn began(&self, pid: u32) -> Option<SystemTime> {
+        self.find(pid, |made| SystemTime::UNIX_EPOCH + Duration::from_secs(made.started))
     }
 
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
