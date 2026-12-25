@@ -120,7 +120,7 @@ fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting => !rests,
-        Manner::Working => agent.status.activity != Activity::Working,
+        Manner::Working => agent.status.activity != Activity::Working || !agent.kind.keeps_prompts(),
         Manner::Careful | Manner::Unsure => false,
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
@@ -165,6 +165,10 @@ impl Prompts {
         let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
         if !now.is_same_run(&input) {
             return Err(conflict("the terminal was restarted"));
+        }
+        // Enter would begin a turn that nobody has asked for.
+        if manner == Manner::Working && agent.status.activity != Activity::Working {
+            return Err(conflict("the agent has finished meanwhile"));
         }
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.

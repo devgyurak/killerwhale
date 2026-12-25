@@ -44,6 +44,8 @@ const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+/// Folder in ours where merges are tried out.
+const BENCH: &str = "bench";
 /// How soon a check begins that somebody asks for.
 const CHECK_INTERVAL: Duration = Duration::from_millis(300);
 /// How soon a resting agent hears about its mail.
@@ -94,7 +96,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Arc::new(Window::open(store.clone()));
     let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
-    let git = Arc::new(SystemGit::default());
+    let git = Arc::new(SystemGit::default().with_bench(home.join(BENCH)));
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let radar = Radar::open(git.clone(), store.clone());
@@ -135,7 +137,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
 }
 
 /// Ends every terminal in an orderly way and leaves.
-fn end(engine: &Engine) -> ! {
+fn end(engine: &Engine, home: &Path) -> ! {
     let sessions = engine.sessions();
     // Never refused when forced.
     let _ = sessions.shut(true);
@@ -149,6 +151,8 @@ fn end(engine: &Engine) -> ! {
     }
     kw_term::wait_for_terminations(END_TIMEOUT);
     engine.settle(SETTLE_TIMEOUT);
+    // Copies of files of the user. What is still being written there goes at the next start.
+    let _ = std::fs::remove_dir_all(home.join(BENCH));
     std::process::exit(0);
 }
 
@@ -176,10 +180,10 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     let listener = endpoint.listen(&lock)?;
 
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
-    let ending = engine.clone();
+    let (ending, place) = (engine.clone(), home.to_path_buf());
     std::thread::spawn(move || {
         if signals.forever().next().is_some() {
-            end(&ending);
+            end(&ending, &place);
         }
     });
     let saving = engine.clone();
@@ -233,8 +237,8 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
-    let ending = engine.clone();
-    let shutdown: Arc<dyn Fn() + Send + Sync> = Arc::new(move || end(&ending));
+    let (ending, place) = (engine.clone(), home.to_path_buf());
+    let shutdown: Arc<dyn Fn() + Send + Sync> = Arc::new(move || end(&ending, &place));
     kw_ipc::serve(&listener, &engine, VERSION, &shutdown);
     Ok(())
 }

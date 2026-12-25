@@ -107,3 +107,23 @@ fn given_agent_that_works_when_nobody_shall_be_told_then_the_conflict_is_only_sh
     assert!(state.contains("packages/web/main.ts"), "{state}");
     assert!(!text.contains("heard"), "{text}");
 }
+
+#[test]
+fn given_worktree_that_shares_no_history_when_asking_then_only_that_one_is_unknown() {
+    // Given
+    let world = world();
+    let three = world.path(&deep(&world, "three"));
+    let root = three.ancestors().nth(2).unwrap().to_str().unwrap().to_owned();
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    world.git(&root, &["checkout", "-q", "--orphan", "pages"]);
+    world.git(&root, &[&who[..], &["commit", "-qam", "alone"]].concat());
+
+    // When
+    let all = world.kw("app", &["conflicts", "--all"]);
+    let order = world.kw("app", &["merge-order"]);
+
+    // Then
+    assert!(all.contains("one and two conflict in"), "{all}");
+    assert!(all.contains("refusing to merge unrelated histories"), "{all}");
+    assert!(order.contains("1. one") && order.contains("2. two") && order.contains("unrelated"), "{order}");
+}

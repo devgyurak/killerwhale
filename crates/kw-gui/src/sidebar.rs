@@ -559,8 +559,12 @@ impl Shell {
         let clash = findings.filter(|_| workspace.present).and_then(|findings| clashes(findings, &id, name));
         let clash = clash.map(|(short, in_words)| {
             about.extend(in_words);
-            short
+            (short, Tone::Danger)
         });
+        // Nothing to see there would mean that it goes together with all the others.
+        let blind = findings.filter(|_| workspace.present).and_then(|findings| findings.blind_to(&id));
+        about.extend(blind.map(|why| format!("Not compared with the other worktrees: {why}")));
+        let clash = clash.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
         let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
         about.extend(card.into_iter().flat_map(in_words));
         let about: SharedString = about.join("\n").into();
@@ -619,12 +623,12 @@ impl Shell {
     fn outcome_line(
         digest: Option<&Digest>,
         pull: Option<&PullRequest>,
-        clash: Option<String>,
+        clash: Option<(String, Tone)>,
         check: Option<(&'static str, Tone)>,
         palette: Palette,
     ) -> Option<Div> {
         let mut parts: Vec<_> = digest.map(parts).unwrap_or_default();
-        parts.extend(clash.map(|clash| (clash, Tone::Danger)));
+        parts.extend(clash);
         parts.extend(check.map(|(check, tone)| (check.to_owned(), tone)));
         let link = pull.map(|pull| {
             let ((text, tone), url) = (pull_part(pull), pull.url.clone());

@@ -11,6 +11,8 @@ use crate::source_control::short_ref;
 
 /// Files named for one clash. All of them are counted.
 pub const MOST_FILES: usize = 50;
+/// Files are half written at times. A clash has to last longer than that before anybody is told.
+const SETTLED: Millis = 3000;
 /// How long an agent is left alone about the same worktree.
 const PAUSE: Millis = 10 * 60 * 1000;
 
@@ -102,6 +104,11 @@ impl Findings {
         self.clashes.iter().find(|clash| clash.is_between(one, other))
     }
 
+    /// Why nothing is known about a worktree, or not everything.
+    pub fn blind_to(&self, own: &WorkspaceId) -> Option<&str> {
+        self.blind.iter().find(|blind| blind.workspace == *own).map(|blind| blind.why.as_str())
+    }
+
     /// With whom a worktree does not go together, and in which files.
     pub fn of<'a>(
         &'a self,
@@ -140,8 +147,8 @@ pub struct Tidings {
 }
 
 impl Tidings {
-    /// What is new for these agents. A clash has to be there at two looks: files are half written at times. Nobody is told
-    /// about the base, because everybody falls behind it sooner or later, and that matters only when it is merged.
+    /// What is new for these agents, which all work in the project of the findings. A clash has to be there at two looks
+    /// with some time between them. Nobody is told about the base, because everybody falls behind it sooner or later, and that matters only when it is merged.
     pub fn due(
         &mut self,
         before: Option<&Findings>,
@@ -152,14 +159,18 @@ impl Tidings {
         // What has gone away is news when it comes back, but not at once.
         self.told.retain(|(agent, other), told| {
             let own = listeners.iter().find(|listener| listener.agent == *agent);
-            let is_there = own.is_none_or(|own| now.between(&own.workspace, Some(other)).is_some());
+            let is_there = own.is_none_or(|own| {
+                let is_unknown = now.blind_to(&own.workspace).is_some() || now.blind_to(other).is_some();
+                is_unknown || now.between(&own.workspace, Some(other)).is_some()
+            });
             is_there || time.saturating_sub(told.at) < PAUSE
         });
         let mut news = Vec::new();
         for listener in listeners {
             for (other, conflict) in now.of(&listener.workspace) {
                 let Some(other) = other else { continue };
-                let has_lasted = before.is_some_and(|b| b.between(&listener.workspace, Some(other)).is_some());
+                let known = before.and_then(|before| before.between(&listener.workspace, Some(other)));
+                let has_lasted = known.is_some_and(|known| time.saturating_sub(known.since) >= SETTLED);
                 let is_new = self.told.get(&(listener.agent.clone(), other.clone())).is_none_or(|told| {
                     let has_more =
                         conflict.count > told.count || conflict.files.iter().any(|file| !told.files.contains(file));
@@ -186,7 +197,7 @@ impl Tidings {
 /// The line an agent gets. Names of files are not in it: they come from the work of others, and could look like words of
 /// the user.
 pub fn tidings(news: &News, other: &str) -> String {
-    const LONGEST_NAME: usize = 60;
+    const LONGEST_NAME: usize = 30;
     let is_plain = |letter: &char| letter.is_alphanumeric() || "/._-+ ".contains(*letter);
     let name: String = other.chars().filter(is_plain).take(LONGEST_NAME).collect();
     let files = match news.conflict.count {
@@ -254,13 +265,14 @@ pub struct MergeOrder {
 /// Puts worktrees in an order. First come the ones that are ready, and of these the one that is in the way of the fewest
 /// others: whoever conflicts with it has to be solved once, whichever goes first, but one that conflicts with many makes
 /// work for all of them. `merge` tries one after the ones merged so far, and answers what it conflicts with; what merges
-/// cleanly counts as merged from then on. One that does not is put behind those that do.
+/// cleanly counts as merged from then on. One that does not is put behind those that do, and tried again after them. Those
+/// that cannot be tried are not in the order.
 pub fn order<E>(
     mut waiting: Vec<Candidate>,
     findings: &Findings,
     mut merge: impl FnMut(&WorkspaceId) -> Result<Option<Conflict>, E>,
-) -> Result<Vec<Step>, E> {
-    let mut steps: Vec<Step> = Vec::new();
+) -> (Vec<Step>, Vec<(WorkspaceId, E)>) {
+    let (mut steps, mut failed) = (Vec::<Step>::new(), Vec::new());
     let mut late = Vec::new();
     while !waiting.is_empty() {
         let rank = |own: &Candidate| {
@@ -270,7 +282,13 @@ pub fn order<E>(
         };
         let Some((at, _)) = waiting.iter().enumerate().min_by_key(|(_, own)| rank(own)) else { break };
         let next = waiting.swap_remove(at);
-        let conflict = merge(&next.workspace)?;
+        let conflict = match merge(&next.workspace) {
+            Ok(conflict) => conflict,
+            Err(e) => {
+                failed.push((next.workspace, e));
+                continue;
+            }
+        };
         let is_clean = conflict.is_none();
         let step = Step {
             workspace: next.workspace,
@@ -283,12 +301,19 @@ pub fn order<E>(
         if is_clean { steps.push(step) } else { late.push(step) }
     }
     for mut step in late {
+        match merge(&step.workspace) {
+            Ok(conflict) => step.conflict = conflict,
+            Err(e) => {
+                failed.push((step.workspace, e));
+                continue;
+            }
+        }
         let is_with = |before: &&Step| findings.between(&step.workspace, Some(&before.workspace)).is_some();
         step.with = steps.iter().filter(is_with).map(|before| before.workspace.clone()).collect();
         step.with_base = findings.between(&step.workspace, None).is_some();
         steps.push(step);
     }
-    Ok(steps)
+    (steps, failed)
 }
 
 #[cfg(test)]
@@ -346,9 +371,10 @@ mod tests {
         let second = tidings.due(Some(&now), &now, &agents, MINUTE);
         second.iter().for_each(|news| tidings.told(news, MINUTE));
         let third = tidings.due(Some(&now), &now, &agents, 2 * MINUTE);
+        let at_once = Tidings::default().due(Some(&now), &now, &agents, 500);
 
         // Then
-        assert_eq!(heard(&first), []);
+        assert_eq!((heard(&first), heard(&at_once)), (Vec::new(), Vec::new()));
         assert_eq!(heard(&second), [("x", "b"), ("y", "a")]);
         assert_eq!(heard(&third), []);
     }
@@ -366,7 +392,7 @@ mod tests {
         let agents = [listener("x", "a")];
         let before = findings(vec![clash("a", Some("b"), &["f"], 0)]);
         let mut tidings = Tidings::default();
-        tidings.due(Some(&before), &before, &agents, 0).iter().for_each(|news| tidings.told(news, 0));
+        tidings.due(Some(&before), &before, &agents, SETTLED).iter().for_each(|news| tidings.told(news, 0));
         let now = findings(vec![clash("a", Some("b"), files, 0)]);
 
         // When
@@ -387,7 +413,7 @@ mod tests {
         let agents = [listener("x", "a")];
         let there = findings(vec![clash("a", Some("b"), &["f"], 0)]);
         let mut tidings = Tidings::default();
-        tidings.due(Some(&there), &there, &agents, 0).iter().for_each(|news| tidings.told(news, 0));
+        tidings.due(Some(&there), &there, &agents, SETTLED).iter().for_each(|news| tidings.told(news, 0));
         tidings.due(Some(&there), &findings(Vec::new()), &agents, (minutes - 1) * MINUTE);
 
         // When
@@ -419,13 +445,13 @@ mod tests {
     /// Merges cleanly unless it clashes with one that was merged before.
     fn tried(waiting: Vec<Candidate>, findings: &Findings) -> Vec<Step> {
         let mut merged: Vec<WorkspaceId> = Vec::new();
-        let steps = order::<()>(waiting, findings, |own| {
-            let found = merged.iter().find_map(|other| findings.between(own, Some(other)));
-            let conflict = found.map(|clash| clash.conflict.clone());
+        let (steps, _) = order::<()>(waiting, findings, |own| {
+            let with = merged.iter().map(Some).chain([None]).filter_map(|other| findings.between(own, other));
+            let conflict = Conflict::of(with.flat_map(|clash| clash.conflict.files.clone()).collect());
             merged.extend(conflict.is_none().then(|| own.clone()));
             Ok(conflict)
         });
-        steps.unwrap()
+        steps
     }
 
     fn names(steps: &[Step]) -> Vec<&str> {
@@ -444,9 +470,55 @@ mod tests {
 
         // Then
         assert_eq!(names(&steps), ["b", "c", "a", "wide"]);
-        assert_eq!(steps[3].conflict, Some(conflict(&["f"])));
+        assert_eq!(steps[3].conflict, Some(conflict(&["f", "f", "f"])));
         assert_eq!(steps[3].with, ["b", "c", "a"].map(WorkspaceId::new));
         assert_eq!(steps.iter().filter(|step| step.conflict.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn given_worktree_that_conflicts_with_the_base_when_others_are_merged_before_it_then_it_conflicts_with_these_too() {
+        // Given
+        let clashes = vec![clash("late", None, &["main.ts"], 0), clash("late", Some("clean"), &["shared.ts"], 0)];
+        let waiting = vec![candidate("late", 1, &[]), candidate("clean", 9, &[])];
+
+        // When
+        let steps = tried(waiting, &findings(clashes));
+
+        // Then
+        assert_eq!(names(&steps), ["clean", "late"]);
+        assert_eq!(steps[1].conflict, Some(conflict(&["shared.ts", "main.ts"])));
+    }
+
+    #[test]
+    fn given_worktree_that_cannot_be_merged_when_ordering_then_the_others_still_have_their_place() {
+        // Given
+        let waiting = vec![candidate("a", 1, &[]), candidate("odd", 2, &[]), candidate("b", 3, &[])];
+        let merge = |own: &WorkspaceId| (own.as_str() != "odd").then_some(None).ok_or("no");
+
+        // When
+        let (steps, failed) = order(waiting, &findings(Vec::new()), merge);
+
+        // Then
+        assert_eq!(names(&steps), ["a", "b"]);
+        assert_eq!(failed, [(WorkspaceId::new("odd"), "no")]);
+    }
+
+    #[test]
+    fn given_worktree_that_cannot_be_looked_at_for_a_while_when_it_clashes_again_then_nobody_is_told_twice() {
+        // Given
+        let agents = [listener("x", "a")];
+        let there = findings(vec![clash("a", Some("b"), &["f"], 0)]);
+        let mut tidings = Tidings::default();
+        tidings.due(Some(&there), &there, &agents, MINUTE).iter().for_each(|news| tidings.told(news, MINUTE));
+        let blind = Blind { workspace: WorkspaceId::new("b"), why: "no".into() };
+        let unknown = Findings { blind: vec![blind], ..findings(Vec::new()) };
+        tidings.due(Some(&there), &unknown, &agents, 30 * MINUTE);
+
+        // When
+        let news = tidings.due(Some(&there), &there, &agents, 31 * MINUTE);
+
+        // Then
+        assert_eq!(heard(&news), []);
     }
 
     #[test]

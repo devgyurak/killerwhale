@@ -72,6 +72,8 @@ impl<'a> Invocation<'a> {
 
 pub struct Output {
     pub success: bool,
+    /// None when it was ended by a signal.
+    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: String,
 }
@@ -126,7 +128,7 @@ pub fn run(
     let stderr = String::from_utf8_lossy(&stderr.bytes);
     // Some commands add all of their options, which say nothing about what went wrong.
     let stderr = stderr.split("\nusage: ").next().unwrap_or_default().trim().to_owned();
-    Ok(Output { success: status.success(), stdout: stdout.bytes, stderr })
+    Ok(Output { success: status.success(), code: status.code(), stdout: stdout.bytes, stderr })
 }
 
 /// Keeps up to the limit and discards the rest. git would block if we stopped reading.

@@ -50,13 +50,14 @@ impl Repo {
         bench.merge(&one.commit, &other.commit).unwrap().err().unwrap_or_default()
     }
 
-    /// Everything git keeps: objects, refs, and the index of each worktree. Not when objects were made: git notes there
-    /// that somebody still uses them.
+    /// Everything git keeps: objects, refs, and the index of each worktree. Not the time of objects and of the shared
+    /// part of an index: git notes there that somebody still uses them.
     fn inside(&self) -> Vec<(PathBuf, Vec<u8>, Option<SystemTime>)> {
         let state = |path: PathBuf| {
             let time = path.metadata().unwrap().modified().unwrap();
-            let is_object = path.components().any(|part| part.as_os_str() == "objects");
-            (path.clone(), std::fs::read(&path).unwrap(), (!is_object).then_some(time))
+            let is_shared = path.components().any(|part| part.as_os_str() == "objects")
+                || path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("sharedindex."));
+            (path.clone(), std::fs::read(&path).unwrap(), (!is_shared).then_some(time))
         };
         walk(&self.main.join(".git")).into_iter().map(state).collect()
     }
@@ -233,4 +234,130 @@ fn given_change_that_is_not_committed_when_copying_the_old_code_then_only_chosen
     assert_eq!((old.as_str(), now), ("old test\n", ["a\n", "new test\n", "strange name\n"].map(str::to_owned)));
     assert!(!web.join("b.test.txt").exists());
     assert_eq!((tests.len(), repo.inside() == before), (3, true));
+}
+
+/// A filter like the one of git-lfs, which keeps every version, and a program that merges lock files and leaves notes.
+fn with_programs(repo: &Repo) {
+    let clean = "d=$(git config lfs.storage || echo \"$(git rev-parse --git-common-dir)/lfs\"); mkdir -p \"$d\"; \
+                 f=$(mktemp \"$d/XXXXXX\"); cat > \"$f\"; wc -c < \"$f\"";
+    git(&repo.main, &["config", "filter.lfs.clean", clean]);
+    git(&repo.main, &["config", "filter.lfs.smudge", "cat"]);
+    git(&repo.main, &["config", "filter.lfs.required", "true"]);
+    git(&repo.main, &["config", "merge.lock.driver", "echo merged > was-here; echo note >&2; cat %B >> %A; exit 0"]);
+    git(&repo.main, &["config", "merge.never.driver", "echo cannot >&2; exit 1"]);
+    write(&repo.main.join(".gitattributes"), "*.bin filter=lfs\n*.lock merge=lock\n*.never merge=never\n");
+    for name in ["data.bin", "a.lock", "a.never"] {
+        write(&repo.main.join(name), "x\n");
+    }
+    git(&repo.main, &["add", "."]);
+    git(&repo.main, &["commit", "-qm", "programs"]);
+}
+
+/// Every file of the main worktree, without the data of git.
+fn beside(repo: &Repo) -> Vec<PathBuf> {
+    walk(&repo.main).into_iter().filter(|path| !path.starts_with(repo.main.join(".git"))).collect()
+}
+
+#[test]
+fn given_filters_and_programs_that_merge_when_trying_a_merge_then_they_leave_nothing_in_the_repository() {
+    // Given
+    let repo = Repo::new();
+    with_programs(&repo);
+    git(&repo.main, &["config", "core.splitIndex", "true"]);
+    let (one, other) = (repo.worktree("one"), repo.worktree("other"));
+    git(&one, &["update-index", "--split-index"]);
+    let names = ["data.bin", "a.lock", "a.never", "f.txt", "packages/web/a.txt"];
+    names.iter().for_each(|name| write(&one.join(name), "mine, and longer\n"));
+    names.iter().for_each(|name| write(&other.join(name), "theirs\n"));
+    // So many that git would write the shared part of a split index anew.
+    (0..20).for_each(|at| write(&one.join(format!("new/{at}.txt")), "new\n"));
+    let before = (repo.inside(), beside(&repo));
+
+    // When
+    let files = repo.conflict(&one, &other);
+
+    // Then
+    let expected = ["a.never", "data.bin", "f.txt", "packages/web/a.txt"].map(PathBuf::from);
+    assert_eq!(files, expected);
+    let changed = repo.inside().into_iter().filter(|file| !before.0.contains(file)).map(|(path, ..)| path);
+    assert_eq!(changed.collect::<Vec<_>>(), Vec::<PathBuf>::new());
+    assert_eq!(beside(&repo), before.1);
+}
+
+#[test]
+fn given_attributes_somebody_is_writing_in_the_main_worktree_when_merging_two_others_then_they_do_not_count() {
+    // Given
+    let repo = Repo::new();
+    let (one, other) = (repo.worktree("one"), repo.worktree("other"));
+    write(&one.join("f.txt"), "ONE\n");
+    write(&other.join("f.txt"), "OTHER\n");
+    write(&repo.main.join(".gitattributes"), "f.txt merge=union\n");
+
+    // When
+    let files = repo.conflict(&one, &other);
+
+    // Then
+    assert_eq!(files, [PathBuf::from("f.txt")]);
+}
+
+#[test]
+fn given_large_file_that_both_have_changed_when_merging_then_it_is_in_conflict_without_being_copied() {
+    // Given
+    let repo = Repo::new();
+    let size = |path: PathBuf, size: u64| std::fs::File::create(path).unwrap().set_len(size).unwrap();
+    size(repo.main.join("data [1].bin"), 10);
+    git(&repo.main, &["add", "."]);
+    git(&repo.main, &["commit", "-qm", "data"]);
+    let (one, other) = (repo.worktree("one"), repo.worktree("other"));
+    size(one.join("data [1].bin"), (32 << 20) + 1);
+    size(other.join("data [1].bin"), (32 << 20) + 2);
+    let folder = tempfile::tempdir().unwrap();
+    let git = git_adapter().with_bench(folder.path().join("bench"));
+    let bench = git.open(&real(&repo.main)).unwrap();
+
+    // When
+    let [one, other] = [one, other].map(|tree| bench.take(&real(&tree)).unwrap());
+    let merged = bench.merge(&one.commit, &other.commit).unwrap();
+
+    // Then
+    assert_eq!(merged, Err(vec![PathBuf::from("data [1].bin")]));
+    let copied: u64 = walk(folder.path()).iter().map(|path| path.metadata().unwrap().len()).sum();
+    assert!(copied < 100_000, "{copied}");
+}
+
+#[test]
+fn given_worktree_inside_of_another_that_lost_its_link_when_taking_it_then_nobody_answers_for_the_other_one() {
+    // Given
+    let repo = Repo::new();
+    let inner = repo.main.join("trees/inner");
+    git(&repo.main, &["worktree", "add", "-q", "-b", "inner", inner.to_str().unwrap()]);
+    write(&repo.main.join("f.txt"), "edited\n");
+    std::fs::remove_file(inner.join(".git")).unwrap();
+    let git = git_adapter();
+    let bench = git.open(&real(&repo.main)).unwrap();
+
+    // When
+    let taken = bench.take(&real(&inner));
+
+    // Then
+    assert_eq!(taken.unwrap_err().to_string(), "it is no worktree of git any more");
+}
+
+#[test]
+fn given_folder_that_an_ended_process_has_left_when_starting_again_then_it_is_gone() {
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().join("bench");
+    write(&place.join("killerwhale-merge-1/objects/ab/c"), "somebody's text");
+    let repo = Repo::new();
+
+    // When
+    let git = git_adapter().with_bench(place.clone());
+    let left = place.exists();
+    let bench = git.open(&real(&repo.main)).unwrap();
+    let during = place.read_dir().unwrap().count();
+    drop(bench);
+
+    // Then
+    assert_eq!((left, during, place.read_dir().unwrap().count()), (false, 1, 0));
 }

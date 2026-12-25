@@ -2,6 +2,7 @@
 //! through a link to the repository, which stays as it is.
 
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{GitError, Rehearsal, Rehearsals, Taken, WorkCopy};
@@ -17,10 +18,28 @@ use crate::{SystemGit, record_path, text};
 const LARGEST_NEW: u64 = 5 << 20;
 /// All new files of a worktree together.
 const MOST_NEW: u64 = 256 << 20;
+/// Changed files that are larger are not copied either. That they have changed is still seen.
+const LARGEST_CHANGED: u64 = 32 << 20;
+/// Settings with which git reads a worktree and writes only into our folder. The index has to be whole, because its parts
+/// would go beside the real one. The filter of git-annex keeps what it is given in the repository.
+const ALOOF: &[&str] = &[
+    "core.fsmonitor=false",
+    "core.looseCompression=0",
+    "core.splitIndex=false",
+    "advice.addEmbeddedRepo=false",
+    "filter.annex.clean=",
+    "filter.annex.process=",
+    "filter.annex.required=false",
+];
+
+/// An empty folder within ours.
+const NOWHERE: &str = "nowhere";
 
 struct Bench<'a> {
     git: &'a SystemGit,
     repo: PathBuf,
+    /// The data of git that all worktrees share.
+    common: PathBuf,
     /// Closed to others, because files that are closed to others get into it.
     folder: tempfile::TempDir,
 }
@@ -31,19 +50,67 @@ fn failed(what: &'static str) -> impl Fn(std::io::Error) -> GitError {
 
 impl Rehearsals for SystemGit {
     fn open<'a>(&'a self, repo: &CanonicalPath) -> Result<Box<dyn Rehearsal + 'a>, GitError> {
-        let folder =
-            tempfile::Builder::new().prefix("killerwhale-merge-").tempdir().map_err(failed("temporary folder"))?;
+        let place = self.bench.clone().unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&place).map_err(failed("temporary folder"))?;
+        let folder = tempfile::Builder::new().prefix("killerwhale-merge-").tempdir_in(&place);
+        let folder = folder.map_err(failed("temporary folder"))?;
         let info = folder.path().join("objects/info");
         std::fs::create_dir_all(&info).map_err(failed("temporary folder"))?;
+        std::fs::create_dir(folder.path().join(NOWHERE)).map_err(failed("temporary folder"))?;
+        let common = self.common_dir(repo.as_path())?;
         let objects = ["rev-parse", "--path-format=absolute", "--git-path", "objects"];
         let mut objects = crate::output_path(&self.ok(Invocation::read(repo.as_path(), &objects))?).into_os_string();
         objects.push("\n");
         std::fs::write(info.join("alternates"), objects.as_bytes()).map_err(failed("temporary folder"))?;
-        Ok(Box::new(Bench { git: self, repo: repo.as_path().to_path_buf(), folder }))
+        Ok(Box::new(Bench { git: self, repo: repo.as_path().to_path_buf(), common, folder }))
+    }
+}
+
+impl SystemGit {
+    /// Tries merges out in a folder of our own, and empties that: a process that was ended leaves things there.
+    #[must_use]
+    pub fn with_bench(self, folder: PathBuf) -> Self {
+        let git = Self { bench: Some(folder), ..self };
+        git.clear_bench();
+        git
+    }
+
+    pub fn clear_bench(&self) {
+        // One that is not there is as good, and what cannot be deleted now is tried again at the next start.
+        let _ = self.bench.as_ref().map(std::fs::remove_dir_all);
     }
 }
 
 impl Bench<'_> {
+    /// Something git does with the files of a worktree and an index of ours.
+    fn with_index<'c>(&self, dir: &'c Path, index: &Path, command: &[&str]) -> Invocation<'c> {
+        let mut call = Invocation::write(dir, &[]);
+        for setting in ALOOF {
+            call = call.args(&["-c", setting]);
+        }
+        // Its filter keeps every version it is given.
+        let mut store = std::ffi::OsString::from("lfs.storage=");
+        store.push(self.folder.path().join("lfs"));
+        call.arg("-c").arg(store).args(command).env("GIT_INDEX_FILE", index)
+    }
+
+    /// Changed files that are too large to be copied, with what stands for them: something else after each change.
+    fn heavy(&self, worktree: &Path, index: &Path) -> Result<Vec<(PathBuf, String)>, GitError> {
+        let changed = self.ok(self.with_index(worktree, index, &["diff-files", "--name-only", "-z"]))?;
+        let mut heavy = Vec::new();
+        for path in records(&changed).map(record_path) {
+            let Ok(file) = worktree.join(&path).symlink_metadata() else { continue };
+            if file.is_file() && file.len() > LARGEST_CHANGED {
+                let mark = format!("{} {} {} {}\n", file.len(), file.ino(), file.mtime(), file.mtime_nsec());
+                let mut write = self.with_index(worktree, index, &["hash-object", "-w", "--stdin"]);
+                write.input = Some(mark.into_bytes());
+                let blob = text(&self.ok(write)?);
+                heavy.push((path, format!("{} {blob}\t", if file.mode() & 0o100 == 0 { "100644" } else { "100755" })));
+            }
+        }
+        Ok(heavy)
+    }
+
     fn aside<'c>(&self, call: Invocation<'c>) -> Invocation<'c> {
         // What a partial clone does not have is not fetched for this.
         call.env("GIT_OBJECT_DIRECTORY", self.folder.path().join("objects")).env("GIT_NO_LAZY_FETCH", "1")
@@ -71,7 +138,7 @@ impl Bench<'_> {
     /// New files that are not looked at: large ones, and other repositories, such as worktrees inside of this one.
     fn left_out(&self, worktree: &Path, index: &Path) -> Result<Vec<PathBuf>, GitError> {
         let new = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let new = self.ok(Invocation::read(worktree, &new).env("GIT_INDEX_FILE", index))?;
+        let new = self.ok(self.with_index(worktree, index, &new))?;
         let (mut left_out, mut sum) = (Vec::new(), 0_u64);
         for path in records(&new).map(record_path) {
             if path.as_os_str().as_bytes().ends_with(b"/") {
@@ -92,6 +159,10 @@ impl Bench<'_> {
 impl Rehearsal for Bench<'_> {
     fn take(&self, worktree: &CanonicalPath) -> Result<Taken, GitError> {
         let worktree = worktree.as_path();
+        // Git would answer for a worktree around it.
+        if worktree.join(".git").symlink_metadata().is_err() {
+            return Err(GitError::Refused("it is no worktree of git any more".into()));
+        }
         let head = self.git.commit_of(worktree, "HEAD")?;
         let head = head.ok_or_else(|| GitError::Refused("its branch has no commit".into()))?;
         let scratch = tempfile::tempdir_in(self.folder.path()).map_err(failed("temporary index"))?;
@@ -101,20 +172,28 @@ impl Rehearsal for Bench<'_> {
             _ => {}
         }
         let mut wanted = b":/".to_vec();
-        for path in self.left_out(worktree, &index)? {
+        let heavy = self.heavy(worktree, &index)?;
+        let left_out = self.left_out(worktree, &index)?;
+        for path in left_out.iter().chain(heavy.iter().map(|(path, _)| path)) {
             wanted.extend([b"\0:(top,exclude,literal)", path.as_os_str().as_bytes()].concat());
         }
         let list = scratch.path().join("paths");
         std::fs::write(&list, wanted).map_err(failed("list of files"))?;
-        let mut add = vec!["-c", "core.fsmonitor=false", "-c", "core.looseCompression=0"];
-        add.extend(["-c", "advice.addEmbeddedRepo=false", "add", "--all"]);
+        let mut add = vec!["add", "--all"];
         // Without it git leaves out changed files that a sparse checkout does not show, and says nothing.
         if self.git.flag(worktree, "core.sparseCheckout")? == Some(true) {
             add.push("--sparse");
         }
         add.extend(["--pathspec-file-nul", "--pathspec-from-file"]);
-        self.ok(Invocation::write(worktree, &add).arg(&list).env("GIT_INDEX_FILE", &index))?;
-        let tree = text(&self.ok(Invocation::write(worktree, &["write-tree"]).env("GIT_INDEX_FILE", &index))?);
+        self.ok(self.with_index(worktree, &index, &add).arg(&list))?;
+        if !heavy.is_empty() {
+            let mut stand_in = self.with_index(worktree, &index, &["update-index", "-z", "--index-info"]);
+            let lines =
+                heavy.iter().map(|(path, entry)| [entry.as_bytes(), path.as_os_str().as_bytes(), b"\0"].concat());
+            stand_in.input = Some(lines.collect::<Vec<_>>().concat());
+            self.ok(stand_in)?;
+        }
+        let tree = text(&self.ok(self.with_index(worktree, &index, &["write-tree"]))?);
         let is_committed = tree == self.git.tree_of(worktree, &head)?;
         let commit = if is_committed { head.clone() } else { self.commit(worktree, &tree, &[&head])? };
         Ok(Taken { head, tree, commit })
@@ -134,12 +213,18 @@ impl Rehearsal for Bench<'_> {
 
     fn merge(&self, ours: &str, theirs: &str) -> Result<Result<String, Vec<PathBuf>>, GitError> {
         let merge = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs];
-        let output = self.call(Invocation::read(&self.repo, &merge))?;
+        // Programs that merge some kinds of files run where git runs, and leave things there. Git also reads the attributes
+        // of files there, instead of those that belong to the commit.
+        let nowhere = self.folder.path().join(NOWHERE);
+        let call = Invocation::read(&nowhere, &merge).env("GIT_DIR", &self.common).env("GIT_WORK_TREE", &nowhere);
+        let call = call.env("GIT_INDEX_FILE", self.folder.path().join("no-index")).env("GIT_ATTR_SOURCE", ours);
+        let output = self.call(call)?;
         // The tree comes first, also when there are conflicts, and then the files with one.
         let mut found = records(&output.stdout);
         match found.next() {
             Some(tree) if output.success => self.commit(&self.repo, &text(tree), &[ours, theirs]).map(Ok),
-            Some(_) if output.stderr.is_empty() => Ok(Err(found.map(record_path).collect())),
+            // Such a program may have said something, too.
+            Some(_) if output.code == Some(1) => Ok(Err(found.map(record_path).collect())),
             _ if output.stderr.is_empty() || output.stderr.starts_with("usage") => {
                 Err(GitError::Refused("this needs git 2.38 or newer".into()))
             }
@@ -181,6 +266,7 @@ impl Rehearsal for Bench<'_> {
         std::fs::create_dir_all(&info).map_err(failed("temporary copy"))?;
         std::fs::write(info.join("alternates"), objects.as_bytes()).map_err(failed("temporary copy"))?;
         let copy = Sandbox { git: self.git, folder };
+        // Files of git-lfs stay what they are in git: they would be downloaded.
         copy.ok(&["checkout", "-q", "--detach", commit], &[])?;
         Ok(Box::new(copy))
     }
@@ -196,7 +282,7 @@ impl Sandbox<'_> {
     fn ok(&self, command: &[&str], files: &[&Changed]) -> Result<(), GitError> {
         let mut args = vec!["-c", "core.hooksPath=/dev/null"];
         args.extend(command);
-        let mut call = Invocation::write(self.folder.path(), &args);
+        let mut call = Invocation::write(self.folder.path(), &args).env("GIT_LFS_SKIP_SMUDGE", "1");
         let list = self.folder.path().join(".git/killerwhale-files");
         if !files.is_empty() {
             let paths = files.iter().map(|file| [b":(top,literal)", file.path.0.as_os_str().as_bytes()].concat());

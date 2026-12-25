@@ -120,39 +120,57 @@ fn gather(bench: &dyn Rehearsal, field: &Field) -> Result<Gathered, GitError> {
     Ok(Gathered { base, works, blind })
 }
 
-/// Merges every pair, and each with the base, except those that are as they were when they are `known`.
+/// Merges each with the base, and then every pair, except those that are as they were when they are `known`. A merge that
+/// cannot be tried makes only its worktrees unknown.
 fn try_out(
     bench: &dyn Rehearsal,
     field: &Field,
-    gathered: &Gathered,
+    gathered: &mut Gathered,
     mut known: Results,
     now: Millis,
-) -> Result<(Findings, Results), GitError> {
+) -> (Findings, Results) {
     let Gathered { base, works, blind } = gathered;
     let (mut tried, mut clashes) = (HashMap::new(), Vec::new());
+    let mut merge = |one: &Work, other: Option<&Work>| {
+        let (state, commit) = other.map_or_else(|| (base.clone(), &*base), |w| (state_of(&w.taken), &w.taken.commit));
+        let sides = (one.workspace.clone(), other.map(|other| other.workspace.clone()));
+        let states = (state_of(&one.taken), state);
+        // Nothing has changed since they were merged the last time.
+        let result = match known.remove(&sides).filter(|before| before.states == states) {
+            Some(before) => before,
+            None => Tried { states, files: bench.merge(commit, &one.taken.commit)?.err().unwrap_or_default() },
+        };
+        if let Some(conflict) = conflict_of(&result.files) {
+            clashes.push(Clash { one: sides.0.clone(), other: sides.1.clone(), conflict, since: now });
+        }
+        tried.insert(sides, result);
+        Ok::<_, GitError>(())
+    };
+    works.retain(|work| {
+        let result = merge(work, None);
+        blind.extend(result.err().map(|e| Blind { workspace: work.workspace.clone(), why: e.to_string() }));
+        blind.last().is_none_or(|last| last.workspace != work.workspace)
+    });
     for (at, one) in works.iter().enumerate() {
-        let others = works[at + 1..].iter();
-        let others = others.map(|other| (Some(&other.workspace), &other.taken.commit, state_of(&other.taken)));
-        for (other, commit, state) in others.chain([(None, base, base.clone())]) {
-            let sides = (one.workspace.clone(), other.cloned());
-            let states = (state_of(&one.taken), state);
-            // Nothing has changed since they were merged the last time.
-            let result = match known.remove(&sides).filter(|before| before.states == states) {
-                Some(before) => before,
-                None => {
-                    let files = bench.merge(commit, &one.taken.commit)?.err().unwrap_or_default();
-                    Tried { states, files }
+        for other in &works[at + 1..] {
+            let Err(e) = merge(one, Some(other)) else { continue };
+            for own in [one, other].map(|work| &work.workspace) {
+                if !blind.iter().any(|known| known.workspace == *own) {
+                    blind.push(Blind { workspace: own.clone(), why: format!("not every merge could be tried: {e}") });
                 }
-            };
-            if let Some(conflict) = conflict_of(&result.files) {
-                clashes.push(Clash { one: sides.0.clone(), other: sides.1.clone(), conflict, since: now });
             }
-            tried.insert(sides, result);
         }
     }
     let looked_at = works.iter().map(|work| work.workspace.clone()).collect();
     let (project, base) = (field.project.clone(), field.base.clone());
-    Ok((Findings { project, base, looked_at, clashes, blind: blind.clone() }, tried))
+    (Findings { project, base, looked_at, clashes, blind: blind.clone() }, tried)
+}
+
+/// Nothing is known about any worktree.
+fn all_blind(field: &Field, why: &str) -> Findings {
+    let blind = field.sides.iter().map(|side| Blind { workspace: side.workspace.clone(), why: why.to_owned() });
+    let (project, base, blind) = (field.project.clone(), field.base.clone(), blind.collect());
+    Findings { project, base, looked_at: Vec::new(), clashes: Vec::new(), blind }
 }
 
 impl Radar {
@@ -218,9 +236,12 @@ impl Radar {
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.known(&field.project);
         let looked = self.git.open(&field.repo).and_then(|bench| {
-            let gathered = gather(&*bench, field)?;
-            try_out(&*bench, field, &gathered, known, now)
+            let mut gathered = gather(&*bench, field)?;
+            Ok(try_out(&*bench, field, &mut gathered, known, now))
         });
+        // Agents elsewhere would seem to have nothing to do with a clash any more.
+        let is_here = |listener: &&Listener| field.sides.iter().any(|side| side.workspace == listener.workspace);
+        let listeners: Vec<_> = listeners.iter().filter(is_here).cloned().collect();
         let mut inner = self.inner();
         let is_kept = inner.mode != RadarMode::Off;
         let Inner { projects, tidings, .. } = &mut *inner;
@@ -229,12 +250,12 @@ impl Radar {
             Ok(looked) => looked,
             Err(e) => {
                 // What was true before may not be true any more.
-                seen.findings = None;
+                seen.findings = is_kept.then(|| all_blind(field, &e.to_string()));
                 return Err(e.into());
             }
         };
         let findings = findings.after(seen.findings.as_ref());
-        let news = tidings.due(seen.findings.as_ref(), &findings, listeners, now);
+        let news = tidings.due(seen.findings.as_ref(), &findings, &listeners, now);
         seen.tried = tried;
         if is_kept {
             seen.findings = Some(findings.clone());
@@ -256,12 +277,12 @@ impl Radar {
     pub fn merge_order(&self, field: &Field, now: Millis) -> Result<MergeOrder, Failure> {
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
         let bench = self.git.open(&field.repo)?;
-        let gathered = gather(&*bench, field)?;
-        let (findings, tried) = try_out(&*bench, field, &gathered, self.known(&field.project), now)?;
+        let mut gathered = gather(&*bench, field)?;
+        let (findings, tried) = try_out(&*bench, field, &mut gathered, self.known(&field.project), now);
         if let Some(seen) = self.inner().projects.get_mut(&field.project) {
             seen.tried = tried;
         }
-        let Gathered { base, works, blind } = gathered;
+        let Gathered { base, works, mut blind } = gathered;
         let mut merged = base.clone();
         let mut waiting = Vec::new();
         let has_to_pass = |workspace: &WorkspaceId, tree: &String| {
@@ -280,7 +301,7 @@ impl Radar {
                 created_at: work.side.created_at,
             });
         }
-        let steps = order(waiting, &findings, |workspace| -> Result<_, GitError> {
+        let (steps, failed) = order(waiting, &findings, |workspace| -> Result<_, GitError> {
             let Some(work) = works.iter().find(|work| work.workspace == *workspace) else { return Ok(None) };
             Ok(match bench.merge(&merged, &work.taken.commit)? {
                 Ok(next) => {
@@ -289,7 +310,8 @@ impl Radar {
                 }
                 Err(files) => conflict_of(&files),
             })
-        })?;
+        });
+        blind.extend(failed.into_iter().map(|(workspace, e)| Blind { workspace, why: e.to_string() }));
         Ok(MergeOrder { base: field.base.clone(), steps, blind })
     }
 }
