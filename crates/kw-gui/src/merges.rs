@@ -287,7 +287,7 @@ impl Shell {
                     .text_color(palette.dim)
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text).underline())
-                    .child(file_icon(&file.0, &palette))
+                    .child(file_icon(&file.0))
                     .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
                     .tooltip(|window, cx| Tooltip::new("Compare what both sides changed").build(window, cx))
                     .on_click(cx.listener(move |shell, _, _, cx| {

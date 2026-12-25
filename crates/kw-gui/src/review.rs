@@ -559,7 +559,7 @@ impl Review {
             }))
             .child(arrow(!section.is_folded, dp(12.0), palette.dim))
             .child(div().w(dp(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
-            .child(file_icon(path, &palette))
+            .child(file_icon(path))
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {

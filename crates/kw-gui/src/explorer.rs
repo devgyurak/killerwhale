@@ -22,7 +22,7 @@ use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
 use crate::assets::{COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
-use crate::file_icons::{faint_file_icon, file_icon, folder_icon};
+use crate::file_icons::{file_icon, folder_icon};
 use crate::files::Files;
 use crate::review::{color_of, letter};
 use crate::store::Store;
@@ -541,13 +541,10 @@ impl Explorer {
             RowKind::File { is_link: true, .. } => Some(icon(OUTSIDE, dp(12.0), palette.dim).into_any_element()),
             _ => None,
         };
+        let faint = if is_ignored { 0.5 } else { 1.0 };
         let picture = match row.kind {
-            RowKind::Folder { is_open, .. } => {
-                let color = if is_ignored { palette.faint } else { palette.dim };
-                folder_icon(is_open, color).into_any_element()
-            }
-            _ if is_ignored => faint_file_icon(&row.path, &palette).into_any_element(),
-            _ => file_icon(&row.path, &palette).into_any_element(),
+            RowKind::Folder { is_open, .. } => folder_icon(is_open).opacity(faint).into_any_element(),
+            _ => file_icon(&row.path).opacity(faint).into_any_element(),
         };
         let is_selected = self.selected.as_ref() == Some(&row.path);
         let (own, folder) = (row.clone(), Self::folder_of(Some(row)));

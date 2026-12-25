@@ -2,176 +2,322 @@
 
 use std::path::Path;
 
-use gpui::{Hsla, IntoElement};
+use gpui::{IntoElement, Styled, img};
 
-use crate::assets::icon;
-use crate::theme::{Palette, dp};
+use crate::theme::dp;
 
-const SIDE: f32 = 14.0;
+const SIDE: f32 = 15.0;
 
-/// What a file is for, as far as its name tells. Nobody reads the file for this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    File,
-    Text,
-    Code,
-    Braces,
-    Sliders,
-    Terminal,
-    Package,
-    Build,
-    Type,
-    Image,
-    Video,
-    Music,
-    Model,
-    Archive,
-    Database,
-    Table,
-    Chart,
-    Key,
-    Lock,
-    Diff,
+/// The pictures, each under its path in the program.
+macro_rules! pictures {
+    ($($name:literal)*) => {
+        fn path_of(name: &str) -> &'static str {
+            match name {
+                $($name => concat!("files/", $name, ".svg"),)*
+                _ => "files/file.svg",
+            }
+        }
+
+        pub fn picture(path: &str) -> Option<&'static [u8]> {
+            Some(match path {
+                $(concat!("files/", $name, ".svg") => include_bytes!(concat!("../assets/files/", $name, ".svg")),)*
+                _ => return None,
+            })
+        }
+
+        #[cfg(test)]
+        const NAMES: &[&str] = &[$($name),*];
+    };
 }
 
-impl Sort {
-    /// The same names as in Orca.
-    fn of(path: &Path) -> Self {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        Self::of_name(&name).unwrap_or_else(|| {
-            let extension = Path::new(&name).extension().unwrap_or_default();
-            Self::of_extension(&extension.to_string_lossy())
-        })
-    }
+pictures! {
+    "3d"
+    "astro"
+    "audio"
+    "babel"
+    "bazel"
+    "c"
+    "certificate"
+    "changelog"
+    "clojure"
+    "cmake"
+    "console"
+    "cpp"
+    "csharp"
+    "css"
+    "dart"
+    "database"
+    "diff"
+    "docker"
+    "document"
+    "elixir"
+    "erlang"
+    "eslint"
+    "file"
+    "folder"
+    "folder-open"
+    "font"
+    "fsharp"
+    "gemfile"
+    "git"
+    "go"
+    "go-mod"
+    "gradle"
+    "graphql"
+    "h"
+    "haskell"
+    "hpp"
+    "html"
+    "image"
+    "java"
+    "javascript"
+    "jest"
+    "json"
+    "julia"
+    "jupyter"
+    "just"
+    "key"
+    "kotlin"
+    "less"
+    "license"
+    "lock"
+    "log"
+    "lua"
+    "makefile"
+    "markdown"
+    "maven"
+    "mdx"
+    "mermaid"
+    "meson"
+    "next"
+    "nim"
+    "nix"
+    "nodejs"
+    "npm"
+    "objective-c"
+    "pdf"
+    "perl"
+    "php"
+    "pnpm"
+    "poetry"
+    "postcss"
+    "powerpoint"
+    "powershell"
+    "prettier"
+    "prisma"
+    "proto"
+    "python"
+    "python-misc"
+    "r"
+    "react"
+    "react_ts"
+    "readme"
+    "ruby"
+    "rust"
+    "sass"
+    "scala"
+    "settings"
+    "solidity"
+    "svelte"
+    "svg"
+    "swift"
+    "table"
+    "tailwindcss"
+    "terraform"
+    "tex"
+    "toml"
+    "tsconfig"
+    "tune"
+    "typescript"
+    "uv"
+    "video"
+    "visualstudio"
+    "vite"
+    "vitest"
+    "vue"
+    "webassembly"
+    "webpack"
+    "word"
+    "xml"
+    "yaml"
+    "yarn"
+    "zig"
+    "zip"
+}
 
-    fn of_name(name: &str) -> Option<Self> {
-        let is = |begin: &str| name.strip_prefix(begin).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-        Some(match name {
-            "bun.lock"
-            | "bun.lockb"
-            | "cargo.lock"
-            | "cargo.toml"
-            | "composer.json"
-            | "composer.lock"
-            | "gemfile"
-            | "go.mod"
-            | "go.sum"
-            | "package-lock.json"
-            | "package.json"
-            | "pipfile"
-            | "pnpm-lock.yaml"
-            | "pnpm-workspace.yaml"
-            | "poetry.lock"
-            | "pom.xml"
-            | "pyproject.toml"
-            | "requirements-dev.txt"
-            | "requirements.txt"
-            | "yarn.lock" => Self::Package,
-            ".babelrc" | ".dockerignore" | ".editorconfig" | ".eslintrc" | ".eslintrc.cjs" | ".eslintrc.js"
-            | ".gitattributes" | ".gitignore" | ".npmrc" | ".prettierrc" | "components.json" | "tsconfig.json" => {
-                Self::Sliders
-            }
-            "authors" | "changelog" | "contributing" | "readme" | "todo" => Self::Text,
-            "codeowners" | "copying" | "license" | "notice" => Self::Key,
-            "security" | "security.md" => Self::Lock,
-            "cmakelists.txt" | "meson.build" | "settings.gradle.kts" => Self::Build,
-            _ if is(".env") => Self::Lock,
-            _ if is("dockerfile") => Self::Build,
-            _ if is("makefile") => Self::Terminal,
-            _ if ["postcss", "tailwind", "vite", "vitest"].iter().any(|tool| is_config(name, tool)) => Self::Sliders,
-            _ => return None,
-        })
-    }
+/// Pictures, and the names they are for.
+const OF_NAMES: &[(&str, &str)] = &[
+    ("nodejs", ".node-version .nvmrc package-lock.json package.json"),
+    ("npm", ".npmrc"),
+    ("yarn", "yarn.lock"),
+    ("pnpm", "pnpm-lock.yaml pnpm-workspace.yaml"),
+    ("lock", "bun.lock bun.lockb"),
+    ("go-mod", "go.mod go.sum go.work"),
+    ("gemfile", "gemfile gemfile.lock"),
+    ("ruby", "rakefile"),
+    ("poetry", "poetry.lock"),
+    ("uv", "uv.lock"),
+    ("python-misc", ".python-version pipfile pyproject.toml requirements-dev.txt requirements.txt"),
+    ("maven", "pom.xml"),
+    ("gradle", "gradlew settings.gradle.kts"),
+    ("cmake", "cmakelists.txt"),
+    ("meson", "meson.build"),
+    ("just", ".justfile justfile"),
+    ("docker", ".dockerignore compose.yaml compose.yml docker-compose.yaml docker-compose.yml"),
+    ("git", ".gitattributes .gitignore .gitkeep .gitmodules"),
+    ("babel", ".babelrc"),
+    ("settings", ".editorconfig"),
+    ("console", ".bash_profile .bashrc .envrc .profile .zprofile .zshenv .zshrc"),
+    ("readme", "readme"),
+    ("license", "copying license license.md license.txt notice notice.md"),
+    ("changelog", "changelog changelog.md"),
+    ("document", "authors codeowners contributing security todo"),
+];
 
-    fn of_extension(extension: &str) -> Self {
-        match extension {
-            "astro" | "c" | "cc" | "cjs" | "clj" | "cpp" | "cs" | "cts" | "cxx" | "dart" | "erl" | "ex" | "exs"
-            | "fs" | "fsx" | "go" | "h" | "hpp" | "hrl" | "hs" | "htm" | "html" | "java" | "js" | "jsx" | "kt"
-            | "kts" | "lua" | "mjs" | "mts" | "nim" | "php" | "pl" | "pm" | "py" | "r" | "rb" | "rs" | "scala"
-            | "sol" | "svelte" | "swift" | "ts" | "tsx" | "vb" | "vue" | "xhtml" | "xml" | "zig" => Self::Code,
-            "bash" | "bat" | "cmd" | "fish" | "nu" | "ps1" | "sh" | "zsh" => Self::Terminal,
-            "gql" | "graphql" | "json" | "json5" | "jsonc" | "proto" => Self::Braces,
-            "cfg" | "conf" | "hcl" | "ini" | "properties" | "tf" | "tfvars" | "toml" | "yaml" | "yml" => Self::Sliders,
-            "adoc" | "doc" | "docx" | "log" | "md" | "mdx" | "pdf" | "qmd" | "rmarkdown" | "rmd" | "rst" | "rtf"
-            | "tex" | "txt" => Self::Text,
-            "css" | "eot" | "less" | "otf" | "sass" | "scss" | "ttf" | "woff" | "woff2" => Self::Type,
-            "ai" | "avif" | "bmp" | "eps" | "gif" | "heic" | "ico" | "jpeg" | "jpg" | "png" | "psd" | "svg" | "tif"
-            | "tiff" | "webp" => Self::Image,
-            "avi" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "webm" => Self::Video,
-            "aac" | "flac" | "m4a" | "mp3" | "ogg" | "opus" | "wav" => Self::Music,
-            "blend" | "fbx" | "glb" | "gltf" | "obj" | "stl" => Self::Model,
-            "7z" | "br" | "bz2" | "dmg" | "gz" | "iso" | "rar" | "tar" | "tbz2" | "tgz" | "txz" | "xz" | "zip" => {
-                Self::Archive
-            }
-            "db" | "duckdb" | "prisma" | "sql" | "sqlite" | "sqlite3" => Self::Database,
-            "csv" | "ods" | "tsv" | "xls" | "xlsx" => Self::Table,
-            "ipynb" | "mmd" | "ppt" | "pptx" => Self::Chart,
-            "asc" | "cer" | "crt" | "gpg" | "key" | "pem" | "pub" => Self::Key,
-            "lock" | "p12" | "pfx" => Self::Lock,
-            "diff" | "patch" => Self::Diff,
-            "gradle" => Self::Build,
-            _ => Self::File,
-        }
-    }
+/// Pictures, and the extensions they are for.
+const OF_EXTENSIONS: &[(&str, &str)] = &[
+    ("rust", "rs"),
+    ("typescript", "cts mts ts"),
+    ("react_ts", "tsx"),
+    ("react", "jsx"),
+    ("javascript", "cjs js mjs"),
+    ("python", "py pyi"),
+    ("markdown", "markdown md mdc qmd rst"),
+    ("mdx", "mdx"),
+    ("go", "go"),
+    ("java", "jar java"),
+    ("kotlin", "kt kts"),
+    ("csharp", "cs"),
+    ("fsharp", "fs fsx"),
+    ("visualstudio", "csproj fsproj sln vb"),
+    ("c", "c"),
+    ("cpp", "cc cpp cxx"),
+    ("h", "h"),
+    ("hpp", "hh hpp hxx"),
+    ("objective-c", "m mm"),
+    ("swift", "swift"),
+    ("ruby", "rb"),
+    ("php", "php"),
+    ("perl", "pl pm"),
+    ("lua", "lua"),
+    ("dart", "dart"),
+    ("elixir", "ex exs"),
+    ("erlang", "erl hrl"),
+    ("haskell", "hs"),
+    ("scala", "scala"),
+    ("clojure", "clj"),
+    ("r", "r rmarkdown rmd"),
+    ("julia", "jl"),
+    ("nim", "nim"),
+    ("solidity", "sol"),
+    ("zig", "zig"),
+    ("nix", "nix"),
+    ("tex", "tex"),
+    ("html", "htm html xhtml"),
+    ("css", "css"),
+    ("sass", "sass scss"),
+    ("less", "less"),
+    ("vue", "vue"),
+    ("svelte", "svelte"),
+    ("astro", "astro"),
+    ("json", "json json5 jsonc"),
+    ("toml", "toml"),
+    ("yaml", "yaml yml"),
+    ("xml", "xml"),
+    ("graphql", "gql graphql"),
+    ("proto", "proto"),
+    ("prisma", "prisma"),
+    ("terraform", "hcl tf tfvars"),
+    ("settings", "cfg conf ini properties"),
+    ("console", "bash bat cmd fish nu sh zsh"),
+    ("powershell", "ps1"),
+    ("database", "db duckdb sql sqlite sqlite3"),
+    ("table", "csv ods tsv xls xlsx"),
+    ("jupyter", "ipynb"),
+    ("mermaid", "mmd"),
+    ("document", "adoc txt"),
+    ("log", "log"),
+    ("pdf", "pdf"),
+    ("word", "doc docx rtf"),
+    ("powerpoint", "ppt pptx"),
+    ("svg", "svg"),
+    ("image", "ai avif bmp eps gif heic ico jpeg jpg png psd tif tiff webp"),
+    ("video", "avi m4v mkv mov mp4 mpeg mpg webm"),
+    ("audio", "aac flac m4a mp3 ogg opus wav"),
+    ("3d", "blend fbx glb gltf obj stl"),
+    ("font", "eot otf ttf woff woff2"),
+    ("zip", "7z br bz2 dmg gz iso rar tar tbz2 tgz txz xz zip"),
+    ("key", "asc gpg key pem pub"),
+    ("certificate", "cer crt p12 pfx"),
+    ("lock", "lock"),
+    ("diff", "diff patch"),
+    ("gradle", "gradle"),
+    ("bazel", "bazel bzl"),
+    ("cmake", "cmake"),
+    ("webassembly", "wasm"),
+];
 
-    fn picture(self) -> &'static str {
-        match self {
-            Self::File => "files/file.svg",
-            Self::Text => "files/text.svg",
-            Self::Code => "files/code.svg",
-            Self::Braces => "files/braces.svg",
-            Self::Sliders => "files/sliders.svg",
-            Self::Terminal => "files/terminal.svg",
-            Self::Package => "files/package.svg",
-            Self::Build => "files/build.svg",
-            Self::Type => "files/type.svg",
-            Self::Image => "files/image.svg",
-            Self::Video => "files/video.svg",
-            Self::Music => "files/music.svg",
-            Self::Model => "files/model.svg",
-            Self::Archive => "files/archive.svg",
-            Self::Database => "files/database.svg",
-            Self::Table => "files/table.svg",
-            Self::Chart => "files/chart.svg",
-            Self::Key => "files/key.svg",
-            Self::Lock => "files/lock.svg",
-            Self::Diff => "files/diff.svg",
-        }
-    }
+fn look_up(table: &[(&'static str, &str)], wanted: &str) -> Option<&'static str> {
+    let found = table.iter().find(|(_, names)| names.split(' ').any(|name| name == wanted));
+    found.map(|(kind, _)| *kind)
+}
 
-    fn color(self, palette: &Palette) -> Hsla {
-        match self {
-            Self::Code | Self::Terminal => palette.code,
-            Self::Braces | Self::Sliders | Self::Package | Self::Build => palette.data,
-            Self::Database | Self::Table | Self::Chart => palette.data,
-            Self::Type | Self::Image | Self::Video | Self::Music | Self::Model => palette.media,
-            Self::File | Self::Text | Self::Archive | Self::Key | Self::Lock | Self::Diff => palette.dim,
-        }
+/// The name of the picture that fits. Nobody reads the file for this.
+fn kind_of(path: &Path) -> &'static str {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    of_name(&name).unwrap_or_else(|| {
+        let extension = Path::new(&name).extension().unwrap_or_default();
+        look_up(OF_EXTENSIONS, &extension.to_string_lossy()).unwrap_or("file")
+    })
+}
+
+fn of_name(name: &str) -> Option<&'static str> {
+    // Such as `Dockerfile.dev`, but not `dockerfiles`.
+    let is = |begin: &str| name.strip_prefix(begin).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+    if let Some(kind) = look_up(OF_NAMES, name) {
+        return Some(kind);
     }
+    Some(match name {
+        _ if is(".env") => "tune",
+        _ if is("dockerfile") => "docker",
+        _ if is("makefile") => "makefile",
+        _ if is(".eslintrc") => "eslint",
+        _ if is(".prettierrc") || name == ".prettierignore" => "prettier",
+        _ if (is("tsconfig") || is("jsconfig")) && has_extension(name, "json") => "tsconfig",
+        _ => return of_config(name),
+    })
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    Path::new(name).extension().is_some_and(|own| own == extension)
 }
 
 /// Such as `vite.config.ts`.
-fn is_config(name: &str, tool: &str) -> bool {
-    let end = name.strip_prefix(tool).and_then(|rest| rest.strip_prefix(".config."));
-    end.is_some_and(|end| matches!(end, "cjs" | "js" | "mjs" | "ts"))
+fn of_config(name: &str) -> Option<&'static str> {
+    let (tool, extension) = name.split_once(".config.")?;
+    if !matches!(extension, "cjs" | "cts" | "js" | "mjs" | "mts" | "ts") {
+        return None;
+    }
+    Some(match tool {
+        "eslint" => "eslint",
+        "jest" => "jest",
+        "next" => "next",
+        "postcss" => "postcss",
+        "prettier" => "prettier",
+        "tailwind" => "tailwindcss",
+        "vite" => "vite",
+        "vitest" => "vitest",
+        "webpack" => "webpack",
+        _ => return None,
+    })
 }
 
-pub fn file_icon(path: &Path, palette: &Palette) -> impl IntoElement + use<> {
-    let sort = Sort::of(path);
-    icon(sort.picture(), dp(SIDE), sort.color(palette))
+pub fn file_icon(path: &Path) -> impl IntoElement + Styled + use<> {
+    img(path_of(kind_of(path))).size(dp(SIDE)).flex_none()
 }
 
-/// Of a file that git ignores: without a color of its own.
-pub fn faint_file_icon(path: &Path, palette: &Palette) -> impl IntoElement + use<> {
-    icon(Sort::of(path).picture(), dp(SIDE), palette.faint)
-}
-
-fn folder_picture(is_open: bool) -> &'static str {
-    if is_open { "files/folder-open.svg" } else { "files/folder.svg" }
-}
-
-pub fn folder_icon(is_open: bool, color: Hsla) -> impl IntoElement + use<> {
-    icon(folder_picture(is_open), dp(SIDE), color)
+pub fn folder_icon(is_open: bool) -> impl IntoElement + Styled + use<> {
+    img(path_of(if is_open { "folder-open" } else { "folder" })).size(dp(SIDE)).flex_none()
 }
 
 #[cfg(test)]
@@ -183,59 +329,59 @@ mod tests {
     use crate::assets::Assets;
 
     #[rstest]
-    #[case::code("src/main.rs", Sort::Code)]
-    #[case::other_letter_case("Main.JAVA", Sort::Code)]
-    #[case::name_before_extension("app/package.json", Sort::Package)]
-    #[case::data("data.json", Sort::Braces)]
-    #[case::settings("ci.yml", Sort::Sliders)]
-    #[case::hidden_file(".gitignore", Sort::Sliders)]
-    #[case::settings_in_code("vite.config.ts", Sort::Sliders)]
-    #[case::code_like_settings("vite.config.test.ts", Sort::Code)]
-    #[case::secrets(".env.local", Sort::Lock)]
-    #[case::no_secrets(".envrc", Sort::File)]
-    #[case::build("Dockerfile.dev", Sort::Build)]
-    #[case::commands("Makefile", Sort::Terminal)]
-    #[case::text("README.md", Sort::Text)]
-    #[case::license("LICENSE", Sort::Key)]
-    #[case::style("site.css", Sort::Type)]
-    #[case::image("logo.svg", Sort::Image)]
-    #[case::video("demo.mp4", Sort::Video)]
-    #[case::music("ring.ogg", Sort::Music)]
-    #[case::model("chair.glb", Sort::Model)]
-    #[case::archive("a.tar.gz", Sort::Archive)]
-    #[case::database("001.sql", Sort::Database)]
-    #[case::table("list.csv", Sort::Table)]
-    #[case::chart("notes.ipynb", Sort::Chart)]
-    #[case::patch("fix.patch", Sort::Diff)]
-    #[case::unknown("core.xyz", Sort::File)]
-    #[case::no_extension("bin/run", Sort::File)]
-    #[case::only_an_extension(".rs", Sort::File)]
-    fn given_name_of_a_file_when_choosing_its_icon_then_it_fits_and_is_part_of_the_program(
-        #[case] path: &str,
-        #[case] expected: Sort,
-    ) {
+    #[case::language("src/main.rs", "rust")]
+    #[case::other_letter_case("Main.JAVA", "java")]
+    #[case::markdown("docs/guide.md", "markdown")]
+    #[case::name_before_extension("CHANGELOG.md", "changelog")]
+    #[case::name_in_another_folder("app/package.json", "nodejs")]
+    #[case::hidden_file(".gitignore", "git")]
+    #[case::settings_of_a_tool("vite.config.ts", "vite")]
+    #[case::unknown_tool("mine.config.ts", "typescript")]
+    #[case::test_of_settings("vite.config.test.ts", "typescript")]
+    #[case::variables(".env.local", "tune")]
+    #[case::one_of_several("Dockerfile.dev", "docker")]
+    #[case::only_begins_alike("dockerfiles.txt", "document")]
+    #[case::settings_of_a_part("tsconfig.base.json", "tsconfig")]
+    #[case::two_extensions("a.tar.gz", "zip")]
+    #[case::unknown("core.xyz", "file")]
+    #[case::no_extension("bin/run", "file")]
+    #[case::only_an_extension(".rs", "file")]
+    fn given_name_of_a_file_when_choosing_its_icon_then_it_fits(#[case] path: &str, #[case] expected: &str) {
         // Given
         let path = Path::new(path);
 
         // When
-        let sort = Sort::of(path);
+        let kind = kind_of(path);
 
         // Then
-        assert_eq!(sort, expected);
-        assert!(Assets.load(sort.picture()).unwrap().is_some_and(|picture| picture.starts_with(b"<svg")));
+        assert_eq!(kind, expected);
     }
 
-    #[rstest]
-    #[case::open(true)]
-    #[case::closed(false)]
-    fn given_folder_when_loading_its_icon_then_it_is_part_of_the_program(#[case] is_open: bool) {
+    #[test]
+    fn given_every_picture_when_loading_it_then_it_is_part_of_the_program() {
         // Given
-        let path = folder_picture(is_open);
+        let is_there = |name: &&str| {
+            let picture = Assets.load(path_of(name)).unwrap();
+            path_of(name).contains(name) && picture.is_some_and(|picture| picture.starts_with(b"<svg"))
+        };
 
         // When
-        let picture = Assets.load(path).unwrap();
+        let missing: Vec<_> = NAMES.iter().filter(|name| !is_there(name)).collect();
 
         // Then
-        assert!(picture.is_some_and(|picture| picture.starts_with(b"<svg")));
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// Or it would silently become a plain file.
+    #[test]
+    fn given_tables_when_looking_for_their_pictures_then_none_is_unknown() {
+        // Given
+        let tables = OF_NAMES.iter().chain(OF_EXTENSIONS);
+
+        // When
+        let unknown: Vec<_> = tables.filter(|(kind, _)| !NAMES.contains(kind)).collect();
+
+        // Then
+        assert!(unknown.is_empty(), "{unknown:?}");
     }
 }
