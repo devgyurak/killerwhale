@@ -59,7 +59,8 @@ pub fn part(card: &Card) -> Option<(&'static str, Tone)> {
             return match evidence.ending {
                 Ending::Passed if evidence.swap == Some(Swap::Unproven) => Some(("tests prove nothing", Tone::Danger)),
                 Ending::Passed => Some(("checked", Tone::Plain)),
-                Ending::Failed(_) | Ending::TimedOut => Some(("check failed", Tone::Danger)),
+                Ending::Failed(_) => Some(("check failed", Tone::Danger)),
+                Ending::TimedOut => Some(("check took too long", Tone::Danger)),
                 Ending::CutOff => None,
             };
         }
@@ -84,6 +85,7 @@ pub fn in_words(card: &Card) -> Vec<String> {
         };
         lines.push(format!("{}: {}, {standing}", evidence.command, evidence.label()));
         lines.extend(evidence.swap.as_ref().map(Swap::label));
+        lines.extend(evidence.tests_label());
     }
     lines
 }

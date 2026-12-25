@@ -703,7 +703,7 @@ pub enum Reply {
     Classes(ClassAnswer),
     Conflicts(Findings),
     MergeOrder(MergeOrder),
-    Check(Card),
+    Check(Box<Card>),
     Turns(History),
     /// `undo` is the checkpoint with what was there before. None when nothing was done.
     Rewound {

@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::evidence::{Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, swapped};
+use kw_core::evidence::{Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, Trial, swapped};
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::path::CanonicalPath;
+use kw_core::path::{CanonicalPath, FileName};
 use kw_core::project::Millis;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -36,6 +36,8 @@ struct Inner {
     standing: HashMap<WorkspaceId, Standing>,
     waiting: VecDeque<Job>,
     running: Option<(WorkspaceId, Stage)>,
+    /// Terminals that checks have run in. Agents in them were started by a check.
+    sessions: HashSet<SessionId>,
     /// Up to which time the ends of agents have been taken into account.
     considered: HashMap<WorkspaceId, Millis>,
     /// Why the last check of a worktree did not run.
@@ -77,6 +79,7 @@ impl Checks {
             standing: HashMap::new(),
             waiting: VecDeque::new(),
             running: None,
+            sessions: HashSet::new(),
             considered: HashMap::new(),
             trouble: BTreeMap::new(),
             pace: Pace::new(PAUSE),
@@ -184,6 +187,23 @@ impl Checks {
         Some((evidence.session.clone()?, evidence.command.clone()))
     }
 
+    pub fn runs_in(&self, session: SessionId) {
+        self.inner().sessions.insert(session);
+    }
+
+    pub fn is_own(&self, session: &SessionId) -> bool {
+        let inner = self.inner();
+        inner.sessions.contains(session) || inner.evidence.values().any(|one| one.session.as_ref() == Some(session))
+    }
+
+    /// Adds what the swap has shown. How the card stands is another matter: files may have changed meanwhile.
+    pub fn add_swap(&self, evidence: Evidence) -> Result<(), Failure> {
+        let mut inner = self.inner();
+        let change = put(EVIDENCE, &evidence.workspace, &evidence);
+        inner.evidence.insert(evidence.workspace.clone(), evidence);
+        self.store.commit(&[change?]).map_err(unsaved)
+    }
+
     pub fn keep(&self, evidence: Evidence) -> Result<(), Failure> {
         let mut inner = self.inner();
         let standing = if evidence.was_disturbed { Standing::Stale } else { Standing::Fresh };
@@ -201,17 +221,19 @@ impl Checks {
         let changes = gone.iter().map(|id| Change::Delete { kind: EVIDENCE, id: id.to_string() });
         let changes = changes.chain(plans.iter().map(|id| Change::Delete { kind: PLAN, id: id.to_string() }));
         let changes: Vec<_> = changes.collect();
-        // Tried again the next time.
-        if changes.is_empty() || self.store.commit(&changes).is_err() {
-            return false;
-        }
-        gone.iter().for_each(|id| drop(inner.evidence.remove(id)));
-        plans.iter().for_each(|id| drop(inner.plans.remove(id)));
+        let before = (inner.waiting.len(), inner.trouble.len());
         inner.waiting.retain(|job| workspaces.contains(&job.workspace));
         inner.standing.retain(|id, _| workspaces.contains(id));
         inner.considered.retain(|id, _| workspaces.contains(id));
         inner.trouble.retain(|id, _| workspaces.contains(id));
         inner.pace.keep(|id| workspaces.contains(id));
+        let is_other = before != (inner.waiting.len(), inner.trouble.len());
+        // Tried again the next time.
+        if changes.is_empty() || self.store.commit(&changes).is_err() {
+            return is_other;
+        }
+        gone.iter().for_each(|id| drop(inner.evidence.remove(id)));
+        plans.iter().for_each(|id| drop(inner.plans.remove(id)));
         true
     }
 
@@ -256,26 +278,38 @@ impl Inner {
 /// Runs one step, and tells how it has ended. The first part is said to whoever watches.
 pub type Run<'a> = &'a mut dyn FnMut(&str, &dyn WorkCopy, &str) -> Result<Ending, Failure>;
 
-/// Tries the new tests of a worktree with the code as it was before.
-pub fn swap(bench: &dyn Rehearsal, base: &str, taken: &Taken, plan: &CheckPlan, run: Run<'_>) -> Result<Swap, Failure> {
+/// Tries the new tests of a worktree with the code as it was before. Also tells which files were taken for tests.
+pub fn swap(
+    bench: &dyn Rehearsal,
+    base: &str,
+    taken: &Taken,
+    plan: &CheckPlan,
+    run: Run<'_>,
+) -> Result<(Swap, Vec<FileName>), Failure> {
     let Some(fork) = bench.fork_of(base, &taken.commit)? else {
         return Err(Failure::new(FailureKind::Conflict, "it has no commit in common with its base"));
     };
-    let tests: Vec<Changed> = match swapped(bench.changes(&fork, &taken.commit)?) {
+    let all = bench.changes(&fork, &taken.commit)?;
+    let tests = match swapped(all.clone()) {
         Ok(tests) => tests,
-        Err(nothing) => return Ok(nothing),
+        Err(nothing) => return Ok((nothing, Vec::new())),
     };
     let copy = bench.copy(&fork)?;
-    if let Some(setup) = &plan.setup {
-        let ending = run("killerwhale: preparing a copy of the old code", &*copy, setup)?;
-        if ending != Ending::Passed {
-            return Err(Failure::new(FailureKind::Conflict, "the command that prepares a copy did not succeed"));
+    let result = kw_core::evidence::judged(|trial| {
+        let (title, files): (_, &[Changed]) = match trial {
+            Trial::Old => ("killerwhale: the old code with its own tests", &[]),
+            Trial::NewTests => ("killerwhale: the old code with the new tests, which should fail", &tests),
+            Trial::New => ("killerwhale: the new code in the same copy, which should pass", &all),
+        };
+        copy.take(&taken.commit, files).map_err(|e| e.to_string())?;
+        // The new code can need other packages than the old one.
+        if let Some(setup) = plan.setup.as_ref().filter(|_| trial != Trial::NewTests) {
+            let ending = run("killerwhale: preparing the copy", &*copy, setup).map_err(|failure| failure.message)?;
+            if ending != Ending::Passed {
+                return Err("the command that prepares a copy did not succeed".to_owned());
+            }
         }
-    }
-    let old = run("killerwhale: the old code with its own tests", &*copy, &plan.command)?;
-    Ok(kw_core::evidence::judged(old, || {
-        copy.take(&taken.commit, &tests).map_err(|e| e.to_string())?;
-        run("killerwhale: the old code with the new tests, which should fail", &*copy, &plan.command)
-            .map_err(|failure| failure.message)
-    }))
+        run(title, &*copy, &plan.command).map_err(|failure| failure.message)
+    });
+    Ok((result, tests.into_iter().map(|test| test.path).collect()))
 }

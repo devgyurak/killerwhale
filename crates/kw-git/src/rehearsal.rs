@@ -2,7 +2,7 @@
 //! through a link to the repository, which stays as it is.
 
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{GitError, Rehearsal, Rehearsals, Taken, WorkCopy};
@@ -127,6 +127,7 @@ impl SystemGit {
         let entries = self.bench.iter().filter_map(|bench| std::fs::read_dir(bench).ok()).flatten().flatten();
         for entry in entries.filter(|entry| entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes())) {
             // What cannot be deleted now is tried again at the next start.
+            unlock(&entry.path());
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -306,6 +307,22 @@ impl Rehearsal for Bench<'_> {
 struct Sandbox<'a> {
     git: &'a SystemGit,
     folder: tempfile::TempDir,
+}
+
+/// Some tools close folders to everybody, and nothing in such a folder can be deleted.
+fn unlock(folder: &Path) {
+    let is_folder = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.is_dir());
+    if is_folder(folder) {
+        // Where this fails, the folder stays.
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+        std::fs::read_dir(folder).into_iter().flatten().flatten().for_each(|entry| unlock(&entry.path()));
+    }
+}
+
+impl Drop for Sandbox<'_> {
+    fn drop(&mut self) {
+        unlock(self.folder.path());
+    }
 }
 
 impl Sandbox<'_> {

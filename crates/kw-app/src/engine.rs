@@ -950,7 +950,7 @@ impl Engine {
                 self.unset_check(caller, &project)?;
                 Reply::Done
             }
-            Request::RunCheck { workspace, swaps } => Reply::Check(self.ask_check(&workspace, swaps)?),
+            Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
             Request::KeepTurns { is_on } => {
                 self.keep_turns(caller, is_on)?;
                 Reply::Done
@@ -965,7 +965,7 @@ impl Engine {
                 let files = done.files.into_iter().map(|file| file.path).collect();
                 Reply::Rewound { undo: Some(done.undo), files }
             }
-            Request::ShowCheck { workspace } => Reply::Check(self.show_check(&workspace)?),
+            Request::ShowCheck { workspace } => Reply::Check(Box::new(self.show_check(&workspace)?)),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
                 let place = || self.working_tree(&workspace).map(|(tree, project)| (tree.path, project.forge));
                 let wish = PullWish { base, title, body, is_draft: draft, push, agreed };

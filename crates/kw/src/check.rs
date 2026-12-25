@@ -74,6 +74,7 @@ fn told(card: &Card) -> String {
             Standing::Unknown => "nobody could look whether the files are still the same".to_owned(),
         });
         lines.extend(evidence.swap.as_ref().map(kw_core::evidence::Swap::label));
+        lines.extend(evidence.tests_label());
         lines.extend(evidence.session.as_ref().map(|session| format!("output: kw terminal read {session}")));
     }
     if lines.is_empty() {
@@ -85,7 +86,7 @@ fn told(card: &Card) -> String {
 impl App {
     fn card(&mut self, request: &Request) -> Result<Card> {
         match self.ask(request)? {
-            Reply::Check(card) => Ok(card),
+            Reply::Check(card) => Ok(*card),
             _ => Err("unexpected answer".into()),
         }
     }
