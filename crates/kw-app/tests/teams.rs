@@ -108,8 +108,12 @@ impl Setup {
     }
 
     fn says(&self, event: &str) {
+        self.says_as(AgentKind::Claude, AGENT, event);
+    }
+
+    fn says_as(&self, kind: AgentKind, pid: u32, event: &str) {
         let event = json!({"hook_event_name": event, "session_id": "c1"});
-        self.sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| self.sessions.places(), &|_| Some(None));
+        self.sessions.agents().report(kind, pid, &event, &|| self.sessions.places(), &|_| Some(None));
     }
 
     fn at(&self, time: Millis) {
@@ -237,6 +241,40 @@ fn given_agent_that_ends_without_a_report_when_its_helper_still_runs_then_the_ta
     // Then
     let helpers = s.sessions.agents().all().into_iter().filter(|agent| agent.is_alive()).count();
     assert_eq!((helpers, s.state()), (1, (WorkerState::Abandoned, false, TaskState::Ready)));
+}
+
+#[rstest]
+#[case::another_agent(AgentKind::Codex, "codex")]
+#[case::another_model(AgentKind::Claude, "claude")]
+fn given_worker_whose_agent_is_exchanged_when_looking_meanwhile_then_the_next_one_has_its_task(
+    #[case] kind: AgentKind,
+    #[case] program: &str,
+) {
+    // Given
+    let s = setup();
+    s.says("UserPromptSubmit");
+    s.teams.observe(&s.sessions);
+    let held = s.teams.hold(&s.terminal);
+
+    // When
+    s.processes.end(AGENT);
+    s.scan();
+    s.teams.observe(&s.sessions);
+    let between = s.state();
+    s.teams.handed_over(&s.terminal, kind).unwrap();
+    drop(held);
+    s.teams.observe(&s.sessions);
+    let before_it_is_found = s.state();
+    s.at(MINUTE / 60);
+    s.processes.run(AGENT + 1, LEADER, LEADER, program, "/w/app");
+    s.scan();
+    s.says_as(kind, AGENT + 1, "UserPromptSubmit");
+    s.teams.observe(&s.sessions);
+
+    // Then
+    assert_eq!(between, (WorkerState::Working, false, TaskState::Running));
+    assert_eq!(before_it_is_found, (WorkerState::Starting, false, TaskState::Running));
+    assert_eq!(s.state(), (WorkerState::Working, false, TaskState::Running));
 }
 
 #[test]

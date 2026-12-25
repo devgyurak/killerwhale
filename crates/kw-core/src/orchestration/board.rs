@@ -624,6 +624,21 @@ impl Board {
         Ok(())
     }
 
+    /// Another agent goes on in this terminal. It has got the task with the conversation.
+    pub fn handed_over(&mut self, session: &SessionId, kind: AgentKind, now: Now<'_>) {
+        let own = self.workers.values().filter(|worker| worker.state.is_active() && worker.session == *session);
+        for id in own.map(|worker| worker.id.clone()).collect::<Vec<_>>() {
+            self.change_worker(&id, |worker| {
+                worker.kind = kind;
+                // The one before it has ended by now, and must not be taken for this one.
+                (worker.started_at, worker.opened_at) = (now.time + 1, Some(now.time + 1));
+                if worker.state != WorkerState::Stopping {
+                    (worker.state, worker.stalled) = (WorkerState::Starting, false);
+                }
+            });
+        }
+    }
+
     /// Something shows that the agent works on the task.
     pub fn confirmed(&mut self, id: &WorkerId) {
         use WorkerState::{CutOff, Starting, Unconfirmed};

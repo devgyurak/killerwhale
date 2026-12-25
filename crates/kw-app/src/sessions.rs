@@ -10,7 +10,7 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
-    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell,
+    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell, program,
 };
 
 use crate::agents::{AgentPorts, Agents, Place};
@@ -601,12 +601,44 @@ impl Sessions {
                 return Err(Failure::new(FailureKind::Conflict, format!("something runs in terminal {id}")));
             }
             terminal.terminate();
-            let until = std::time::Instant::now() + LONGEST_END;
-            while self.table().live.contains_key(id) && std::time::Instant::now() < until {
-                std::thread::sleep(INPUT_RETRY);
-            }
+            self.await_end(id);
         }
         self.forget(id)
+    }
+
+    fn await_end(&self, id: &SessionId) {
+        let until = std::time::Instant::now() + LONGEST_END;
+        while self.table().live.contains_key(id) && std::time::Instant::now() < until {
+            std::thread::sleep(INPUT_RETRY);
+        }
+    }
+
+    /// Ends the program of a terminal, which stays.
+    pub fn stop_and_wait(&self, id: &SessionId) -> Result<(), Failure> {
+        self.stop(id)?;
+        self.await_end(id);
+        if self.table().live.contains_key(id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("what runs in terminal {id} does not end")));
+        }
+        Ok(())
+    }
+
+    /// Names of the programs that end with a terminal and are neither its agent, nor what has started that, nor what works
+    /// for it. None when the system does not tell.
+    pub fn beside(&self, id: &SessionId, agent: Option<u32>) -> Option<Vec<String>> {
+        let leader = self.table().live.get(id)?.terminal.leader()?;
+        let agent = agent?;
+        let all = self.ports.processes.list().ok()?;
+        let parents: HashMap<_, _> = all.iter().map(|process| (process.pid, process.parent)).collect();
+        let above = |pid: u32| std::iter::successors(parents.get(&pid).copied(), |pid| parents.get(pid).copied());
+        let above_agent: Vec<_> = above(agent).take(MAX_ANCESTORS).collect();
+        let others = all.iter().filter(|process| {
+            let is_its = process.pid == agent || above(process.pid).take(MAX_ANCESTORS).any(|pid| pid == agent);
+            let is_known = is_its || process.pid == leader || above_agent.contains(&process.pid);
+            !is_known && self.ports.processes.session_of(process.pid) == Some(leader)
+        });
+        let name = |process: &Process| program(&process.arguments).to_owned();
+        Some(others.map(name).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
     }
 
     /// Does this shell wait at its prompt, with nothing in the background? No when the system does not tell.

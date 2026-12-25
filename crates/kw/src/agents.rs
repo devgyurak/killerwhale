@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
 use kw_agents::{HookState, Hooks, LoginShell, Programs};
-use kw_app::api::{NewAgent, Reply, Request, State};
+use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
+use kw_core::comeback::Comeback;
 use kw_core::project::Millis;
 use kw_core::session::Session;
+use kw_ipc::ClientError;
 
 use crate::hook::{now, windows};
+use crate::rewind::Keep;
 use crate::{App, Result, TIMED_OUT, attach, select, session_line};
 
 /// Longer than startup files of a shell usually take.
@@ -98,6 +101,19 @@ pub enum AgentCommand {
     },
     /// Continue the conversation of an ended agent in a new terminal.
     Resume { agent: String },
+    /// Let another agent, or another model of the same one, go on in its terminal. It is told what was said so far.
+    Replace {
+        agent: String,
+        by: Kind,
+        /// What you want to add. `-` reads it from standard input.
+        #[arg(allow_hyphen_values = true)]
+        prompt: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Also when it works or asks something, which is lost then.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Clone, Copy, Subcommand)]
@@ -114,7 +130,11 @@ pub enum HooksCommand {
 }
 
 pub fn ago(since: Millis) -> String {
-    let seconds = now().saturating_sub(since) / 1000;
+    ago_of(now().saturating_sub(since))
+}
+
+fn ago_of(time: Millis) -> String {
+    let seconds = time / 1000;
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
@@ -207,8 +227,11 @@ impl App {
         while Instant::now() < until {
             self.ask(&Request::FindAgents)?;
             let state = self.state()?;
+            // Those before it in the same terminal are listed, too.
+            let is_there =
+                |agent: &Agent| agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at;
             let is_over = !state.sessions.iter().any(|s| s.id == session.id && s.is_running());
-            if is_over || state.agents.iter().any(|agent| agent.session.as_ref() == Some(&session.id)) {
+            if is_over || state.agents.iter().any(is_there) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -242,6 +265,23 @@ impl App {
                 let size = attach::window_size();
                 let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size };
                 let session = self.start_agent(new)?;
+                self.until_found(&session)?;
+                self.show(&session, || session_line(&session))?;
+            }
+            AgentCommand::Replace { agent, by, prompt, model, force } => {
+                let agent = self.agent_named(&agent)?.id;
+                let to = Successor { kind: by.0, model, more: piped(prompt)? };
+                let accepted = if force { Accepted::Everything } else { Accepted::Nothing };
+                let session = match self.ask(&Request::HandOver { agent, to, accepted }) {
+                    Ok(Reply::Session(session)) => session,
+                    Ok(other) => return Err(format!("unexpected answer: {other:?}").into()),
+                    Err(e) => {
+                        let refused = e.downcast_ref::<ClientError>();
+                        let is_choice =
+                            matches!(refused, Some(ClientError::Refused(f)) if f.kind == FailureKind::Blocked);
+                        return Err(if is_choice { format!("{e}; --force does it all the same").into() } else { e });
+                    }
+                };
                 self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
             }
@@ -316,14 +356,18 @@ impl App {
         }
     }
 
-    pub fn limits(&mut self, refresh: bool) -> Result<()> {
+    pub fn limits(&mut self, refresh: bool, resume: Option<Keep>) -> Result<()> {
+        if let Some(resume) = resume {
+            return self.perform(&Request::TurnComebacks { is_on: matches!(resume, Keep::On) });
+        }
         if refresh {
             self.ask(&Request::RefreshLimits)?;
         }
         let state = self.state()?;
-        let (limits, untold) = (state.limits, state.untold_limits);
-        self.show(&serde_json::json!({"limits": limits, "untold": untold}), || {
-            if limits.is_empty() && untold.is_empty() {
+        let (limits, untold, comebacks) = (state.limits, state.untold_limits, state.comebacks);
+        let value = serde_json::json!({"limits": limits, "untold": untold, "comebacks": comebacks});
+        self.show(&value, || {
+            if limits.is_empty() && untold.is_empty() && comebacks.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }
             let line = |l: &kw_core::limits::Limits| {
@@ -331,7 +375,12 @@ impl App {
                 format!("{}{plan}  {}  {} ago", l.kind.label(), windows(l), ago(l.updated))
             };
             let why = |u: &kw_core::limits::Untold| format!("{}  not asked anew: {}", u.kind.label(), u.why);
-            limits.iter().map(line).chain(untold.iter().map(why)).collect::<Vec<_>>().join("\n")
+            let comeback = |comeback: &Comeback| match &comeback.trouble {
+                Some(why) => format!("{}  should go on, but {why}", comeback.agent),
+                None => format!("{}  goes on in {}", comeback.agent, ago_of(comeback.at.saturating_sub(now()))),
+            };
+            let lines = limits.iter().map(line).chain(untold.iter().map(why)).chain(comebacks.iter().map(comeback));
+            lines.collect::<Vec<_>>().join("\n")
         })
     }
 }

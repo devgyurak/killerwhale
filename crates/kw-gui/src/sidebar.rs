@@ -57,6 +57,15 @@ pub fn ago(since: Millis, now: Millis) -> String {
     }
 }
 
+/// The time until then, such as `2h`.
+fn left(at: Millis, now: Millis) -> String {
+    match at.saturating_sub(now).div_ceil(60_000) {
+        minutes @ 0..60 => format!("{}m", minutes.max(1)),
+        minutes @ 60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        minutes => format!("{}d {}h", minutes / 1440, minutes % 1440 / 60),
+    }
+}
+
 /// The states of several agents in one: whatever needs the user first.
 pub fn roll_up(states: impl IntoIterator<Item = NodeState>) -> Option<NodeState> {
     let order = |state: &NodeState| match state {
@@ -418,9 +427,12 @@ impl Shell {
     }
 
     pub(crate) fn session_menu(shell: &WeakEntity<Self>, session: &SessionId, menu: PopupMenu) -> PopupMenu {
-        let (rename, close) = (session.clone(), session.clone());
+        let (rename, next, close) = (session.clone(), session.clone(), session.clone());
         menu.item(Self::does(shell, "Rename\u{2026}", move |shell, window, cx| {
             shell.ask_name(Naming::Terminal(rename.clone()), window, cx);
+        }))
+        .item(Self::does(shell, "Continue with another agent\u{2026}", move |shell, window, cx| {
+            shell.ask_handover(Some(next.clone()), window, cx);
         }))
         .item(Self::does(shell, "Close", move |shell, window, cx| shell.close_session(close.clone(), window, cx)))
     }
@@ -670,12 +682,9 @@ impl Shell {
             }))
             .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
             .when(is_git, |menu| {
-                menu.item(there(shell, "Review the whole branch", id, Self::review_branch)).item(there(
-                    shell,
-                    "Check",
-                    id,
-                    Self::check_selected,
-                ))
+                menu.item(there(shell, "Review the whole branch", id, Self::review_branch))
+                    .item(there(shell, "Check", id, Self::check_selected))
+                    .item(there(shell, "Go back to earlier files\u{2026}", id, Self::show_turns))
             })
             .separator()
         });
@@ -723,7 +732,17 @@ impl Shell {
         };
         let (kind, folder) = (agent.kind.label(), agent.cwd.display());
         let line = "The line below: the last half hour. Grey is work, orange is waiting for you.";
-        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{folder}\n{line}", doing(agent));
+        let comeback = store.state.comebacks.iter().find(|comeback| comeback.agent == agent.id);
+        let goes_on = comeback.map(|comeback| match &comeback.trouble {
+            Some(why) => ("should go on".to_owned(), format!("The usage limit is over, but {why}.\n")),
+            None => {
+                let left = left(comeback.at, now());
+                (format!("resumes in {left}"), format!("A usage limit was reached. It goes on by itself in {left}.\n"))
+            }
+        });
+        let (goes_on, reason) = goes_on.unzip();
+        let reason = reason.unwrap_or_default();
+        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{reason}{folder}\n{line}", doing(agent));
         let waits_for = match agent.status.activity {
             Activity::NeedsYou(Need::Permission) => Some("permission"),
             Activity::NeedsYou(Need::Question) => Some("question"),
@@ -770,6 +789,11 @@ impl Shell {
                 waits_for
                     .filter(|_| has_room)
                     .map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
+            )
+            .children(
+                goes_on
+                    .filter(|_| has_room)
+                    .map(|when| div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child(when)),
             )
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(

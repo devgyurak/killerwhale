@@ -93,6 +93,8 @@ actions!(
         ShowAgents,
         ShowMerges,
         CheckWorktree,
+        ShowTurns,
+        HandOver,
         SetCheck,
         AddProject,
         ShowArchives,
@@ -109,6 +111,7 @@ actions!(
         SaveAll,
         ToggleSaveAlone,
         ToggleServers,
+        ToggleComebacks,
         RestartServers,
         NextDecision,
         NextChoice,
@@ -1684,6 +1687,8 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowTurns, window, cx| shell.show_turns(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
                 shell.open_tab(Content::Merges, window, cx);
@@ -1718,6 +1723,10 @@ impl Render for Shell {
                     store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
                     store.save(cx);
                 });
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleComebacks, _, cx| {
+                let is_on = !shell.store.read(cx).state.has_comebacks;
+                shell.ask(Request::TurnComebacks { is_on }, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleServers, _, cx| {
                 shell.store.update(cx, |store, cx| {

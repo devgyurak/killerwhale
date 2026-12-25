@@ -49,6 +49,9 @@ pub struct Agent {
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.
     #[serde(default)]
     pub cut_off: bool,
+    /// Since when its turn is over because a usage limit was reached. Later turns do not clear it.
+    #[serde(default)]
+    pub limited: Option<Millis>,
     /// Who works for it. Never stored.
     #[serde(default)]
     pub crew: Crew,

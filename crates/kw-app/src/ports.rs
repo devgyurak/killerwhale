@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
+use kw_core::checkpoint::Saved;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
 use kw_core::evidence::Changed;
@@ -25,6 +26,7 @@ use kw_core::session::GridSize;
 use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
 };
+use kw_core::transcript::Record;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -270,6 +272,31 @@ pub trait Rehearsal {
     fn fork_of(&self, one: &str, other: &str) -> Result<Option<String>, GitError>;
     /// A repository of its own with the files of a commit, below a temporary folder. It is gone with the result.
     fn copy<'a>(&'a self, commit: &str) -> Result<Box<dyn WorkCopy + 'a>, GitError>;
+}
+
+/// Keeps the files of worktrees in folders outside of the repository. Neither its commits nor what is staged change.
+pub trait Checkpoints: Send + Sync {
+    /// Keeps all files that git does not ignore in `store`.
+    fn save(&self, worktree: &CanonicalPath, store: &Path) -> Result<Saved, GitError>;
+    /// The files that are different in two trees, each with the folder it is in.
+    fn between(
+        &self,
+        worktree: &CanonicalPath,
+        stores: [&Path; 2],
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<Changed>, GitError>;
+    /// Deletes a folder with files that were kept. One that is not there is as good.
+    fn discard(&self, folder: &Path) -> Result<(), GitError>;
+    /// Makes the files as they were `then`. Refuses when they are not as in `now`, or when something would be lost that is
+    /// in no checkpoint. `stores` has the folders of the two.
+    fn bring_back(
+        &self,
+        worktree: &CanonicalPath,
+        stores: [&Path; 2],
+        now: &Saved,
+        then: &Saved,
+    ) -> Result<Vec<Changed>, GitError>;
 }
 
 /// Files somebody can run programs in without touching a worktree.
@@ -603,6 +630,15 @@ pub trait AgentPrograms: Send + Sync {
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
     /// before. What was written down before the program `began` is about another one with the same number.
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;
+    /// Tells what an agent has written down about a conversation, in its order. `whole` is with what its subagents have
+    /// used. False when nothing was found.
+    fn transcript(
+        &self,
+        kind: AgentKind,
+        conversation: &str,
+        whole: bool,
+        each: &mut dyn FnMut(Record),
+    ) -> Result<bool, String>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }

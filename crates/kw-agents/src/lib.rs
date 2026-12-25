@@ -8,6 +8,7 @@ mod programs;
 mod rpc;
 mod shell;
 mod status_line;
+mod transcripts;
 mod usage;
 
 pub use hooks::{HookError, HookState, Hooks};

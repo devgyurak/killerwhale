@@ -90,7 +90,7 @@ impl Session {
 }
 
 /// Name of the program in a list of arguments.
-fn program(arguments: &[String]) -> &str {
+pub fn program(arguments: &[String]) -> &str {
     let path = arguments.first().map_or("", String::as_str);
     path.rsplit('/').next().unwrap_or_default().trim_start_matches('-')
 }
@@ -119,6 +119,7 @@ pub const COMMANDS: &[&str] = &[
     "changes",
     "classes",
     "check",
+    "rewind",
     "conflicts",
     "merge-order",
     "read-classes",

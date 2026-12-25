@@ -1,7 +1,10 @@
 //! Answers client requests. Holds everything the daemon knows.
 
 mod checks;
+mod comebacks;
 mod conflicts;
+mod handover;
+mod rewind;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -29,10 +32,12 @@ use crate::api::{
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::checks::Checks;
+use crate::comebacks::Comebacks;
 use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
+use crate::rewinds::Rewinds;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
@@ -71,6 +76,8 @@ pub struct Parts {
     pub work_files: WorkFiles,
     pub radar: Radar,
     pub checks: Checks,
+    pub rewinds: Rewinds,
+    pub comebacks: Comebacks,
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
@@ -92,6 +99,8 @@ pub struct Engine {
     work_files: WorkFiles,
     radar: Radar,
     checks: Checks,
+    rewinds: Rewinds,
+    comebacks: Comebacks,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
@@ -145,6 +154,8 @@ impl Engine {
             work_files,
             radar,
             checks,
+            rewinds,
+            comebacks,
             programs,
             computer,
             changes,
@@ -166,6 +177,8 @@ impl Engine {
             work_files,
             radar,
             checks,
+            rewinds,
+            comebacks,
             programs,
             computer,
             changes,
@@ -297,6 +310,8 @@ impl Engine {
             limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
+            comebacks: self.comebacks.all(),
+            has_comebacks: self.comebacks.is_on(),
             conflicts: self.radar.findings(),
             radar: self.radar.mode(),
             checks: self.checks.cards(),
@@ -712,6 +727,7 @@ impl Engine {
     fn stay_awake(&self) {
         let now = self.sessions.agents().now();
         let is_working = self.sessions.agents().all().iter().any(|agent| is_at_work(agent, now));
+        let is_working = is_working || self.is_awaiting_comeback(now);
         if self.awake.follow(is_working, Instant::now()) {
             self.changes.announce();
         }
@@ -945,6 +961,26 @@ impl Engine {
                 Reply::Done
             }
             Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
+            Request::HandOver { agent, to, accepted } => Reply::Session(self.hand_over(caller, &agent, to, &accepted)?),
+            Request::TurnComebacks { is_on } => {
+                self.turn_comebacks(caller, is_on)?;
+                Reply::Done
+            }
+            Request::KeepTurns { is_on } => {
+                self.keep_turns(caller, is_on)?;
+                Reply::Done
+            }
+            Request::ShowTurns { workspace } => Reply::Turns(self.show_turns(&workspace)?),
+            Request::PreviewRewind { workspace, to } => {
+                let changes = self.preview_rewind(&workspace, to)?;
+                let files = changes.files.into_iter().map(|file| file.path).collect();
+                Reply::Rewound { undo: None, files, staying: changes.staying }
+            }
+            Request::Rewind { workspace, to, is_sure } => {
+                let done = self.rewind(caller, &workspace, to, is_sure)?;
+                let files = done.changes.files.into_iter().map(|file| file.path).collect();
+                Reply::Rewound { undo: Some(done.undo), files, staying: done.changes.staying }
+            }
             Request::ShowCheck { workspace } => Reply::Check(Box::new(self.show_check(&workspace)?)),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
                 let place = || self.working_tree(&workspace).map(|(tree, project)| (tree.path, project.forge));

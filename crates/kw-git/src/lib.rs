@@ -1,5 +1,6 @@
 //! Works on repositories through the user's git binary.
 
+mod checkpoint;
 mod converted;
 mod github;
 mod ignored;

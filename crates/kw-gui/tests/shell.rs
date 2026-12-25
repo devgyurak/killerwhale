@@ -2072,3 +2072,20 @@ fn given_dark_terminal_when_looking_at_the_corner_of_the_sheet_then_the_terminal
     assert_eq!(corner, around);
     assert_ne!(corner, inside);
 }
+
+#[test]
+fn given_agent_that_a_limit_has_stopped_when_it_goes_on_later_then_the_switch_for_that_is_in_the_palette() {
+    // Given
+    let mut value = busy();
+    let at = kw_gui::store::now() + 7_500_000;
+    value["comebacks"] = json!([{"agent": "ag_3", "at": at, "trouble": null}]);
+    value["has_comebacks"] = json!(true);
+    let mut desk = desk(selected("ws_2"), value);
+    shot(&mut desk.cx, desk.window.into(), "comeback");
+
+    // When
+    desk.does(kw_gui::shell::ToggleComebacks);
+
+    // Then
+    desk.asked("it is turned off", |request| *request == Request::TurnComebacks { is_on: false });
+}

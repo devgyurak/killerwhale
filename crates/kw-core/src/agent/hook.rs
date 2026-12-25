@@ -23,6 +23,8 @@ pub struct HookReport {
     pub crew: Option<CrewEvent>,
     /// What the event is about.
     pub call: Call,
+    /// The turn has ended because the provider allows no more for now.
+    pub is_limited: bool,
 }
 
 /// `PreToolUse`, `pre_tool_use` and `preToolUse` are the same event of different agents.
@@ -465,6 +467,7 @@ const FIELDS: &[&str] = &[
     "notificationType",
     "message",
     "interrupted",
+    "error",
 ];
 const FIELD_CHARS: usize = 4096;
 /// Most entries of a list of background work passed on.
@@ -529,6 +532,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         task: prompt.and_then(task),
         signal,
         crew: crew(kind, &event, payload).filter(|_| !is_late),
+        is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
         call,
     })
 }
@@ -1177,5 +1181,24 @@ mod tests {
 
         // Then
         assert_eq!(matches!(status.activity, Activity::NeedsYou(_)), is_open);
+    }
+
+    #[rstest]
+    #[case::limit(json!({"hook_event_name": "StopFailure", "error": "rate_limit"}), true)]
+    #[case::other_failure(json!({"hook_event_name": "StopFailure", "error": "server_error"}), false)]
+    #[case::of_a_subagent(json!({"hook_event_name": "StopFailure", "error": "rate_limit", "agent_id": "a"}), false)]
+    #[case::end_of_a_turn(json!({"hook_event_name": "Stop", "error": "rate_limit"}), false)]
+    fn given_end_of_a_turn_when_a_limit_was_the_reason_then_it_is_noticed(
+        #[case] payload: Value,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let told = shorten(&payload);
+
+        // When
+        let report = read_hook(AgentKind::Claude, &told).unwrap();
+
+        // Then
+        assert_eq!(report.is_limited, expected);
     }
 }

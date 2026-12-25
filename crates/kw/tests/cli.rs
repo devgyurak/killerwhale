@@ -1015,9 +1015,10 @@ fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restart
 fn given_hook_that_is_not_run_by_the_agent_itself_when_it_names_the_agent_then_the_event_counts_for_that_one() {
     // Given
     let world = World::new();
+    // The daemon asks it for its limits, too, and that one is no agent.
     world.tool(
         "claude",
-        "#!/bin/sh\necho $$ > \"$HOME/agent.new\"\nmv \"$HOME/agent.new\" \"$HOME/agent\"\nread -r line\n",
+        "#!/bin/sh\ncase \"$*\" in *--settings*) ;; *) exit 1 ;; esac\necho $$ > \"$HOME/agent.new\"\nmv \"$HOME/agent.new\" \"$HOME/agent\"\nread -r line\n",
     );
     world.kw("app", &["agent", "start", "claude"]);
     world.until("the agent runs", || world.path("agent").exists());

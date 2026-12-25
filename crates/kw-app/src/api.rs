@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::checkpoint::History;
 use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::comeback::Comeback;
 use kw_core::computer;
 use kw_core::evidence::{Card, CheckPlan};
 use kw_core::files::{Entry, Found, Search};
@@ -65,6 +67,26 @@ pub struct NewAgent {
     pub resume: Option<String>,
     pub name: Option<String>,
     pub size: Option<GridSize>,
+}
+
+/// What the user has agreed to lose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accepted {
+    #[default]
+    Nothing,
+    /// What these refusals have said, and nothing else that has come up meanwhile.
+    To(Vec<String>),
+    Everything,
+}
+
+/// Who goes on for an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Successor {
+    pub kind: AgentKind,
+    pub model: Option<String>,
+    /// What the user adds to the request.
+    pub more: Option<String>,
 }
 
 /// Where a new worker works.
@@ -396,6 +418,36 @@ pub enum Request {
     ShowCheck {
         workspace: WorkspaceId,
     },
+    /// Lets another agent go on in the terminal of this one, which ends. Only for the user.
+    HandOver {
+        agent: AgentId,
+        to: Successor,
+        #[serde(default)]
+        accepted: Accepted,
+    },
+    /// Whether agents go on by themselves when a usage limit is over. Only for the user.
+    TurnComebacks {
+        is_on: bool,
+    },
+    /// Whether files are kept at the turns of agents. Off deletes what there is. Only for the user.
+    KeepTurns {
+        is_on: bool,
+    },
+    ShowTurns {
+        workspace: WorkspaceId,
+    },
+    /// Which files would be different after going back.
+    PreviewRewind {
+        workspace: WorkspaceId,
+        to: u32,
+    },
+    /// Makes the files as they were in a checkpoint. Only for the user, and while no agent works there. It has to be sure
+    /// when nobody can tell whether one does.
+    Rewind {
+        workspace: WorkspaceId,
+        to: u32,
+        is_sure: bool,
+    },
     /// Makes one on GitHub for the branch. Answered with its address.
     CreatePullRequest {
         workspace: WorkspaceId,
@@ -628,6 +680,11 @@ pub struct State {
     pub checks: Vec<Card>,
     #[serde(default)]
     pub plans: Vec<CheckPlan>,
+    /// Agents that a usage limit has stopped and that go on by themselves.
+    #[serde(default)]
+    pub comebacks: Vec<Comeback>,
+    #[serde(default)]
+    pub has_comebacks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -684,6 +741,15 @@ pub enum Reply {
     Conflicts(Findings),
     MergeOrder(MergeOrder),
     Check(Box<Card>),
+    Turns(History),
+    /// `undo` is the checkpoint with what was there before. None when nothing was done.
+    Rewound {
+        undo: Option<u32>,
+        files: Vec<FileName>,
+        /// Too large to be kept, so they stay as they are.
+        #[serde(default)]
+        staying: Vec<FileName>,
+    },
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),
