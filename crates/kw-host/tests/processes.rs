@@ -62,6 +62,23 @@ fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_
     assert_eq!(SystemProcesses.started(child.id()), None);
 }
 
+/// The kernel of Linux has programs without a session. They are not there in a container, but on every real computer.
+#[test]
+fn given_every_program_when_asking_for_its_group_and_session_then_all_that_are_still_there_have_an_answer() {
+    // Given
+    let own = std::process::id();
+
+    // When
+    let all = SystemProcesses.list().unwrap().into_iter();
+    let told: Vec<_> =
+        all.map(|p| (p.pid, SystemProcesses.group_of(p.pid), SystemProcesses.session_of(p.pid))).collect();
+
+    // Then
+    assert!(told.iter().any(|(pid, group, session)| *pid == own && group.is_some() && session.is_some()), "{told:?}");
+    let is_there = |pid: u32| SystemProcesses.started(pid).is_some();
+    assert!(told.iter().all(|(pid, _, session)| session.is_some() || !is_there(*pid)), "{told:?}");
+}
+
 /// Linux adds this to the name of a deleted folder.
 #[test]
 fn given_folder_named_like_a_deleted_one_when_asking_for_the_folder_of_a_program_then_it_is_told_while_it_is_there() {

@@ -560,6 +560,9 @@ while read -r line; do
 done
 "#;
 
+/// An agent that has no hooks.
+const SILENT: &str = "#!/bin/sh\nwhile read -r line; do echo \"heard $line\"; done\n";
+
 impl World {
     fn with_agent() -> Self {
         let world = Self::new();
@@ -572,7 +575,9 @@ impl World {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let agents: serde_json::Value = serde_json::from_str(&self.kw("", &["--json", "agent", "list"])).unwrap();
-            if let Some(workspace) = find(&agents, |agent| agent["session"] == terminal)["workspace"].as_str() {
+            // It may not be listed at first.
+            let agent = agents.as_array().unwrap().iter().find(|agent| agent["session"] == terminal);
+            if let Some(workspace) = agent.and_then(|agent| agent["workspace"].as_str()) {
                 return workspace.to_owned();
             }
             assert!(Instant::now() < until, "the agent never got a workspace");
@@ -698,7 +703,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
     let world = World::with_agent();
     // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
     // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
-    world.tool_that_is("codex", "/bin/cat");
+    world.tool("codex", SILENT);
     let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
 
     // When
@@ -723,7 +728,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
 fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
     // Given
     let world = World::with_agent();
-    world.tool_that_is("codex", "/bin/cat");
+    world.tool("codex", SILENT);
     world.kw("app", &["project", "add"]);
     let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
     let listed = world.kw("", &["agent", "list"]);
@@ -735,7 +740,7 @@ fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_a
     // Then
     assert!(listed.contains("codex") && listed.contains("app/packages/web"), "{listed}");
     assert!(refused.contains("has not told what it is doing"), "{refused}");
-    world.until_shown(&terminal, "the login");
+    world.until_shown(&terminal, "heard the login");
 }
 
 #[test]

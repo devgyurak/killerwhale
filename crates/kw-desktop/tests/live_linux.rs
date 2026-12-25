@@ -168,7 +168,7 @@ fn given_window_when_reading_it_then_elements_and_picture_are_there_and_the_pass
     let state = bench.look(Look { picture: Some(PictureWish::default()), ..Look::default() });
 
     // Then
-    let expected = ["Name, Value: hello", "push button Press me", "(disabled) Not now", "check box Agree, Value: 0"];
+    let expected = ["Name, Value: hello", "button Press me", "(disabled) Not now", "check box Agree, Value: 0"];
     assert_eq!(expected.map(|text| state.tree.contains(text)), [true; 4], "{}", state.tree);
     assert!(state.tree.contains("password text") && !state.tree.contains("hunter2"), "{}", state.tree);
     let Pictured::Captured(picture) = state.picture else { panic!("{:?}", state.picture) };

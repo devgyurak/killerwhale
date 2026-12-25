@@ -319,7 +319,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use kw_core::classes::ClassQuery;
     use rstest::rstest;
@@ -358,8 +357,10 @@ mod tests {
         // Given
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("reader");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        // Linux runs no file that is open for writing. One of ours would stay open in a program that another test starts just
+        // then, so another process writes it.
+        let write = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
+        assert!(Command::new("/bin/sh").args(["-c", write]).arg(&program).arg(script).status().unwrap().success());
         let reader = ClassProcess { timeout: Duration::from_millis(timeout), ..ClassProcess::new(program) };
 
         // When

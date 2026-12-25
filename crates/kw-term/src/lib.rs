@@ -121,9 +121,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Groups of programs in a terminal session. None when the system does not tell.
 fn groups_in(session: Pid) -> Option<Vec<Pid>> {
-    let is_member = |pid: &Pid| rustix::process::getsid(Some(*pid)).is_ok_and(|own| own == session);
-    let members = processes::all()?.into_iter().filter(is_member);
-    let groups: HashSet<_> = members.filter_map(|pid| rustix::process::getpgid(Some(pid)).ok()).collect();
+    let places = processes::all()?.into_iter().filter_map(processes::group_and_session);
+    let groups: HashSet<_> = places.filter(|(_, own)| *own == session).map(|(group, _)| group).collect();
     Some(groups.into_iter().collect())
 }
 
@@ -180,7 +179,7 @@ impl Shared {
         // Once ours is reaped, a program with that number belongs to somebody else, and so does its session. Nothing of
         // ours is left then: both systems give a number away only when no session and no group has it any more.
         let is_reaped = lock(&self.child).is_none();
-        if is_reaped && rustix::process::getsid(Some(session)).is_ok() { Some(Vec::new()) } else { groups_in(session) }
+        if is_reaped && processes::group_and_session(session).is_some() { Some(Vec::new()) } else { groups_in(session) }
     }
 
     /// Is there output that has not reached the queue? Look into the queue again after a no.
@@ -447,9 +446,10 @@ impl Terminal for PtyTerminal {
         }
         let Some((session, groups, is_known)) = self.0.hang_up() else { return };
         ENDING.fetch_add(1, Ordering::AcqRel);
+        let started = Instant::now();
         let shared = self.0.clone();
         std::thread::spawn(move || {
-            end_all(&Ending { shared, session }, groups, is_known, [KILL_GRACE, LONGEST_UNKNOWN]);
+            end_all(&Ending { shared, session, started }, groups, is_known, [KILL_GRACE, LONGEST_UNKNOWN]);
             ENDING.fetch_sub(1, Ordering::AcqRel);
         });
     }
@@ -462,11 +462,15 @@ trait Programs {
     fn is_alive(&self, group: Pid) -> bool;
     fn hang_up(&self, group: Pid);
     fn kill(&self, group: Pid);
+    /// Since they were told to end.
+    fn elapsed(&self) -> Duration;
+    fn rest(&self, time: Duration);
 }
 
 struct Ending {
     shared: Arc<Shared>,
     session: Pid,
+    started: Instant,
 }
 
 impl Programs for Ending {
@@ -485,21 +489,28 @@ impl Programs for Ending {
     fn kill(&self, group: Pid) {
         let _ = rustix::process::kill_process_group(group, Signal::KILL);
     }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn rest(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
 }
 
 /// Watches programs that were hung up, and kills those that stay longer than `grace`. As long as the system does not tell
 /// which ones there are, it is asked again, at most for `longest`.
 fn end_all(programs: &impl Programs, mut groups: Vec<Pid>, mut is_known: bool, [grace, longest]: [Duration; 2]) {
-    let started = Instant::now();
     // The shell often ends before the agent in its foreground, so each group is watched by itself. The kernel gives no new
     // process the number of a group that still has members.
     loop {
         groups.retain(|group| programs.is_alive(*group));
-        if started.elapsed() >= grace {
+        if programs.elapsed() >= grace {
             let left = programs.left();
             is_known = left.is_some();
             left.as_ref().unwrap_or(&groups).iter().for_each(|group| programs.kill(*group));
-            if is_known || started.elapsed() >= longest {
+            if is_known || programs.elapsed() >= longest {
                 break;
             }
         } else if (groups.is_empty() || !is_known)
@@ -514,7 +525,7 @@ fn end_all(programs: &impl Programs, mut groups: Vec<Pid>, mut is_known: bool, [
             new.iter().for_each(|group| programs.hang_up(*group));
             groups.extend(new);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        programs.rest(Duration::from_millis(20));
     }
 }
 
@@ -626,6 +637,14 @@ mod tests {
         answers: RefCell<Vec<Option<Vec<i32>>>>,
         done: RefCell<Vec<(&'static str, i32)>>,
         ends_when: &'static str,
+        /// Only resting takes time.
+        now: Cell<Duration>,
+    }
+
+    impl Listed {
+        fn new(answers: Vec<Option<Vec<i32>>>, ends_when: &'static str) -> Self {
+            Self { answers: RefCell::new(answers), done: RefCell::default(), ends_when, now: Cell::default() }
+        }
     }
 
     impl Programs for Listed {
@@ -647,6 +666,14 @@ mod tests {
         fn kill(&self, group: Pid) {
             self.done.borrow_mut().push(("kill", group.as_raw_nonzero().get()));
         }
+
+        fn elapsed(&self) -> Duration {
+            self.now.get()
+        }
+
+        fn rest(&self, time: Duration) {
+            self.now.set(self.now.get() + time);
+        }
     }
 
     #[rstest]
@@ -660,7 +687,7 @@ mod tests {
         #[case] expected: &[(&str, i32)],
     ) {
         // Given
-        let programs = Listed { answers: RefCell::new(answers), done: RefCell::default(), ends_when };
+        let programs = Listed::new(answers, ends_when);
 
         // When
         end_all(&programs, Vec::new(), false, [Duration::from_millis(grace), Duration::from_secs(60)]);
@@ -677,7 +704,7 @@ mod tests {
         #[case] expected: &[(&str, i32)],
     ) {
         // Given
-        let programs = Listed { answers: RefCell::new(answers), done: RefCell::default(), ends_when: "kill" };
+        let programs = Listed::new(answers, "kill");
         let known = vec![Pid::from_raw(7).unwrap()];
 
         // When
