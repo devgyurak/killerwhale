@@ -16,6 +16,7 @@ pub mod editor;
 pub mod emulator;
 pub mod explorer;
 pub mod faces;
+mod file_icons;
 pub mod files;
 pub mod finder;
 mod forms;

@@ -17,6 +17,7 @@ use kw_core::id::WorkspaceId;
 
 use crate::assets::arrow;
 use crate::editor::Goal;
+use crate::file_icons::file_icon;
 use crate::files::Files;
 use crate::store::Store;
 use crate::theme::{self, Palette, dp};
@@ -233,6 +234,7 @@ impl Finder {
                         cx.notify();
                     }))
                     .child(sign)
+                    .child(file_icon(&file.path, &palette))
                     .child(div().flex_none().max_w(dp(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()

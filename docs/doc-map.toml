@@ -217,6 +217,7 @@ code = [
     "crates/kw-gui/src/motion.rs",
     "crates/kw-gui/src/app.rs",
     "crates/kw-gui/src/assets.rs",
+    "crates/kw-gui/src/file_icons.rs",
     "crates/kw-gui/src/sheet.rs",
     "crates/kw-gui/src/palette.rs",
     "crates/kw-gui/src/theme.rs",

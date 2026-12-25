@@ -14,6 +14,7 @@ use kw_core::path::FileName;
 use kw_core::radar::{Blind, Conflict, Findings, MergeOrder, Missing, RadarMode, Step};
 use kw_core::source_control::short_ref;
 
+use crate::file_icons::file_icon;
 use crate::shell::Shell;
 use crate::store::{Connection, Store};
 use crate::theme::{self, Palette, dp};
@@ -279,12 +280,15 @@ impl Shell {
                 let (file, all) = (file.clone(), all.clone());
                 div()
                     .id(SharedString::from(format!("clash-{id}-{at}")))
-                    .truncate()
-                    .text_ellipsis_middle()
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(dp(5.0))
                     .text_color(palette.dim)
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text).underline())
-                    .child(file.shown())
+                    .child(file_icon(&file.0, &palette))
+                    .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
                     .tooltip(|window, cx| Tooltip::new("Compare what both sides changed").build(window, cx))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);

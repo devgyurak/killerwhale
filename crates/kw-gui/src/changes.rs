@@ -18,6 +18,7 @@ use kw_core::pull_request::PullAnswer;
 use kw_core::source_control::{Area, ChangedFile, Discard, Exchange, Primary, WorkingTree, primary, short_ref};
 
 use crate::assets::{CHECK, MINUS, OUTSIDE, PLUS, UNDO};
+use crate::file_icons::{file_icon, folder_icon};
 use crate::outcomes::{Outcomes, describe, open_pull, pull_part, tone_of};
 use crate::review::{color_of, counts, letter};
 use crate::sheet::Key;
@@ -381,6 +382,10 @@ impl ChangesPanel {
                 panel.edit(name, edit, cx, |_, _| {});
             })));
         }
+        let picture = match file.submodule {
+            Some(_) => folder_icon(false, palette.dim).into_any_element(),
+            None => file_icon(&file.path, &palette).into_any_element(),
+        };
         div()
             .id(SharedString::from(format!("file-{at}")))
             .group(group)
@@ -400,6 +405,7 @@ impl ChangesPanel {
                 }
             }))
             .child(div().w(dp(10.0)).flex_none().text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(picture)
             .child(div().flex_none().max_w(dp(200.0)).truncate().child(name))
             .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(folder))
             .child(actions)

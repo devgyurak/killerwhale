@@ -29,6 +29,7 @@ use crate::checks::CheckForm;
 use crate::commands::{COMMANDS, Command, Switches};
 use crate::costs::Costs;
 use crate::editor::{Goal, title};
+use crate::file_icons::file_icon;
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
 use crate::handover::HandoverForm;
 use crate::link::{Backend, off_thread};
@@ -1481,6 +1482,7 @@ impl Shell {
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .when(at == chosen, |row| row.bg(palette.selected))
+                .child(file_icon(path, &palette))
                 .child(div().flex_none().max_w(dp(280.0)).truncate().child(title(path)))
                 .child(
                     div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(folder),

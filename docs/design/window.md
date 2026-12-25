@@ -170,6 +170,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Icons
 
 - Icons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
+- Before the name of a file stands an icon for what it is, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides, with the same table as in Orca. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
+- They have three quiet colors: one for code, one for data and settings, one for pictures, sound, and fonts. Everything else has the color of quiet text, and what git ignores is fainter.
 - Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
 
 ### Motion

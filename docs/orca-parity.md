@@ -108,6 +108,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
 | Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
 | Files cannot be dropped into the explorer from other applications | Not yet done |
+| Icons of files have three colors, and there are no themes of icons from plugins | The list is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |
 | A link that leads outside of the workspace can be opened but not written through; Orca writes it when the user opened it | Another worktree or the user's settings may be at its other end |

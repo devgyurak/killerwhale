@@ -46,6 +46,10 @@ pub struct Palette {
     pub removed: Hsla,
     pub removed_ground: Hsla,
     pub removed_word: Hsla,
+    /// Before the names of files: quiet colors, far from the signal and from those of changes.
+    pub code: Hsla,
+    pub data: Hsla,
+    pub media: Hsla,
 }
 
 impl Global for Palette {}
@@ -152,6 +156,9 @@ impl Palette {
             removed: rgb(0x00cf_8476).into(),
             removed_ground: rgb(0x002f_1e1a).into(),
             removed_word: rgb(0x0058_332b).into(),
+            code: rgb(0x007f_a8cf).into(),
+            data: rgb(0x006f_b3a8).into(),
+            media: rgb(0x00b5_9ad0).into(),
         }
     }
 
@@ -178,6 +185,9 @@ impl Palette {
             removed: rgb(0x009c_3a24).into(),
             removed_ground: rgb(0x00f7_e5dd).into(),
             removed_word: rgb(0x00ee_c5b7).into(),
+            code: rgb(0x002a_5685).into(),
+            data: rgb(0x001a_5d53).into(),
+            media: rgb(0x0067_448b).into(),
         }
     }
 
@@ -273,10 +283,11 @@ mod tests {
         // Given
         let content = [palette.sunken, palette.ground, palette.panel, palette.hover, palette.selected];
         let grounds = [&content[..], &[palette.waiting, palette.waiting_hover]].concat();
-        let inks = [palette.text, palette.dim, palette.faint, palette.signal, palette.danger];
+        let texts = [palette.text, palette.dim, palette.faint, palette.signal, palette.danger];
+        let inks = [&texts[..], &[palette.code, palette.data, palette.media]].concat();
 
         // When
-        let all = grounds.iter().flat_map(|ground| inks.map(|ink| contrast(ink, *ground)));
+        let all = grounds.iter().flat_map(|ground| inks.iter().map(|ink| contrast(*ink, *ground)));
         let worst = all.fold(f32::MAX, f32::min);
 
         // Then
