@@ -236,6 +236,44 @@ fn given_files_that_were_too_large_before_the_turn_when_going_back_then_they_sta
 }
 
 #[test]
+fn given_too_large_file_that_became_a_folder_when_going_back_then_the_folder_stays() {
+    // Given
+    let world = World::new();
+    std::fs::File::create(world.web("b.txt")).unwrap().set_len((32 << 20) + 1).unwrap();
+    let then = world.save(0);
+    std::fs::remove_file(world.web("b.txt")).unwrap();
+    write(&world.web("b.txt/new.txt"), "theirs\n");
+    write(&world.web("a.txt"), "theirs\n");
+    let now = world.save(1);
+
+    // When
+    let changed = world.back(&now, &then).unwrap();
+
+    // Then
+    let names: Vec<_> = changed.iter().map(|file| file.path.shown()).collect();
+    assert_eq!(names, ["packages/web/a.txt"]);
+    assert_eq!(world.text("packages/web/b.txt/new.txt").as_deref(), Some("theirs\n"));
+}
+
+#[test]
+fn given_folder_that_became_another_repository_when_going_back_then_nothing_is_written_into_it() {
+    // Given
+    let world = World::new();
+    let then = world.save(0);
+    std::fs::remove_dir_all(world.tree.join("packages/web")).unwrap();
+    std::fs::create_dir_all(world.tree.join("packages/web")).unwrap();
+    git(&world.tree.join("packages/web"), &["init", "-q", "-b", "main"]);
+    let now = world.save(1);
+
+    // When
+    let refused = world.back(&now, &then).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("packages/web is another repository by now"), "{refused}");
+    assert_eq!(world.text("packages/web/a.txt"), None);
+}
+
+#[test]
 fn given_committed_file_that_is_closed_to_others_when_it_comes_back_then_it_is_closed() {
     // Given
     let world = World::new();

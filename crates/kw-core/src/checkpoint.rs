@@ -14,7 +14,7 @@ pub const BATCH: u32 = 25;
 /// So between 50 and 75 are kept.
 const BATCHES: u32 = 3;
 /// Files closed to others whose modes are noted one by one.
-pub const MOST_CLOSED: usize = 1000;
+pub const MOST_CLOSED: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
