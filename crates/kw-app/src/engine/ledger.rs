@@ -11,7 +11,6 @@ use kw_core::project::Workspace;
 use super::Engine;
 use crate::api::Failure;
 use crate::ledger::Place;
-use crate::rewinds::Turned;
 
 impl Engine {
     /// Reads the conversations of agents whose turns are over.
@@ -19,16 +18,20 @@ impl Engine {
         let view = self.view();
         self.ledger.keep_only(&view.projects.iter().map(|project| project.id.clone()).collect::<HashSet<_>>());
         let agents = self.sessions.agents();
+        for (agent, conversation) in agents.take_left() {
+            self.ledger.left(agent, conversation);
+        }
         let mut is_new = false;
         for agent in self.ledger.due(agents.all(), agents.now()) {
             let workspace = view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
             // A worktree can go before the last words of its agent were read.
             let place = workspace.map(Place::of).or_else(|| self.ledger.place(&agent.id));
-            if let Some(place) = place {
-                // It is read again after the next turn.
-                is_new |= self.read_costs(&agent, &place).unwrap_or_default();
+            let result = place.map_or(Ok(false), |place| self.read_costs(&agent, &place));
+            // What could not be saved is tried again the next time.
+            if let Ok(has_more) = result {
+                is_new |= has_more;
+                self.ledger.was_read(&agent.id, agents.now());
             }
-            self.ledger.was_read(&agent.id, agents.now());
         }
         self.note_checks();
         if is_new {
@@ -67,12 +70,14 @@ impl Engine {
         Ok(is_new)
     }
 
-    pub(super) fn note_turn(&self, agent: &Agent, workspace: &Workspace, turned: &Turned) {
+    pub(super) fn note_turn(&self, agent: &Agent, workspace: &Workspace, lines: u32) {
         let at = agent.ended_at.unwrap_or(agent.status.since).min(self.sessions.agents().now());
+        // A checkpoint keeps files without the filters of git, so its tree is not the one a check has. Without a tree, no
+        // check is about this turn.
+        let taken = self.checks.bench(&workspace.path).ok().and_then(|bench| bench.take(&workspace.path).ok());
+        let tree = taken.map(|taken| taken.tree);
         // Only the statistics miss it.
-        let _ = self
-            .ledger
-            .change(agent, &Place::of(workspace), |entry| entry.course.turned(turned.lines, &turned.tree, at));
+        let _ = self.ledger.change(agent, &Place::of(workspace), |entry| entry.course.turned(lines, tree, at));
     }
 
     /// The user has sent remarks about changes to an agent.

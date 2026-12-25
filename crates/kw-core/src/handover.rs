@@ -56,7 +56,7 @@ impl Talk {
                     turn.said.pop_front();
                 }
             }
-            Record::Spent(_) => {}
+            Record::Spent(_) | Record::Opened => {}
         }
     }
 

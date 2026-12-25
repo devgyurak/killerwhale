@@ -91,23 +91,31 @@ pub struct Part {
     pub bill: Bill,
 }
 
+/// From one time to another, with both.
+pub type Span = (Millis, Millis);
+
+fn covers(spans: &[Span], at: Millis) -> bool {
+    spans.iter().any(|(from, until)| (*from..=*until).contains(&at))
+}
+
 /// What one agent has used in one conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Talk {
     pub conversation: String,
     /// What is older belongs to somebody else.
     pub from: Millis,
-    /// The time of the latest answer that counts.
-    pub until: Millis,
+    /// When the answers that count were given. No other agent has one of the same conversation in between.
+    #[serde(default)]
+    pub spans: Vec<Span>,
     /// The turns that count, by their hashes. Only of agents that write a copy of a conversation with other times.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<u64>,
     pub parts: Vec<Part>,
     /// Changes with everything that it was made from.
     pub seen: u64,
-    /// Some of it has turned out to be somebody else's.
+    /// When the answers were given that others have counted.
     #[serde(skip)]
-    pub is_less: bool,
+    pub taken: Vec<Millis>,
 }
 
 /// The same in every version, because it is stored (FNV-1a).
@@ -115,107 +123,172 @@ fn hash_of(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// Which part of a conversation is an agent's own. Others may have had it before, and a copy of a conversation begins with
-/// everything that was in the first one.
+/// Which part of a conversation is an agent's own. Others may have had it before or meanwhile, and a copy of a conversation
+/// begins with everything that was in the first one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Share {
     pub from: Millis,
     /// When the agent ended.
     pub until: Option<Millis>,
+    /// When others have used the same conversation.
+    pub theirs: Vec<Span>,
     /// Turns that others have counted already.
-    pub taken: BTreeSet<u64>,
+    pub taken: BTreeMap<u64, Claim>,
 }
+
+/// What another agent has counted of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Claim {
+    /// When that agent began, if it came later.
+    pub since: Millis,
+    /// It has a copy, with everything that was in the turn when the copy was made.
+    pub is_copy: bool,
+}
+
+impl Claim {
+    /// `begun` is when the turn began in this conversation. One that began before the other agent goes on here.
+    fn covers(self, begun: Millis, at: Millis) -> bool {
+        begun >= self.since || self.is_copy && at < self.since
+    }
+}
+
+/// One request in one file. Each file counts its own.
+type Request = (u32, u32);
 
 struct Own {
     spend: Spend,
-    /// How many requests came before it.
-    request: u32,
+    request: Request,
 }
 
 /// Adds up what an agent has used in a conversation.
 pub struct Meter {
     share: Share,
-    before: HashMap<String, Spend>,
+    /// How far each answer has come, whoever it belongs to. Some agents write down the sum of everything so far.
+    reached: HashMap<String, Spend>,
     own: HashMap<String, Own>,
     unnamed: Vec<Own>,
+    times: Vec<Millis>,
     turns: BTreeSet<u64>,
-    requests: u32,
-    has_taken: bool,
+    /// When each turn began, whoever it belongs to.
+    begun: HashMap<u64, Millis>,
+    taken: Vec<Millis>,
+    now: Request,
 }
 
-fn grow(known: &mut Spend, spend: &Spend) {
-    known.tokens = known.tokens.most(spend.tokens);
-    known.micros = known.micros.max(spend.micros);
+fn less(micros: Option<u64>, before: Option<u64>) -> Option<u64> {
+    micros.map(|micros| micros.saturating_sub(before.unwrap_or_default()))
+}
+
+fn more(one: Option<u64>, other: Option<u64>) -> Option<u64> {
+    one.zip(other).map(|(one, other)| one.saturating_add(other)).or(one).or(other)
 }
 
 impl Meter {
     pub fn new(share: Share) -> Self {
-        let (before, own) = (HashMap::new(), HashMap::new());
-        Self { share, before, own, unnamed: Vec::new(), turns: BTreeSet::new(), requests: 0, has_taken: false }
+        Self {
+            share,
+            reached: HashMap::new(),
+            own: HashMap::new(),
+            unnamed: Vec::new(),
+            times: Vec::new(),
+            turns: BTreeSet::new(),
+            begun: HashMap::new(),
+            taken: Vec::new(),
+            now: (0, 0),
+        }
     }
 
     pub fn add(&mut self, record: Record) {
-        let spend = match record {
-            Record::Asked(_) => {
-                self.requests += 1;
-                return;
-            }
-            Record::Said { .. } => return,
-            Record::Spent(spend) => spend,
-        };
-        // Without a time it can only be taken for its own.
-        let at = spend.at.unwrap_or(self.share.from);
-        let turn = spend.turn.as_deref().map(hash_of);
-        let is_taken = turn.is_some_and(|turn| self.share.taken.contains(&turn));
-        self.has_taken |= is_taken;
-        if is_taken || self.share.until.is_some_and(|until| at > until) {
-            return;
-        }
-        let key = spend.key.clone();
-        if at < self.share.from {
-            if let Some(key) = key {
-                self.before.entry(key).and_modify(|known| grow(known, &spend)).or_insert(spend);
-            }
-            return;
-        }
-        self.turns.extend(turn);
-        let own = Own { spend, request: self.requests };
-        match key {
-            Some(key) => match self.own.get_mut(&key) {
-                Some(known) => grow(&mut known.spend, &own.spend),
-                None => {
-                    self.own.insert(key, own);
-                }
-            },
-            None => self.unnamed.push(own),
+        match record {
+            Record::Asked(_) => self.now.1 += 1,
+            Record::Opened => self.now = (self.now.0 + 1, 0),
+            Record::Said { .. } => {}
+            Record::Spent(spend) => self.spent(spend),
         }
     }
 
-    pub fn talk(self, conversation: &str, stints: &[Stint], seen: u64) -> Talk {
-        let Self { share, before, own, unnamed, turns, has_taken, .. } = self;
-        let named = own.into_iter().map(|(key, mut own)| {
-            // Some agents write down the sum of everything so far.
-            if let Some(before) = before.get(&key) {
-                let spend = &mut own.spend;
-                spend.tokens = spend.tokens.minus(before.tokens);
-                spend.micros = spend.micros.map(|micros| micros.saturating_sub(before.micros.unwrap_or_default()));
+    fn spent(&mut self, mut spend: Spend) {
+        let turn = spend.turn.as_deref().map(hash_of);
+        // Without a time it can only be taken for its own.
+        let at = spend.at.unwrap_or(self.share.from);
+        let begun = turn.map_or(at, |turn| *self.begun.entry(turn).or_insert(at));
+        let claim = turn.and_then(|turn| self.share.taken.get(&turn));
+        let is_taken = claim.is_some_and(|claim| claim.covers(begun, at))
+            || spend.at.is_some_and(|at| covers(&self.share.theirs, at));
+        if let Some(key) = &spend.key {
+            let grown = spend.clone();
+            match self.reached.get_mut(key) {
+                Some(reached) => {
+                    spend.tokens = spend.tokens.minus(reached.tokens);
+                    spend.micros = less(spend.micros, reached.micros);
+                    reached.tokens = reached.tokens.most(grown.tokens);
+                    reached.micros = reached.micros.max(grown.micros);
+                }
+                None => {
+                    self.reached.insert(key.clone(), grown);
+                }
             }
-            own
-        });
-        let all: Vec<_> = named.chain(unnamed).collect();
+        }
+        if at < self.share.from || self.share.until.is_some_and(|until| at > until) {
+            return;
+        }
+        if is_taken {
+            self.taken.push(at);
+            return;
+        }
+        // Two that claim the same turn would each leave it to the other one.
+        self.turns.extend(turn.filter(|_| claim.is_none()));
+        if spend.tokens.sum() == 0 && spend.micros.unwrap_or_default() == 0 {
+            return;
+        }
+        self.times.push(at);
+        let own = Own { spend, request: self.now };
+        let Some(key) = own.spend.key.clone() else { return self.unnamed.push(own) };
+        match self.own.get_mut(&key) {
+            Some(known) => {
+                known.spend.tokens = known.spend.tokens.plus(own.spend.tokens);
+                known.spend.micros = more(known.spend.micros, own.spend.micros);
+            }
+            None => {
+                self.own.insert(key, own);
+            }
+        }
+    }
+
+    fn spans(&self) -> Vec<Span> {
+        let mut times = self.times.clone();
+        times.sort_unstable();
+        times.dedup();
+        let mut spans: Vec<Span> = Vec::new();
+        for at in times {
+            let is_next = |last: &&mut Span| !self.share.theirs.iter().any(|(from, _)| (last.1..=at).contains(from));
+            match spans.last_mut().filter(is_next) {
+                Some(last) => last.1 = at,
+                None => spans.push((at, at)),
+            }
+        }
+        spans
+    }
+
+    pub fn talk(self, conversation: &str, stints: &[Stint], seen: u64) -> Talk {
+        let spans = self.spans();
+        let all: Vec<_> = self.own.into_values().chain(self.unnamed).collect();
         let is_in = |stint: &Stint, own: &Own| {
             own.spend.at.is_some_and(|at| at >= stint.from && stint.until.is_none_or(|until| at <= until))
         };
-        // A worker reports in the middle of an answer, and the rest of that answer is still for its task.
-        let last_request = |stint: &Stint| {
+        // A worker reports in the middle of an answer, and the rest of that answer is still for its task. The same goes for
+        // each of its subagents.
+        let last_requests = |stint: &Stint| {
             // Without any request nobody can tell where an answer ends.
-            all.iter().filter(|own| own.request > 0 && is_in(stint, own)).map(|own| own.request).max()
+            let own = all.iter().filter(|own| own.request.1 > 0 && is_in(stint, own)).map(|own| own.request);
+            // The last one of each file stays.
+            own.collect::<BTreeSet<_>>().into_iter().collect::<BTreeMap<_, _>>()
         };
-        let last_requests: Vec<_> = stints.iter().map(last_request).collect();
+        let last_requests: Vec<_> = stints.iter().map(last_requests).collect();
         let mut bills: BTreeMap<Option<TaskId>, Bill> = BTreeMap::new();
         for own in &all {
-            let is_rest = |stint: &Stint, last: &Option<u32>| {
-                *last == Some(own.request) && own.spend.at.is_some_and(|at| at >= stint.from)
+            let is_rest = |stint: &Stint, last: &BTreeMap<u32, u32>| {
+                last.get(&own.request.0) == Some(&own.request.1) && own.spend.at.is_some_and(|at| at >= stint.from)
             };
             let known = stints.iter().zip(&last_requests).rev();
             let found = known.clone().find(|(stint, _)| is_in(stint, own));
@@ -225,12 +298,12 @@ impl Meter {
         let parts = bills.into_iter().filter(|(_, bill)| !bill.is_empty()).map(|(task, bill)| Part { task, bill });
         Talk {
             conversation: conversation.to_owned(),
-            from: share.from,
-            until: all.iter().filter_map(|own| own.spend.at).max().unwrap_or_default(),
-            turns: turns.into_iter().collect(),
+            from: self.share.from,
+            spans,
+            turns: self.turns.into_iter().collect(),
             parts: parts.collect(),
             seen,
-            is_less: has_taken,
+            taken: self.taken,
         }
     }
 }
@@ -248,7 +321,7 @@ pub struct Course {
     pub check: Option<bool>,
     /// When its last turn with changes was over.
     pub rested: Option<Millis>,
-    /// The files as they were then.
+    /// The files as they were then, taken like those of a check.
     #[serde(default)]
     pub tree: Option<String>,
 }
@@ -292,12 +365,12 @@ impl Entry {
         let known = known.map(|at| self.talks.remove(at));
         if let Some(known) = known
             && known.from == talk.from
-            && !talk.is_less
+            && !talk.taken.iter().any(|at| covers(&known.spans, *at))
             && known.bill().tokens.sum() > talk.bill().tokens.sum()
         {
             talk = Talk { seen: talk.seen, ..known };
         }
-        self.talks.push(Talk { is_less: false, ..talk });
+        self.talks.push(Talk { taken: Vec::new(), ..talk });
     }
 }
 
@@ -310,39 +383,49 @@ pub fn share_of<'a>(
     until: Option<Millis>,
     conversation: &str,
 ) -> Share {
-    let mut share = Share { from: began.saturating_sub(NOTICED), until, taken: BTreeSet::new() };
+    let mut share = Share { from: began.saturating_sub(NOTICED), until, theirs: Vec::new(), taken: BTreeMap::new() };
     for other in others {
         let is_own = other.agent == *agent;
-        // Of two at the same time the first one has everything.
-        if !is_own && (other.began, &other.agent) > (began, agent) {
-            continue;
-        }
+        // One that came later can only have what is newer than itself, also when it was read before this one.
+        let is_later = !is_own && (other.began, &other.agent) > (began, agent);
+        let since = if is_later { other.began } else { 0 };
         for talk in &other.talks {
             let is_same = talk.conversation == conversation;
             if is_own && is_same {
                 share.from = share.from.max(talk.from);
                 continue;
             }
-            share.taken.extend(&talk.turns);
-            // It had this conversation before, or this one may be a copy of the one it comes from.
-            if is_same || is_own && other.talk(conversation).is_none() {
-                share.from = share.from.max(talk.until + 1);
+            for turn in &talk.turns {
+                let claim = Claim { since, is_copy: !is_same };
+                let merge = |known: &mut Claim| {
+                    *known = Claim { since: since.min(known.since), is_copy: known.is_copy || claim.is_copy };
+                };
+                share.taken.entry(*turn).and_modify(merge).or_insert(claim);
+            }
+            if is_same {
+                share.theirs.extend(&talk.spans);
+            }
+            // This one may be a copy of the one it comes from.
+            if is_own && other.talk(conversation).is_none() {
+                let last = talk.spans.last().map_or(0, |(_, until)| until + 1);
+                share.from = share.from.max(last);
             }
         }
     }
+    share.theirs.sort_unstable();
     share
 }
 
 impl Course {
-    /// `tree` is what git calls the content of the worktree after the turn.
-    pub fn turned(&mut self, lines: u32, tree: &str, at: Millis) {
+    /// `tree` is what git calls the content of the worktree after the turn, if that is known.
+    pub fn turned(&mut self, lines: u32, tree: Option<String>, at: Millis) {
         if lines == 0 {
             return;
         }
         let sum = if self.reviewed.is_some() { &mut self.corrected } else { &mut self.written };
         *sum = sum.saturating_add(lines);
         self.rested = Some(at);
-        self.tree = Some(tree.to_owned());
+        self.tree = tree;
     }
 
     /// Remarks about nothing it has done are only a prompt.
@@ -533,7 +616,8 @@ mod tests {
 
     /// A conversation of an agent that ran from 100 s to 200 s.
     fn metered(records: impl IntoIterator<Item = Record>, stints: &[Stint]) -> Outputs {
-        let mut meter = Meter::new(Share { from: 95_000, until: Some(200_000), taken: BTreeSet::new() });
+        let mut meter =
+            Meter::new(Share { from: 95_000, until: Some(200_000), theirs: Vec::new(), taken: BTreeMap::new() });
         records.into_iter().for_each(|record| meter.add(record));
         meter.talk("talk", stints, 0).parts.into_iter().map(|part| (part.task, part.bill.tokens.output)).collect()
     }
@@ -598,6 +682,25 @@ mod tests {
         assert_eq!(parts, [(None, 300), (Some(TaskId::new("one")), 21)]);
     }
 
+    #[test]
+    fn given_worker_with_a_subagent_when_its_terminal_is_used_again_then_the_task_pays_for_neither() {
+        // Given
+        let stints = [Stint { task: TaskId::new("one"), from: 100_000, until: Some(110_000) }];
+        let own = |at, output| Record::Spent(spend(None, at, output));
+        let asked = || Record::Asked("more".into());
+        let main = [asked(), own(105_000, 1), own(111_000, 20), asked(), own(120_000, 300)];
+        let helpers = [
+            [Record::Opened, asked(), own(109_000, 4000), own(112_000, 50_000)],
+            [Record::Opened, asked(), own(121_000, 600_000), own(122_000, 7_000_000)],
+        ];
+
+        // When
+        let parts = metered(main.into_iter().chain(helpers.into_iter().flatten()), &stints);
+
+        // Then
+        assert_eq!(parts, [(None, 7_600_300), (Some(TaskId::new("one")), 54_021)]);
+    }
+
     /// Reads a conversation for an agent, as the daemon does, and tells what it has used by then.
     fn read(entries: &mut [Entry], at: usize, conversation: &str, records: &[Record]) -> u64 {
         let agent = entries[at].agent.clone();
@@ -642,7 +745,54 @@ mod tests {
         let second = read(&mut entries, 1, "talk", &records);
 
         // Then
-        assert_eq!((early, first, second), (20, 20, 10));
+        assert_eq!((early, first, second), (20, 10, 20));
+    }
+
+    #[test]
+    fn given_two_agents_that_take_turns_in_a_conversation_when_adding_up_then_nothing_counts_twice() {
+        // Given
+        let mut entries = [began("older", 100_000), began("newer", 200_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let records = [own("1", 110_000), own("2", 210_000), own("3", 220_000), own("4", 230_000), own("5", 240_000)];
+
+        // When
+        let turns = [(0, 1), (1, 3), (0, 4), (1, 5), (0, 5), (1, 5)];
+        let sums = turns.map(|(agent, written)| read(&mut entries, agent, "talk", &records[..written]));
+
+        // Then
+        assert_eq!(sums, [10, 20, 20, 30, 20, 30]);
+    }
+
+    #[test]
+    fn given_older_agent_that_goes_on_in_the_conversation_of_a_newer_one_when_adding_up_then_only_the_rest_is_its_own()
+    {
+        // Given
+        let mut entries = [began("older", 100_000), began("newer", 200_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let theirs = [own("1", 210_000), own("2", 220_000), own("3", 230_000)];
+
+        // When
+        let first = read(&mut entries, 0, "own", &[own("0", 110_000)]);
+        let newer = read(&mut entries, 1, "theirs", &theirs[..2]);
+        let both = read(&mut entries, 0, "theirs", &theirs);
+
+        // Then
+        assert_eq!((first, newer, both), (10, 20, 20));
+    }
+
+    #[test]
+    fn given_sums_that_two_agents_have_raised_when_adding_up_then_each_pays_for_its_steps() {
+        // Given
+        let mut entries = [began("older", 100_000), began("newer", 200_000)];
+        let sum = |at, output| Record::Spent(spend(Some("all"), at, output));
+        let records = [sum(110_000, 10), sum(210_000, 15), sum(220_000, 115)];
+
+        // When
+        let turns = [(0, 1), (1, 2), (0, 3), (1, 3)];
+        let sums = turns.map(|(agent, written)| read(&mut entries, agent, "talk", &records[..written]));
+
+        // Then
+        assert_eq!(sums, [10, 5, 110, 5]);
     }
 
     #[test]
@@ -660,7 +810,41 @@ mod tests {
         let second = [&copy[..2], &copy].map(|records| read(&mut entries, 1, "copy", records));
 
         // Then
-        assert_eq!((early, first, second), (20, 20, [0, 10]));
+        assert_eq!((early, first, second), (20, 0, [20, 30]));
+    }
+
+    #[test]
+    fn given_copy_that_was_made_in_the_middle_of_a_turn_when_adding_up_then_the_rest_of_it_counts_for_the_first_agent()
+    {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |turn: &str, at| {
+            Record::Spent(Spend { turn: Some(turn.into()), ..spend(Some(&format!("{turn} {at}")), at, 10) })
+        };
+        let first = [own("1", 110_000), own("1", 210_000), own("1", 220_000)];
+        let copy = [own("1", 201_000), own("2", 202_000)];
+
+        // When
+        let sums = [(1, &copy[..]), (0, &first[..]), (1, &copy[..]), (0, &first[..])];
+        let sums = sums.map(|(agent, records)| read(&mut entries, agent, ["talk", "copy"][agent], records));
+
+        // Then
+        assert_eq!(sums, [20, 20, 20, 20]);
+    }
+
+    #[test]
+    fn given_answer_right_before_another_agent_is_noticed_when_adding_up_then_only_one_of_them_pays_for_it() {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let records = [own("1", 110_000), own("2", 199_000), own("3", 205_000)];
+
+        // When
+        let later = read(&mut entries, 1, "talk", &records);
+        let first = read(&mut entries, 0, "talk", &records);
+
+        // Then
+        assert_eq!((later, first), (20, 10));
     }
 
     #[test]
@@ -771,9 +955,9 @@ mod tests {
         let mut reviewed = entry("a", AgentKind::Claude, None);
         reviewed.course = Course::default();
         reviewed.course.review(1);
-        reviewed.course.turned(200, "after", 2);
+        reviewed.course.turned(200, Some("after".into()), 2);
         reviewed.course.review(3);
-        reviewed.course.turned(50, "later", 4);
+        reviewed.course.turned(50, Some("later".into()), 4);
         reviewed.course.check = Some(true);
         let mut failed = entry("b", AgentKind::Claude, Some(5));
         failed.course.check = Some(false);

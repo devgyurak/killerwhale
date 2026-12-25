@@ -270,7 +270,10 @@ pub(crate) fn read(
         return Ok(false);
     }
     let files = all_files(folders, kind, id);
-    for path in files.iter().take(if whole { usize::MAX } else { 1 }) {
+    for (at, path) in files.iter().take(if whole { usize::MAX } else { 1 }).enumerate() {
+        if at > 0 {
+            each(Record::Opened);
+        }
         let mut reader = Reader::new(kind);
         let result = match extension_is(path, "json") {
             true => read_whole(path, &mut reader, each),
@@ -368,7 +371,8 @@ mod tests {
         let whole = asked(home.path(), AgentKind::Claude, "talk-1", true);
 
         // Then
-        assert_eq!((alone, whole.len()), (vec![Record::Asked("mend it".into())], 2));
+        assert_eq!(alone, [Record::Asked("mend it".into())]);
+        assert_eq!((whole.len(), &whole[1]), (3, &Record::Opened));
     }
 
     #[test]

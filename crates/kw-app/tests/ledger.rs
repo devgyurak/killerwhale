@@ -122,3 +122,39 @@ fn given_worktree_that_is_gone_when_asking_then_its_cost_is_known_until_the_proj
     // Then
     assert_eq!((there, counts), (0, [1, 0]));
 }
+
+#[test]
+fn given_agent_that_was_in_three_conversations_since_the_last_look_when_reading_then_each_is_read_once() {
+    // Given
+    let ledger = ledger(&Arc::default(), 10 * SECOND);
+    let now = Agent { conversation: Some("talk-4".into()), ..agent(30 * SECOND, None) };
+    let left = ["talk-1", "talk-2", "talk-4", "talk-2", "talk-3"];
+
+    // When
+    left.into_iter().for_each(|conversation| ledger.left(now.id.clone(), conversation.into()));
+    let first = ledger.conversations(&now);
+    ledger.was_read(&now.id, 32 * SECOND);
+    let second = ledger.conversations(&now);
+
+    // Then
+    assert_eq!(first, ["talk-1", "talk-2", "talk-3", "talk-4"]);
+    assert_eq!(second, ["talk-1", "talk-4"]);
+}
+
+#[test]
+fn given_conversation_without_anything_of_the_agent_when_it_has_not_changed_then_it_is_known_until_the_agent_goes() {
+    // Given
+    let ledger = Ledger::open(Arc::<MemoryStore>::default());
+    let own = agent(0, None);
+    let talk = Talk { conversation: "talk-1".into(), seen: 5, ..Talk::default() };
+    ledger.due(vec![own.clone()], SECOND);
+
+    // When
+    let is_new = ledger.note(&own, &Place::of(&workspace()), talk).unwrap();
+    let known = [5, 6].map(|seen| ledger.has_seen(&own.id, "talk-1", seen));
+    ledger.due(Vec::new(), MINUTE);
+
+    // Then
+    assert_eq!((is_new, known), (false, [true, false]));
+    assert!(!ledger.has_seen(&own.id, "talk-1", 5));
+}

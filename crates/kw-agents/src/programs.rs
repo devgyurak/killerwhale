@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{AgentHooks, AgentKind};
@@ -21,11 +21,33 @@ use crate::{claude, codex};
 
 /// Startup files of a shell can be slow.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a shell is left alone that has not answered.
+const SILENT: Duration = Duration::from_secs(60);
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
 /// Where programs often are, for when the shell of the user does not tell.
 const FOLDERS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 const HOME_FOLDERS: &[&str] = &[".local/bin", ".grok/bin", ".bun/bin", ".cargo/bin"];
+
+/// What a shell has told, and when. One that did not answer is asked again, but not at once.
+#[derive(Default)]
+pub struct Theirs(Mutex<Option<(Instant, Option<Arc<Variables>>)>>);
+
+type Variables = HashMap<OsString, OsString>;
+
+impl Theirs {
+    fn get(&self, ask: impl FnOnce() -> std::io::Result<Vec<(OsString, OsString)>>) -> Arc<Variables> {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*known {
+            Some((_, Some(told))) => return told.clone(),
+            Some((at, None)) if at.elapsed() < SILENT => return Arc::default(),
+            _ => {}
+        }
+        let told = ask().ok().map(|all| Arc::new(all.into_iter().collect::<Variables>()));
+        *known = Some((Instant::now(), told.clone()));
+        told.unwrap_or_default()
+    }
+}
 
 pub struct Programs {
     /// The `kw` program.
@@ -34,7 +56,7 @@ pub struct Programs {
     pub home: PathBuf,
     pub shell: LoginShell,
     /// What the user has set for their terminals, once somebody had to ask.
-    pub theirs: OnceLock<HashMap<OsString, OsString>>,
+    pub theirs: Theirs,
 }
 
 impl Programs {
@@ -45,9 +67,9 @@ impl Programs {
     }
 
     /// An application does not get what the user has set for their terminals. To ask starts a shell, so it is done once.
-    fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + '_ {
-        let theirs = self.theirs.get_or_init(|| self.shell.variables().unwrap_or_default().into_iter().collect());
-        |name| theirs.get(OsStr::new(name)).cloned()
+    fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let theirs = self.theirs.get(|| self.shell.variables());
+        move |name| theirs.get(OsStr::new(name)).cloned()
     }
 
     fn is_in_a_usual_folder(&self, program: &str) -> bool {
@@ -170,5 +192,28 @@ impl AgentPrograms for Programs {
             AgentKind::Gemini => Err("it does not tell other programs".into()),
             AgentKind::Pi => Err("it has no plan of its own".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told() -> std::io::Result<Vec<(OsString, OsString)>> {
+        Ok(vec![("CODEX_HOME".into(), "/data/codex".into())])
+    }
+
+    #[test]
+    fn given_shell_that_did_not_answer_when_asking_again_then_it_gets_some_time_and_then_another_try() {
+        // Given
+        let silent = |ago| Theirs(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None))));
+        let (just_now, before) = (silent(Duration::ZERO), silent(SILENT));
+
+        // When
+        let found = [&just_now, &before].map(|theirs| theirs.get(told).len());
+        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).len();
+
+        // Then
+        assert_eq!((found, later), ([0, 1], 1));
     }
 }

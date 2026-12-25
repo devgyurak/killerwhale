@@ -6,10 +6,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kw_agents::{LoginShell, Programs};
+use kw_agents::{LoginShell, Programs, Theirs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
@@ -117,7 +117,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         cli: std::env::current_exe()?,
         home: home.to_path_buf(),
         shell: LoginShell::of_user(),
-        theirs: OnceLock::default(),
+        theirs: Theirs::default(),
     });
     let ports = Ports {
         store,
