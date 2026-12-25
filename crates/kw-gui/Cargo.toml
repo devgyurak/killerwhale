@@ -44,6 +44,10 @@ rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+# Tells whether the user wants less motion.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true
+
 # Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple.workspace = true

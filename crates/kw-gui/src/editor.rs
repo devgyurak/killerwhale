@@ -26,11 +26,12 @@ use kw_core::ui::Draft;
 use kw_lsp::{Ability, path_of};
 use lsp_types::{ShowDocumentParams, TextEdit};
 
+use crate::assets::{CLOSE, MINUS, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 pub const CONTEXT: &str = "File";
 /// How soon unsaved text is kept for the next start.
@@ -787,7 +788,14 @@ impl FileView {
     }
 
     fn small(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Div> {
-        let button = div().id(id).flex_none().px(px(8.0)).py(px(2.0)).border_1().border_color(palette.line);
+        let button = div()
+            .id(id)
+            .flex_none()
+            .px(px(8.0))
+            .py(px(2.0))
+            .border_1()
+            .rounded(theme::ROUND)
+            .border_color(palette.line);
         button.cursor_pointer().hover(|style| style.bg(palette.hover)).child(label)
     }
 
@@ -797,7 +805,7 @@ impl FileView {
         let Shown::Text(open) = &self.shown else { return None };
         let row = |text: SharedString| {
             let row = div().flex().flex_none().flex_wrap().items_center().gap(px(8.0)).px(px(12.0)).py(px(6.0));
-            let row = row.bg(palette.panel).border_b_1().border_color(palette.line).text_size(px(12.0));
+            let row = row.bg(palette.panel).border_b_1().border_color(palette.line).text_size(theme::BODY);
             row.child(palette.mark(kw_core::graph::NodeState::Failed))
                 .child(div().flex_1().min_w(px(200.0)).child(text))
         };
@@ -871,7 +879,7 @@ impl FileView {
             own.rows[range].iter().map(&line).collect::<Vec<_>>()
         });
         let list = list.track_scroll(&self.scroll).size_full();
-        let title = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(px(11.0)).text_color(palette.dim);
+        let title = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(theme::SMALL).text_color(palette.dim);
         div()
             .size_full()
             .flex()
@@ -881,12 +889,16 @@ impl FileView {
             .into_any_element()
     }
 
+    fn drawn(sign: &'static str, color: gpui::Hsla) -> Div {
+        div().flex().flex_none().items_center().child(icon(sign, px(12.0), color))
+    }
+
     /// The mark of a problem. Each has its own shape, like the states of agents.
     fn sign(severity: DiagnosticSeverity, palette: Palette) -> Div {
         let (sign, color) = match severity {
-            DiagnosticSeverity::Error => ("\u{d7}", palette.danger),
+            DiagnosticSeverity::Error => return Self::drawn(CLOSE, palette.danger),
             DiagnosticSeverity::Warning => ("\u{25b3}", palette.text),
-            DiagnosticSeverity::Info | DiagnosticSeverity::Hint => ("\u{2013}", palette.dim),
+            DiagnosticSeverity::Info | DiagnosticSeverity::Hint => return Self::drawn(MINUS, palette.dim),
         };
         div().flex_none().text_color(color).child(sign)
     }
@@ -896,7 +908,7 @@ impl FileView {
         let palette = Palette::get(cx);
         let problem = self.problem_here(cx)?;
         let row = div().flex().flex_none().gap(px(8.0)).px(px(12.0)).py(px(4.0)).bg(palette.panel);
-        let row = row.border_t_1().border_color(palette.line).text_size(px(12.0)).max_h(px(120.0)).overflow_hidden();
+        let row = row.border_t_1().border_color(palette.line).text_size(theme::BODY).max_h(px(120.0)).overflow_hidden();
         let source = [problem.source.clone(), problem.code.clone()].into_iter().flatten();
         let source = source.map(String::from).collect::<Vec<_>>().join(" ");
         Some(
@@ -940,7 +952,7 @@ impl FileView {
             .bg(palette.panel)
             .border_t_1()
             .border_color(palette.line)
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.dim)
             // In a narrow place the state of the language server gives way first.
             .child(div().flex_1().min_w(px(72.0)).truncate().child(self.path.display().to_string()))

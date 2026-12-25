@@ -20,7 +20,7 @@ use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::{Shell, no_dialog};
 use crate::store::Connection;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -275,8 +275,8 @@ impl Shell {
                 Step::Project => "Project",
             };
             let dim = if at == open.at { palette.text } else { palette.faint };
-            mark.child(div().h(px(2.0)).w_full().bg(color))
-                .child(div().text_size(px(11.0)).text_color(dim).child(format!("{} {name}", at + 1)))
+            mark.child(div().h(px(2.0)).w_full().rounded_full().bg(color))
+                .child(div().text_size(theme::SMALL).text_color(dim).child(format!("{} {name}", at + 1)))
                 .when(is_past, |mark| {
                     mark.cursor_pointer()
                         .on_click(cx.listener(move |shell, _, _, cx| shell.change_welcome(cx, |open| open.at = at)))
@@ -298,10 +298,11 @@ impl Shell {
                     .flex_col()
                     .gap(px(6.0))
                     .children(
-                        (open.at == 0)
-                            .then(|| div().text_size(px(11.0)).text_color(palette.dim).child("Welcome to killerwhale")),
+                        (open.at == 0).then(|| {
+                            div().text_size(theme::SMALL).text_color(palette.dim).child("Welcome to killerwhale")
+                        }),
                     )
-                    .child(div().text_size(px(24.0)).child(step.title()))
+                    .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(step.title()))
                     .child(div().text_color(palette.dim).child(step.about())),
             )
             .child(div().id("welcome-content").min_h(px(210.0)).max_h(px(380.0)).overflow_y_scroll().child(content))
@@ -365,6 +366,7 @@ impl Shell {
                 .px(px(12.0))
                 .py(px(8.0))
                 .border_1()
+                .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
                 .when(is_chosen, |choice| choice.bg(palette.selected))
                 .cursor_pointer()
@@ -375,7 +377,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .child(div().text_color(if is_there { palette.text } else { palette.dim }).child(name))
-                        .child(div().text_size(px(11.0)).text_color(palette.faint).child(about)),
+                        .child(div().text_size(theme::SMALL).text_color(palette.faint).child(about)),
                 )
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.change_welcome(cx, |open| open.chosen = Some(own));

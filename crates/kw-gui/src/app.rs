@@ -9,6 +9,7 @@ use crate::faces::from_github;
 use crate::ghostty::{Places, Settings};
 use crate::languages::Installed;
 use crate::link::{Backend, Daemon};
+use crate::motion;
 use crate::shell::{Quit, Shell, bindings};
 use crate::store::Store;
 use crate::theme::Palette;
@@ -121,6 +122,7 @@ fn open_window(daemon: Arc<dyn Backend>, places: Places, ui: &Ui, is_shown: bool
             let mut shell = Shell::new(store, settings, starter, window, cx);
             shell.follow_ghostty(places, cx);
             shell.follow_menus(cx);
+            shell.follow_motion(motion::is_unwanted, cx);
             shell
         });
         let (handle, to) = (window.window_handle(), shell.downgrade());

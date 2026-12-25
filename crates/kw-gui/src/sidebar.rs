@@ -20,17 +20,17 @@ use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 use kw_core::pull_request::{PullAnswer, PullRequest};
 use kw_core::source_control::Digest;
 
-use crate::assets::{FOLDER, REFRESH, arrow, icon, icon_of};
+use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
 use crate::outcomes::{Tone, describe, open_pull, parts, pull_part, tone_of};
 use crate::panes::Ghost;
 use crate::shell::{Shell, gives_way};
 use crate::store::{HISTORY, Shelf, now, state_of};
-use crate::theme::{Palette, doing};
+use crate::theme::{self, Palette, doing};
+use crate::tool::tool;
 
-const STRIP: Pixels = px(26.0);
-/// From here on there is room for what an agent did lately.
+/// From here on there is room for how long an agent has waited, beside what it waits for.
 const WIDE: Pixels = px(340.0);
 
 /// A project while it is dragged.
@@ -78,27 +78,26 @@ pub fn spans(changes: &[(Millis, NodeState)], now: Millis) -> Vec<(f32, f32, Nod
     all.filter(|(from, to, _)| to > from).collect()
 }
 
-/// What an agent did in the last half hour: a low line at rest, a high one at work.
+/// Rows end this far from the edge, so that one sees which is chosen without a band across the sidebar.
+const MARGIN: Pixels = px(6.0);
+
+/// What an agent did in the last half hour, as a thin line below its name. Hardly to be seen where it rested.
 fn strip(changes: Vec<(Millis, NodeState)>, palette: Palette) -> impl IntoElement {
     let spans = spans(&changes, now());
     let draw = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut gpui::App| {
         for (from, to, state) in spans {
-            let height = match state {
-                NodeState::NeedsYou | NodeState::Failed => bounds.size.height,
-                NodeState::Working => bounds.size.height * 0.6,
-                _ => px(1.0),
+            let color = match state {
+                NodeState::NeedsYou | NodeState::Failed => palette.state(state),
+                NodeState::Working => palette.faint.opacity(0.55),
+                NodeState::Done | NodeState::Idle | NodeState::Stopped | NodeState::Unknown => palette.line,
             };
             let left = bounds.origin.x + bounds.size.width * from;
-            let top = bounds.origin.y + bounds.size.height - height;
-            let width = (bounds.size.width * (to - from)).max(px(1.0));
-            let mut color = palette.state(state);
-            if state == NodeState::Working {
-                color = palette.dim;
-            }
-            window.paint_quad(fill(Bounds::new(point(left, top), size(width, height)), color));
+            let width = (bounds.size.width * (to - from)).max(px(2.0));
+            let part = Bounds::new(point(left, bounds.origin.y), size(width, bounds.size.height));
+            window.paint_quad(fill(part, color).corner_radii(px(1.0)));
         }
     };
-    canvas(|_, _, _| (), draw).w(STRIP).h(px(9.0)).flex_none()
+    canvas(|_, _, _| (), draw).w_full().h(px(2.0))
 }
 
 impl Shell {
@@ -129,7 +128,7 @@ impl Shell {
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
             let about = "These agents run in terminals of killerwhale, in folders of no project.";
-            let head = div().id("no-project").px(px(12.0)).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
+            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child("No project").into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
@@ -139,13 +138,19 @@ impl Shell {
         }
         let add = div()
             .id("add-project")
-            .px(px(12.0))
-            .py(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .m(MARGIN)
+            .px(MARGIN)
+            .h(px(26.0))
+            .rounded(theme::ROUND)
             .text_color(palette.dim)
-            .hover(|style| style.text_color(palette.text))
+            .hover(|style| style.text_color(palette.text).bg(palette.hover))
             .cursor_pointer()
             .on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)))
-            .child("+ Add project");
+            .child(icon(PLUS, px(13.0), palette.dim))
+            .child("Add project");
         div()
             .flex()
             .flex_col()
@@ -161,7 +166,7 @@ impl Shell {
                     .children(rows.into_iter().map(|row| div().flex_none().child(row)))
                     .child(Self::empty_space(cx)),
             )
-            .child(div().flex_none().border_t_1().border_color(palette.line).child(add))
+            .child(add.flex_none())
     }
 
     /// How much of their plans the agents have used, beside each other.
@@ -178,8 +183,8 @@ impl Shell {
                 let used = f32::from(window.used_percent) / 100.0;
                 let is_urgent = window.used_percent >= 90 && window.used_percent == most;
                 let color = if is_urgent { palette.danger } else { palette.dim };
-                let gauge = div().w(px(26.0)).h(px(3.0)).bg(palette.line);
-                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
+                let gauge = div().w(px(26.0)).h(px(3.0)).rounded_full().bg(palette.line);
+                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).rounded_full().bg(color));
                 let left = window.left(now).filter(|_| is_urgent).map(|left| format!("{left} left"));
                 div()
                     .flex()
@@ -243,8 +248,9 @@ impl Shell {
             .items_center()
             .justify_center()
             .size(px(18.0))
+            .rounded(theme::ROUND)
             .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
-            .child(icon(REFRESH, px(11.0), if is_held { palette.line } else { palette.dim }));
+            .child(icon(REFRESH, px(12.0), if is_held { palette.line } else { palette.dim }));
         if is_held {
             return button;
         }
@@ -347,11 +353,12 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .pl(px(8.0))
-            .pr(px(12.0))
+            .mx(MARGIN)
+            .pl(px(2.0))
+            .pr(MARGIN)
             .pt(px(14.0))
             .pb(px(2.0))
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.dim)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))
@@ -365,7 +372,7 @@ impl Shell {
             }))
             .child(arrow(shelf.is_open, px(13.0), palette.dim))
             .child(div().min_w_0().truncate().child(name.to_owned()))
-            .child(div().flex_1().h(px(1.0)).bg(palette.line))
+            .child(div().flex_1())
             .children(hidden.map(|state| palette.mark(state)))
             .child(div().text_color(palette.faint).child(shelf.projects.len().to_string()))
             .context_menu(move |menu, _, _| {
@@ -402,7 +409,7 @@ impl Shell {
         let name = project.forge.as_ref().map_or(&project.name, |forge| &forge.owner);
         let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
         let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(px(3.0));
-        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(px(10.0));
+        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(theme::SMALL);
         tile.child(letter.unwrap_or_default()).into_any_element()
     }
 
@@ -446,18 +453,14 @@ impl Shell {
         let group: SharedString = format!("project-{id}").into();
         let new = {
             let id = id.clone();
-            div()
-                .id(SharedString::from(format!("new-{id}")))
+            tool(format!("new-{id}"), PLUS, "New worktree", palette)
+                .size(px(20.0))
                 .invisible()
                 .group_hover(group.clone(), gpui::Styled::visible)
-                .px(px(5.0))
-                .text_color(palette.dim)
-                .hover(|style| style.text_color(palette.text))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
                     shell.new_worktree(Some(id.clone()), window, cx);
                 }))
-                .child("+")
         };
         div()
             .id(SharedString::from(format!("row-{id}")))
@@ -465,10 +468,11 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .pl(px(8.0))
-            .pr(px(12.0))
-            .pt(px(12.0))
-            .pb(px(4.0))
+            .mx(MARGIN)
+            .pl(px(2.0))
+            .pr(MARGIN)
+            .pt(px(10.0))
+            .pb(px(3.0))
             .cursor_pointer()
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let id = id.clone();
@@ -481,7 +485,15 @@ impl Shell {
             }))
             .child(arrow(is_open, px(13.0), palette.dim))
             .child(self.face(project, palette))
-            .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme::TITLE)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name),
+            )
             .children(hidden.map(|state| palette.mark(state)))
             .when(is_git, |row| row.child(new))
             .on_drag(moved, |moved, _, _, cx| cx.new(|_| Ghost(moved.name.clone())))
@@ -547,8 +559,10 @@ impl Shell {
             .flex_col()
             .justify_center()
             .h(px(if outcome.is_some() { 40.0 } else { 26.0 }))
-            .pl(px(27.0))
-            .pr(px(12.0))
+            .mx(MARGIN)
+            .pl(px(21.0))
+            .pr(MARGIN)
+            .rounded(theme::ROUND)
             .cursor_pointer()
             .map(|row| if is_selected { row.bg(palette.selected) } else { row.hover(|style| style.bg(palette.hover)) })
             .on_click(cx.listener(move |shell, _, window, cx| {
@@ -576,7 +590,7 @@ impl Shell {
                             .flex_1()
                             .truncate()
                             .text_ellipsis_middle()
-                            .text_size(px(11.0))
+                            .text_size(theme::SMALL)
                             .text_color(palette.faint)
                             .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
                     ),
@@ -602,7 +616,7 @@ impl Shell {
             let part = div().text_color(tone_of(tone, &palette)).child(text);
             if is_state { part.min_w_0().truncate() } else { part.flex_none() }
         });
-        let line = div().flex().gap(px(7.0)).overflow_hidden().text_size(px(11.0)).children(parts).children(link);
+        let line = div().flex().gap(px(7.0)).overflow_hidden().text_size(theme::SMALL).children(parts).children(link);
         (!is_empty).then_some(line)
     }
 
@@ -652,6 +666,8 @@ impl Shell {
     }
 
     fn agent_row(&self, agent: &Agent, cx: &Context<Self>) -> impl IntoElement + use<> {
+        /// Where the name begins, after two marks.
+        const NAME: f32 = 67.0;
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let state = state_of(agent);
@@ -670,7 +686,8 @@ impl Shell {
             time => format!("for {time}"),
         };
         let (kind, folder) = (agent.kind.label(), agent.cwd.display());
-        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{folder}", doing(agent));
+        let line = "The line below: the last half hour. Grey is work, orange is waiting for you.";
+        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{folder}\n{line}", doing(agent));
         let waits_for = match agent.status.activity {
             Activity::NeedsYou(Need::Permission) => Some("permission"),
             Activity::NeedsYou(Need::Question) => Some("question"),
@@ -682,11 +699,17 @@ impl Shell {
             .items_center()
             .gap(px(7.0))
             .h(px(24.0))
-            .pl(px(37.0))
-            .pr(px(12.0))
-            .text_size(px(12.0))
+            .mx(MARGIN)
+            .pl(px(NAME - 36.0))
+            .pr(MARGIN)
+            .rounded(theme::ROUND)
+            .relative()
+            .text_size(theme::BODY)
             .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
+            .map(|row| match waits_for {
+                Some(_) => row.bg(palette.waiting).hover(|style| style.bg(palette.waiting_hover)),
+                None => row.hover(|style| style.bg(palette.hover)),
+            })
             .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
             .on_click(cx.listener(move |shell, _, window, cx| shell.show_agent(&id, window, cx)))
             .child(palette.mark(state))
@@ -702,29 +725,26 @@ impl Shell {
                     .child(label),
             )
             .when(crew > 0, |row| {
-                row.child(
-                    div().flex_none().text_size(px(11.0)).text_color(palette.dim).child(format!("\u{2443}{crew}")),
-                )
+                let sign = div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL);
+                let sign = sign.text_color(palette.dim).child(icon(CREW, px(11.0), palette.dim));
+                row.child(sign.child(crew.to_string()))
             })
-            .child(match waits_for {
-                Some(what) => {
-                    div().flex_none().text_size(px(11.0)).text_color(palette.signal).child(what).into_any_element()
-                }
-                // In a narrow sidebar the name needs the room more.
-                None if is_wide => strip(changes, palette).into_any_element(),
-                None => gpui::Empty.into_any_element(),
-            })
+            .children(
+                waits_for.map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
+            )
+            // In a narrow sidebar the name needs the room more.
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(
                     div()
                         .w(px(24.0))
                         .flex_none()
                         .text_right()
-                        .text_size(px(11.0))
+                        .text_size(theme::SMALL)
                         .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.faint })
                         .child(ago(agent.status.since, now())),
                 )
             })
+            .child(div().absolute().left(px(NAME)).right(MARGIN).bottom(px(1.0)).child(strip(changes, palette)))
             .context_menu(move |menu, _, _| match &session {
                 Some(session) => Self::session_menu(&shell, session, menu),
                 None => menu,
@@ -735,10 +755,11 @@ impl Shell {
         let palette = Palette::get(cx);
         div()
             .id("archives")
-            .px(px(12.0))
+            .mx(MARGIN)
+            .px(MARGIN)
             .pt(px(14.0))
             .pb(px(4.0))
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.faint)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))

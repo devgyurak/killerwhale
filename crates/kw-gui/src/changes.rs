@@ -17,11 +17,13 @@ use kw_core::id::WorkspaceId;
 use kw_core::pull_request::PullAnswer;
 use kw_core::source_control::{Area, ChangedFile, Discard, Exchange, Primary, WorkingTree, primary, short_ref};
 
+use crate::assets::{CHECK, MINUS, OUTSIDE, PLUS, UNDO};
 use crate::outcomes::{Outcomes, describe, open_pull, pull_part, tone_of};
 use crate::review::{color_of, counts, letter};
 use crate::sheet::Key;
 use crate::store::Store;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+use crate::tool::tool;
 use crate::trees::Trees;
 
 const ROW: f32 = 24.0;
@@ -306,15 +308,15 @@ impl ChangesPanel {
             Area::Staged => "Staged",
         };
         let row =
-            div().id(name).w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).px(px(12.0)).text_size(px(11.0));
+            div().id(name).w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).px(px(12.0)).text_size(theme::SMALL);
         let row = row.text_color(palette.dim).child(div().font_weight(FontWeight::SEMIBOLD).child(name));
         let row = row.child(tree.of(area).count().to_string()).child(div().flex_1());
         let row = match area {
             Area::Conflicts => row,
             Area::Changes => {
                 let (thrown, staged) = (discards(tree.of(area)), paths(tree.of(area).filter(|file| file.can_stage())));
-                let discard = Self::small("discard-all", "\u{21ba}", "Discard all changes", palette);
-                let stage = Self::small("stage-all", "+", "Stage all changes", palette);
+                let discard = tool("discard-all", UNDO, "Discard all changes", palette);
+                let stage = tool("stage-all", PLUS, "Stage all changes", palette);
                 row.child(discard.on_click(cx.listener(move |panel, _, _, cx| {
                     if let Some(workspace) = panel.shown.clone().filter(|_| !thrown.is_empty()) {
                         cx.emit(ChangesSignal::Discard(workspace, thrown.clone()));
@@ -326,7 +328,7 @@ impl ChangesPanel {
             }
             Area::Staged => {
                 let files = paths(tree.of(area));
-                let unstage = Self::small("unstage-all", "\u{2212}", "Unstage everything", palette);
+                let unstage = tool("unstage-all", MINUS, "Unstage everything", palette);
                 row.child(unstage.on_click(cx.listener(move |panel, _, _, cx| {
                     panel.edit("Unstaging\u{2026}", Edit::Unstage { files: files.clone() }, cx, |_, _| {});
                 })))
@@ -344,7 +346,7 @@ impl ChangesPanel {
         let mut actions = div().flex_none().flex().invisible().group_hover(group.clone(), |style| style.visible());
         if file.can_discard() {
             let files = discards(std::iter::once(file));
-            let button = Self::small(format!("discard-{at}"), "\u{21ba}", "Discard changes", palette);
+            let button = tool(format!("discard-{at}"), UNDO, "Discard changes", palette);
             actions = actions.child(button.on_click(cx.listener(move |panel, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(workspace) = panel.shown.clone() {
@@ -354,20 +356,20 @@ impl ChangesPanel {
         }
         if file.kind != ChangeKind::Deleted && file.submodule.is_none() {
             let path = file.path.clone();
-            let button = Self::small(format!("open-{at}"), "\u{2197}", "Open the file", palette);
+            let button = tool(format!("open-{at}"), OUTSIDE, "Open the file", palette);
             actions = actions.child(button.on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 cx.emit(ChangesSignal::Open(path.clone()));
             })));
         }
         let action = match file.area {
-            Area::Conflicts => Some(("\u{2713}", "Take the file as it is now for the solution", "Resolving\u{2026}")),
-            Area::Changes => file.can_stage().then_some(("+", "Stage", "Staging\u{2026}")),
-            Area::Staged => Some(("\u{2212}", "Unstage", "Unstaging\u{2026}")),
+            Area::Conflicts => Some((CHECK, "Take the file as it is now for the solution", "Resolving\u{2026}")),
+            Area::Changes => file.can_stage().then_some((PLUS, "Stage", "Staging\u{2026}")),
+            Area::Staged => Some((MINUS, "Unstage", "Unstaging\u{2026}")),
         };
         if let Some((sign, hint, name)) = action {
             let area = file.area;
-            let button = Self::small(format!("act-{at}"), sign, hint, palette);
+            let button = tool(format!("act-{at}"), sign, hint, palette);
             actions = actions.child(button.on_click(cx.listener(move |panel, _, _, cx| {
                 cx.stop_propagation();
                 let files = own.clone();
@@ -388,7 +390,8 @@ impl ChangesPanel {
             .gap(px(7.0))
             .h(px(ROW))
             .px(px(12.0))
-            .text_size(px(12.0))
+            .rounded(theme::ROUND)
+            .text_size(theme::BODY)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -398,7 +401,7 @@ impl ChangesPanel {
             }))
             .child(div().w(px(10.0)).flex_none().text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
             .child(div().flex_none().max_w(px(200.0)).truncate().child(name))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(folder))
+            .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(folder))
             .child(actions)
             .children(counts(file.lines, &palette))
             .into_any_element()
@@ -418,9 +421,16 @@ impl ChangesPanel {
         let palette = Palette::get(cx);
         let is_busy = self.busy.contains_key(&workspace.id);
         let step = |id: &'static str, label: String, hint: String| {
-            let step =
-                div().id(id).flex_none().max_w_full().px(px(8.0)).py(px(3.0)).border_1().border_color(palette.line);
-            let step = step.truncate().text_size(px(11.0)).child(label);
+            let step = div()
+                .id(id)
+                .flex_none()
+                .max_w_full()
+                .px(px(8.0))
+                .py(px(3.0))
+                .border_1()
+                .rounded(theme::ROUND)
+                .border_color(palette.line);
+            let step = step.truncate().text_size(theme::SMALL).child(label);
             step.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
         };
         let does = |step: Stateful<Div>| step.cursor_pointer().hover(|style| style.bg(palette.hover));
@@ -465,7 +475,7 @@ impl ChangesPanel {
             _ => None,
         };
         let trouble = outcomes.trouble().filter(|_| is_github && answer.is_none()).map(|why| {
-            let text = div().w_full().text_size(px(11.0)).text_color(palette.dim);
+            let text = div().w_full().text_size(theme::SMALL).text_color(palette.dim);
             text.child(format!("Nothing is known about a pull request: {why}"))
         });
         let is_empty = review.is_none() && merge.is_none() && pull.is_none() && trouble.is_none();
@@ -494,6 +504,7 @@ impl ChangesPanel {
             .flex_none()
             .px(px(12.0))
             .py(px(4.0))
+            .rounded(theme::ROUND)
             .bg(palette.text)
             .text_color(palette.ground)
             .when(!is_ready, |button| button.opacity(0.35))
@@ -512,7 +523,7 @@ impl ChangesPanel {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(11.0))
+                .text_size(theme::SMALL)
                 .text_color(palette.dim)
                 .child(div().min_w_0().truncate().child(name))
                 .children(far(tree.ahead, "\u{2191}"))
@@ -521,12 +532,12 @@ impl ChangesPanel {
                 .child(div().flex_1())
                 .child(fetch)
         });
-        let message = div().border_1().border_color(palette.line).bg(palette.ground);
+        let message = div().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
         let message = message.child(Textarea::new(&self.message).appearance(false).bordered(false));
         let hint = busy.or(why).unwrap_or_default();
-        let hint = div().flex_1().min_w_0().text_size(px(11.0)).text_color(palette.dim).child(hint);
+        let hint = div().flex_1().min_w_0().text_size(theme::SMALL).text_color(palette.dim).child(hint);
         let error = error.map(|why| {
-            let text = div().id("changes-error").max_h(px(120.0)).overflow_y_scroll().text_size(px(11.0));
+            let text = div().id("changes-error").max_h(px(120.0)).overflow_y_scroll().text_size(theme::SMALL);
             text.text_color(palette.danger).child(why)
         });
         div()
@@ -552,7 +563,7 @@ impl Render for ChangesPanel {
         let error = self.shown.as_ref().and_then(|id| self.trees.read(cx).of(id)).and_then(|known| known.error.clone());
         let quiet = |text: String| div().flex_1().p(px(12.0)).text_color(palette.dim).child(text).into_any_element();
         let problem = error.as_ref().filter(|_| tree.is_some()).map(|why| {
-            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0)).text_color(palette.danger);
+            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(theme::SMALL).text_color(palette.danger);
             row.child(format!("This may be out of date: {why}"))
         });
         let content = match (&tree, error) {
@@ -575,7 +586,7 @@ impl Render for ChangesPanel {
             }
         };
         let left_out = tree.as_ref().filter(|tree| tree.left_out > 0).map(|tree| {
-            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0)).text_color(palette.dim);
+            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(theme::SMALL).text_color(palette.dim);
             row.child(format!("{} more files are not listed", tree.left_out))
         });
         div()

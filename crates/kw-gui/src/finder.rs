@@ -19,7 +19,7 @@ use crate::assets::arrow;
 use crate::editor::Goal;
 use crate::files::Files;
 use crate::store::Store;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 const ROW: f32 = 22.0;
 const WAIT: Duration = Duration::from_millis(300);
@@ -188,8 +188,9 @@ impl Finder {
             .px(px(5.0))
             .py(px(1.0))
             .border_1()
+            .rounded(theme::ROUND)
             .border_color(if is_on { palette.text } else { palette.line })
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(if is_on { palette.text } else { palette.dim })
             .cursor_pointer()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint).build(window, cx))
@@ -214,7 +215,7 @@ impl Finder {
 
     fn line(&self, found: &Found, line: Line, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let row = div().w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).pr(px(10.0)).text_size(px(12.0));
+        let row = div().w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).pr(px(10.0)).text_size(theme::BODY);
         match line {
             Line::File(at) => {
                 let file = &found.files[at];
@@ -234,7 +235,13 @@ impl Finder {
                     .child(sign)
                     .child(div().flex_none().max_w(px(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
-                        div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.faint).child(folder),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::SMALL)
+                            .text_color(palette.faint)
+                            .child(folder),
                     )
                     .child(div().flex_none().text_color(palette.dim).child(file.lines.len().to_string()))
                     .into_any_element()
@@ -288,7 +295,8 @@ impl Render for Finder {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         let field = |input: &Entity<InputState>| {
-            let field = div().flex_1().min_w_0().border_1().border_color(palette.line).bg(palette.ground);
+            let field =
+                div().flex_1().min_w_0().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
             field.child(Input::new(input).appearance(false).bordered(false))
         };
         let options = div()
@@ -318,7 +326,13 @@ impl Render for Finder {
                     _ => format!("{count}{more} matches in {files}{more} files"),
                 };
                 remark = Some(
-                    div().flex_none().px(px(12.0)).py(px(5.0)).text_size(px(11.0)).text_color(palette.dim).child(text),
+                    div()
+                        .flex_none()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .text_size(theme::SMALL)
+                        .text_color(palette.dim)
+                        .child(text),
                 );
                 let (found, lines, finder) = (found.clone(), self.lines(found), cx.entity());
                 let list = uniform_list("found", lines.len(), move |range, _, cx| {

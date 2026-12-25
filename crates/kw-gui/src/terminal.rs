@@ -22,6 +22,7 @@ use libghostty_vt::mouse;
 use libghostty_vt::style::Underline;
 use unicode_width::UnicodeWidthChar as _;
 
+use crate::assets::{CLOSE, DOWN, UP};
 use crate::boxes::{self, Shape, Step};
 use crate::emulator::{
     CellSize, Copied, Cursor, Deeds, Emulator, Frame, Ink, Link, MOST_MATCHES, Mark, Press, Row, Run, Scroll, Spot,
@@ -29,7 +30,8 @@ use crate::emulator::{
 };
 use crate::ghostty::{Adjust, Color, CopyOnSelect, CursorShape, FONT_SIZE, Settings};
 use crate::links::Target;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+use crate::tool::tool;
 use crate::{hangul, keys, shell};
 
 actions!(terminal, [Copy, Paste, SelectAll, Find, FindOlder, FindNewer, Larger, Smaller, UsualSize]);
@@ -1281,7 +1283,7 @@ impl Render for TerminalView {
         self.named = self.link.as_ref().map(|link| link.target.clone());
         let link = self.link.as_ref().map(|link| {
             let text = div().absolute().left_0().bottom_0().max_w(relative(0.9)).px(px(8.0)).py(px(3.0));
-            let text = text.bg(palette.panel).text_color(palette.text).text_size(px(11.0));
+            let text = text.bg(palette.panel).text_color(palette.text).text_size(theme::SMALL);
             text.border_t_1().border_r_1().border_color(palette.line).child(link.target.describe())
         });
         let bar = self.find.as_ref().map(|find| self.find_bar(find, palette, cx));
@@ -1300,18 +1302,9 @@ impl TerminalView {
             None if found.count == 0 => "None".to_owned(),
             None => found.count.to_string(),
         };
-        let button = |id: &'static str, sign: &'static str| {
-            div()
-                .id(id)
-                .px(px(6.0))
-                .text_color(palette.dim)
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.text))
-                .child(sign)
-        };
         div()
             .absolute()
-            .top_0()
+            .top(px(6.0))
             .right(px(BAR + 6.0))
             .flex()
             .items_center()
@@ -1319,9 +1312,10 @@ impl TerminalView {
             .p(px(4.0))
             .bg(palette.panel)
             .border_1()
-            .border_t_0()
+            .rounded(theme::ROUND_LARGE)
+            .shadow_md()
             .border_color(palette.line)
-            .text_size(px(12.0))
+            .text_size(theme::BODY)
             .key_context(FINDING)
             .occlude()
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -1335,10 +1329,16 @@ impl TerminalView {
             .on_action(cx.listener(Self::open_find))
             .child(div().w(px(190.0)).child(Input::new(&find.input).small()))
             .child(div().w(px(76.0)).text_center().text_color(palette.dim).child(count))
-            .child(button("older", "\u{2191}").on_click(cx.listener(|view, _, _, cx| view.step(true, cx))))
-            .child(button("newer", "\u{2193}").on_click(cx.listener(|view, _, _, cx| view.step(false, cx))))
             .child(
-                button("close-find", "\u{d7}").on_click(cx.listener(|view, _, window, cx| view.close_find(window, cx))),
+                tool("older", UP, "Older match", palette).on_click(cx.listener(|view, _, _, cx| view.step(true, cx))),
+            )
+            .child(
+                tool("newer", DOWN, "Newer match", palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.step(false, cx))),
+            )
+            .child(
+                tool("close-find", CLOSE, "Close", palette)
+                    .on_click(cx.listener(|view, _, window, cx| view.close_find(window, cx))),
             )
     }
 }

@@ -26,6 +26,7 @@ use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
 use kw_gui::links::Target;
+use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
@@ -703,6 +704,9 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     assert_eq!((warns(&with), warns(&without)), (true, false));
 }
 
+/// The button beside the limits.
+const REFRESH: (f32, f32) = (1045.0, 708.0);
+
 /// How often the limits were asked for, once a later request has arrived.
 fn questions(desk: &mut Desk) -> usize {
     desk.click(MouseButton::Left, 1130.0, 708.0);
@@ -718,14 +722,15 @@ fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_ask
     let before = shot(&mut desk.cx, desk.window.into(), "refresh");
 
     // When
-    desk.click(MouseButton::Left, 1028.0, 708.0);
-    desk.click(MouseButton::Left, 1028.0, 708.0);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
 
     // Then
     desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
     assert_eq!(questions(&mut desk), 1);
     let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
-    assert_ne!(before.get_pixel(2 * 1028, 2 * 705), after.get_pixel(2 * 1028, 2 * 705), "it looks the same as before");
+    let button = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 2070, 1396, 40, 40).to_image();
+    assert!(button(&before) != button(&after), "it looks the same as before");
 }
 
 #[rstest]
@@ -743,7 +748,7 @@ fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_a
     desk.opened("se_1");
 
     // When
-    desk.click(MouseButton::Left, 1028.0, 708.0);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
 
     // Then
     assert_eq!(questions(&mut desk), expected);
@@ -1888,4 +1893,72 @@ fn given_program_when_right_clicking_then_a_menu_opens_unless_the_program_gets_t
     assert_eq!(typed.contains("\u{1b}[<2;"), !expected.is_empty(), "{typed:?}");
     assert_eq!(&typed[typed.len() - expected.len()..], expected);
     assert_eq!(typed.is_empty(), expected.is_empty());
+}
+
+/// The mark of the agent that works, and the row of the one that waits. Both in points.
+fn part(desk: &mut Desk, [x, y, width, height]: [u32; 4], name: &str) -> image::RgbaImage {
+    let picture = shot(&mut desk.cx, desk.window.into(), name);
+    image::imageops::crop_imm(&picture, 2 * x, 2 * y, 2 * width, 2 * height).to_image()
+}
+
+const WORKING: [u32; 4] = [35, 131, 12, 12];
+
+/// The mark is drawn anew at each of them.
+fn tick(desk: &mut Desk, times: u32) {
+    for _ in 0..times {
+        desk.cx.run_until_parked();
+        desk.cx.advance_clock(motion::STEP);
+    }
+    desk.cx.run_until_parked();
+}
+
+/// Pictures of the mark of an agent: now, half a breath later, and after a whole one.
+fn breaths(desk: &mut Desk) -> [image::RgbaImage; 3] {
+    let now = part(desk, WORKING, "breath-in");
+    tick(desk, 15);
+    let half = part(desk, WORKING, "breath-out");
+    tick(desk, 14);
+    [now, half, part(desk, WORKING, "breath-in-again")]
+}
+
+fn moving(is_unwanted: fn() -> bool, value: Value) -> Desk {
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    desk.cx.update_window(desk.window.into(), |_, window, _| window.activate_window()).unwrap();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_motion(is_unwanted, cx));
+    desk.settle();
+    desk
+}
+
+#[test]
+fn given_working_agent_when_time_goes_by_then_its_mark_breathes() {
+    // Given
+    let mut desk = moving(|| false, busy());
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now != half, "it stands still");
+    assert!(now == whole, "it does not come back");
+}
+
+#[rstest]
+#[case::less_motion(|| true, "working")]
+#[case::nobody_works(|| false, "idle")]
+fn given_nothing_that_may_move_when_time_goes_by_then_all_stands_still(
+    #[case] is_unwanted: fn() -> bool,
+    #[case] activity: &str,
+) {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!(activity);
+    let mut desk = moving(is_unwanted, value);
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now == half && half == whole, "something moves");
 }

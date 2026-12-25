@@ -14,7 +14,7 @@ use crate::assets::{icon, icon_of};
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 const WIDTH: f32 = 236.0;
 const HEIGHT: f32 = 44.0;
@@ -161,6 +161,7 @@ impl Shell {
             .px(px(10.0))
             .bg(if node.kind == NodeKind::Subagent { palette.ground } else { palette.panel })
             .border_1()
+            .rounded(theme::ROUND)
             .border_color(border)
             // A run is a goal and not somebody.
             .when(node.kind == NodeKind::Run, |node| node.border_l_4())
@@ -175,13 +176,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(7.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::BODY)
                     .child(palette.mark(node.state))
                     .children(node.agent.map(|kind| icon(icon_of(kind), px(12.0), palette.text)))
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
-                    .child(div().flex_none().text_size(px(11.0)).text_color(palette.faint).child(took(node, now))),
+                    .child(div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(took(node, now))),
             )
-            .child(div().truncate().text_size(px(11.0)).text_color(palette.dim).child(detail))
+            .child(div().truncate().text_size(theme::SMALL).text_color(palette.dim).child(detail))
     }
 }
 

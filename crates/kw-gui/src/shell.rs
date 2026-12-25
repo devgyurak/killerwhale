@@ -11,7 +11,6 @@ use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
-    transparent_black,
 };
 use gpui_component::input::{GoToDefinition, ShowCompletions};
 use gpui_component::tooltip::Tooltip;
@@ -27,6 +26,7 @@ use kw_core::project::Millis;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
 
+use crate::assets::{self, PLUS, icon};
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::Modal;
 use crate::editor::{self, FileView};
@@ -36,6 +36,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
+use crate::motion;
 use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
@@ -58,6 +59,8 @@ const MOST_HIDDEN: usize = 8;
 /// Room for the buttons macOS draws into the title bar.
 const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
 pub(crate) const BAR: f32 = 34.0;
+/// The content is a sheet that lies a step higher than what is around it, with this much space at its sides.
+pub(crate) const GAP: Pixels = px(6.0);
 
 actions!(
     killerwhale,
@@ -236,9 +239,17 @@ struct Fits {
 impl Fits {
     /// The sidebar goes first: whoever has opened the other panel works with it now.
     fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>) -> Self {
-        let left = window - side.unwrap_or_default();
+        let left = window - side.unwrap_or_default() - GAP;
         Self { sidebar: left - sidebar >= LEAST_CONTENT, side: left >= LEAST_CONTENT }
     }
+}
+
+/// Lies around the sheet of the content and covers its corners. What is on it is cut off only in straight lines.
+fn rounded_off(palette: Palette) -> Div {
+    /// Enough to cover a corner, and less than there is around the sheet.
+    const WIDTH: Pixels = px(5.0);
+    let frame = div().absolute().top(-WIDTH).left(-WIDTH).right(-WIDTH).bottom(-WIDTH);
+    frame.border(WIDTH).border_color(palette.sunken).rounded(theme::ROUND_LARGE + WIDTH)
 }
 
 /// Is the first one to get narrower when there is little room.
@@ -369,6 +380,11 @@ pub struct Shell {
     has_sidebar: bool,
     /// There is no room for it beside the content, and the user looks at it for a moment.
     pub(crate) is_sidebar_over: bool,
+    /// Asks the system whether the user wants less motion. Nothing moves before somebody told how to ask.
+    asks_motion: Option<fn() -> bool>,
+    moves: bool,
+    /// Draws the marks of working agents again and again.
+    breathing: Option<gpui::Task<()>>,
     /// Where the user was before they went to an agent that waited.
     back: Option<SessionId>,
     connection: u64,
@@ -455,6 +471,7 @@ impl Shell {
                 shell.outcomes.update(cx, |outcomes, cx| outcomes.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
                 if is_active {
+                    shell.ask_motion(cx);
                     shell.take_back(|_, _| true, cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
                 }
@@ -524,6 +541,9 @@ impl Shell {
             drop_at: None,
             has_sidebar: true,
             is_sidebar_over: false,
+            asks_motion: None,
+            moves: false,
+            breathing: None,
             back: None,
             connection: 0,
             was_live: false,
@@ -1138,21 +1158,23 @@ impl Shell {
             )
         });
         let button = |id: &'static str, label: &'static str, about: &'static str, action: Box<dyn Action>| {
+            let label = Some(label).filter(|label| !label.is_empty());
             div()
                 .id(id)
                 .flex()
                 .flex_none()
                 .items_center()
+                .gap(px(5.0))
                 .h(px(24.0))
                 .px(px(8.0))
+                .rounded(theme::ROUND)
                 .cursor_pointer()
                 .hover(|style| style.text_color(palette.text).bg(palette.hover))
                 .tooltip(move |window, cx| Tooltip::new(about).action(action.as_ref(), None).build(window, cx))
-                .child(label)
+                .children(label)
         };
         // Whether it is shown now must be seen without a click.
         let toggle = |button: Stateful<Div>, is_on: bool| {
-            let button = button.border_b_2().border_color(if is_on { palette.text } else { transparent_black() });
             button
                 .text_color(if is_on { palette.text } else { palette.dim })
                 .when(is_on, |own| own.bg(palette.selected))
@@ -1160,18 +1182,14 @@ impl Shell {
         let side = store.ui.side.filter(|_| store.selected().is_some());
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
         let shows_classes = store.ui.review.shows_classes && matches!(front, Some(Content::Review(_)));
-        let line = || div().flex_none().w(px(1.0)).h(px(14.0)).bg(palette.line);
-        let sidebar = button("toggle-sidebar", "", "Sidebar", Box::new(ToggleSidebar)).child(
-            div().flex().w(px(13.0)).h(px(11.0)).border_1().border_color(palette.dim).rounded(px(2.0)).child(
-                div()
-                    .w(px(4.0))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(palette.dim)
-                    .when(self.has_sidebar, |part| part.bg(palette.dim)),
-            ),
-        );
-        let make = |button: Stateful<Div>| button.border_1().border_color(palette.line).text_color(palette.text);
+        let space = || div().flex_none().w(px(8.0));
+        let sidebar = button("toggle-sidebar", "", "Sidebar", Box::new(ToggleSidebar));
+        let sidebar =
+            sidebar.child(icon(assets::SIDEBAR, px(15.0), if self.has_sidebar { palette.text } else { palette.dim }));
+        let make = |id, label: &'static str, about, action| {
+            let button = button(id, "", about, action).bg(palette.panel).text_color(palette.text);
+            button.child(icon(PLUS, px(12.0), palette.dim)).child(label)
+        };
         div()
             .flex()
             .flex_none()
@@ -1180,9 +1198,6 @@ impl Shell {
             .h(px(BAR))
             .pl(px(BUTTONS))
             .pr(px(8.0))
-            .bg(palette.panel)
-            .border_b_1()
-            .border_color(palette.line)
             .window_control_area(WindowControlArea::Drag)
             .child(sidebar.on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx))))
             .when_some(place, |bar, (project, workspace, branch, path)| {
@@ -1194,18 +1209,18 @@ impl Shell {
                         let name = div().min_w_0().truncate().text_ellipsis_middle();
                         bar.child(name.text_color(palette.dim).child(branch))
                     })
-                    .child(gives_way(div().truncate().text_size(px(11.0)).text_color(palette.faint).child(path)))
+                    .child(gives_way(div().truncate().text_size(theme::SMALL).text_color(palette.faint).child(path)))
             })
             .child(div().flex_1())
             .child(
-                make(button("start-agent", "+ Agent", "Start an agent here", Box::new(StartAgent)))
+                make("start-agent", "Agent", "Start an agent here", Box::new(StartAgent))
                     .on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx))),
             )
             .child(
-                make(button("new-terminal", "+ Terminal", "Open a terminal here", Box::new(NewTerminal)))
+                make("new-terminal", "Terminal", "Open a terminal here", Box::new(NewTerminal))
                     .on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx))),
             )
-            .child(line())
+            .child(space())
             .child(
                 toggle(
                     button("agents", "Agents", "All agents of the project, in a tab", Box::new(ShowAgents)),
@@ -1220,7 +1235,7 @@ impl Shell {
                 )
                 .on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))),
             )
-            .child(line())
+            .child(space())
             .child(
                 toggle(
                     button("files", "Files", "Files of the project, beside the terminals", Box::new(ShowFiles)),
@@ -1271,9 +1286,7 @@ impl Shell {
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
         let bar = div().flex().flex_none().items_center().gap(px(14.0)).h(px(30.0)).px(px(12.0));
-        bar.border_b_1()
-            .border_color(palette.line)
-            .text_size(px(12.0))
+        bar.text_size(theme::BODY)
             .child(tab(Side::Files, "side-files", "Files"))
             .child(tab(Side::Search, "side-search", "Search"))
             .child(tab(Side::Changes, "side-changes", "Changes"))
@@ -1323,6 +1336,58 @@ impl Shell {
         Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
     }
 
+    /// From now on working agents breathe, unless the user wants less motion.
+    pub fn follow_motion(&mut self, is_unwanted: fn() -> bool, cx: &Context<Self>) {
+        self.asks_motion = Some(is_unwanted);
+        self.ask_motion(cx);
+    }
+
+    /// The setting may have been changed while another window was in front.
+    fn ask_motion(&self, cx: &Context<Self>) {
+        let Some(is_unwanted) = self.asks_motion else { return };
+        let answer = cx.background_executor().spawn(async move { is_unwanted() });
+        cx.spawn(async move |shell, cx| {
+            let moves = !answer.await;
+            // Fails when the window is closed.
+            let _ = shell.update(cx, |shell, cx| {
+                shell.moves = moves;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Does anything breathe now? Nobody sees it in a window that is not in front.
+    fn is_breathing(&self, window: &Window, cx: &App) -> bool {
+        let is_working = |agent: &Agent| state_of(agent) == NodeState::Working;
+        self.moves && window.is_window_active() && self.store.read(cx).state.agents.iter().any(is_working)
+    }
+
+    fn breathe(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.breathing.is_some() || !self.is_breathing(window, cx) {
+            return;
+        }
+        self.breathing = Some(cx.spawn_in(window, async move |shell, cx| {
+            for steps in (0..u32::MAX).cycle() {
+                cx.background_executor().timer(motion::STEP).await;
+                let goes_on = shell.update_in(cx, |shell, window, cx| {
+                    let goes_on = shell.is_breathing(window, cx);
+                    let breath = if goes_on { motion::breath(steps) } else { 1.0 };
+                    let palette = Palette { breath, ..Palette::get(cx) };
+                    cx.set_global(palette);
+                    cx.notify();
+                    goes_on
+                });
+                // The window is closed, or everything is at rest.
+                if !matches!(goes_on, Ok(true)) {
+                    break;
+                }
+            }
+            // Fails when the window is closed.
+            let _ = shell.update(cx, |shell, _| shell.breathing = None);
+        }));
+    }
+
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
@@ -1342,10 +1407,7 @@ impl Shell {
             .gap(px(16.0))
             .h(px(24.0))
             .px(px(12.0))
-            .bg(palette.panel)
-            .border_t_1()
-            .border_color(palette.line)
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.dim)
             .children(connection.map(|text| div().flex_none().text_color(palette.danger).child(text)))
             .children(kinds.into_iter().map(|(standing, count)| {
@@ -1378,7 +1440,6 @@ impl Shell {
                     .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(px(14.0)).children(limits)),
             )
             .child(self.refresh_button(cx))
-            .child(div().flex_none().w(px(1.0)).h(px(12.0)).bg(palette.line))
             .child(self.awake(cx))
     }
 
@@ -1426,6 +1487,7 @@ impl Shell {
             .px(px(8.0))
             .border_1()
             .border_color(palette.line)
+            .rounded(theme::ROUND)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(move |shell, _, _, cx| {
@@ -1437,7 +1499,7 @@ impl Shell {
             }))
             .child(if is_lost { "Start" } else { "Dismiss" });
         let banner = div().flex().flex_none().items_center().gap(px(10.0)).px(px(12.0)).py(px(6.0));
-        let banner = banner.border_b_1().border_color(palette.line).bg(palette.panel);
+        let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         Some(banner.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(text)).child(action))
     }
 }
@@ -1447,6 +1509,7 @@ impl Render for Shell {
         let palette = Palette::get(cx);
         self.watch_tree(cx);
         self.watch_files(cx);
+        self.breathe(window, cx);
         let shown = self.store.read(cx).layout().map_or(0, |layout| layout.groups().len());
         let content = self.content(window, cx);
         self.forget_hidden(shown);
@@ -1465,12 +1528,13 @@ impl Render for Shell {
                 .h_full()
                 .cursor_col_resize()
                 .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
-            let sidebar = div().flex_none().w(width).h_full().bg(palette.panel);
+            let sidebar = div().flex_none().w(width).h_full().bg(palette.sunken);
             let sidebar =
                 if fits.sidebar { sidebar.relative() } else { sidebar.absolute().left_0().top_0().shadow_lg() };
-            sidebar.occlude().border_r_1().border_color(palette.line).child(self.sidebar(cx)).child(edge)
+            sidebar.occlude().child(self.sidebar(cx)).child(edge)
         });
         let (beside, over) = if fits.sidebar { (sidebar, None) } else { (None, sidebar) };
+        let has_beside = beside.is_some();
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
@@ -1616,7 +1680,7 @@ impl Render for Shell {
                 });
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
-                let right = f32::from(event.bounds.right() - event.event.position.x).max(0.0);
+                let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (right as u32).clamp(NARROWEST, WIDEST);
                 shell.store.update(cx, |store, cx| {
@@ -1628,10 +1692,11 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(palette.ground)
+            .bg(palette.sunken)
             .text_color(palette.text)
-            .text_size(px(13.0))
+            .text_size(theme::BODY)
             .font_family(theme::UI_FONT)
+            .map(theme::tabular)
             .child(self.title_bar(cx))
             .children(self.banner(cx))
             .child(
@@ -1641,8 +1706,20 @@ impl Render for Shell {
                     .min_h_0()
                     .relative()
                     .children(beside)
-                    .child(div().flex_1().min_w_0().h_full().child(content))
-                    .children(self.side_panel(fits.side, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .relative()
+                            .when(!has_beside, |sheet| sheet.ml(GAP))
+                            .mr(GAP)
+                            .bg(palette.ground)
+                            .child(div().flex_1().min_w_0().h_full().child(content))
+                            .children(self.side_panel(fits.side, cx))
+                            .child(rounded_off(palette)),
+                    )
                     .children(over),
             )
             .child(self.status_bar(cx))

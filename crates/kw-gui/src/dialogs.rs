@@ -36,7 +36,7 @@ use crate::palette::search;
 use crate::questions::Question;
 use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
 use crate::store::state_of;
-use crate::theme::{Palette, doing};
+use crate::theme::{self, Palette, doing};
 use crate::welcome::Welcome;
 
 const MOST_FOUND: usize = 12;
@@ -864,7 +864,8 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = Palette::get(cx);
-        let button = div().id(id).flex_none().px(px(12.0)).py(px(5.0)).border_1().cursor_pointer();
+        let button =
+            div().id(id).flex_none().px(px(12.0)).py(px(5.0)).border_1().rounded(theme::ROUND).cursor_pointer();
         if is_main {
             button.bg(palette.text).border_color(palette.text).text_color(palette.ground).child(label)
         } else {
@@ -959,6 +960,9 @@ impl Shell {
             .max_h(gpui::relative(0.8))
             .bg(palette.panel)
             .border_1()
+            .rounded(theme::ROUND_LARGE)
+            // Rows of a list go to its edges.
+            .overflow_hidden()
             .border_color(palette.line)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -984,7 +988,11 @@ impl Shell {
 
     pub(crate) fn sheet(title: impl Into<SharedString>) -> Div {
         let title: SharedString = title.into();
-        div().flex().flex_col().gap(px(12.0)).child(div().text_size(px(15.0)).child(title))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
     }
 
     pub(crate) fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
@@ -1008,7 +1016,7 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
-        let hint = div().flex_1().text_size(px(11.0)).text_color(palette.faint).child("Tab, then Enter");
+        let hint = div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child("Tab, then Enter");
         let cancel = self.button("cancel", "Cancel", false, cx);
         let accept = self.button("accept", accept, self.is_chosen, cx);
         let buttons = div()
@@ -1024,9 +1032,9 @@ impl Shell {
 
     pub(crate) fn labelled(&self, label: &'static str, field: &Field, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
-        let input = div().border_1().border_color(palette.line).bg(palette.ground);
+        let input = div().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
         let input = input.child(Input::new(&field.input).appearance(false).bordered(false));
-        let label = div().text_size(px(11.0)).text_color(palette.dim).child(label);
+        let label = div().text_size(theme::SMALL).text_color(palette.dim).child(label);
         div().flex().flex_col().gap(px(4.0)).child(label).child(input)
     }
 
@@ -1068,10 +1076,11 @@ impl Shell {
                 .min_w_0()
                 .p(px(10.0))
                 .border_1()
+                .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
                 .cursor_pointer()
                 .child(div().child(title))
-                .child(div().text_size(px(11.0)).text_color(palette.dim).child(text))
+                .child(div().text_size(theme::SMALL).text_color(palette.dim).child(text))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(Modal::Removal { mode, confirmed, .. }) = &mut shell.modal {
                         *mode = own;
@@ -1098,7 +1107,7 @@ impl Shell {
                     return row.child(palette.mark(NodeState::Failed)).child(div().flex_1().child(text));
                 }
                 let is_agreed = confirmed.contains(&blocker);
-                let tick = div().size(px(13.0)).flex_none().border_1().border_color(palette.dim);
+                let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
                 let tick = tick.when(is_agreed, |tick| tick.bg(palette.text));
                 row.cursor_pointer().child(tick).child(div().flex_1().child(text)).on_click(cx.listener(
                     move |shell, _, _, cx| {
@@ -1138,7 +1147,7 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
-        let small = |text: &'static str| div().text_size(px(11.0)).text_color(palette.faint).child(text);
+        let small = |text: &'static str| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
         let sheet = match what {
             Naming::Terminal(_) => Self::sheet("Rename this session")
                 .child(self.labelled("Name", field, cx))
@@ -1155,7 +1164,13 @@ impl Shell {
                 let known: Vec<_> = store.groups().into_iter().map(str::to_owned).collect();
                 let known = known.into_iter().enumerate().map(|(at, group)| {
                     let input = field.input.clone();
-                    let row = div().id(("group", at)).px(px(10.0)).py(px(4.0)).border_1().border_color(palette.line);
+                    let row = div()
+                        .id(("group", at))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .border_1()
+                        .rounded(theme::ROUND)
+                        .border_color(palette.line);
                     row.cursor_pointer().hover(|style| style.bg(palette.hover)).child(group.clone()).on_click(
                         cx.listener(move |shell, _, window, cx| {
                             input.update(cx, |input, cx| input.set_value(group.clone(), window, cx));
@@ -1225,7 +1240,7 @@ impl Shell {
             let part = Some(entry.section()).filter(|part| has_parts && last.replace(*part) != Some(*part));
             let part = part.map(|part| {
                 let part = div().px(px(14.0)).pt(px(8.0)).pb(px(3.0)).child(part);
-                part.text_size(px(11.0)).text_color(palette.faint)
+                part.text_size(theme::SMALL).text_color(palette.faint)
             });
             let row = div()
                 .id(("entry", at))
@@ -1233,7 +1248,9 @@ impl Shell {
                 .items_center()
                 .gap(px(8.0))
                 .h(px(ENTRY))
-                .px(px(14.0))
+                .mx(px(6.0))
+                .px(px(8.0))
+                .rounded(theme::ROUND)
                 .cursor_pointer()
                 .map(|row| if at == chosen { row.bg(palette.selected) } else { row.hover(|s| s.bg(palette.hover)) })
                 .children(entry.state.map(|(state, _)| palette.mark(state)))
@@ -1245,7 +1262,7 @@ impl Shell {
                         .max_w(px(260.0))
                         .truncate()
                         .text_ellipsis_middle()
-                        .text_size(px(11.0))
+                        .text_size(theme::SMALL)
                         .text_color(palette.dim)
                         .child(entry.detail.clone()),
                 )
@@ -1264,7 +1281,7 @@ impl Shell {
         let nothing = found.is_empty().then(|| div().p(px(14.0)).text_color(palette.dim).child("Nothing like this"));
         let list = div().id("entries").flex().flex_col().max_h(px(ENTRY * 14.0)).overflow_y_scroll();
         let list = list.track_scroll(scroll).children(rows).children(nothing);
-        div().flex().flex_col().child(field).child(list).into_any_element()
+        div().flex().flex_col().child(field).child(list.py(px(6.0))).into_any_element()
     }
 
     fn unsaved_question(&self, path: &Path, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> AnyElement {
@@ -1308,11 +1325,15 @@ impl Shell {
                 .items_center()
                 .gap(px(10.0))
                 .h(px(30.0))
-                .px(px(14.0))
+                .mx(px(6.0))
+                .px(px(8.0))
+                .rounded(theme::ROUND)
                 .cursor_pointer()
                 .when(at == chosen, |row| row.bg(palette.selected))
                 .child(div().flex_none().max_w(px(280.0)).truncate().child(title(path)))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(11.0)).text_color(palette.dim).child(folder))
+                .child(
+                    div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(folder),
+                )
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     if let Some(Modal::Files { at: chosen, .. }) = &mut shell.modal {
                         *chosen = at;
@@ -1330,6 +1351,8 @@ impl Shell {
             None => Some(if has_query { "No matching files" } else { "Type a part of the name" }.to_owned()),
         };
         let remark = remark.map(|text| div().p(px(14.0)).text_color(palette.dim).child(text));
+        let rows: Vec<_> = rows.collect();
+        let rows = (!rows.is_empty()).then(|| div().flex().flex_col().py(px(6.0)).children(rows));
         div().flex().flex_col().child(field).children(rows).children(remark).into_any_element()
     }
 
@@ -1341,7 +1364,8 @@ impl Shell {
             let (restore, discard) = (archive.id.clone(), archive.id.clone());
             let is_sure = self.discarding.as_ref() == Some(&archive.id);
             let small = |id: SharedString, label: &'static str| {
-                let button = div().id(id).px(px(8.0)).py(px(3.0)).border_1().border_color(palette.line);
+                let button =
+                    div().id(id).px(px(8.0)).py(px(3.0)).border_1().rounded(theme::ROUND).border_color(palette.line);
                 button.cursor_pointer().hover(|style| style.bg(palette.hover)).child(label)
             };
             let detail = format!(

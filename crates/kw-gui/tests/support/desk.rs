@@ -337,6 +337,10 @@ impl Desk {
         self.store.update(&mut self.cx, |store, cx| store.ask(Request::State, cx));
         let daemon = self.daemon.clone();
         wait_for(&mut self.cx, "the mark", |_| marks(&daemon) > before);
+        // Some tests hold an answer back on purpose.
+        let latest = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let is_answered = |daemon: &FakeDaemon| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0;
+        wait_for(&mut self.cx, "the answers", |_| is_answered(&daemon) || std::time::Instant::now() > latest);
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
     }

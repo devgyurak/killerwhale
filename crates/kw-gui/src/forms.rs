@@ -21,7 +21,7 @@ use crate::palette::search;
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 const MOST_BRANCHES: usize = 6;
 
@@ -299,14 +299,14 @@ impl Shell {
 
     pub(crate) fn text_field(&self, label: &'static str, text: &Text, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
-        let input = div().border_1().border_color(palette.line).bg(palette.ground);
+        let input = div().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
         let input = input.child(Textarea::new(&text.input).appearance(false).bordered(false));
-        let label = div().text_size(px(11.0)).text_color(palette.dim).child(label);
+        let label = div().text_size(theme::SMALL).text_color(palette.dim).child(label);
         div().flex().flex_col().gap(px(4.0)).child(label).child(input)
     }
 
     pub(crate) fn hint(text: &'static str, cx: &Context<Self>) -> Div {
-        div().text_size(px(11.0)).text_color(Palette::get(cx).faint).child(text)
+        div().text_size(theme::SMALL).text_color(Palette::get(cx).faint).child(text)
     }
 
     /// Something to choose, with the picture of an agent.
@@ -316,6 +316,7 @@ impl Shell {
             .px(px(10.0))
             .py(px(4.0))
             .border_1()
+            .rounded(theme::ROUND)
             .border_color(if is_chosen { palette.text } else { palette.line })
             .text_color(color)
             .cursor_pointer()
@@ -345,13 +346,14 @@ impl Shell {
                     .items_center()
                     .gap(px(10.0))
                     .h(px(24.0))
-                    .px(px(10.0))
+                    .px(px(6.0))
+                    .rounded(theme::ROUND)
                     .cursor_pointer()
                     .map(|row| {
                         if open.at == Some(at) { row.bg(palette.selected) } else { row.hover(|s| s.bg(palette.hover)) }
                     })
                     .child(div().flex_1().min_w_0().truncate().text_ellipsis_middle().child(branch.label().to_owned()))
-                    .child(div().flex_none().text_size(px(11.0)).text_color(palette.dim).child(ago(time, now)))
+                    .child(div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child(ago(time, now)))
                     // The list goes away when the field loses the keyboard, which is before a click would end.
                     .on_mouse_down(
                         MouseButton::Left,
@@ -363,11 +365,17 @@ impl Shell {
             });
         let branches: Vec<_> = branches.collect();
         let more = (more > 0).then(|| {
-            let more = div().px(px(10.0)).py(px(3.0)).text_size(px(11.0)).text_color(palette.dim);
+            let more = div().px(px(10.0)).py(px(3.0)).text_size(theme::SMALL).text_color(palette.dim);
             more.child(format!("{} more", found.len() - first - MOST_BRANCHES))
         });
         let branches = (!branches.is_empty()).then(|| {
-            let list = div().mt(px(-12.0)).border_1().border_t_0().border_color(palette.line).bg(palette.ground);
+            let list = div()
+                .mt(px(-8.0))
+                .p(px(4.0))
+                .border_1()
+                .rounded(theme::ROUND)
+                .border_color(palette.line)
+                .bg(palette.ground);
             list.children(branches).children(more)
         });
         let choices = open.choices.iter().enumerate().map(|(at, choice)| {
@@ -391,13 +399,14 @@ impl Shell {
             .mx(px(-3.0))
             .p(px(2.0))
             .border_1()
+            .rounded(theme::ROUND)
             .border_color(gpui::transparent_black())
             .focus(|style| style.border_color(palette.dim))
             .flex()
             .flex_wrap()
             .gap(px(6.0))
             .children(choices);
-        let label = div().text_size(px(11.0)).text_color(palette.dim).child("Then start");
+        let label = div().text_size(theme::SMALL).text_color(palette.dim).child("Then start");
         let choices = div().flex().flex_col().gap(px(2.0)).child(label).child(choices);
         let has_agent = matches!(open.starts, StartsWith::Agent(_));
         Self::sheet(title)
@@ -494,7 +503,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let is_empty = |field: &Field| field.input.read(cx).value().trim().is_empty();
         let is_ready = !open.is_busy && open.blocked.is_none() && !is_empty(&open.title) && !is_empty(&open.base);
-        let tick = div().size(px(13.0)).flex_none().border_1().border_color(palette.dim);
+        let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
         let tick = tick.when(open.is_draft, |tick| tick.bg(palette.text));
         let draft = div().id("draft").flex().items_center().gap(px(8.0)).cursor_pointer().child(tick);
         let draft = draft.child("Only a draft").on_click(cx.listener(|shell, _, _, cx| {

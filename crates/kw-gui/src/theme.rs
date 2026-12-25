@@ -3,20 +3,25 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Global, Hsla, IntoElement, ParentElement, Styled, Window, WindowAppearance, div, px, rgb};
+use gpui::{
+    App, FontFeatures, Global, Hsla, IntoElement, ParentElement, Pixels, Styled, Window, WindowAppearance, div, px, rgb,
+};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode};
 use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
 
+use crate::assets::{CLOSE, MINUS, icon};
 use crate::store::state_of;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub is_dark: bool,
+    /// Around everything: the sidebar, and the bars above and below. A step lower than the content.
+    pub sunken: Hsla,
     /// Behind the terminals and other content.
     pub ground: Hsla,
-    /// Sidebar, tabs, and status bar.
+    /// Tabs, toolbars, and what lies beside the content.
     pub panel: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
@@ -27,6 +32,11 @@ pub struct Palette {
     pub faint: Hsla,
     /// Something needs the user. Nothing else has this color.
     pub signal: Hsla,
+    /// Behind the row of an agent that waits for the user: a breath of the signal.
+    pub waiting: Hsla,
+    pub waiting_hover: Hsla,
+    /// How strongly the marks of working agents shine at the moment. They breathe slowly.
+    pub breath: f32,
     pub danger: Hsla,
     /// Added lines: their sign, the ground behind them, and behind changed words. Muted, so that code stays readable.
     pub added: Hsla,
@@ -42,6 +52,20 @@ impl Global for Palette {}
 /// The font of the system.
 pub const UI_FONT: &str = ".SystemUIFont";
 
+/// There are three sizes of text around the terminals and no others, so that one sees at once what belongs to what.
+pub const TITLE: Pixels = px(15.0);
+pub const BODY: Pixels = px(13.0);
+pub const SMALL: Pixels = px(11.0);
+
+/// Corners of rows, buttons and fields, and those of everything that lies above the window or stands out of it.
+pub const ROUND: Pixels = px(6.0);
+pub const ROUND_LARGE: Pixels = px(10.0);
+
+/// Digits of one width: numbers that change do not push what is beside them.
+pub fn tabular<E: Styled>(element: E) -> E {
+    element.font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+}
+
 /// Follows the system between dark and light, also in the text fields and tooltips of the widget library.
 pub fn apply(window: &mut Window, cx: &mut App) {
     paint(Palette::of(window.appearance()), window, cx);
@@ -53,7 +77,8 @@ pub fn paint(palette: Palette, window: &mut Window, cx: &mut App) {
     Theme::change(mode, Some(window), cx);
     let theme = Theme::global_mut(cx);
     theme.font_size = px(13.0);
-    theme.radius = px(0.0);
+    theme.radius = ROUND;
+    theme.radius_lg = ROUND_LARGE;
     theme.background = palette.ground;
     theme.foreground = palette.text;
     theme.muted_foreground = palette.dim;
@@ -75,6 +100,7 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
+            sunken: rgb(0x000f_0e0d).into(),
             ground: rgb(0x0017_1614).into(),
             panel: rgb(0x001f_1d1a).into(),
             hover: rgb(0x0029_2622).into(),
@@ -84,6 +110,9 @@ impl Palette {
             dim: rgb(0x00bd_b6a9).into(),
             faint: rgb(0x00a0_998c).into(),
             signal: rgb(0x00ff_7a1a).into(),
+            waiting: rgb(0x0027_190e).into(),
+            waiting_hover: rgb(0x003a_210f).into(),
+            breath: 1.0,
             danger: rgb(0x00f0_756b).into(),
             added: rgb(0x0093_b37c).into(),
             added_ground: rgb(0x001f_2a1c).into(),
@@ -97,16 +126,20 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             is_dark: false,
+            sunken: rgb(0x00eb_e6db).into(),
             ground: rgb(0x00fb_f9f4).into(),
-            panel: rgb(0x00f2_eee5).into(),
-            hover: rgb(0x00e9_e4d8).into(),
-            selected: rgb(0x00df_d8c9).into(),
+            panel: rgb(0x00f4_f0e8).into(),
+            hover: rgb(0x00e1_dbcd).into(),
+            selected: rgb(0x00d8_d0bf).into(),
             line: rgb(0x00d6_cfbf).into(),
             text: rgb(0x0023_201b).into(),
-            dim: rgb(0x004d_483f).into(),
-            faint: rgb(0x0062_5c51).into(),
-            signal: rgb(0x00a2_3d00).into(),
-            danger: rgb(0x00ae_2620).into(),
+            dim: rgb(0x0047_4239).into(),
+            faint: rgb(0x0058_5247).into(),
+            signal: rgb(0x0094_3700).into(),
+            waiting: rgb(0x00ed_d9c4).into(),
+            waiting_hover: rgb(0x00ef_d0b4).into(),
+            breath: 1.0,
+            danger: rgb(0x00a0_201b).into(),
             added: rgb(0x004c_6b1f).into(),
             added_ground: rgb(0x00e9_f0dc).into(),
             added_word: rgb(0x00cb_deb1).into(),
@@ -142,18 +175,19 @@ impl Palette {
         let color = self.state(state);
         let base = div().size(px(9.0)).flex_none().flex().items_center().justify_center();
         let sign = |sign: &'static str| {
-            let text = div().text_size(px(11.0)).line_height(px(9.0)).text_color(color);
+            let text = div().text_size(SMALL).line_height(px(9.0)).text_color(color);
             text.font_weight(gpui::FontWeight::BOLD).child(sign)
         };
         match state {
-            NodeState::NeedsYou => base.bg(color),
+            NodeState::NeedsYou => base.rounded(px(2.0)).bg(color),
             NodeState::Working => {
-                base.rounded_full().border_1().border_color(color).child(div().size(px(4.0)).rounded_full().bg(color))
+                let core = div().size(px(4.0)).rounded_full().bg(color);
+                base.rounded_full().border_1().border_color(color).opacity(self.breath).child(core)
             }
             NodeState::Done => base.rounded_full().bg(color),
             NodeState::Idle => base.rounded_full().border_1().border_color(color),
-            NodeState::Failed => base.child(sign("\u{d7}")),
-            NodeState::Stopped => base.child(sign("\u{2013}")),
+            NodeState::Failed => base.child(icon(CLOSE, px(11.0), color)),
+            NodeState::Stopped => base.child(icon(MINUS, px(11.0), color)),
             NodeState::Unknown => base.child(sign("?")),
         }
     }
@@ -205,7 +239,8 @@ mod tests {
     #[case::light(Palette::light())]
     fn given_any_ground_when_writing_small_text_on_it_then_it_can_be_read(#[case] palette: Palette) {
         // Given
-        let grounds = [palette.ground, palette.panel, palette.hover, palette.selected];
+        let content = [palette.sunken, palette.ground, palette.panel, palette.hover, palette.selected];
+        let grounds = [&content[..], &[palette.waiting, palette.waiting_hover]].concat();
         let inks = [palette.text, palette.dim, palette.faint, palette.signal, palette.danger];
 
         // When

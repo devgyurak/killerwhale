@@ -21,9 +21,11 @@ use kw_core::classes::{
 use kw_core::id::WorkspaceId;
 use kw_core::source_control::Scope;
 
+use crate::assets::{MINUS, PLUS};
 use crate::link::{Shared, off_thread};
 use crate::palette::search;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+use crate::tool::tool;
 
 const MARGIN: f32 = 28.0;
 const GAPS: Gaps = Gaps { boxes: 34.0, rows: 58.0, widest: 2400.0 };
@@ -451,7 +453,8 @@ impl ClassView {
             (count, _) => format!("{count} classes changed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            let button = div().id(id).flex_none().px(px(7.0)).py(px(2.0)).cursor_pointer().text_color(palette.dim);
+            let button = div().id(id).flex_none().px(px(7.0)).py(px(2.0)).rounded(theme::ROUND).cursor_pointer();
+            let button = button.text_color(palette.dim);
             button.hover(|style| style.text_color(palette.text)).child(label)
         };
         let zoom = |view: &mut Self, zoom: usize, cx: &mut Context<Self>| {
@@ -469,12 +472,12 @@ impl ClassView {
             .child(
                 button("classes-find", "Find class").on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
             )
-            .child(button("classes-smaller", "\u{2212}").on_click(cx.listener(move |view, _, _, cx| {
+            .child(tool("classes-smaller", MINUS, "Smaller", palette).on_click(cx.listener(move |view, _, _, cx| {
                 zoom(view, view.zoom.saturating_sub(1), cx);
             })))
             .child(div().flex_none().text_color(palette.faint).child(format!("{:.0}%", ZOOMS[self.zoom] * 100.0)))
             .child(
-                button("classes-larger", "+")
+                tool("classes-larger", PLUS, "Larger", palette)
                     .on_click(cx.listener(move |view, _, _, cx| zoom(view, view.zoom + 1, cx))),
             )
     }
@@ -688,7 +691,7 @@ impl ClassView {
         });
         let field = div().px(px(6.0)).py(px(3.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&finder.input).appearance(false).bordered(false));
-        let list = div().absolute().top(px(6.0)).right(px(12.0)).w(px(380.0)).occlude().text_size(px(12.0));
+        let list = div().absolute().top(px(6.0)).right(px(12.0)).w(px(380.0)).occlude().text_size(theme::BODY);
         Some(list.bg(palette.panel).border_1().border_color(palette.line).child(field).children(rows))
     }
 }
@@ -697,7 +700,7 @@ impl Render for ClassView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (palette, zoom) = (Palette::get(cx), ZOOMS[self.zoom]);
         let notes = self.gaps().into_iter().map(|note| {
-            let strip = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(px(11.5)).text_color(palette.dim);
+            let strip = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(theme::SMALL).text_color(palette.dim);
             strip.border_b_1().border_color(palette.line).child(note)
         });
         let empty = match (&self.report, &self.error) {
