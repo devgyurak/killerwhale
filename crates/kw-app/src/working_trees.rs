@@ -35,7 +35,8 @@ pub fn hold(lock: &Mutex<()>) -> Result<MutexGuard<'_, ()>, Failure> {
         Ok(held) => Ok(held),
         Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
         Err(TryLockError::WouldBlock) => {
-            let message = "its changes are being staged, committed or pulled; try again when that is done";
+            let message = "something is being staged, committed or pulled in it, or a pull request is being made; \
+                           try again when that is done";
             Err(Failure::new(FailureKind::Conflict, message))
         }
     }
@@ -62,7 +63,6 @@ fn refusal(message: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Conflict, message)
 }
 
-/// Where a pull request of the current branch would go, when nothing is in the way.
 /// What the user wants.
 #[derive(Debug, Clone)]
 pub struct PullWish {
@@ -75,6 +75,8 @@ pub struct PullWish {
     pub agreed: Option<Agreed>,
 }
 
+/// Where a pull request of the current branch would go, when nothing is in the way.
+#[derive(PartialEq)]
 struct Plan<'a> {
     forge: &'a Forge,
     place: PushPlace,
@@ -151,7 +153,11 @@ impl WorkingTrees {
             Look::PullDraft => {
                 // Without one the user has to name it.
                 let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).unwrap_or_default();
-                let messages = self.git.messages(worktree, &base).unwrap_or_default();
+                let messages = match self.git.messages(worktree, &base) {
+                    // There is no base, or it has nothing to do with this branch.
+                    Err(GitError::Refused(_)) => Vec::new(),
+                    messages => messages?,
+                };
                 let own = self.git.working_tree(worktree)?.branch.unwrap_or_default();
                 let template = self.git.pull_template(worktree);
                 let there = self.git.followed(worktree, &base)?.map(|(_, name)| name);
@@ -243,18 +249,23 @@ impl WorkingTrees {
     }
 
     /// Makes a pull request. With `push`, what the remote does not have is pushed before, but not before everything was
-    /// checked that can be: what was pushed cannot be taken back.
+    /// checked that can be: what was pushed cannot be taken back. Meanwhile nothing else changes the worktree, except agents.
+    ///
+    /// `place` is asked once nobody else is at work, as for `edit`.
     pub fn create_pull(
         &self,
-        worktree: &CanonicalPath,
-        forge: Option<&Forge>,
+        workspace: &WorkspaceId,
+        place: impl FnOnce() -> Result<(CanonicalPath, Option<Forge>), Failure>,
         wish: PullWish,
     ) -> Result<String, Failure> {
-        let plan = self.plan(worktree, forge)?;
+        let lock_of = self.lock_of(workspace);
+        let _held = hold(&lock_of)?;
+        let (worktree, forge) = &place()?;
+        let plan = self.plan(worktree, forge.as_ref())?;
         let is_as_agreed = |agreed: &Agreed| agreed.from == plan.name() && agreed.head == plan.head;
+        let has_changed = || refusal("the branch has changed since this was asked; look at it again and repeat");
         if !wish.agreed.as_ref().map_or(!wish.push, is_as_agreed) {
-            let message = "the branch has changed since this was asked; look at it again and repeat";
-            return Err(refusal(message));
+            return Err(has_changed());
         }
         if wish.title.trim().is_empty() {
             return Err(refusal("the title is empty"));
@@ -268,6 +279,10 @@ impl WorkingTrees {
         let found = self.pulls.of_branch(plan.forge, &plan.from, &plan.place.branch, plan.head.as_deref())?;
         if let Some(open) = found.filter(PullRequest::is_open) {
             return Err(refusal(format!("there is one already: {}", open.url)));
+        }
+        // GitHub can take its time, and agents go on.
+        if self.plan(worktree, forge.as_ref())? != plan {
+            return Err(has_changed());
         }
         if plan.needs_push() {
             self.git.push_to(worktree, &plan.place, plan.head.as_deref())?;

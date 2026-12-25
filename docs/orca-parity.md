@@ -92,6 +92,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A push never goes to a branch with another name, unless the refspec of the remote says so; Orca does that for remotes other than `origin` and `upstream` when it is not their main branch | Which branch is the main one has to be asked over the network there |
 | The list of worktrees shows changed lines, commits ahead and behind, uncommitted files, and conflicts; Orca shows only the pull request and its checks there | What several agents have done should be visible without opening each worktree |
 | A pull request of a fork goes to the project it comes from, when that is a remote called `upstream`; Orca opens it in the fork itself | The site of GitHub does the same, and a request inside of the own fork is rarely meant. The dialog names both projects before anything is done |
+| A host like `github-work`, without a dot, does not count as GitHub; Orca takes it for a server of a company | It is a name of the user's own for ssh, which `gh` does not know |
 | "Push and create" is one request to the daemon, which pushes after its last check; Orca answers that a push is needed, pushes, and asks again | Nothing is pushed for a request that cannot be made |
 | "Merge base" merges what the worktree was made from; Orca has only a rebase | A merge rewrites no commits |
 | Pull requests of GitHub only, through `gh`; Orca also has GitLab, Bitbucket, Azure DevOps, and Gitea | GitHub first. The port takes others |

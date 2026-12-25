@@ -45,9 +45,12 @@ impl Forge {
         same(&self.host, &other.host) && same(&self.owner, &other.owner) && same(&self.repo, &other.repo)
     }
 
-    /// GitHub, or a server of it that a company runs.
+    /// GitHub, or a server of it that a company runs, as its name tells.
+    /// Orca: src/shared/project/host-setup/project-host-setup-projection.ts
     pub fn is_github(&self) -> bool {
-        self.host == "github.com" || self.host.starts_with("github.")
+        let is_called_so = ["github.", "github-", "ghe.", "ghe-"].iter().any(|start| self.host.starts_with(start));
+        // Without a dot it is a name of the user's own for ssh, as in `github-work:acme/shop`, and `gh` knows no such place.
+        is_called_so && self.host.contains('.')
     }
 
     /// A fork counts as the project it comes from, unless it has a name of its own.
@@ -98,6 +101,11 @@ mod tests {
     #[rstest]
     #[case::github("https://github.com/acme/shop", true)]
     #[case::server_of_a_company("git@github.acme.com:web/shop.git", true)]
+    #[case::server_named_after_the_product("https://ghe.acme.com/web/shop", true)]
+    #[case::server_with_a_hyphen("https://github-enterprise.internal/web/shop", true)]
+    #[case::short_server_with_a_hyphen("https://ghe-web.acme.com/web/shop", true)]
+    #[case::own_name_for_ssh("git@github-work:acme/shop.git", false)]
+    #[case::word_that_begins_so("https://ghent.example/acme/shop", false)]
     #[case::other("https://gitlab.com/acme/shop", false)]
     #[case::name_that_looks_alike("https://notgithub.com/acme/shop", false)]
     fn given_address_when_asking_whether_it_is_github_then_the_host_decides(#[case] url: &str, #[case] expected: bool) {

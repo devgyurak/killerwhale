@@ -558,7 +558,7 @@ impl SourceControl for SystemGit {
 
     fn digest(&self, worktree: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError> {
         let dir = worktree.as_path();
-        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
         let status = self.parse(self.ok(Invocation::read(dir, &args))?)?;
         let count = |wanted: fn(&FileChange) -> bool| {
             u32::try_from(status.changes.iter().filter(|change| wanted(change)).count()).unwrap_or(u32::MAX)
