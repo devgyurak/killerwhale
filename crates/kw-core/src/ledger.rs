@@ -396,11 +396,11 @@ pub fn share_of<'a>(
                 continue;
             }
             // The records of a copy have the time at which it was made.
-            let copied = talk.spans.first().filter(|_| is_later && !is_same).map(|(from, _)| *from);
+            let copied = talk.spans.first().filter(|_| !is_own && !is_same).map(|(from, _)| *from);
             for turn in &talk.turns {
                 let claim = Claim { since: copied.unwrap_or(since), is_copy: !is_same };
                 let merge = |known: &mut Claim| {
-                    *known = Claim { since: since.min(known.since), is_copy: known.is_copy || claim.is_copy };
+                    *known = Claim { since: claim.since.min(known.since), is_copy: known.is_copy || claim.is_copy };
                 };
                 share.taken.entry(*turn).and_modify(merge).or_insert(claim);
             }
@@ -835,14 +835,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::first_answer_before_the_copy(&[205_000, 220_000, 230_000], 1)]
-    #[case::one_before_the_other_agent_and_one_before_the_copy(&[110_000, 205_000, 220_000], 2)]
+    #[case::first_answer_before_the_copy(200_000, &[205_000, 220_000, 230_000], 1)]
+    #[case::one_before_the_other_agent_and_one_before_the_copy(200_000, &[110_000, 205_000, 220_000], 2)]
+    #[case::other_agent_that_waited_before_the_first_began(50_000, &[110_000, 220_000, 230_000], 1)]
     fn given_copy_that_was_made_a_while_after_its_agent_began_when_adding_up_then_each_answer_counts_once(
+        #[case] other_began: Millis,
         #[case] first: &[Millis],
         #[case] copied: usize,
     ) {
         // Given
-        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let mut entries = [began("a", 100_000), began("b", other_began)];
         let own = |name: &str, at| {
             Record::Spent(Spend { turn: Some("1".into()), ..spend(Some(&format!("{name} {at}")), at, 10) })
         };
