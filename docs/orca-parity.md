@@ -2,28 +2,28 @@
 
 The baseline is commit `4ae7b321` of 2026-12-21, pinned in `docs/orca-upstream.toml`. Orca releases daily, so compare against this commit, not `main`.
 
-Status: `candidate` (scope not settled) → `planned` → `in progress` → `done`. `excluded` if decided not to port.
+Status: `candidate` (scope not settled) → `planned` → `in progress` → `done`. `excluded` if decided not to port. `done` means that it is built, tested, and reviewed. What differs or is left out is listed below.
 
 ## Features
 
 | Feature | Orca location | Status | Crate |
 | --- | --- | --- | --- |
-| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | in progress | `kw-core`, `kw-app`, `kw-git` |
-| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | in progress | `kw-term`, `kw-ipc`, `kw` |
-| Agent launch | `src/main/agent-launch` | in progress | `kw-core`, `kw-agents` |
-| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | in progress | `kw-core`, `kw-app`, `kw-agents` |
-| Plan limits | `src/main/rate-limits` | in progress | `kw-core`, `kw-agents` |
-| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | in progress | `kw-app`, `kw-host` |
-| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
-| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | in progress | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
-| File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
-| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | in progress | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
-| CLI | `src/cli` | in progress | `kw` |
-| Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
-| Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | in progress | `kw-core`, `kw-app`, `kw-gui` |
-| Keeping the computer awake | `src/main/power` | in progress | `kw-app`, `kw-host` |
+| Worktree creation, listing, cleanup | `src/main/git/worktrees`, `src/shared/worktree` | done | `kw-core`, `kw-app`, `kw-git` |
+| PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | done | `kw-term`, `kw-ipc`, `kw` |
+| Agent launch | `src/main/agent-launch` | done | `kw-core`, `kw-agents` |
+| Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | done | `kw-core`, `kw-app`, `kw-agents` |
+| Plan limits | `src/main/rate-limits` | done | `kw-core`, `kw-agents` |
+| Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | done | `kw-app`, `kw-host` |
+| Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | done | `kw-core`, `kw-app`, `kw` |
+| Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | done | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
+| File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | done | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
+| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | done | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
+| CLI | `src/cli` | done | `kw` |
+| Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | done | `kw-gui`, `kw-core` |
+| Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | done | `kw-core`, `kw-app`, `kw-gui` |
+| Keeping the computer awake | `src/main/power` | done | `kw-app`, `kw-host` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
-| File watching | `native/orca-sidecar` (Rust) | candidate | |
+| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see `docs/architecture.md#open-decisions` |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
@@ -162,10 +162,10 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 
 | Feature | Reason | Status |
 | --- | --- | --- |
-| `libghostty` terminal | User decision | in progress |
-| Archive and restore of worktrees | A mistake can be undone | in progress |
-| Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | in progress |
-| VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | in progress |
+| `libghostty` terminal | User decision | done |
+| Archive and restore of worktrees | A mistake can be undone | done |
+| Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | done |
+| VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 
