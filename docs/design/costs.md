@@ -18,6 +18,7 @@ In short:
 - Only what was used while the agent ran counts, and each answer once, so a resumed or copied conversation is not paid twice. <!-- sync: crates/kw-core/src/ledger.rs::share_of -->
 - When several agents use the same conversation, each time of it belongs to the one that was read first, whoever is older.
 - A copy that Codex makes has new times, but the same turns, which tell what is old; when the agent it was copied from is not known here, its past counts for the copy.
+- When the copy is read first, it also keeps what was used in the turn that ran then.
 - When a file gets shorter, the sum stays until there is more in it than before.
 - An agent that changes its conversation several times within two seconds can lose answers in the sum.
 - Only numbers and ids are stored, never words.

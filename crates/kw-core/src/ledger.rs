@@ -139,7 +139,7 @@ pub struct Share {
 /// What another agent has counted of a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Claim {
-    /// When that agent began, if it came later.
+    /// When that agent began, if it came later, or made its copy, which can take a while.
     pub since: Millis,
     /// It has a copy, with everything that was in the turn when the copy was made.
     pub is_copy: bool,
@@ -395,8 +395,10 @@ pub fn share_of<'a>(
                 share.from = share.from.max(talk.from);
                 continue;
             }
+            // The records of a copy have the time at which it was made.
+            let copied = talk.spans.first().filter(|_| is_later && !is_same).map(|(from, _)| *from);
             for turn in &talk.turns {
-                let claim = Claim { since, is_copy: !is_same };
+                let claim = Claim { since: copied.unwrap_or(since), is_copy: !is_same };
                 let merge = |known: &mut Claim| {
                     *known = Claim { since: since.min(known.since), is_copy: known.is_copy || claim.is_copy };
                 };
@@ -830,6 +832,29 @@ mod tests {
 
         // Then
         assert_eq!(sums, [20, 20, 20, 20]);
+    }
+
+    #[rstest]
+    #[case::first_answer_before_the_copy(&[205_000, 220_000, 230_000], 1)]
+    #[case::one_before_the_other_agent_and_one_before_the_copy(&[110_000, 205_000, 220_000], 2)]
+    fn given_copy_that_was_made_a_while_after_its_agent_began_when_adding_up_then_each_answer_counts_once(
+        #[case] first: &[Millis],
+        #[case] copied: usize,
+    ) {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |name: &str, at| {
+            Record::Spent(Spend { turn: Some("1".into()), ..spend(Some(&format!("{name} {at}")), at, 10) })
+        };
+        let first: Vec<_> = first.iter().map(|at| own("first", *at)).collect();
+        let copy: Vec<_> = (0..copied).map(|nth| own(&format!("copy {nth}"), 210_000)).collect();
+
+        // When
+        let later = read(&mut entries, 1, "copy", &copy);
+        let sum = later + read(&mut entries, 0, "talk", &first);
+
+        // Then
+        assert_eq!(sum, 30);
     }
 
     #[test]
