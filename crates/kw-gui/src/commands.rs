@@ -66,6 +66,7 @@ pub const COMMANDS: &[Command] = commands! {
     File: "Permissions for computer use" => shell::ShowPermissions;
     File: "Close tab" => shell::CloseTab;
     View: "Sidebar" => shell::ToggleSidebar;
+    View: "Side panel: files, search, changes" => shell::TogglePanel;
     View: "Files" => shell::ShowFiles;
     View: "Search in all files" => shell::SearchFiles;
     View: "Changes" => shell::ToggleChanges;

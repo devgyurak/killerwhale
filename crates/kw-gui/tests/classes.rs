@@ -185,7 +185,7 @@ fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is
     desk.opened("se_1");
 
     // When
-    click(&mut desk, 1007.0, 17.0);
+    click(&mut desk, 1090.0, 17.0);
 
     // Then
     desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));

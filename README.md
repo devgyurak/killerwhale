@@ -21,7 +21,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/review-dark.png" />
+    <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
+  </picture>
 </p>
 
 killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
@@ -93,7 +96,10 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 </td>
 <td width="55%">
-<img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/agents-dark.png" />
+  <img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -107,7 +113,10 @@ The diagram reads Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust
 
 </td>
 <td width="55%">
-<img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/classes-dark.png" />
+  <img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -121,7 +130,10 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 </td>
 <td width="55%">
-<img src="assets/readme/pull-request.png" alt="The dialog for a new pull request with a title, a description, and the branch to merge into" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/pull-request-dark.png" />
+  <img src="assets/readme/pull-request.png" alt="The dialog for a new pull request with a title, a description, and the branch to merge into" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -133,7 +145,10 @@ Open, search, and edit files beside your terminals. Files are checked, completed
 
 </td>
 <td width="55%">
-<img src="assets/readme/editor.png" alt="The editor with a Rust file and an error from rust-analyzer below it" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/editor-dark.png" />
+  <img src="assets/readme/editor.png" alt="The editor with a Rust file and an error from rust-analyzer below it" width="100%" />
+</picture>
 </td>
 </tr>
 </table>

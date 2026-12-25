@@ -1,0 +1,206 @@
+//! The bar above everything: where the user is, and on the right what is made here, what is shown in a tab, and the panel.
+//! Each of the three has its own form, because they do different things.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Action, Anchor, App, Context, Div, FontWeight, InteractiveElement, Interactivity, IntoElement, ParentElement,
+    RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, WindowControlArea, div, px,
+};
+use gpui_component::Selectable;
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
+use kw_core::layout::{Content, Edge, Layout};
+
+use crate::assets::{self, CLASSES, CREW, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::shell::{
+    BAR, BUTTONS, NewTerminal, NewWorktree, ReviewClasses, Shell, ShowAgents, SplitDown, SplitRight, StartAgent,
+    TogglePanel, ToggleSidebar, gives_way,
+};
+use crate::theme::{self, Palette};
+
+const HIGH: f32 = 24.0;
+/// Of each view, so that they stay in place whatever they are called.
+const WIDE: f32 = 88.0;
+
+/// The hint has the key of the action, too, when there is one.
+fn hinted(id: &'static str, about: &'static str, action: Option<Box<dyn Action>>) -> Stateful<Div> {
+    let button = div().id(id).flex().flex_none().items_center().justify_center().gap(px(5.0)).cursor_pointer();
+    button.tooltip(move |window, cx| {
+        let hint = Tooltip::new(about);
+        let hint = match &action {
+            Some(action) => hint.action(action.as_ref(), None),
+            None => hint,
+        };
+        hint.build(window, cx)
+    })
+}
+
+/// Opens the menu with everything else that can be made.
+#[derive(IntoElement)]
+struct More {
+    base: Stateful<Div>,
+    is_open: bool,
+}
+
+impl Styled for More {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl InteractiveElement for More {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl Selectable for More {
+    fn selected(mut self, is_open: bool) -> Self {
+        self.is_open = is_open;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.is_open
+    }
+}
+
+impl DropdownMenu for More {}
+
+impl RenderOnce for More {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        self.base.when(self.is_open, |base| base.bg(palette.selected)).child(arrow(true, px(12.0), palette.dim))
+    }
+}
+
+impl Shell {
+    pub(crate) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let place = store.selected().map(|workspace| {
+            let project = store.state.projects.iter().find(|p| p.id == workspace.project).map(|p| p.name.clone());
+            let branch = workspace.branch.clone().unwrap_or_default();
+            (
+                project.unwrap_or_default(),
+                workspace.name.clone(),
+                branch,
+                workspace.path.as_path().display().to_string(),
+            )
+        });
+        let has_panel = store.ui.side.is_some() && store.selected().is_some();
+        let panel = |id, about, action, sign, is_shown| {
+            let color = if is_shown { palette.text } else { palette.dim };
+            let button = hinted(id, about, action).h(px(HIGH)).px(px(8.0)).rounded(theme::ROUND);
+            button.hover(|style| style.bg(palette.hover)).child(icon(sign, px(15.0), color))
+        };
+        let sidebar = panel("toggle-sidebar", "Sidebar", Some(Box::new(ToggleSidebar)), SIDEBAR, self.has_sidebar);
+        let side = panel("toggle-panel", "Files, search, and changes", Some(Box::new(TogglePanel)), PANEL, has_panel);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(BAR))
+            .pl(px(BUTTONS))
+            .pr(px(8.0))
+            .window_control_area(WindowControlArea::Drag)
+            .child(sidebar.on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx))))
+            .when_some(place, |bar, (project, workspace, branch, path)| {
+                let name = div().min_w_0().truncate().text_ellipsis_middle();
+                let own = div().min_w_0().truncate().text_ellipsis_middle();
+                bar.child(own.text_color(palette.dim).child(project))
+                    .child(div().flex_none().text_color(palette.faint).child("/"))
+                    .child(name.font_weight(FontWeight::SEMIBOLD).child(workspace.clone()))
+                    .when(branch != workspace, |bar| {
+                        let name = div().min_w_0().truncate().text_ellipsis_middle();
+                        bar.child(name.text_color(palette.dim).child(branch))
+                    })
+                    .child(gives_way(div().truncate().text_size(theme::SMALL).text_color(palette.faint).child(path)))
+            })
+            .child(div().flex_1())
+            .child(self.maker(cx))
+            .child(self.views(cx))
+            .child(side.on_click(cx.listener(|shell, _, window, cx| shell.flip_panel(window, cx))))
+    }
+
+    /// One click starts an agent, which is what one makes most. Everything else is in the menu beside it.
+    fn maker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let half = |id, about, action| hinted(id, about, action).h_full().hover(|style| style.bg(palette.hover));
+        let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(px(8.0));
+        let agent = agent.child(icon(PLUS, px(12.0), palette.dim)).child("Agent");
+        let more = half("make-more", "Terminal, split, or worktree", None).w(px(22.0));
+        let shell = cx.weak_entity();
+        let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let make = |label,
+                        sign: &'static str,
+                        action: Box<dyn Action>,
+                        does: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                let item: PopupMenuItem = Self::does(&shell, label, does);
+                item.icon(gpui_component::Icon::empty().path(sign)).action(action)
+            };
+            menu.item(make("New terminal", PLUS, Box::new(NewTerminal), |shell, window, cx| {
+                shell.new_terminal(None, window, cx);
+            }))
+            .item(make("Split right", assets::SPLIT_RIGHT, Box::new(SplitRight), |shell, window, cx| {
+                shell.new_terminal(Some(Edge::Right), window, cx);
+            }))
+            .item(make("Split down", assets::SPLIT_DOWN, Box::new(SplitDown), |shell, window, cx| {
+                shell.new_terminal(Some(Edge::Down), window, cx);
+            }))
+            .separator()
+            .item(make(
+                "New worktree\u{2026}",
+                assets::FOLDER,
+                Box::new(NewWorktree),
+                |shell, window, cx| {
+                    shell.new_worktree(None, window, cx);
+                },
+            ))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .h(px(HIGH))
+            .rounded(theme::ROUND)
+            .overflow_hidden()
+            .bg(palette.panel)
+            .child(agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx))))
+            .child(div().flex_none().w(px(1.0)).h_full().bg(palette.line))
+            .child(More { base: more, is_open: false }.dropdown_menu_with_anchor(Anchor::TopRight, menu))
+    }
+
+    /// What is shown in a tab of its own. None of them is chosen while a terminal or a file is in front.
+    fn views(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let store = self.store.read(cx);
+        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        let shows_agents = matches!(front, Some(Content::Agents));
+        let shows_classes = store.ui.review.shows_classes && matches!(front, Some(Content::Review(_)));
+        // Whether it is shown now must be seen without a click.
+        let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
+            let color = if is_shown { palette.text } else { palette.dim };
+            let view = hinted(id, about, action).h_full().w(px(WIDE)).rounded(px(4.0)).text_color(color);
+            view.when(is_shown, |view| view.bg(palette.selected))
+                .when(!is_shown, |view| view.hover(|style| style.text_color(palette.text).bg(palette.hover)))
+                .child(icon(sign, px(13.0), color))
+                .child(label)
+        };
+        let about = "All agents of the project, in a tab";
+        let agents = view("agents", "Agents", about, Some(Box::new(ShowAgents)), CREW, shows_agents);
+        let about = "Diagram of the changed classes, in a tab";
+        let classes = view("classes", "Classes", about, Some(Box::new(ReviewClasses)), CLASSES, shows_classes);
+        div()
+            .flex()
+            .flex_none()
+            .h(px(HIGH))
+            .p(px(1.0))
+            .gap(px(1.0))
+            .border_1()
+            .border_color(palette.line)
+            .rounded(theme::ROUND)
+            .child(agents.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))))
+            .child(classes.on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))))
+    }
+}
