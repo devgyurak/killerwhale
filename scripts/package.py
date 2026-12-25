@@ -166,6 +166,12 @@ def sign(target: Path, identity: str, *options: str | Path) -> None:
     run("codesign", "--force", "--sign", identity, when, *options, target)
 
 
+def for_everybody(folder: Path) -> None:
+    """Whoever installs it may not be the only one who uses it, and whoever builds it may keep new files to themselves."""
+    for path in (folder, *folder.rglob("*")):
+        path.chmod(0o755 if path.is_dir() or path.parent.name == "MacOS" else 0o644)
+
+
 def app(built: Path, work: Path, identity: str) -> Path:
     bundle = work / "killerwhale.app"
     programs, resources = bundle / "Contents/MacOS", bundle / "Contents/Resources"
@@ -202,6 +208,7 @@ def app(built: Path, work: Path, identity: str) -> Path:
     sign(programs / "kw-computer", identity, *strict, "--identifier", f"{IDENTITY}.kw-computer")
     sign(programs / "kw", identity, *terminals, "--identifier", f"{IDENTITY}.kw")
     sign(bundle, identity, *terminals)
+    for_everybody(bundle)
     run("codesign", "--verify", "--strict", "--deep", bundle)
     return bundle
 
@@ -234,6 +241,7 @@ def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
         run("spctl", "--assess", "--type", "execute", "--verbose=2", bundle)
     shown = work / "image"
     shown.mkdir()
+    shown.chmod(0o755)
     bundle.rename(shown / bundle.name)
     (shown / "Applications").symlink_to("/Applications")
     made = work / made_name(identity)

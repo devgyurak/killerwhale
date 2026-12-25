@@ -241,10 +241,10 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in. `assets/licenses` has those of what the terminal library brings along.
 - The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux. `assets/logo/README.md` tells what the other files of the logo are for.
 
-**Releases.** A tag `v<version>` on `main` starts `.github/workflows/release.yml`. It runs everything `ci.yml` does, builds for macOS and Linux on arm64 and x86_64, and publishes the packages with their checksums on GitHub. Nothing is published when one of them fails.
+**Releases.** A tag `v<version>` on `main` starts `.github/workflows/release.yml`. It runs everything `ci.yml` does, builds for macOS and Linux on arm64 and x86_64, and publishes the packages with their checksums on GitHub. Nothing is published when one of them fails. How to make one: `docs/releasing.md`.
 
 - The app for macOS is signed with a Developer ID certificate, approved by Apple, and comes in a disk image that is signed and approved, too. The approval is attached to both, so that they open without a network. `scripts/release_macos.sh` puts the certificate into a keychain of its own.
-- The secrets for that are given only to the step that signs, after everything was built, because building runs code of others. The job that may write to the repository runs nothing but `gh`.
+- The secrets for that are given only to a job that builds nothing, on a computer of its own, because building runs code of others. The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
 - Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04. A Linux program needs at least the glibc it was built with.
 
 ## Ideas from other tools

@@ -1,6 +1,6 @@
 # A tag `v<version>` on `main` becomes a release with packages for macOS and Linux.
 # Started by hand it makes the same packages, also approved by Apple, but publishes nothing.
-# The secrets it needs: README.md#releases.
+# The secrets it needs: docs/releasing.md.
 name: release
 
 on:
@@ -19,6 +19,8 @@ jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.commit.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,10 +34,13 @@ jobs:
             echo "::error::The tag is $GITHUB_REF_NAME, and the version in Cargo.toml is $version."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          # What came with a merge was never on main itself.
+          if ! git rev-list --first-parent origin/main | grep -x "$(git rev-parse HEAD)" > /dev/null; then
             echo "::error::$GITHUB_REF_NAME is not on main."
             exit 1
           fi
+      - id: commit
+        run: echo "id=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   tests:
     needs: version
@@ -69,13 +74,14 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  macos:
+  # Building runs code of others, so the secrets are only on another computer, which builds nothing.
+  macos-build:
     needs: tests
     strategy:
       matrix:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,8 +90,34 @@ jobs:
         with:
           python-version: "3.13"
       - run: scripts/setup_zig.sh
-      # Code of others runs while building, so there are no secrets yet.
       - run: python3 scripts/package.py --only-build
+      # An archive, because artifacts forget which files can be run.
+      - run: tar -czf programs.tar.gz -C target/release killerwhale kw kw-computer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.os }}
+          path: programs.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    needs: macos-build
+    strategy:
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-${{ matrix.os }}
+      - run: mkdir -p target/release && tar -xzf programs.tar.gz -C target/release
       - name: Sign, and have it approved by Apple
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -107,8 +139,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [linux, macos]
-    if: github.ref_type == 'tag'
+    needs: [version, linux, macos]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -117,12 +149,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          # Not the programs that are not signed.
+          pattern: "{ubuntu,macos}-*"
           merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.version.outputs.commit }}
         run: |
+          # The tag may have been moved since the packages were built.
+          now=$(gh api "repos/$GH_REPO/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$now" != "$COMMIT" ]; then
+            echo "::error::$GITHUB_REF_NAME is $now now, and the packages are of $COMMIT."
+            exit 1
+          fi
           cd dist
           sha256sum killerwhale-* > SHA256SUMS
           cat SHA256SUMS

@@ -56,6 +56,41 @@ class PackageTest(unittest.TestCase):
         }
         self.assertEqual(members, expected)
 
+    def test_given_files_kept_from_others_when_making_the_app_then_everybody_can_open_it(self) -> None:
+        # Given
+        for name in ("killerwhale", "kw", "kw-computer"):
+            (self.folder / name).write_text(name)
+        work = self.folder / "work"
+        work.mkdir()
+        self.addCleanup(package.os.umask, package.os.umask(0o077))
+
+        # When
+        with (
+            patch.object(package, "licenses", return_value="texts"),
+            patch.object(package, "host", return_value="x"),
+            patch.object(package, "run"),
+        ):
+            made = package.app(self.folder, work, "-")
+
+        # Then
+        modes = {str(path.relative_to(work)): oct(path.stat().st_mode & 0o777) for path in (made, *made.rglob("*"))}
+        contents = "killerwhale.app/Contents"
+        expected = {
+            "killerwhale.app": "0o755",
+            contents: "0o755",
+            f"{contents}/Info.plist": "0o644",
+            f"{contents}/MacOS": "0o755",
+            f"{contents}/MacOS/killerwhale": "0o755",
+            f"{contents}/MacOS/kw": "0o755",
+            f"{contents}/MacOS/kw-computer": "0o755",
+            f"{contents}/Resources": "0o755",
+            f"{contents}/Resources/LICENSE": "0o644",
+            f"{contents}/Resources/NOTICE.md": "0o644",
+            f"{contents}/Resources/THIRD-PARTY.txt": "0o644",
+            f"{contents}/Resources/killerwhale.icns": "0o644",
+        }
+        self.assertEqual(modes, expected)
+
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given
         library = self.library(authors=["A Maker <maker@x.test>", "Another"])

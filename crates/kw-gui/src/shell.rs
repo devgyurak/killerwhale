@@ -802,6 +802,13 @@ impl Shell {
         selected.and_then(|workspace| self.trees.read(cx).of(&workspace.id)).is_some_and(|known| known.tree.is_some())
     }
 
+    /// Is it known what came of the selected workspace, also on GitHub?
+    pub fn knows_outcome(&self, cx: &App) -> bool {
+        let outcomes = self.outcomes.read(cx);
+        let selected = self.store.read(cx).selected();
+        selected.is_some_and(|it| outcomes.digest(&it.id).is_some() && outcomes.pull(&it.id).is_some())
+    }
+
     /// Hands the newest state of the working tree to the views of its changes.
     fn follow_tree(&mut self, cx: &mut Context<Self>) {
         self.tell_changes(cx);

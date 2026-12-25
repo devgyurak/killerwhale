@@ -7,7 +7,7 @@ set -euo pipefail
 
 [ -n "${RUNNER_TEMP:-}" ] || { echo "only for GitHub Actions" >&2; exit 2; }
 for name in CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
-  [ -n "${!name:-}" ] || { echo "::error::The secret for $name is missing. See README.md#releases." >&2; exit 1; }
+  [ -n "${!name:-}" ] || { echo "::error::The secret for $name is missing. See docs/releasing.md." >&2; exit 1; }
 done
 
 umask 077
