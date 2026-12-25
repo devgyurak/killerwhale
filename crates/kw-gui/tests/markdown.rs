@@ -553,3 +553,19 @@ fn given_open_preview_when_what_was_text_becomes_front_matter_then_its_levels_ar
         view.read_with(cx, |view, _| view.obstacle().is_some_and(|text| text == "Its parts lie too deep in each other"))
     });
 }
+
+/// The library would read the new end alone, where the line at its start begins front matter, and end the window.
+#[test]
+fn given_open_preview_that_ends_with_a_line_when_it_grows_then_it_is_read_from_its_beginning() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", "Words.\n\n---")]);
+    let view = shop.open("README.md", None);
+    shop.wait_until_seen(&view, "Words.");
+
+    // When
+    let deep = format!("{}a{}", "*a ".repeat(3_000), "*".repeat(3_000));
+    shop.others_write("README.md", &format!("Words.\n\n---\n```\n---\n{deep}\n"));
+
+    // Then
+    shop.wait_until_seen(&view, "*a *a");
+}

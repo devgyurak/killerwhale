@@ -73,8 +73,15 @@ pub async fn check(text: String) -> Result<Checked, SharedString> {
     checked.map_err(|obstacle: Obstacle| obstacle.to_string().into())
 }
 
+/// gpui-component reads only the end of a text that has grown, from the start of its last block. When that is a line of
+/// `---`, it is front matter there and nothing like it in the whole text, which is what has been checked.
+fn grows_behind_a_line(old: &str, new: &str) -> bool {
+    new.starts_with(old) && old.lines().any(|line| line.starts_with("---") || line.starts_with("+++"))
+}
+
 pub struct Preview {
     state: Entity<TextViewState>,
+    text: String,
     places: Places,
     extensions: MarkdownExtensions,
     goal: Option<Goal>,
@@ -90,6 +97,7 @@ impl Preview {
     pub fn new(checked: Checked, cx: &mut App) -> Self {
         Self {
             state: cx.new(|cx| TextViewState::markdown(&checked.text, cx)),
+            text: checked.text,
             places: checked.places,
             extensions: extensions(),
             goal: None,
@@ -101,12 +109,17 @@ impl Preview {
 
     pub fn show(&mut self, checked: Checked, cx: &mut App) {
         self.places = checked.places;
-        self.state.update(cx, |state, cx| {
+        self.state.update(cx, |state, _| {
             if self.kept.get().is_none() {
                 self.kept.set(Some(state.list_state().logical_scroll_top()));
             }
-            state.set_text(&checked.text, cx);
         });
+        if grows_behind_a_line(&self.text, &checked.text) {
+            self.state = cx.new(|cx| TextViewState::markdown(&checked.text, cx));
+        } else {
+            self.state.update(cx, |state, cx| state.set_text(&checked.text, cx));
+        }
+        self.text = checked.text;
     }
 
     /// Goes to a place by its name. False when there is none.

@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{RenderImage, SvgRenderer, SvgSize};
 use kw_core::svg::is_harmless;
+use usvg::filter::{Filter, Kind};
 use usvg::{Group, ImageHrefResolver, Node, Options, Paint, Path, Transform, Tree, WriteOptions, fontdb};
 
 /// The largest text of a drawing.
@@ -17,6 +18,10 @@ const MOST_IN_LAYERS: f32 = 64_000_000.0;
 const MOST_PAINTED: f32 = 400_000_000.0;
 /// What a point of a path costs, in pixels.
 const POINT: f32 = 200.0;
+/// What a line costs for each row of pixels that it crosses.
+const ROW: f32 = 50.0;
+/// What a step of a filter costs for each pixel.
+const FILTER: f32 = 10.0;
 /// Steps of a color that cost as much as painting the pixel.
 const STEPS: usize = 8;
 /// What a layer costs for each of its pixels: to clear it, to paint it on the one below, and to cut it.
@@ -32,6 +37,8 @@ static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
 struct Work {
     /// Of the largest layer. They end two pictures away from the edges.
     largest: f32,
+    /// Of the rows of that layer.
+    highest: f32,
     painted: f32,
 }
 
@@ -49,7 +56,8 @@ pub fn draw(text: &str, drawings: &SvgRenderer) -> Option<Arc<RenderImage>> {
     // gpui draws each twice as large, for dense screens.
     let pixels = size.width() * 2.0 * size.height() * 2.0;
     let scale = (MOST_PIXELS / pixels).sqrt().min(1.0);
-    let mut work = Work { largest: pixels * scale * scale * 25.0, painted: 0.0 };
+    let highest = size.height() * 2.0 * scale * 5.0;
+    let mut work = Work { largest: pixels * scale * scale * 25.0, highest, painted: 0.0 };
     let all = Transform::from_scale(scale * 2.0, scale * 2.0);
     if work.layers_of(tree.root(), all, None)? > MOST_IN_LAYERS {
         return None;
@@ -85,17 +93,22 @@ impl Work {
     }
 
     fn group(&mut self, group: &Group, transform: Transform, in_clip: Option<f32>) -> Option<f32> {
-        if !group.filters().is_empty() {
-            return None;
-        }
         if !group.should_isolate() {
             return self.layers_of(group, transform, in_clip);
         }
         let bounds = group.layer_bounding_box().transform(transform);
         let own = bounds.map_or(self.largest, |bounds| (bounds.width() + 5.0) * (bounds.height() + 5.0));
-        let own = in_clip.unwrap_or_else(|| own.min(self.largest));
+        // A filter of something that is turned gets a layer that holds all of the picture, turned back.
+        let largest = if group.filters().is_empty() { self.largest } else { self.largest * 2.0 };
+        let own = in_clip.unwrap_or_else(|| own.min(largest));
         self.paint(own * LAYER)?;
         let mut most = self.layers_of(group, transform, in_clip)?;
+        for filter in group.filters() {
+            // Each step keeps its picture until the last one is done.
+            let steps = number(steps(filter)?);
+            self.paint(own * steps * FILTER)?;
+            most = most.max(own * (steps + 3.0));
+        }
         let mut clip = group.clip_path();
         let mut held = 0.0;
         while let Some(path) = clip {
@@ -131,7 +144,15 @@ impl Work {
         let bounds = path.stroke_bounding_box().transform(transform);
         let pixels = bounds.map_or(self.largest, |bounds| bounds.width() * bounds.height());
         let points = number(path.data().points().len()) + dashes(path);
-        self.paint(pixels.min(self.largest) * number(steps) + points * POINT)
+        let ends = path.data().points().windows(2);
+        let rows = ends.map(|ends| {
+            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+            (transform.ky * x + transform.sy * y).abs().min(self.highest)
+        });
+        // A line with a width has two sides.
+        let sides = if path.stroke().is_some() { 3.0 } else { 1.0 };
+        let rows = rows.sum::<f32>() * sides;
+        self.paint(pixels.min(self.largest) * number(steps) + points * POINT + rows * ROW)
     }
 }
 
@@ -142,8 +163,27 @@ fn dashes(path: &Path) -> f32 {
     way / pieces.iter().sum::<f32>() * number(pieces.len())
 }
 
+/// The pictures that a filter makes, one after the other. None when their cost depends on more than their size.
+fn steps(filter: &Filter) -> Option<usize> {
+    let steps = filter.primitives().iter().map(|step| match step.kind() {
+        Kind::Blend(_)
+        | Kind::ColorMatrix(_)
+        | Kind::ComponentTransfer(_)
+        | Kind::Composite(_)
+        | Kind::Flood(_)
+        | Kind::GaussianBlur(_)
+        | Kind::Offset(_) => Some(1),
+        Kind::DropShadow(_) => Some(3),
+        Kind::Merge(merge) => Some(1 + merge.inputs().len()),
+        _ => None,
+    });
+    steps.sum()
+}
+
 fn number(count: usize) -> f32 {
-    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+    const PART: usize = 1 << 16;
+    let part = |count: usize| f32::from(u16::try_from(count).unwrap_or(u16::MAX));
+    part(count / PART) * 65_536.0 + part(count % PART)
 }
 
 #[cfg(test)]
@@ -170,6 +210,7 @@ mod tests {
     #[case::badge(svg(r#"width="90" height="20""#, r##"<linearGradient id="g"><stop offset="0"/><stop offset="1"/></linearGradient><clipPath id="c"><rect width="90" height="20" rx="3"/></clipPath><g clip-path="url(#c)"><path fill="url(#g)" d="M0 0h90v20H0z"/><text x="9" y="14">build</text></g>"##), (180, 40))]
     #[case::arrow(svg(r#"width="90" height="20""#, r##"<marker id="m"><path d="M0 0L9 9"/></marker><path d="M0 0L50 9" stroke="red" stroke-dasharray="4 2" marker-end="url(#m)"/>"##), (180, 40))]
     #[case::small_layers(svg(r#"width="90" height="20""#, &format!("{}{}", r#"<g opacity=".5"><rect width="9" height="9"/>"#.repeat(LAYERS), "</g>".repeat(LAYERS))), (180, 40))]
+    #[case::shadow(svg(r#"width="90" height="20""#, r##"<filter id="f"><feDropShadow dy="2" stdDeviation="2"/></filter><g filter="url(#f)"><rect width="50" height="9"/></g>"##), (180, 40))]
     #[case::unit_after_a_blank(svg(r#"width="10 px" height="10 px" viewBox="0 0 1500 1500""#, ""), (2000, 2000))]
     #[case::size_of_the_content(svg("", r#"<rect width="1500" height="1500"/>"#), (2000, 2000))]
     #[case::numbers_without_a_blank(svg(r#"viewBox="0-0 1500 1500""#, ""), (2000, 2000))]
@@ -198,7 +239,10 @@ mod tests {
         r#"width="1000" height="1000""#,
         r#"<path d="M0 0H1000" stroke="red" stroke-dasharray=".0001"/>"#
     ))]
-    #[case::colors(svg(r#"width="1000" height="1000""#, &format!(r##"<linearGradient id="g">{}</linearGradient><rect width="1000" height="1000" fill="url(#g)"/>"##, (0..9_000).map(|step| format!(r#"<stop offset="{}"/>"#, f64::from(step) / 9_000.0)).collect::<String>())))]
+    #[case::colors(svg(r#"width="1000" height="1000""#, &format!(r##"<linearGradient id="g">{}</linearGradient>{}"##, (0..200).map(|step| format!(r#"<stop offset="{}"/>"#, f64::from(step) / 200.0)).collect::<String>(), r##"<rect width="1000" height="1000" fill="url(#g)"/>"##.repeat(5))))]
+    #[case::blurs(svg(r#"width="1000" height="1000""#, &format!(r##"<filter id="f"><feGaussianBlur stdDeviation="9"/></filter>{}"##, r##"<rect width="1000" height="1000" filter="url(#f)"/>"##.repeat(9))))]
+    #[case::steps_of_a_filter(svg(r#"width="1000" height="1000""#, &format!(r##"<filter id="f" x="0" y="0" width="1" height="1">{}</filter><rect width="700" height="700" filter="url(#f)"/>"##, "<feOffset/>".repeat(25))))]
+    #[case::lines_from_top_to_bottom(svg(r#"width="1000" height="1000""#, &format!(r#"<path d="M0 0{}"/>"#, "l1 1000l1-1000".repeat(2_500))))]
     fn given_drawing_that_would_use_up_the_memory_or_the_time_when_drawing_it_then_it_is_refused(#[case] text: String) {
         // Given
         let drawing = text;

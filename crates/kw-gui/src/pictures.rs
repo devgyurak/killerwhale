@@ -164,7 +164,8 @@ impl Pictures {
         image: Option<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(old) = self.items.get_mut(address).and_then(|picture| picture.image.take()) {
+        let Some(picture) = self.items.get_mut(address) else { return };
+        if let Some(old) = picture.image.take() {
             cx.drop_image(old, None);
         }
         let new = image.as_deref().map_or(0, pixels);
