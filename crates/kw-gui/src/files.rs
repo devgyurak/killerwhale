@@ -143,9 +143,13 @@ impl Files {
                 let reply = off_thread(move || backend.request(request)).recv().await;
                 let took = started.elapsed();
                 let Ok(pause) = files.update(cx, |files, cx| {
-                    // Without an answer everything stays as it was. The connection has its own message.
-                    if let Ok(Ok(Reply::Files(answer))) = reply {
-                        files.receive(round, &workspace, asked, answer, cx);
+                    match reply {
+                        Ok(Ok(Reply::Files(answer))) => files.receive(round, &workspace, asked, answer, cx),
+                        Ok(Err(failure)) if failure.kind != FailureKind::Unavailable => {
+                            files.refused(&workspace, asked, &failure.message, cx);
+                        }
+                        // Everything stays as it was. A lost connection has its own message.
+                        _ => {}
                     }
                     pause(took, files.is_window_active)
                 }) else {
@@ -154,6 +158,26 @@ impl Files {
                 cx.background_executor().timer(pause).await;
             }
         }));
+    }
+
+    /// What is known already stays. Nobody waits for the rest.
+    fn refused(&mut self, workspace: &WorkspaceId, asked: FileAsk, why: &str, cx: &mut Context<Self>) {
+        let FileAsk::Look { folders, files } = asked else { return };
+        let known = self.folders.entry(workspace.clone()).or_default();
+        let mut is_new = false;
+        for folder in folders {
+            known.listings.entry(folder.path).or_insert_with(|| {
+                is_new = true;
+                Listing::Failed(why.to_owned())
+            });
+        }
+        for file in files.into_iter().filter(|file| file.mark.is_none()) {
+            let state = FileState::Failed(why.to_owned());
+            cx.emit(FileNews { workspace: workspace.clone(), path: file.path, state });
+        }
+        if is_new {
+            cx.notify();
+        }
     }
 
     fn receive(

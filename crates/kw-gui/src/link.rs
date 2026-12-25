@@ -116,6 +116,8 @@ pub struct Daemon {
 fn failure(error: ClientError) -> Failure {
     match error {
         ClientError::Refused(failure) => failure,
+        // Asking again does not help.
+        ClientError::Unknown => Failure::new(FailureKind::Invalid, error.to_string()),
         other => Failure::new(FailureKind::Unavailable, other.to_string()),
     }
 }

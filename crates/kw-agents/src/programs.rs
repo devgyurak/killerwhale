@@ -101,7 +101,7 @@ impl AgentPrograms for Programs {
             AgentKind::Grok | AgentKind::Cursor => usage::grok(&self.shell, kind, now),
             AgentKind::Opencode => usage::opencode(&self.shell, now),
             AgentKind::Copilot => usage::copilot(&self.shell, now),
-            AgentKind::Claude => Err("it cannot be asked, and tells while it works".into()),
+            AgentKind::Claude => usage::claude(&self.shell, now),
             // Its terms do not allow other programs to ask the service behind it.
             AgentKind::Gemini => Err("it does not tell other programs".into()),
             AgentKind::Pi => Err("it has no plan of its own".into()),

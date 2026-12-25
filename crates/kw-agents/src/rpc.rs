@@ -45,10 +45,15 @@ impl Talk {
         self.input.write_all(text.as_bytes()).map_err(|e| e.to_string())
     }
 
+    /// The next message, whatever it is about.
+    pub(crate) fn next(&self) -> Result<Value, String> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        self.messages.recv_timeout(left).map_err(|_| "it did not answer".to_owned())
+    }
+
     pub(crate) fn answer(&self, id: u64) -> Result<Value, String> {
         loop {
-            let left = self.until.saturating_duration_since(Instant::now());
-            let message = self.messages.recv_timeout(left).map_err(|_| "it did not answer".to_owned())?;
+            let message = self.next()?;
             if message.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }

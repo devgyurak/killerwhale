@@ -41,6 +41,8 @@ struct Disk {
     /// No file is UTF-8.
     is_lossy: bool,
     refuses: bool,
+    /// The daemon is older than the window and does not know what it is asked.
+    is_unknown: bool,
 }
 
 fn number(text: &str) -> u64 {
@@ -104,6 +106,9 @@ impl Disk {
     }
 
     fn answer(&mut self, ask: &FileAsk) -> Result<FileAnswer, Failure> {
+        if self.is_unknown {
+            return Err(Failure::new(FailureKind::Invalid, "the running daemon does not know this"));
+        }
         if self.refuses && !matches!(ask, FileAsk::Look { .. }) {
             return Err(Failure::new(FailureKind::Unavailable, "no space left on the disk"));
         }
@@ -275,6 +280,23 @@ fn given_folder_with_only_a_folder_in_it_when_it_is_opened_then_the_chain_opens_
     // Then
     let expected = ["crates/web/src", "  login.rs", "  main.rs", "docs", "target", "README.md"];
     assert_eq!(rows(&desk), expected);
+}
+
+#[test]
+fn given_daemon_that_does_not_know_the_question_when_looking_at_files_then_nobody_waits_for_them() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().is_unknown = true;
+
+    // When
+    desk.press("cmd-shift-e", "ctrl-shift-e");
+    wait_for_row(&mut desk, "the running daemon does not know this");
+    open(&mut desk, "README.md");
+    disk.lock().unwrap().is_unknown = false;
+    look(&mut desk);
+
+    // Then
+    wait_for_row(&mut desk, "README.md");
 }
 
 #[test]

@@ -28,6 +28,10 @@ struct Welcome {
     version: String,
 }
 
+/// How the answer to a request begins that the daemon cannot read. The words never change: a daemon that was started long
+/// ago answers with them what only a newer client can ask.
+const UNREADABLE: &str = "unreadable request";
+
 /// Same as `Result<Reply, Failure>`, with readable JSON.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

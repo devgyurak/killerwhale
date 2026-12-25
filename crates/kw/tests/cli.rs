@@ -464,6 +464,32 @@ fn given_daemon_of_another_version_when_stopping_then_it_is_asked_in_its_own_ver
 }
 
 #[test]
+fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_told_and_not_what_it_knows() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    let lock = endpoint.lock().unwrap().unwrap();
+    let listener = endpoint.listen(&lock).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        send(&mut socket, br#"{"protocol":1,"version":"0.1.0"}"#);
+        let _heard = [receive(&mut socket), receive(&mut socket)];
+        let message = "unreadable request: unknown variant `refresh_limits`, expected one of `ping`, `state`";
+        let answer = serde_json::json!({"error": {"kind": "invalid", "message": message}});
+        send(&mut socket, answer.to_string().as_bytes());
+        drop(lock);
+    });
+
+    // When
+    let refused = world.refusal("", &["limits", "--refresh"]);
+
+    // Then
+    daemon.join().unwrap();
+    assert!(refused.contains("started by another version") && refused.contains("kw daemon restart"), "{refused}");
+    assert!(!refused.contains("ping"), "{refused}");
+}
+
+#[test]
 fn given_daemon_whose_socket_was_deleted_when_stopping_then_its_process_is_named() {
     // Given
     let world = World::new();

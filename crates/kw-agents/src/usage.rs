@@ -9,7 +9,7 @@ use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use serde_json::{Value, json};
 
-use crate::rpc::Talk;
+use crate::rpc::{self, Talk};
 use crate::shell::{LoginShell, run};
 
 /// The provider is asked meanwhile.
@@ -98,6 +98,44 @@ pub(crate) fn copilot(shell: &LoginShell, now: Millis) -> Result<Limits, String>
     say(1, "connect")?;
     say(2, "account.getQuota")?;
     Limits::from_copilot(&talk.answer(2)?, now).ok_or_else(|| "the plan has no limits".into())
+}
+
+/// Starts Claude Code without anything of the user's that could run, such as hooks and servers, and without a conversation:
+/// it ends before it gets a prompt. The name of the question is declared in the SDK of Anthropic, as an experiment.
+const CLAUDE: [&str; 12] = [
+    "claude",
+    "-p",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--tools",
+    "",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+];
+
+pub(crate) fn claude(shell: &LoginShell, now: Millis) -> Result<Limits, String> {
+    let mut talk = Talk::open(&mut shell.script(r#"exec "$@""#, "exec $argv", &CLAUDE), TIMEOUT, rpc::line)?;
+    let request = json!({"subtype": "get_usage", "skip_behaviors": true});
+    // Fails when it has ended already, as a version does that does not know one of the options.
+    let _ = talk.write(&format!("{}\n", json!({"type": "control_request", "request_id": "usage", "request": request})));
+    let answer = loop {
+        let mut message = talk.next().map_err(|_| "this version does not tell, or it took too long")?;
+        let response = message.get_mut("response").map(Value::take).unwrap_or_default();
+        if response.get("request_id").and_then(Value::as_str) == Some("usage") {
+            break response;
+        }
+    };
+    let Some(usage) = answer.get("response").filter(|_| answer.get("subtype") == Some(&json!("success"))) else {
+        return Err("this version does not tell".into());
+    };
+    if usage.get("rate_limits_available").and_then(Value::as_bool) != Some(true) {
+        return Err("nobody has signed in with a plan".into());
+    }
+    Limits::from_claude_usage(usage, now).ok_or_else(|| "it does not know them now".into())
 }
 
 #[cfg(test)]

@@ -686,8 +686,10 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     let mut value = busy();
     let window =
         |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now() + 178_000_000});
+    let mut fable = window(10_080, 57);
+    fable["model"] = json!("Fable");
     value["limits"] = json!([
-        {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
+        {"kind": "claude", "windows": [window(300, 34), window(10_080, 92), fable], "plan": null, "updated": now()},
         {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
     ]);
     // Nobody waits for the user, which has the same color.

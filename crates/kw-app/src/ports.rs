@@ -537,7 +537,7 @@ pub trait Processes: Send + Sync {
     /// Leader of the terminal session a process belongs to. None when it is gone. 0 when it is there without one that has a
     /// number here, as parts of the Linux kernel are.
     fn session_of(&self, pid: u32) -> Option<u32>;
-    /// Process group, which is what a terminal has in front.
+    /// Process group, which is what a terminal has in front. None and 0 mean the same as for the session.
     fn group_of(&self, pid: u32) -> Option<u32>;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;

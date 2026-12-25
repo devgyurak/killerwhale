@@ -11,7 +11,7 @@ use kw_core::session::GridSize;
 
 use crate::endpoint::Endpoint;
 use crate::frame::{self, Kind};
-use crate::{Answer, Hello, Side, Welcome};
+use crate::{Answer, Hello, Side, UNREADABLE, Welcome};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -21,6 +21,10 @@ pub enum ClientError {
         "the running daemon is version {0}, which this program cannot talk to; restart it with `kw daemon restart`"
     )]
     OtherVersion(String),
+    #[error(
+        "the running daemon was started by another version of killerwhale, which does not know this; restart it with `kw daemon restart` when nothing runs in the terminals"
+    )]
+    Unknown,
     #[error("lost the connection to the daemon: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -114,6 +118,8 @@ impl Client {
     fn answer(&mut self) -> Result<Reply, ClientError> {
         match frame::parse(frame::read(&mut self.input)?)? {
             Answer::Ok(reply) => Ok(reply),
+            // This client writes only requests that its own version can read.
+            Answer::Error(failure) if failure.message.starts_with(UNREADABLE) => Err(ClientError::Unknown),
             Answer::Error(failure) => Err(failure.into()),
         }
     }
