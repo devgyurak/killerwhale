@@ -534,7 +534,8 @@ pub trait Processes: Send + Sync {
     fn list(&self) -> std::io::Result<Vec<Process>>;
     /// Current folder of a process. None when it is gone or belongs to somebody else.
     fn cwd(&self, pid: u32) -> Option<PathBuf>;
-    /// Leader of the terminal session a process belongs to.
+    /// Leader of the terminal session a process belongs to. None when it is gone. 0 when it is there without one that has a
+    /// number here, as parts of the Linux kernel are.
     fn session_of(&self, pid: u32) -> Option<u32>;
     /// Process group, which is what a terminal has in front.
     fn group_of(&self, pid: u32) -> Option<u32>;
