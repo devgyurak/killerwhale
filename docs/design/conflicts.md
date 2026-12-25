@@ -1,0 +1,133 @@
+# Conflicts, checks, and going back
+
+In short:
+
+- Worktrees are merged with each other out of sight, with what is not committed, so conflicts are known before the merge.
+- The daemon runs the tests itself and calls the result out of date once a file changes.
+- The files before and after each turn of an agent are kept, so a turn can be taken back.
+
+## Conflicts before a merge
+
+Which worktrees of a project would not go together, also with what nobody has committed yet. <!-- sync: crates/kw-app/src/radar.rs::Radar -->
+
+- `kw conflicts`, a line below the worktree in the sidebar, and the tab "Merge order" show it.
+- `kw conflicts` is about the worktree it runs in, and also says how many there are elsewhere in the project; `--all` shows them.
+
+### Trying a merge out
+
+- Every worktree is taken as it is now: its last commit and, on top of it, one with all its files that git does not ignore. Then `git merge-tree` merges each two of them, and each with the base.
+- The index is a copy, and all new objects go into a folder below ours, `bench/`, that is gone after the look, and at the latest when the daemon starts the next time. <!-- sync: crates/kw-git/src/rehearsal.rs::Bench --> So nothing in the repository changes. git-lfs is told to keep its files there, too, and the filter of git-annex is left out, because both store what they are given. <!-- sync: crates/kw-git/src/rehearsal.rs::ALOOF -->
+- Other filters run as for `git status`.
+- Merges run in an empty folder with the attributes of the commits, so a program that the user has set to merge lock files finds only the versions of that file; one that needs more fails, and that counts as a conflict. It needs git 2.38, and 2.41 for these attributes.
+
+### What does not count
+
+- A worktree without work of its own, new files above 5 MiB, repositories inside, and what git ignores. <!-- sync: crates/kw-git/src/rehearsal.rs::LARGEST_NEW -->
+- Of changed files above 32 MiB only the size and the time are taken, which is enough to see that two have changed the same one. One that was only touched counts as changed, too, because reading it each time would take too long. <!-- sync: crates/kw-git/src/rehearsal.rs::LARGEST_CHANGED -->
+- A worktree that could not be looked at is named with the reason, also in the sidebar, and never counts as one without conflicts.
+- When one merge cannot be tried, only its two worktrees are unknown.
+
+### When it looks
+
+- A thread of its own looks at projects in which an agent runs, and at all while a client follows the daemon, one after the other and each at most every 15 seconds.
+- After a look it rests 20 times as long as that took. <!-- sync: crates/kw-app/src/pace.rs::REST=20 -->
+- Two worktrees that have not changed are not merged again.
+
+### Telling agents
+
+- An agent that works gets one line, in which the worktree is named and the files are only counted: names of files come from others and could look like words of the user.
+- It is typed only into an empty input line of an agent that keeps prompts for later: Claude Code, Codex, Gemini, OpenCode, and Pi. <!-- sync: crates/kw-core/src/agent/catalog.rs::keeps_prompts -->
+- A clash is told when two looks have seen it with at least three seconds between, and again only when more files clash and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings -->
+- An agent that rests is not woken up for it.
+- Conflicts with the base are only shown.
+
+### Merge order
+
+- `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed, at rest, and have passed the check of the project if it has one, of these the one that clashes with the fewest others, then the smaller one.
+- Every merge is tried out on top of the ones before it. One that conflicts goes behind those that do not, and is tried again after them. <!-- sync: crates/kw-core/src/radar.rs::order --> It is a proposal.
+- Nothing is merged.
+
+### Looking at a conflict
+
+- A click on a file in the tab "Merge order" shows what each side has changed in it, next to each other, uncommitted work included. <!-- sync: crates/kw-gui/src/clash.rs::Clash -->
+- When the other side is the base, it shows what the base has got since the worktree left it. Both are as they were at the click.
+
+### Letting an agent solve it
+
+The button starts an agent in the worktree that comes later in the order, with a task the user can read and change first: the files, the worktrees they conflict with, and that nothing may be changed there. <!-- sync: crates/kw-core/src/radar.rs::task --> There is no button while an agent works in that worktree.
+
+## Checks
+
+The daemon runs the tests of a worktree itself, so that nobody has to believe an agent that says they pass. `kw check`, a line below the worktree in the sidebar, and the tab "Merge order" show what came of it.
+
+### Consent
+
+- A check runs code of the repository in the account of the user. So nothing is run before the user has set a command for the project, with `kw check set` or in the window, and an agent in one of our terminals cannot set it. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
+- Agents may start the check that is set. This keeps agents from doing it by themselves and is no wall, because their programs can do all that the user can.
+
+### Running
+
+- One line for the login shell, at the top of the worktree, in a terminal called "Check" that each worktree has once. One that the user has renamed is kept when the command changes. <!-- sync: crates/kw-app/src/engine/checks.rs::start_check -->
+- One check runs at a time, the others wait, and one that takes longer than its limit (30 minutes, unless set otherwise) is stopped. <!-- sync: crates/kw-core/src/evidence.rs::USUAL_MINUTES=30 --> One that somebody stops counts as cut off and not as failed or passed, whatever code it ends with. <!-- sync: crates/kw-core/src/evidence.rs::Ending -->
+
+### The card
+
+- It has the command, the end, the time it took, and the content of the worktree: the tree of all files that git does not ignore, taken as for conflicts. <!-- sync: crates/kw-core/src/evidence.rs::Evidence --> It is out of date as soon as these files are others, also when they changed while the check ran.
+- A commit of the same files changes nothing.
+- While a client follows the daemon, cards are compared with the files one after the other, with the same rests as looks for conflicts; `kw check show` compares at once.
+- When the files cannot be read, the card says that this is not known.
+- What git ignores, new files above 5 MiB, and everything outside of the worktree is not seen.
+
+### By itself
+
+- With `--auto` a worktree is checked when an agent has finished in it, none is at work there, and the files are not the ones checked last.
+- An end from before the start of the daemon does not count, nor does that of an agent which is itself a part of the check.
+
+### Swap check
+
+- New tests should fail without the change they are for.
+- With `--swap` the code from where the branch began is put into a repository of its own in a temporary folder.
+- The command has to pass there with the old tests first. Then the changed tests are put in, and it has to fail.
+- At last the rest of the change follows, and it has to pass again: otherwise something else is missing in the copy, such as a new file above 5 MiB, and nothing is claimed. <!-- sync: crates/kw-core/src/evidence.rs::judged -->
+- `--setup` prepares that folder before the first and the last run, for example with `npm ci`, because it has only files of git, and no submodules.
+- Tests are told by their names and folders, as test runners do, and the card names the first three files it took for tests. <!-- sync: crates/kw-core/src/evidence.rs::is_test -->
+- Tests within a file with code, as in Rust, cannot be exchanged without the code.
+- A test that does not even compile with the old code counts as one that fails.
+
+## Going back
+
+The daemon keeps the files of a worktree before and after each turn of an agent. `kw rewind` lists these checkpoints, and `kw rewind <number>` or "Go back to earlier files" in the window makes the files as they were in one.
+
+### What goes back
+
+- Only files.
+- `HEAD`, the branch, what is staged, and the conversation of the agent stay as they are, and a file that git ignores is never touched. <!-- sync: crates/kw-app/src/ports.rs::Checkpoints -->
+- When something that git ignores is where a file has to come back, or on the way to it, nothing is done.
+
+### Nothing is lost
+
+- The files as they are at that moment become a checkpoint first, so going back can be undone. <!-- sync: crates/kw-app/src/rewinds.rs::go_back --> It is refused while an agent works in the worktree or a check runs there, when files change in the meantime, and to agents in our terminals.
+- When nobody can tell what an agent there does, the user has to say it once more (`--force`).
+
+### When it looks
+
+- The daemon looks every 300 ms whether a turn has begun or ended.
+- An agent that writes a file sooner than that has it in the checkpoint "before". <!-- sync: crates/kw-core/src/checkpoint.rs::Glance -->
+- Files that are the same as in the last checkpoint make no new one.
+- An agent whose turns nobody reports gets none.
+
+### Where
+
+- In `checkpoints/` of the data folder, outside of the repository: git shows no new refs, and its clean-up is not held up.
+- What is committed or staged is not copied, so a checkpoint can become useless when git has cleaned that up; this is noticed before a file is touched. <!-- sync: crates/kw-git/src/checkpoint.rs::Aside -->
+- 50 to 75 checkpoints are kept for each worktree, in batches of 25 that go together, and all go with the worktree. <!-- sync: crates/kw-core/src/checkpoint.rs::BATCH=25 -->
+- `kw rewind --keep off` keeps none and deletes those there are.
+
+### Left out
+
+- New files above 5 MiB and changed ones above 32 MiB stay as they are, and are named when somebody goes back. <!-- sync: crates/kw-core/src/checkpoint.rs::Saved -->
+- With more than 256 MiB of new files nothing is kept.
+- The list of checkpoints says why the last turn is missing.
+- Other repositories inside of the worktree and submodules do too.
+- Sparse checkouts have no checkpoints.
+- Files of git-lfs and git-annex are kept as they are on the disk, and nothing is put into the stores of these programs.

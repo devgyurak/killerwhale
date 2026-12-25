@@ -932,6 +932,13 @@ class DocMarkers(unittest.TestCase):
         self.assertEqual(report.unmapped, ["crates/b/src/lib.rs"])
 
 
+    def test_given_rule_with_a_folder_when_reporting_then_any_doc_in_it_counts_and_nothing_else(self) -> None:
+        doc_map = doc_sync.DocMap(("crates/**",), (), (doc_sync.Rule(("crates/**",), ("docs/design/",), ""),))
+        code = "crates/a/src/lib.rs"
+        others = ("docs/design/agents.md", "docs/designs.md", "docs/design/picture.png")
+        missing = [set(doc_sync.build_report([code, other], doc_map, {}, {}).missing) for other in others]
+        self.assertEqual(missing, [set(), {"docs/design/"}, {"docs/design/"}])
+
     def test_given_marker_between_two_inline_codes_when_verifying_then_mismatch_is_found(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
             (Path(tmp) / "a.rs").write_text("const MAX: usize = 8;\n", encoding="utf-8")

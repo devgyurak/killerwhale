@@ -1,5 +1,6 @@
 # Code → doc mapping, read by scripts/agentic/doc_sync.py and the hooks (docs/agentic-workflow.md#doc-sync).
 # When a file matched by code changes, update every doc in docs or ack it in the same change.
+# A folder, written with a slash at the end, counts as updated when any doc in it was.
 # A watched file that no rule covers is a violation. For a new crate, add the mapping here first.
 
 [settings]
@@ -30,44 +31,253 @@ code = ["Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml", "scr
 docs = ["docs/architecture.md"]
 
 [[rule]]
-why = "Workspaces, sessions, storage"
-code = ["crates/kw-core/**", "crates/kw-app/**", "crates/kw-git/**", "crates/kw-classes/**", "crates/kw-store/**", "crates/kw-host/**", "crates/kw-lsp/**"]
-docs = ["docs/architecture.md"]
+why = "Everything has a page. A folder stands for any page in it"
+code = [
+    "crates/kw-core/**",
+    "crates/kw-app/**",
+    "crates/kw-git/**",
+    "crates/kw-store/**",
+    "crates/kw-classes/**",
+    "crates/kw-host/**",
+    "crates/kw-term/**",
+    "crates/kw-agents/**",
+    "crates/kw-desktop/**",
+    "crates/kw-lsp/**",
+    "crates/kw-ipc/**",
+    "crates/kw/**",
+    "crates/kw-gui/**",
+]
+docs = ["docs/design/"]
 
 [[rule]]
 why = "Which workspace a folder belongs to"
-code = ["crates/kw-core/src/path.rs", "crates/kw-git/tests/subfolder.rs"]
+code = [
+    "crates/kw-core/src/path.rs",
+    "crates/kw-git/tests/subfolder.rs",
+]
 docs = ["docs/orca-parity.md"]
 
 [[rule]]
-why = "Terminals and how libghostty is built"
-code = ["crates/kw-term/**", ".cargo/config.toml"]
-docs = ["docs/architecture.md"]
+why = "Daemon, socket, and terminals"
+code = [
+    "crates/kw-term/**",
+    "crates/kw-ipc/**",
+    ".cargo/config.toml",
+    "crates/kw/src/daemon.rs",
+    "crates/kw/src/attach.rs",
+    "crates/kw-core/src/awake.rs",
+    "crates/kw-core/src/environment.rs",
+    "crates/kw-app/src/awake.rs",
+    "crates/kw-host/src/power.rs",
+    "crates/kw-host/src/language.rs",
+]
+docs = ["docs/design/daemon.md"]
+
+[[rule]]
+why = "Workspaces, removal, and the archive"
+code = [
+    "crates/kw-core/src/project.rs",
+    "crates/kw-core/src/removal.rs",
+    "crates/kw-core/src/archive.rs",
+    "crates/kw-core/src/name.rs",
+    "crates/kw-app/src/workspaces.rs",
+    "crates/kw-git/src/lib.rs",
+    "crates/kw-git/src/snapshot.rs",
+    "crates/kw-git/src/converted.rs",
+    "crates/kw-git/src/ignored.rs",
+    "crates/kw-git/src/stamp.rs",
+    "crates/kw-git/src/program.rs",
+]
+docs = ["docs/design/workspaces.md"]
 
 [[rule]]
 why = "How agents are recognized, started, and made to report"
-code = ["crates/kw-agents/**", "crates/kw-core/src/agent.rs", "crates/kw-core/src/agent/**", "crates/kw-app/src/agents.rs"]
-docs = ["docs/architecture.md", "docs/orca-parity.md"]
+code = [
+    "crates/kw-agents/**",
+    "crates/kw-core/src/agent.rs",
+    "crates/kw-core/src/agent/**",
+    "crates/kw-app/src/agents.rs",
+]
+docs = ["docs/design/agents.md", "docs/orca-parity.md"]
 
 [[rule]]
-why = "Daemon, socket, and command line"
-code = ["crates/kw-ipc/**", "crates/kw/**"]
-docs = ["docs/architecture.md"]
+why = "Prompts, limits, and exchange of agents"
+code = [
+    "crates/kw-core/src/limits.rs",
+    "crates/kw-core/src/comeback.rs",
+    "crates/kw-core/src/handover.rs",
+    "crates/kw-app/src/prompts.rs",
+    "crates/kw-app/src/comebacks.rs",
+    "crates/kw-app/src/engine/handover.rs",
+    "crates/kw-app/src/engine/comebacks.rs",
+    "crates/kw/src/hook.rs",
+]
+docs = ["docs/design/agents.md"]
 
 [[rule]]
-why = "The window: what it shows, and how it draws terminals"
-code = ["crates/kw-gui/**"]
-docs = ["docs/architecture.md"]
+why = "Agents that work together"
+code = [
+    "crates/kw-core/src/orchestration.rs",
+    "crates/kw-core/src/orchestration/**",
+    "crates/kw-core/src/graph.rs",
+    "crates/kw-app/src/teams.rs",
+    "crates/kw/src/team.rs",
+    "crates/kw/src/guide.md",
+    "crates/kw-gui/src/graph.rs",
+]
+docs = ["docs/design/orchestration.md"]
+
+[[rule]]
+why = "Changes, commits, and pull requests"
+code = [
+    "crates/kw-core/src/source_control.rs",
+    "crates/kw-core/src/diff.rs",
+    "crates/kw-core/src/pull_request.rs",
+    "crates/kw-core/src/git.rs",
+    "crates/kw-app/src/working_trees.rs",
+    "crates/kw-app/src/changes.rs",
+    "crates/kw-git/src/source_control.rs",
+    "crates/kw-git/src/github.rs",
+    "crates/kw/src/changes.rs",
+]
+docs = ["docs/design/source-control.md"]
+
+[[rule]]
+why = "Conflicts, checks, and checkpoints"
+code = [
+    "crates/kw-core/src/radar.rs",
+    "crates/kw-core/src/evidence.rs",
+    "crates/kw-core/src/checkpoint.rs",
+    "crates/kw-app/src/radar.rs",
+    "crates/kw-app/src/checks.rs",
+    "crates/kw-app/src/rewinds.rs",
+    "crates/kw-app/src/pace.rs",
+    "crates/kw-app/src/engine/conflicts.rs",
+    "crates/kw-app/src/engine/checks.rs",
+    "crates/kw-app/src/engine/rewind.rs",
+    "crates/kw-git/src/rehearsal.rs",
+    "crates/kw-git/src/checkpoint.rs",
+    "crates/kw/src/conflicts.rs",
+    "crates/kw/src/check.rs",
+    "crates/kw/src/rewind.rs",
+    "crates/kw-gui/src/merges.rs",
+    "crates/kw-gui/src/clash.rs",
+    "crates/kw-gui/src/checks.rs",
+    "crates/kw-gui/src/turns.rs",
+]
+docs = ["docs/design/conflicts.md"]
+
+[[rule]]
+why = "Costs and scores"
+code = [
+    "crates/kw-core/src/ledger.rs",
+    "crates/kw-core/src/prices.rs",
+    "crates/kw-app/src/ledger.rs",
+    "crates/kw-app/src/engine/ledger.rs",
+    "crates/kw/src/ledger.rs",
+    "crates/kw-gui/src/costs.rs",
+]
+docs = ["docs/design/costs.md"]
+
+[[rule]]
+why = "Class diagram"
+code = [
+    "crates/kw-classes/**",
+    "crates/kw-core/src/classes.rs",
+    "crates/kw-core/src/classes/**",
+    "crates/kw-git/src/sources.rs",
+    "crates/kw/src/classes.rs",
+    "crates/kw-gui/src/classes.rs",
+]
+docs = ["docs/design/classes.md"]
+
+[[rule]]
+why = "The window"
+code = [
+    "crates/kw-gui/src/shell.rs",
+    "crates/kw-gui/src/sidebar.rs",
+    "crates/kw-gui/src/title_bar.rs",
+    "crates/kw-gui/src/commands.rs",
+    "crates/kw-gui/src/shortcuts.rs",
+    "crates/kw-gui/src/dialogs.rs",
+    "crates/kw-gui/src/forms.rs",
+    "crates/kw-gui/src/welcome.rs",
+    "crates/kw-gui/src/news.rs",
+    "crates/kw-gui/src/outcomes.rs",
+    "crates/kw-gui/src/faces.rs",
+    "crates/kw-gui/src/store.rs",
+    "crates/kw-gui/src/motion.rs",
+    "crates/kw-core/src/ui.rs",
+    "crates/kw-core/src/layout.rs",
+    "crates/kw-core/src/settings.rs",
+    "crates/kw-core/src/keys.rs",
+    "crates/kw-core/src/forge.rs",
+    "crates/kw-app/src/ui.rs",
+    "crates/kw-app/src/settings.rs",
+    "crates/kw-store/src/text.rs",
+]
+docs = ["docs/design/window.md"]
+
+[[rule]]
+why = "Terminals in the window"
+code = [
+    "crates/kw-gui/src/terminal.rs",
+    "crates/kw-gui/src/emulator.rs",
+    "crates/kw-gui/src/hangul.rs",
+    "crates/kw-gui/src/ghostty.rs",
+    "crates/kw-gui/src/look.rs",
+    "crates/kw-gui/src/boxes.rs",
+    "crates/kw-gui/src/links.rs",
+    "crates/kw-gui/src/keys.rs",
+    "crates/kw-gui/src/pane.rs",
+    "crates/kw-gui/src/panes.rs",
+]
+docs = ["docs/design/window-terminals.md"]
+
+[[rule]]
+why = "Files, editor, and review"
+code = [
+    "crates/kw-lsp/**",
+    "crates/kw-core/src/files.rs",
+    "crates/kw-core/src/text.rs",
+    "crates/kw-core/src/buffer.rs",
+    "crates/kw-core/src/explorer.rs",
+    "crates/kw-core/src/languages.rs",
+    "crates/kw-core/src/notes.rs",
+    "crates/kw-app/src/files.rs",
+    "crates/kw-host/src/tree.rs",
+    "crates/kw-host/src/search.rs",
+    "crates/kw-host/src/trash.rs",
+    "crates/kw-gui/src/files.rs",
+    "crates/kw-gui/src/explorer.rs",
+    "crates/kw-gui/src/open_files.rs",
+    "crates/kw-gui/src/editor.rs",
+    "crates/kw-gui/src/languages.rs",
+    "crates/kw-gui/src/trees.rs",
+    "crates/kw-gui/src/review.rs",
+    "crates/kw-gui/src/notes.rs",
+    "crates/kw-gui/src/syntax.rs",
+]
+docs = ["docs/design/editor.md"]
 
 [[rule]]
 why = "Computer use: how other applications are read and operated"
-code = ["crates/kw-desktop/**", "crates/kw-core/src/computer/**", "crates/kw-app/src/computer/**"]
-docs = ["docs/architecture.md", "docs/orca-parity.md"]
+code = [
+    "crates/kw-desktop/**",
+    "crates/kw-core/src/computer/**",
+    "crates/kw-app/src/computer/**",
+]
+docs = ["docs/design/computer-use.md", "docs/orca-parity.md"]
 
 [[rule]]
 why = "What users get"
-code = ["scripts/package.py", "scripts/release_macos.sh", ".github/workflows/release.yml", "assets/**"]
-docs = ["docs/architecture.md"]
+code = [
+    "scripts/package.py",
+    "scripts/release_macos.sh",
+    ".github/workflows/release.yml",
+    "assets/**",
+]
+docs = ["docs/design/packages.md"]
 
 [[rule]]
 why = "Pinned porting commit"

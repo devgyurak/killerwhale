@@ -1,0 +1,86 @@
+# Terminals in the window
+
+In short:
+
+- Terminals look and behave as in the user's Ghostty, whose settings are read and never written.
+- The daemon keeps the screen. The window draws it.
+- Input methods such as Korean ones write at the cursor.
+
+## Terminals
+
+- Terminals get the snapshot and then the bytes, and keep their own libghostty state for drawing.
+- Only the terminals in front and the eight seen last have one; the others are opened again when somebody looks. <!-- sync: crates/kw-gui/src/shell.rs::MOST_HIDDEN=8 -->
+- Output is taken in portions, so a flood does not keep the window from answering keys.
+- Lines that did not change are not shaped again.
+- The terminal decides in which cell a letter is, never the font: some fonts call Korean letters one cell wide. <!-- sync: crates/kw-gui/src/terminal.rs::is_in_cells -->
+
+## Several terminals side by side
+
+- The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
+- A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
+
+## An agent that does not start
+
+An agent that does not start gives its prompt back: the question about it opens again with the text and the same agent. <!-- sync: crates/kw-gui/src/dialogs.rs::offer_again -->
+
+## Typing Korean
+
+- The input method of macOS marks a syllable while it is written, or replaces the letter it has just written, or, right after a switch from English, hands over single letters.
+- All three give whole syllables: it can read back what was typed last, a letter it replaces is erased in the program when that has it already, and single letters are put together here. <!-- sync: crates/kw-gui/src/hangul.rs::add -->
+- The last syllable is shown at the cursor and sent with the next key, a click, a paste, or when the terminal loses the keyboard. It goes along when the view of a terminal is made anew, but not into a program that was started again.
+- Places in the text are counted from the first letter ever written, so those that the input method remembers stay right. <!-- sync: crates/kw-gui/src/terminal.rs::Writing --> Such letters go through the input method also when a program wants every key for itself.
+
+## Input methods on X11
+
+- GPUI 0.3.0 gives up an input method for good when a window gets the focus before both have greeted each other, and nobody could type Korean then. So the window opens 300 ms later when `XMODIFIERS` names one. <!-- sync: crates/kw-gui/src/app.rs::GREETING -->
+- A terminal tells it where the cursor is each time that changes.
+
+## Colors and fonts
+
+- Colors and fonts of terminals come from the user's Ghostty settings, which are only read.
+- Everything around them is ours: warm graphite or paper, and one orange that means "this needs you" and nothing else.
+- Every state has its own shape, too. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
+- The content is a sheet with round corners that lies a step higher than the sidebar and the bars around it, so few lines are needed. There are three sizes of text, 15 for titles, 13, and 11 for what comes second, and digits of one width.
+- Code has 12.5, and the class diagram grows and shrinks with its zoom. <!-- sync: crates/kw-gui/src/theme.rs::SMALL -->
+- Rows of the sidebar, buttons and fields have corners of 6 px, dialogs of 10; rows of files and lists go to the edges.
+- Small text has a contrast of at least 4.5 on every ground.
+
+## Look of terminals
+
+- In the same dialog the user chooses a background, a theme of Ghostty, and the size of the letters for this window, and sees it at once. <!-- sync: crates/kw-gui/src/look.rs::look_question --> That is kept with the look of the window and counts before the files of Ghostty, which are never written.
+- A light background after a dark one, or the other way round, also changes the other colors, because they could not be read any more. <!-- sync: crates/kw-gui/src/ghostty.rs::changed -->
+
+## Drawing as in Ghostty
+
+- Lines, blocks, braille, and the signs of Powerline are drawn by us, so nothing is open between two cells in any font. <!-- sync: crates/kw-gui/src/boxes.rs::shapes -->
+- Every kind of line below text, lines above it, `font-feature`, `adjust-cell-height`, `minimum-contrast`, `bold-color`, and `copy-on-select` are followed.
+- A cursor blinks every 600 ms, and only where the keyboard is.
+
+## Bell and clipboard
+
+- The tab of a terminal that rang behind others has a bell until somebody looks. <!-- sync: crates/kw-gui/src/shell.rs::ring --> There is no sound.
+- Programs may put text into the clipboard (OSC 52), as agents do when the user copies in them, unless `clipboard-write` of Ghostty is `deny` or `ask`; there is no question for `ask`.
+- Settings that cannot be read in full count as a no, and a theme can say no, too.
+- The text has at most 4 MiB, and control characters are left out.
+- Nothing answers a program that wants to read it. <!-- sync: crates/kw-gui/src/emulator.rs::Witness -->
+
+## Finding
+
+- Cmd+F, or Ctrl+Shift+F on Linux, looks through all output with the search of libghostty, for about 4 ms in each frame; the library cannot be stopped within a step, which takes longer when a text is found very often.
+- It gives up at 50,000 matches, because each takes memory, and tries again when there is less output, or as many new lines as there were rows. <!-- sync: crates/kw-gui/src/emulator.rs::look -->
+- Enter goes to older matches and Shift+Enter to newer ones.
+- While a terminal has the keyboard on Linux, Ctrl+Alt+F searches the files of the project instead.
+
+## Links
+
+- While Cmd is held, or Ctrl on Linux, an address or a file below the pointer can be opened, and its target is shown before.
+- A click opens only what the last picture has named: when the program has replaced the link meanwhile, or nothing was shown yet, it shows the target.
+- The host, or all of a mail address, is always shown in full; addresses without a host, with a user before the host, or with other letters in it than a host can have, are no links.
+- Only addresses for a browser or a mail program are handed to the system, whatever a program marks as a link. <!-- sync: crates/kw-gui/src/links.rs::read -->
+- Files are looked for from the folder of the terminal and from the root, those of a diff (`a/`, `b/`) from the root first, and open in our editor when they are inside the workspace.
+
+## Keys and mouse of terminals
+
+- Keys and mouse of terminals are those of Ghostty: the beginning and end of a line, words, screens, and prompts, when the shell tells where they are. <!-- sync: crates/kw-gui/src/keys.rs::shortcut -->
+- A bar shows the place in the output and can be pulled, lines go by while somebody selects beyond the edge, and dropped files are typed as a shell reads them, after a question when a name has a control character.
+- A right click opens a menu unless the program follows the mouse.

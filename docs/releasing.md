@@ -1,6 +1,6 @@
 # Releases
 
-A tag on `main` publishes a release, once all tests have passed. How the packages are made: [architecture](architecture.md#packages).
+A tag on `main` publishes a release, once all tests have passed. How the packages are made: [packages](design/packages.md).
 
 ```bash
 # After `version` in Cargo.toml (and Cargo.lock) says 0.2.0 and that is on main:

@@ -263,7 +263,8 @@ cargo nextest run --workspace               # all tests
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-- [Architecture](docs/architecture.md): how it is built, and which decisions are open
+- [Architecture](docs/architecture.md): how it is built, on one page, and where to read more
+- [Open decisions](docs/decisions.md): what was chosen while building, and why
 - [Orca parity](docs/orca-parity.md): what is ported, what differs, and why
 - [Agentic workflow](docs/agentic-workflow.md): the checks that run on every change
 - [Releases](docs/releasing.md): how to publish one

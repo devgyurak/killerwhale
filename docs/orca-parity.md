@@ -23,7 +23,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | done | `kw-core`, `kw-app`, `kw-gui` |
 | Keeping the computer awake | `src/main/power` | done | `kw-app`, `kw-host` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
-| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see `docs/architecture.md#open-decisions` |
+| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see [open decisions](decisions.md) |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
@@ -49,7 +49,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | `paste-text` is refused on Linux when the clipboard holds anything besides plain text, such as a formatted copy from a browser; Orca loses it | Rule 2 in `AGENTS.md` |
 | An index without a window is refused when the window it would act on is not the one the agent has read last; Orca looks it up in the new window | The same number would be another element |
 | The pointer is refused where another program's panel or dialog lies over the window, at both ends of a drag | A click must not reach a question of the system |
-| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See `docs/architecture.md#open-decisions` |
+| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See [open decisions](decisions.md) |
 | `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
 | A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |
