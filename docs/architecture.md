@@ -235,11 +235,17 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 
 `scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there. Programs that would name the home folder of whoever builds them are refused.
 
-- **macOS**: `killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it.
+- **macOS**: `killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it, with the same limits as a release: the hardened runtime, and `assets/mac/entitlements.plist` for what programs in terminals may ask the user for.
   It says why programs in its terminals may want the microphone, other applications, and the like, because macOS refuses them otherwise.
 - **Linux**: an archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop. It holds only files, which belong to whoever unpacks them.
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in. `assets/licenses` has those of what the terminal library brings along.
 - The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux. `assets/logo/README.md` tells what the other files of the logo are for.
+
+**Releases.** A tag `v<version>` on `main` starts `.github/workflows/release.yml`. It runs everything `ci.yml` does, builds for macOS and Linux on arm64 and x86_64, and publishes the packages with their checksums on GitHub. Nothing is published when one of them fails.
+
+- The app for macOS is signed with a Developer ID certificate, approved by Apple, and comes in a disk image that is signed and approved, too. The approval is attached to both, so that they open without a network. `scripts/release_macos.sh` puts the certificate into a keychain of its own.
+- The secrets for that are given only to the step that signs, after everything was built, because building runs code of others. The job that may write to the repository runs nothing but `gh`.
+- Linux packages are built on Ubuntu 22.04, because a program needs at least the glibc it was built with.
 
 ## Ideas from other tools
 
@@ -388,8 +394,8 @@ Agents implement the recommended option first and record it here. Report them to
 | Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |
 | Computer use without private calls | Orca reaches windows in the background with private functions of macOS. We refuse the pointer there, and the agent asks the user for `--restore-window` |
-| Permission for computer use | Given to `kw-computer` alone. macOS ties it to the signature, so a build without a stable signing identity loses it with every update. Releases need a developer certificate |
+| Permission for computer use | Given to `kw-computer` alone. macOS ties it to the signature, so an app that somebody builds themselves loses it with every update. Releases keep it, because they are signed with the same certificate |
 | Who may ask the helper for computer use | Whoever starts it. It speaks only with its parent, through pipes, and has no socket. Orca checks the program at the other end, which on macOS keeps other programs of the user from borrowing the permission. That needs a stable signing identity, so it can come with the releases |
 | Computer use for every agent | Any agent in a terminal can use it once the user has allowed the helper. There is no list of allowed applications, only of refused ones, as in Orca |
-| Packages | An app that is signed only locally, and an archive for Linux. Other computers need a certificate of Apple, and packages for distributions can follow when there are releases |
+| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
 | License | MIT, in the name of "The killerwhale authors" |

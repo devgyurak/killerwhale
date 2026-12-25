@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -92,6 +96,49 @@ class PackageTest(unittest.TestCase):
             package.texts_of(other)
         with self.assertRaisesRegex(SystemExit, "seahash has no text of its license, MIT AND Zlib"):
             package.texts_of(more)
+
+    def notarized(self, answer: str) -> None:
+        key = {"NOTARY_KEY_FILE": "/k.p8", "NOTARY_KEY_ID": "k", "NOTARY_ISSUER": "i"}
+        told = subprocess.CompletedProcess([], 0, stdout=answer)
+        with patch.dict(package.os.environ, key), patch.object(package.subprocess, "run", return_value=told):
+            package.notarize(Path("x.dmg"))
+
+    def test_given_app_apple_finds_invalid_when_asking_for_approval_then_nothing_goes_on(self) -> None:
+        # Given
+        answer = json.dumps({"id": "7", "status": "Invalid", "message": "Processing complete"})
+
+        # When / Then
+        with self.assertRaisesRegex(SystemExit, "Apple has not approved x.dmg: Invalid Processing complete"):
+            self.notarized(answer)
+
+    def test_given_no_answer_when_asking_for_approval_then_nothing_goes_on(self) -> None:
+        # Given
+        answer = "Error: HTTP status code: 401"
+
+        # When / Then
+        with self.assertRaisesRegex(SystemExit, "Apple gave no answer about x.dmg: Error: HTTP status code: 401"):
+            self.notarized(answer)
+
+    def test_given_approved_app_when_asking_for_approval_then_it_goes_on(self) -> None:
+        # Given
+        answer = json.dumps({"id": "7", "status": "Accepted"})
+
+        # When
+        result = self.notarized(answer)
+
+        # Then
+        self.assertIsNone(result)
+
+    def test_given_no_certificate_when_asking_for_approval_then_nothing_is_built(self) -> None:
+        # Given
+        arguments = ["package.py", "--notarize"]
+
+        # When / Then
+        with patch.object(sys, "argv", arguments), patch.object(package, "build") as build:
+            with redirect_stderr(io.StringIO()) as told, self.assertRaises(SystemExit):
+                package.main()
+        self.assertIn("--identity is missing", told.getvalue())
+        build.assert_not_called()
 
 
 if __name__ == "__main__":

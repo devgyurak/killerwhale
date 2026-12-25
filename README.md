@@ -15,6 +15,13 @@ killerwhale follows the features of [Orca](https://github.com/stablyai/orca), bu
 - **Computer use.** Agents can read and operate windows of other applications, if you allow it.
 - **Limits.** How much of your plans is used.
 
+## Install
+
+[Releases](https://github.com/devgyurak/killerwhale/releases) have packages for macOS 14 or later (`arm64` for Apple silicon, `x86_64` for Intel) and for Linux with glibc 2.35 or later (Ubuntu 22.04, Debian 12).
+
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
+- **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs Vulkan and `libxkbcommon-x11`.
+
 ## Build and start
 
 You need Rust, which `rust-toolchain.toml` selects, git, and Python 3.11 or later. On macOS also the command line tools of Xcode. On Debian and Ubuntu:
@@ -35,7 +42,7 @@ python3 scripts/package.py    # makes target/package/killerwhale.app, or an arch
 
 Move the app to where you keep yours, or unpack the archive with `tar -xzf <archive> -C ~/.local`. While developing, `cargo run -p kw-gui` opens the window after `cargo build -p kw`.
 
-The app is signed only for the computer that built it. macOS stops it on others until somebody signs it with a certificate of Apple.
+An app you build yourself is signed only for your computer. macOS stops it on others.
 
 ## Command line
 
@@ -48,6 +55,27 @@ kw agent start claude           # an agent in the current folder
 kw status                       # projects, worktrees, terminals
 kw hooks --help                 # let agents you start yourself report as well
 ```
+
+## Releases
+
+A tag on `main` publishes a release, once all tests have passed:
+
+```bash
+# After `version` in Cargo.toml (and Cargo.lock) says 0.2.0 and that is on main:
+git tag v0.2.0 origin/main && git push origin v0.2.0
+```
+
+The tag has to be the version. One like `v0.2.0-rc.1` is published as a version to try. The workflow `release` can also be started by hand for any branch: then the packages are only attached to its run.
+
+Every package for macOS is signed and approved by Apple (notarized). That needs these secrets in the settings of the repository, under Secrets and variables, Actions. Without them there is no release.
+
+| Secret | What it is |
+| --- | --- |
+| `MACOS_CERTIFICATE` | A "Developer ID Application" certificate with its private key, exported from Keychain Access as `.p12`, then `base64 -i certificate.p12` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen for that export |
+| `NOTARY_KEY` | The text of a `.p8` team key of App Store Connect (Users and Access, Integrations) with the role Developer |
+| `NOTARY_KEY_ID` | Its key ID |
+| `NOTARY_ISSUER` | The issuer ID above the list of keys |
 
 ## Your data
 
