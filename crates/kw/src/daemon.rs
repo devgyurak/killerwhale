@@ -23,6 +23,7 @@ use kw_app::working_trees::WorkingTrees;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
+use kw_desktop::Helper;
 use kw_git::{GitHub, SystemGit};
 use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
@@ -103,6 +104,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         unsaved: window.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
+    let helper = std::env::current_exe()?.canonicalize()?.with_file_name("kw-computer");
+    let computer = Arc::new(Helper::new(helper, home.join("computer")));
     let version = VERSION.into();
     Ok(Arc::new(Engine::new(Parts {
         workspaces,
@@ -115,6 +118,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         working_trees,
         work_files,
         programs,
+        computer,
         changes,
         version,
     })))

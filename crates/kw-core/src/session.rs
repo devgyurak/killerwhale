@@ -114,6 +114,7 @@ pub const COMMANDS: &[&str] = &[
     "mail",
     "ask",
     "decision",
+    "computer",
     "guide",
     "changes",
     "classes",

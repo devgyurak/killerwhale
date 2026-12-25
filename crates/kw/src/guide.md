@@ -25,6 +25,10 @@ The user answers outside of the terminals of the run; do not answer for them.
 - `kw agent tree` shows who works for whom, subagents included.
 - `kw terminal read <terminal>` shows the screen of a worker.
 
+## Applications of the desktop
+
+`kw computer guide` tells how to read and operate the windows of other applications.
+
 ## When something goes wrong
 
 - *unconfirmed*: nothing shows that the worker took its task. Look at its terminal.

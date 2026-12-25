@@ -26,7 +26,7 @@ use crate::api::{
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
-use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
+use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
@@ -65,6 +65,7 @@ pub struct Parts {
     pub working_trees: WorkingTrees,
     pub work_files: WorkFiles,
     pub programs: Arc<dyn AgentPrograms>,
+    pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
     pub version: String,
 }
@@ -83,6 +84,7 @@ pub struct Engine {
     working_trees: WorkingTrees,
     work_files: WorkFiles,
     programs: Arc<dyn AgentPrograms>,
+    computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
     /// When the agents are asked for their limits.
     turns: Mutex<Turns>,
@@ -133,6 +135,7 @@ impl Engine {
             working_trees,
             work_files,
             programs,
+            computer,
             changes,
             version,
         } = parts;
@@ -151,6 +154,7 @@ impl Engine {
             working_trees,
             work_files,
             programs,
+            computer,
             changes,
             turns: Mutex::default(),
             ticks: AtomicU32::new(0),
@@ -685,6 +689,15 @@ impl Engine {
     }
 
     /// Tells resting agents about their mail. Called often, because an agent may wait for it.
+    /// Whose element indexes a caller uses: those of its terminal, or of the workspace it is in.
+    fn scope_of(&self, caller: &Caller) -> String {
+        if let Some(session) = &caller.session {
+            return format!("session {session}");
+        }
+        let workspace = caller.cwd.as_ref().and_then(|dir| self.owner_of(dir).ok().flatten());
+        workspace.map_or_else(|| "default".to_owned(), |workspace| format!("workspace {}", workspace.id))
+    }
+
     pub fn deliver_mail(&self) {
         self.teams.deliver(&self.sessions, &self.prompts);
     }
@@ -893,6 +906,10 @@ impl Engine {
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;
                 Reply::Files(self.work_files.answer(&place, ask)?)
+            }
+            Request::Computer { scope, ask } => {
+                let scope = scope.unwrap_or_else(|| self.scope_of(caller));
+                Reply::Computer(self.computer.ask(&scope, &ask))
             }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),
             Request::RestartSession { session, size } => {

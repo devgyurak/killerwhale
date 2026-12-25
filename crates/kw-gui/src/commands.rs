@@ -63,6 +63,7 @@ pub const COMMANDS: &[Command] = commands! {
     File: "Remove project\u{2026}" => shell::RemoveProject;
     File: "Remove worktree\u{2026}" => shell::RemoveWorktree;
     File: "Archived worktrees" => shell::ShowArchives;
+    File: "Permissions for computer use" => shell::ShowPermissions;
     File: "Close tab" => shell::CloseTab;
     View: "Sidebar" => shell::ToggleSidebar;
     View: "Files" => shell::ShowFiles;

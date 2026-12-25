@@ -25,9 +25,10 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-host` | adapter | File system, the files of a worktree with search and trash, running processes, saved screens, clock, random ids, keeping the computer awake |
 | `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
+| `kw-desktop` | adapter | Reads and operates the windows of other applications, in a program of its own |
 | `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
-| `kw` | bin | The `kw` command and the daemon in one program |
+| `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
 | `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in |
 
 ## Daemon
@@ -153,6 +154,19 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 - **Text** is UTF-8 up to 10 MiB, with its mark at the beginning and its line breaks kept. In a file with both kinds, all become the one that most lines have when it is saved, as in VSCode. <!-- sync: crates/kw-core/src/text.rs::LARGEST_FILE --> A file with other bytes can be read but not changed, because saving would lose them.
 - **Nothing outside.** Links are followed for reading only. Whatever they lead to outside of the workspace is never written, moved, or deleted. The same holds for the data of git, and for folders with another workspace in them, also when a link leads there under another name. <!-- sync: crates/kw-host/src/tree.rs::check_git -->
 - **Finding.** Names and text are looked for in the files that git does not ignore, with four threads. <!-- sync: crates/kw-host/src/search.rs::THREADS=4 --> Worktrees of the same project inside of the workspace are left out: they are other copies of the same files. A search ends after 2000 matches, after 15 seconds, or when the next one begins. In a copy of the sources of Orca (27,916 files) the names take 0.1 s, a search 0.6 s, and both 17 MB. `cargo run --release -p kw-host --example measure -- <folder> <text>` measures it.
+
+## Computer use
+
+Agents read and operate the windows of other applications with `kw computer`. `kw computer guide` is the text for them.
+
+- **A program of its own.** The daemon starts `kw-computer`, which lies beside `kw`, and speaks with it in lines of JSON. Applications can hang and system libraries can crash, and neither may end terminals. A call that takes longer than a minute ends the helper with everything it has started, and an idle one ends by itself. So an application that answers slowly is looked at once or twice after an action, and not until something changes. <!-- sync: crates/kw-app/src/computer/act.rs::LONGEST_POLLING --> Typing is refused beforehand when it would take longer than that. <!-- sync: crates/kw-desktop/src/linux/x11.rs::LONGEST_TYPING=Duration::from_secs(30) --> On macOS the helper is responsible for itself, so the user allows `kw-computer` and nothing else. It obeys whoever starts it: every program of the user can start it and use what the user has allowed, as with every other helper of this kind. Of the files in its folder it deletes only its own old pictures, and it refuses to work through a link in the place of that folder.
+- **Permissions.** `kw computer permissions` and the dialog "Permissions for computer use" of the window tell what is allowed. The system asks the user only with `--request` or after a click in that dialog. <!-- sync: crates/kw-gui/src/permissions.rs::Allowed -->
+- **Rules are in the core.** `kw-core` decides how a tree is printed, which shortcuts and applications are refused, and what an agent is told to do next. `kw-app` has the flow: look, check, act, look again, and say honestly whether the effect was seen. <!-- sync: crates/kw-app/src/ports.rs::ComputerUse --> The helper only reads and acts.
+- **Indexes** belong to one terminal or workspace and to the last state it has read of a window. An old index is refused and never guessed, also when the agent has not said which window it means and the last one it has read is another one.
+- **The user comes first.** Nothing is brought to the front without `--restore-window`. Keys and pointer are refused when the window that should get them is not in front, except keys for the window that has the focus of its application on macOS. The pointer is refused where anything else lies over the window, at both ends of a drag, and text goes into the element with the focus only when that is in the window that was meant. On Linux they are also refused while the user holds a modifier key, which would change what they mean.
+- **Secrets.** Password managers are refused, also when they are to be started by a path or another name, password fields are never read, and neither texts nor pictures are logged. Screenshots are files in `computer/` of the data folder, readable only by the user. Those older than a day are deleted when the helper starts the next time.
+- **macOS** uses the accessibility interface, ScreenCaptureKit, and `CGEvent`. Two functions without a header are looked up when needed: the one that tells the number of a window, and the one that makes the helper responsible for itself.
+- **Linux** uses the accessibility bus (AT-SPI), which works in the background and under Wayland. Keys, pointer, and pictures go through the X server and are refused under Wayland. Reading sets `IsEnabled` on the bus of the session, because some toolkits build their elements only then; it stays set until the session ends. Pasting needs `xclip`, which stays to hand out the text when the helper has ended, and is refused unless the clipboard is empty or has nothing but text, which can be put back. Nothing is typed while another program has taken the keyboard, such as a menu or a question for a password. The X server tells it when it is asked for the keyboard with a time that has not come yet; taking it even for a moment would end the editing of a field in some programs. <!-- sync: crates/kw-desktop/src/linux/x11.rs::NOT_YET --> `scripts/live_desktop.sh` tests it with real windows on a screen of its own.
 
 ## Window
 
@@ -347,3 +361,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Private files in an archive | `.env` and other ignored files stay on disk next to the old place, and are never written into git |
 | Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |
+| Computer use without private calls | Orca reaches windows in the background with private functions of macOS. We refuse the pointer there, and the agent asks the user for `--restore-window` |
+| Permission for computer use | Given to `kw-computer` alone. macOS ties it to the signature, so a build without a stable signing identity loses it with every update. Releases need a developer certificate |
+| Who may ask the helper for computer use | Whoever starts it. It speaks only with its parent, through pipes, and has no socket. Orca checks the program at the other end, which on macOS keeps other programs of the user from borrowing the permission. That needs a stable signing identity, so it can come with the releases |
+| Computer use for every agent | Any agent in a terminal can use it once the user has allowed the helper. There is no list of allowed applications, only of refused ones, as in Orca |

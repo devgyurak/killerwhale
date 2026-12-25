@@ -5,6 +5,7 @@ pub mod archive;
 pub mod awake;
 pub mod buffer;
 pub mod classes;
+pub mod computer;
 pub mod diff;
 pub mod environment;
 pub mod explorer;

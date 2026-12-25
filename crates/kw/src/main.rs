@@ -4,6 +4,7 @@ mod agents;
 mod attach;
 mod changes;
 mod classes;
+mod computer;
 mod daemon;
 mod hook;
 mod select;
@@ -103,6 +104,8 @@ enum Command {
     /// Questions for the user.
     #[command(subcommand)]
     Decision(team::DecisionCommand),
+    /// Read and operate windows of other applications.
+    Computer(computer::ComputerArgs),
     /// How agents work together with this program.
     Guide,
     /// Hooks in the settings of the agents, so that agents you start yourself report as well.
@@ -808,6 +811,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Mail(command) => return app.mail_command(command),
         Command::Ask { question, wait } => return app.ask_coordinator(question, wait),
         Command::Decision(command) => app.decision_command(command)?,
+        Command::Computer(args) => return app.computer(args),
         Command::Limits { refresh } => app.limits(refresh)?,
         Command::Awake { when } => app.awake(when)?,
         Command::Project(command) => app.project(command)?,

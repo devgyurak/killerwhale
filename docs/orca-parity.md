@@ -17,7 +17,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | in progress | `kw-core`, `kw-app`, `kw` |
 | Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | in progress | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
 | File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | in progress | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
-| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | planned | |
+| Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | in progress | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
 | CLI | `src/cli` | in progress | `kw` |
 | Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | in progress | `kw-gui`, `kw-core` |
 | Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | in progress | `kw-core`, `kw-app`, `kw-gui` |
@@ -38,6 +38,17 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
+| Computer use on macOS needs the window in front for the pointer; Orca also sends clicks, scrolls, and drags to windows in the background | Orca uses private functions of SkyLight for it, which any update of macOS may break |
+| Keys for an application in the background go to the window that has its focus, and are refused for any other one | The same: only the public call is used, and it cannot name a window |
+| Computer use on Linux is Rust in the same helper; Orca runs a Python script | No Python with bindings has to be installed |
+| Under Wayland there are no screenshots, keys, or pointer for other applications; Orca tries the tools of some desktops | They differ by desktop, and some ask the user each time. Elements work everywhere |
+| A picture on X11 is refused when another window covers it and there is no compositor; Orca shows the other window | The other window may show what nobody asked for |
+| Clicking a text field on Linux needs the pointer; Orca runs its first action, which in GTK is the same as Return | It would send a form that is not finished. The action is listed as `activate` and can be asked for |
+| `paste-text` is refused on Linux when the clipboard holds anything besides plain text, such as a formatted copy from a browser; Orca loses it | Rule 2 in `AGENTS.md` |
+| An index without a window is refused when the window it would act on is not the one the agent has read last; Orca looks it up in the new window | The same number would be another element |
+| The pointer is refused where another program's panel or dialog lies over the window, at both ends of a drag | A click must not reach a question of the system |
+| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See `docs/architecture.md#open-decisions` |
+| `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
 | A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |
 | "Refresh" in the menu of a project; Orca has none | The user asked for it. Changes are noticed without it, too |

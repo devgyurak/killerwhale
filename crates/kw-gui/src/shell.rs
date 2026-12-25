@@ -92,6 +92,7 @@ actions!(
         ShowArchives,
         ChangeLook,
         SetUp,
+        ShowPermissions,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -478,6 +479,7 @@ impl Shell {
                     shell.ask_motion(cx);
                     shell.take_back(|_, _| true, cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
+                    shell.look_at_permissions_again(cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -1708,6 +1710,9 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::Smaller, _, cx| shell.enlarge(-1, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
                 shell.change_look(|look| look.larger = 0, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
+                shell.show_permissions(window, cx)
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
