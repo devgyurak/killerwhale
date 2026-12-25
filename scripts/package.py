@@ -238,6 +238,8 @@ def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
         run("ditto", "-c", "-k", "--keepParent", bundle, packed)
         notarize(packed)
         run("xcrun", "stapler", "staple", bundle)
+        # The approval is a new file in it.
+        for_everybody(bundle)
         run("spctl", "--assess", "--type", "execute", "--verbose=2", bundle)
     shown = work / "image"
     shown.mkdir()

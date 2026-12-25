@@ -64,11 +64,17 @@ class PackageTest(unittest.TestCase):
         work.mkdir()
         self.addCleanup(package.os.umask, package.os.umask(0o077))
 
+        def signed(*command: object, **_: object) -> None:
+            place = Path(str(command[-1])) / "Contents/_CodeSignature"
+            if "--sign" in command and place.parent.is_dir():
+                place.mkdir()
+                (place / "CodeResources").write_text("signature")
+
         # When
         with (
             patch.object(package, "licenses", return_value="texts"),
             patch.object(package, "host", return_value="x"),
-            patch.object(package, "run"),
+            patch.object(package, "run", side_effect=signed),
         ):
             made = package.app(self.folder, work, "-")
 
@@ -79,6 +85,8 @@ class PackageTest(unittest.TestCase):
             "killerwhale.app": "0o755",
             contents: "0o755",
             f"{contents}/Info.plist": "0o644",
+            f"{contents}/_CodeSignature": "0o755",
+            f"{contents}/_CodeSignature/CodeResources": "0o644",
             f"{contents}/MacOS": "0o755",
             f"{contents}/MacOS/killerwhale": "0o755",
             f"{contents}/MacOS/kw": "0o755",
