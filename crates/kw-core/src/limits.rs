@@ -1,7 +1,7 @@
 //! How much of their plan's usage the agents have left. Read from what the agents themselves report. Their tokens stay with
 //! them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,26 +73,46 @@ impl LimitWindow {
 
 /// Seconds, except where an agent already gives milliseconds, or a date such as `2026-12-08T01:56:22.5Z`.
 fn moment(value: &Value) -> Option<Millis> {
-    if let Some(at) = value.as_u64() {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a part of a second does not matter")]
+    let whole = || value.as_f64().filter(|at| (0.0..1e15).contains(at)).map(|at| at as u64);
+    if let Some(at) = value.as_u64().or_else(whole) {
         return if at > 10_000_000_000 { Some(at) } else { at.checked_mul(1000) };
     }
     let (date, time) = value.as_str()?.split_once(['T', ' '])?;
-    let number = |text: &str| text.parse::<u32>().ok().map(i64::from);
+    let number = |text: &str| {
+        let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
+        text.parse::<u32>().ok().filter(|_| is_number).map(i64::from)
+    };
     let mut date = date.splitn(3, '-').map(number);
     let (year, month, day) = (date.next()??, date.next()??, date.next()??);
     let zone = time.find(['Z', 'z', '+', '-']).unwrap_or(time.len());
     let (time, zone) = time.split_at(zone);
     let mut time = time.split('.').next()?.splitn(3, ':').map(number);
     let (hour, minute, second) = (time.next()??, time.next()??, time.next().unwrap_or(Some(0))?);
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 24 {
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let longest = match month {
+        2 => 28 + i64::from(is_leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let is_date = (1970..=9999).contains(&year) && (1..=12).contains(&month) && (1..=longest).contains(&day);
+    // 60 is a leap second.
+    if !is_date || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let east = match zone.split_at_checked(1) {
+        None | Some(("Z" | "z", "")) => 0,
         Some((sign @ ("+" | "-"), offset)) => {
-            let (hours, minutes) = offset.split_once(':').unwrap_or((offset, "0"));
-            (number(hours)? * 60 + number(minutes)?) * if sign == "+" { 60 } else { -60 }
+            let (hours, minutes) = match offset.split_once(':') {
+                Some(parts) => parts,
+                // `+0900`
+                None => offset.split_at_checked(2)?,
+            };
+            let minutes = if minutes.is_empty() { 0 } else { number(minutes)? };
+            let hours = number(hours).filter(|hours| *hours <= 14 && minutes <= 59)?;
+            (hours * 60 + minutes) * if sign == "+" { 60 } else { -60 }
         }
-        _ => 0,
+        _ => return None,
     };
     // Days since 1970, with years that begin in March, so that the odd day is the last one.
     let (years, months) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
@@ -136,6 +156,8 @@ pub fn leaves_a_service(kind: AgentKind) -> bool {
 pub struct Turns {
     held_until: Option<Millis>,
     asked: BTreeMap<AgentKind, Millis>,
+    /// Those that have not answered yet. An answer can take longer than the user has to wait.
+    pending: BTreeSet<AgentKind>,
 }
 
 impl Turns {
@@ -151,19 +173,26 @@ impl Turns {
             return Err(until);
         }
         self.held_until = Some(now + HOLD);
-        // What they get now is not asked for again soon.
-        self.asked.values_mut().for_each(|asked| *asked = now);
         Ok(())
     }
 
-    /// Is it time to ask this one, which runs? It counts as asked then.
-    pub fn is_due(&mut self, kind: AgentKind, now: Millis) -> bool {
+    /// Is it time to ask this one, which runs, without the user?
+    pub fn is_due(&self, kind: AgentKind, now: Millis) -> bool {
         let is_recent = self.asked.get(&kind).is_some_and(|asked| now.abs_diff(*asked) < INTERVAL);
-        if is_recent || self.held_until(now).is_some() {
-            return false;
+        !is_recent && self.held_until(now).is_none()
+    }
+
+    /// Whoever gets true asks this one, and calls `ended` afterwards. False while its last answer is still awaited.
+    pub fn begin(&mut self, kind: AgentKind, now: Millis) -> bool {
+        let is_free = self.pending.insert(kind);
+        if is_free {
+            self.asked.insert(kind, now);
         }
-        self.asked.insert(kind, now);
-        true
+        is_free
+    }
+
+    pub fn ended(&mut self, kind: AgentKind) {
+        self.pending.remove(&kind);
     }
 }
 
@@ -204,7 +233,9 @@ impl Limits {
         let minutes = match answer.get("period").and_then(Value::as_str) {
             Some("monthly") => MONTH_MINUTES,
             Some("daily") => 1440,
-            _ => WEEK_MINUTES,
+            Some("weekly") | None => WEEK_MINUTES,
+            // Better nothing than another length than it has.
+            Some(_) => return None,
         };
         let is_plan = answer.get("status").and_then(Value::as_str) == Some("ok");
         let window = LimitWindow::read(answer, minutes, "usedPercent", "resetsAt").filter(|_| is_plan)?;
@@ -246,6 +277,14 @@ impl Limits {
         found.sort_by_key(|window| (window.minutes, std::cmp::Reverse(window.used_percent)));
         found.dedup_by_key(|window| window.minutes);
         (!found.is_empty()).then_some(Self { kind: AgentKind::Copilot, windows: found, plan: None, updated: now })
+    }
+
+    /// Takes the answer to a question, which is right even when it says less than before, as after a change of the
+    /// account. Tells whether anything is different.
+    pub fn replace(&mut self, answer: Self) -> bool {
+        let is_new = (&self.windows, &self.plan) != (&answer.windows, &answer.plan);
+        *self = answer;
+        is_new
     }
 
     /// Combines with a newer report. Several sessions report, and an idle one repeats what it saw long ago.
@@ -402,6 +441,15 @@ mod tests {
     #[case::first_day(json!("1970-01-01T00:00:00Z"), Some(0))]
     #[case::before_that(json!("1969-01-01T00:00:00Z"), None)]
     #[case::no_such_month(json!("2026-13-01T00:00:00Z"), None)]
+    #[case::no_such_day(json!("2026-02-29T00:00:00Z"), None)]
+    #[case::no_such_minute(json!("2026-12-08T01:99:00Z"), None)]
+    #[case::no_such_hour(json!("2026-12-08T24:59:59Z"), None)]
+    #[case::more_after_the_zone(json!("2026-12-08T01:56:22Zjunk"), None)]
+    #[case::signs(json!("+2026-+12-+08T+01:56:22Z"), None)]
+    #[case::zone_without_colon(json!("2026-12-08T10:56:22+0900"), Some(1_796_694_982_000))]
+    #[case::zone_of_hours(json!("2026-12-08T10:56:22+09"), Some(1_796_694_982_000))]
+    #[case::seconds_with_a_part(json!(1_796_694_982.5), Some(1_796_694_982_000))]
+    #[case::negative(json!(-5.0), None)]
     #[case::words(json!("tomorrow"), None)]
     #[case::letters_of_many_bytes(json!("2026-12-08T01:56:22+\u{ac00}"), None)]
     #[case::huge(json!(u64::MAX), Some(u64::MAX))]
@@ -500,14 +548,73 @@ mod tests {
     fn given_agent_that_was_asked_when_asking_in_turn_then_the_interval_begins_with_the_last_question() {
         // Given
         let mut turns = Turns::default();
-        turns.is_due(AgentKind::Codex, 1_000_000);
         turns.by_user(1_200_000).unwrap();
+        turns.begin(AgentKind::Codex, 1_200_000);
+        turns.ended(AgentKind::Codex);
 
         // When
-        let due = [1_300_000, 1_499_999, 1_500_000, 1_500_001].map(|now| turns.is_due(AgentKind::Codex, now));
+        let due = [1_231_000, 1_499_999, 1_500_000].map(|now| turns.is_due(AgentKind::Codex, now));
 
         // Then
-        assert_eq!(due, [false, false, true, false]);
+        assert_eq!(due, [false, false, true]);
+    }
+
+    #[test]
+    fn given_agent_that_the_user_did_not_reach_when_it_runs_later_then_it_is_asked_after_the_pause() {
+        // Given
+        let mut turns = Turns::default();
+        turns.begin(AgentKind::Grok, 1_000_000);
+        turns.ended(AgentKind::Grok);
+
+        // When
+        turns.by_user(1_400_000).unwrap();
+
+        // Then
+        assert!(turns.is_due(AgentKind::Grok, 1_430_000));
+    }
+
+    #[test]
+    fn given_agent_that_has_not_answered_when_asking_again_then_it_is_left_out_until_it_has() {
+        // Given
+        let mut turns = Turns::default();
+        let first = turns.begin(AgentKind::Codex, 1_000_000);
+
+        // When
+        let second = turns.begin(AgentKind::Codex, 1_040_000);
+        turns.ended(AgentKind::Codex);
+        let third = turns.begin(AgentKind::Codex, 1_050_000);
+
+        // Then
+        assert_eq!([first, second, third], [true, false, true]);
+    }
+
+    #[test]
+    fn given_other_account_when_it_answers_then_nothing_of_the_old_one_stays() {
+        // Given
+        let answer = |used: u8, reset: &str| {
+            let answer = json!({"status": "ok", "usedPercent": used, "period": "weekly", "resetsAt": reset});
+            Limits::from_grok(AgentKind::Grok, &answer, 5).unwrap()
+        };
+        let mut known = answer(90, "2026-12-08T01:56:22Z");
+
+        // When
+        let changed = known.replace(answer(3, "2026-12-05T01:56:22Z"));
+        let changed_again = known.replace(answer(3, "2026-12-05T01:56:22Z"));
+
+        // Then
+        assert_eq!((known.windows[0].used_percent, changed, changed_again), (3, true, false));
+    }
+
+    #[test]
+    fn given_period_that_nobody_knows_when_reading_then_it_is_not_called_a_week() {
+        // Given
+        let answer = json!({"status": "ok", "usedPercent": 5, "period": "yearly"});
+
+        // When
+        let limits = Limits::from_grok(AgentKind::Grok, &answer, 5);
+
+        // Then
+        assert_eq!(limits, None);
     }
 
     #[test]

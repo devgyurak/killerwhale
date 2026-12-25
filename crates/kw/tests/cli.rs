@@ -2074,6 +2074,37 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDuratio
 cat > /dev/null
 "#;
 
+/// Tells what it is as an agent, and as `codex app-server` answers only when it is allowed to.
+const SLOW_CODEX: &str = r#"#!/bin/sh
+if [ "$1" != app-server ]; then cat; exit; fi
+echo asked >> "$HOME/questions"
+read -r hello; echo '{"id":1,"result":{}}'; read -r ready; read -r ask
+while [ ! -e "$HOME/go" ]; do sleep 0.1; done
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300}}}}'
+cat > /dev/null
+"#;
+
+#[test]
+fn given_daemon_that_awaits_an_answer_when_the_user_asks_then_the_agent_is_not_asked_twice() {
+    // Given
+    let world = World::new();
+    world.tool("codex", SLOW_CODEX);
+    std::fs::create_dir_all(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/auth.json"), "{}").unwrap();
+    world.kw("app", &["project", "add"]);
+    world.id("app", &["agent", "start", "codex"]);
+    let questions = || std::fs::read_to_string(world.path("questions")).unwrap_or_default();
+    world.until("the daemon asks by itself", || questions() == "asked\n");
+
+    // When
+    world.kw("", &["limits", "--refresh"]);
+
+    // Then
+    assert_eq!(questions(), "asked\n");
+    std::fs::write(world.path("go"), "").unwrap();
+    world.until("the answer is there", || world.kw("", &["limits"]).contains("Codex  5h 12%"));
+}
+
 #[test]
 fn given_user_who_has_just_asked_for_the_limits_when_asking_again_then_no_agent_is_asked() {
     // Given

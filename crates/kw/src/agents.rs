@@ -322,7 +322,7 @@ impl App {
         }
         let state = self.state()?;
         let (limits, untold) = (state.limits, state.untold_limits);
-        self.show(&limits, || {
+        self.show(&serde_json::json!({"limits": limits, "untold": untold}), || {
             if limits.is_empty() && untold.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }

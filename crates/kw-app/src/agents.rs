@@ -1198,11 +1198,16 @@ impl Agents {
         self.table().alive().map(|agent| agent.kind).collect()
     }
 
-    pub fn limit(&self, new: Limits) {
+    /// What an agent has answered.
+    pub fn answered(&self, limits: Limits) {
+        self.learn(limits, Limits::replace);
+    }
+
+    fn learn(&self, new: Limits, combine: impl FnOnce(&mut Limits, Limits) -> bool) {
         let mut table = self.table();
         let was_untold = table.untold.remove(&new.kind).is_some();
         let changed = match table.limits.get_mut(&new.kind) {
-            Some(known) => known.merge(new.clone()),
+            Some(known) => combine(known, new.clone()),
             None => table.limits.insert(new.kind, new.clone()).is_none(),
         };
         let update = table.limits.get(&new.kind).filter(|_| changed).and_then(|l| put(LIMITS, l.kind.id(), l));
@@ -1215,7 +1220,7 @@ impl Agents {
 
     pub fn status_line(&self, status: &Value) {
         if let Some(limits) = Limits::from_claude_status(status, self.ports.clock.now()) {
-            self.limit(limits);
+            self.learn(limits, Limits::merge);
         }
     }
 

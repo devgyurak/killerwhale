@@ -278,10 +278,15 @@ fn given_copilot_when_asking_for_limits_then_it_gets_whole_messages_and_the_righ
     }}})
     .to_string();
     let refusal = r#"{"id":1,"error":{"message":"unknown"}}"#;
+    let asked = |id: u32, method: &str| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}).to_string();
+    let questions = [asked(1, "connect"), asked(2, "account.getQuota")];
+    let questions = questions.map(|question| format!("Content-Length: {}\r\n\r\n{question}", question.len())).concat();
     let script = format!(
         "[ \"$*\" = '--headless --no-auto-update --stdio' ] || exit 1\n\
+         head -c {} > \"$HOME/heard\"\n\
          printf 'Content-Length: {}\\r\\n\\r\\n%s' '{refusal}'\nprintf 'Content-Length: {}\\r\\n\\r\\n%s' '{answer}'\n\
-         cat > \"$HOME/heard\"\n",
+         cat > /dev/null\n",
+        questions.len(),
         refusal.len(),
         answer.len()
     );
@@ -293,6 +298,7 @@ fn given_copilot_when_asking_for_limits_then_it_gets_whole_messages_and_the_righ
     // Then
     let windows: Vec<_> = limits.windows.iter().map(|window| (window.label(), window.used_percent)).collect();
     assert_eq!(windows, [("month".to_owned(), 70)]);
+    assert_eq!(std::fs::read_to_string(home.path("heard")).unwrap(), questions);
 }
 
 #[test]

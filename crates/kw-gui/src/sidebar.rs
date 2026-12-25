@@ -250,7 +250,8 @@ impl Shell {
 
     /// May nobody ask for the limits now?
     fn is_limits_held(&self) -> bool {
-        self.limits_held_until.is_some_and(|until| until > now())
+        // The clock may have been set back since.
+        self.limits_held_until.is_some_and(|until| (1..=HOLD).contains(&until.saturating_sub(now())))
     }
 
     /// Nobody may ask for the limits until then. Draws the button anew when it can be used again.

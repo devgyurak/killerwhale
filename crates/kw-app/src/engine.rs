@@ -710,7 +710,7 @@ impl Engine {
         for kind in resting {
             agents.not_told(kind, "it is asked only while it runs".into());
         }
-        self.ask_for_limits(&wanted);
+        self.ask_for_limits(wanted);
         Ok(())
     }
 
@@ -718,21 +718,29 @@ impl Engine {
     pub fn follow_limits(&self) {
         let agents = self.sessions.agents();
         let (running, now) = (agents.running(), agents.now());
-        let due: Vec<_> = {
-            let mut turns = self.turns();
+        let due = {
+            let turns = self.turns();
             running.into_iter().filter(|kind| turns.is_due(*kind, now)).collect()
         };
-        self.ask_for_limits(&due);
+        self.ask_for_limits(due);
     }
 
-    /// All at once, because each may take its time.
-    fn ask_for_limits(&self, kinds: &[AgentKind]) {
+    /// All at once, because each may take its time. One that is still being asked is left out.
+    fn ask_for_limits(&self, mut kinds: Vec<AgentKind>) {
         let agents = self.sessions.agents();
+        {
+            let (mut turns, now) = (self.turns(), agents.now());
+            kinds.retain(|kind| turns.begin(*kind, now));
+        }
         std::thread::scope(|scope| {
             for kind in kinds {
-                scope.spawn(|| match self.programs.limits(*kind, agents.now()) {
-                    Ok(limits) => agents.limit(limits),
-                    Err(why) => agents.not_told(*kind, why),
+                scope.spawn(move || {
+                    let answer = self.programs.limits(kind, agents.now());
+                    self.turns().ended(kind);
+                    match answer {
+                        Ok(limits) => agents.answered(limits),
+                        Err(why) => agents.not_told(kind, why),
+                    }
                 });
             }
         });
