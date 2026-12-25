@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::id::{AgentId, ProjectId, WorkspaceId};
-use crate::path::FileName;
+use crate::path::{FileName, one_line};
 use crate::project::Millis;
 use crate::source_control::short_ref;
 
@@ -76,6 +76,12 @@ impl Clash {
 pub struct Blind {
     pub workspace: WorkspaceId,
     pub why: String,
+}
+
+impl Blind {
+    pub fn new(workspace: WorkspaceId, why: &str) -> Self {
+        Self { workspace, why: one_line(why) }
+    }
 }
 
 /// What was found in a project.

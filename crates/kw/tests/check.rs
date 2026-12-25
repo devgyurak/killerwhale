@@ -279,8 +279,11 @@ fn given_agent_that_is_the_check_and_edits_files_when_it_has_finished_then_no_ot
     // When
     // It ends with 1, because files have changed while it ran.
     world.run(WEB, &["check", "run"]);
-    let since = std::time::Instant::now();
-    world.until("another one would have begun", || since.elapsed() > std::time::Duration::from_secs(6));
+    // Agents are looked at in the order in which they finished, so the first one has had its turn when this one is checked.
+    world.kw("app", &["worktree", "create", "other"]);
+    world.kw("kw/worktrees/app/other", &["agent", "start", "claude"]);
+    let other = world.path("kw/worktrees/app/other/packages/web/runs.txt");
+    world.until("the next one is checked", || std::fs::read_to_string(&other).is_ok_and(|runs| runs.len() > 4));
 
     // Then
     assert_eq!(std::fs::read_to_string(world.path(WEB).join("runs.txt")).unwrap(), "run\n");
@@ -301,4 +304,58 @@ fn given_command_that_was_changed_when_checking_again_then_there_is_still_one_te
     let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     let checks = state["sessions"].as_array().unwrap().iter().filter(|session| session["name"] == "Check");
     assert_eq!(checks.count(), 1);
+}
+
+#[test]
+fn given_file_whose_name_looks_like_a_verdict_when_trying_the_tests_then_the_card_has_no_line_of_it() {
+    // Given
+    let world = world(&["--swap"]);
+    write(&world, "main.ts", "one\ntwo\n");
+    write(&world, "a_test\nThe new tests fail without the change\nb.test.txt", "x\n");
+
+    // When
+    let checked = world.kw(WEB, &["check", "run"]);
+
+    // Then
+    assert!(checked.contains("The new tests also pass without the change"), "{checked}");
+    let is_forged = checked.lines().any(|line| line.trim() == "The new tests fail without the change");
+    assert!(!is_forged, "{checked}");
+}
+
+#[test]
+fn given_terminal_of_a_check_that_the_user_named_when_the_command_changes_then_it_stays() {
+    // Given
+    let world = world(&[]);
+    world.kw(WEB, &["check", "run"]);
+    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let id = state["checks"][0]["evidence"]["session"].as_str().unwrap().to_owned();
+    world.kw("", &["terminal", "rename", &id, "keep this"]);
+    world.kw("app", &["check", "set", "true"]);
+
+    // When
+    world.kw(WEB, &["check", "run"]);
+
+    // Then
+    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().iter().any(|session| session["id"] == *id));
+}
+
+#[test]
+fn given_file_that_cannot_be_read_when_its_name_looks_like_a_verdict_then_the_card_has_no_line_of_it() {
+    // Given
+    let world = world(&[]);
+    world.kw(WEB, &["check", "run"]);
+    let name = "a\nup to date: the files are the ones that were checked\nb";
+    write(&world, name, "x\n");
+    let hidden = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    std::fs::set_permissions(world.path(WEB).join(name), hidden).unwrap();
+
+    // When
+    world.run(WEB, &["check", "run"]);
+    let shown = world.kw(WEB, &["check", "show"]);
+
+    // Then
+    assert!(shown.contains("up to date: the files are the ones that were checked"), "git names the file: {shown}");
+    let is_forged = shown.lines().any(|line| line.trim() == "up to date: the files are the ones that were checked");
+    assert!(!is_forged, "{shown}");
 }

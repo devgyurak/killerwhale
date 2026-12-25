@@ -114,7 +114,7 @@ fn gather(bench: &dyn Rehearsal, field: &Field) -> Result<Gathered, GitError> {
         match own {
             Ok(Some(taken)) => works.push(Work { workspace: side.workspace.clone(), taken, side: side.clone() }),
             Ok(None) => {}
-            Err(e) => blind.push(Blind { workspace: side.workspace.clone(), why: e.to_string() }),
+            Err(e) => blind.push(Blind::new(side.workspace.clone(), &e.to_string())),
         }
     }
     Ok(Gathered { base, works, blind })
@@ -148,7 +148,7 @@ fn try_out(
     };
     works.retain(|work| {
         let result = merge(work, None);
-        blind.extend(result.err().map(|e| Blind { workspace: work.workspace.clone(), why: e.to_string() }));
+        blind.extend(result.err().map(|e| Blind::new(work.workspace.clone(), &e.to_string())));
         blind.last().is_none_or(|last| last.workspace != work.workspace)
     });
     for (at, one) in works.iter().enumerate() {
@@ -156,7 +156,7 @@ fn try_out(
             let Err(e) = merge(one, Some(other)) else { continue };
             for own in [one, other].map(|work| &work.workspace) {
                 if !blind.iter().any(|known| known.workspace == *own) {
-                    blind.push(Blind { workspace: own.clone(), why: format!("not every merge could be tried: {e}") });
+                    blind.push(Blind::new(own.clone(), &format!("not every merge could be tried: {e}")));
                 }
             }
         }
@@ -168,7 +168,7 @@ fn try_out(
 
 /// Nothing is known about any worktree.
 fn all_blind(field: &Field, why: &str) -> Findings {
-    let blind = field.sides.iter().map(|side| Blind { workspace: side.workspace.clone(), why: why.to_owned() });
+    let blind = field.sides.iter().map(|side| Blind::new(side.workspace.clone(), why));
     let (project, base, blind) = (field.project.clone(), field.base.clone(), blind.collect());
     Findings { project, base, looked_at: Vec::new(), clashes: Vec::new(), blind }
 }
@@ -311,7 +311,7 @@ impl Radar {
                 Err(files) => conflict_of(&files),
             })
         });
-        blind.extend(failed.into_iter().map(|(workspace, e)| Blind { workspace, why: e.to_string() }));
+        blind.extend(failed.into_iter().map(|(workspace, e)| Blind::new(workspace, &e.to_string())));
         Ok(MergeOrder { base: field.base.clone(), steps, blind })
     }
 }

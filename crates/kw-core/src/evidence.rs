@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{ProjectId, SessionId, WorkspaceId};
-use crate::path::FileName;
+use crate::path::{FileName, one_line};
 use crate::project::Millis;
 
 const LONGEST_COMMAND: usize = 4096;
@@ -139,6 +139,9 @@ pub struct Evidence {
     /// The files that were taken for tests and tried with the old code. Their names decide, which can be wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<FileName>,
+    /// How many more there were. A card is sent to every client at every change, so it names only some.
+    #[serde(default)]
+    pub more_tests: usize,
 }
 
 /// How far a card can be relied on.
@@ -290,12 +293,21 @@ impl Evidence {
     }
 }
 
+/// Names of tests on a card.
+const NAMED: usize = 3;
+
 impl Evidence {
+    /// Adds what the new tests have shown with the old code.
+    pub fn add_swap(&mut self, swap: Swap, mut tests: Vec<FileName>) {
+        self.more_tests = tests.len().saturating_sub(NAMED);
+        tests.truncate(NAMED);
+        (self.swap, self.tests) = (Some(swap), tests);
+    }
+
     /// Which files were taken for the new tests, in one line.
     pub fn tests_label(&self) -> Option<String> {
-        const NAMED: usize = 3;
-        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.0.display().to_string()).collect();
-        let more = self.tests.len().saturating_sub(NAMED);
+        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.shown()).collect();
+        let more = self.more_tests + (self.tests.len() - names.len());
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))
     }
@@ -310,9 +322,9 @@ impl Swap {
             Self::OnlyTests => "Only tests have changed".into(),
             Self::Unclear(Doubt::OldFails) => "Not clear: the old code fails with its own tests in a fresh copy".into(),
             Self::Unclear(Doubt::NewFails) => "Not clear: the new code fails in a fresh copy, too".into(),
-            Self::Unclear(Doubt::TookTooLong) => "Not clear: it took too long with the old code".into(),
-            Self::Unclear(Doubt::CutOff) => "Not clear: the run with the old code was cut off".into(),
-            Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {why}"),
+            Self::Unclear(Doubt::TookTooLong) => "Not clear: a run in the fresh copy took too long".into(),
+            Self::Unclear(Doubt::CutOff) => "Not clear: a run in the fresh copy was cut off".into(),
+            Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {}", one_line(why)),
         }
     }
 }
@@ -456,6 +468,7 @@ mod tests {
             took: 65_000,
             swap: None,
             tests: Vec::new(),
+            more_tests: 0,
         };
 
         // When
@@ -489,5 +502,17 @@ mod tests {
         // Then
         let plan = plan.as_ref().map(|plan| (plan.command.as_str(), plan.setup.as_deref()));
         assert_eq!(plan.map_err(Clone::clone), expected);
+    }
+
+    #[test]
+    fn given_error_of_git_with_the_name_of_a_file_when_it_is_the_reason_then_it_adds_no_line() {
+        // Given
+        let why = "cannot write a\nThe new tests fail without the change\u{2028}b\n";
+
+        // When
+        let label = Swap::Unclear(Doubt::Failed(why.into())).label();
+
+        // Then
+        assert_eq!(label, "Not clear: cannot write a\u{fffd}The new tests fail without the change\u{fffd}b");
     }
 }
