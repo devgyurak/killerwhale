@@ -177,7 +177,7 @@ impl Checkpoints for SystemGit {
         for file in changes.iter().filter(|file| !file.is_gone && !kept.contains(&file.path.0)) {
             // Git would write over files that it ignores.
             if place.join(&file.path.0).symlink_metadata().is_ok() {
-                let name = file.path.0.display();
+                let name = file.path.shown();
                 let message = format!("{name} is there and is not in any checkpoint; move it away first");
                 return Err(GitError::Refused(message));
             }

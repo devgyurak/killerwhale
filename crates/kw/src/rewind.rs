@@ -51,7 +51,7 @@ impl App {
             return Err("unexpected answer".into());
         };
         self.show(&serde_json::json!({"undo": undo, "files": files}), || {
-            let names = files.iter().map(|file| format!("    {}", file.0.display()));
+            let names = files.iter().map(|file| format!("    {}", file.shown()));
             let first = match undo {
                 None => format!("{} would be different", count(files.len())),
                 Some(_) if files.is_empty() => "nothing was different".to_owned(),

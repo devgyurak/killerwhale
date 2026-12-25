@@ -172,7 +172,7 @@ impl Shell {
         let result = match (&open.files, open.chosen) {
             (Some(files), _) if files.is_empty() => vec!["The files are like that now.".to_owned()],
             (Some(files), _) => {
-                let names = files.iter().take(NAMED).map(|file| file.0.display().to_string());
+                let names = files.iter().take(NAMED).map(FileName::shown);
                 let more = files.len().saturating_sub(NAMED);
                 let more = (more > 0).then(|| format!("and {} more", count(more)));
                 std::iter::once(format!("{} will change:", count(files.len()))).chain(names).chain(more).collect()
