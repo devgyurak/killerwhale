@@ -18,6 +18,11 @@ impl log::Log for Drawing {
 }
 
 fn main() -> ExitCode {
+    // Whoever asks for this does not want a window.
+    if std::env::args_os().nth(1).is_some_and(|word| word == "--version") {
+        println!("killerwhale {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if log::set_logger(&Drawing).is_ok() {
         log::set_max_level(log::LevelFilter::Error);
     }

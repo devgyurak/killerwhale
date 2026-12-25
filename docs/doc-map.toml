@@ -12,6 +12,7 @@ watched = [
     "rust-toolchain.toml",
     "docs/orca-upstream.toml",
     "scripts/**",
+    "assets/**",
     ".claude/settings.json",
     ".claude/agents/**",
     ".claude/skills/**",
@@ -62,6 +63,11 @@ docs = ["docs/architecture.md"]
 why = "Computer use: how other applications are read and operated"
 code = ["crates/kw-desktop/**", "crates/kw-core/src/computer/**", "crates/kw-app/src/computer/**"]
 docs = ["docs/architecture.md", "docs/orca-parity.md"]
+
+[[rule]]
+why = "What users get"
+code = ["scripts/package.py", "assets/**"]
+docs = ["docs/architecture.md"]
 
 [[rule]]
 why = "Pinned porting commit"

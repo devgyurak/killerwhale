@@ -52,6 +52,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
 | A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |
+| Terminals of the app get a `LANG` when the desktop sets none; Orca leaves it empty | Programs would take Korean and other letters apart. Ghostty does it, too |
 | "Refresh" in the menu of a project; Orca has none | The user asked for it. Changes are noticed without it, too |
 | Commits of a detached worktree are put on a branch before it is deleted, and nothing is deleted when that fails; Orca does it afterwards and warns | Rule 2 in `AGENTS.md` |
 | Unknown state (git failed, sessions cannot be counted) blocks removal | Rule 2 in `AGENTS.md` |
