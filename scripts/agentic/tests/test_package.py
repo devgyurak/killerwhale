@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +56,49 @@ class PackageTest(unittest.TestCase):
         }
         self.assertEqual(members, expected)
 
+    def test_given_files_kept_from_others_when_making_the_app_then_everybody_can_open_it(self) -> None:
+        # Given
+        for name in ("killerwhale", "kw", "kw-computer"):
+            (self.folder / name).write_text(name)
+        work = self.folder / "work"
+        work.mkdir()
+        self.addCleanup(package.os.umask, package.os.umask(0o077))
+
+        def signed(*command: object, **_: object) -> None:
+            place = Path(str(command[-1])) / "Contents/_CodeSignature"
+            if "--sign" in command and place.parent.is_dir():
+                place.mkdir()
+                (place / "CodeResources").write_text("signature")
+
+        # When
+        with (
+            patch.object(package, "licenses", return_value="texts"),
+            patch.object(package, "host", return_value="x"),
+            patch.object(package, "run", side_effect=signed),
+        ):
+            made = package.app(self.folder, work, "-")
+
+        # Then
+        modes = {str(path.relative_to(work)): oct(path.stat().st_mode & 0o777) for path in (made, *made.rglob("*"))}
+        contents = "killerwhale.app/Contents"
+        expected = {
+            "killerwhale.app": "0o755",
+            contents: "0o755",
+            f"{contents}/Info.plist": "0o644",
+            f"{contents}/_CodeSignature": "0o755",
+            f"{contents}/_CodeSignature/CodeResources": "0o644",
+            f"{contents}/MacOS": "0o755",
+            f"{contents}/MacOS/killerwhale": "0o755",
+            f"{contents}/MacOS/kw": "0o755",
+            f"{contents}/MacOS/kw-computer": "0o755",
+            f"{contents}/Resources": "0o755",
+            f"{contents}/Resources/LICENSE": "0o644",
+            f"{contents}/Resources/NOTICE.md": "0o644",
+            f"{contents}/Resources/THIRD-PARTY.txt": "0o644",
+            f"{contents}/Resources/killerwhale.icns": "0o644",
+        }
+        self.assertEqual(modes, expected)
+
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given
         library = self.library(authors=["A Maker <maker@x.test>", "Another"])
@@ -92,6 +139,49 @@ class PackageTest(unittest.TestCase):
             package.texts_of(other)
         with self.assertRaisesRegex(SystemExit, "seahash has no text of its license, MIT AND Zlib"):
             package.texts_of(more)
+
+    def notarized(self, answer: str) -> None:
+        key = {"NOTARY_KEY_FILE": "/k.p8", "NOTARY_KEY_ID": "k", "NOTARY_ISSUER": "i"}
+        told = subprocess.CompletedProcess([], 0, stdout=answer)
+        with patch.dict(package.os.environ, key), patch.object(package.subprocess, "run", return_value=told):
+            package.notarize(Path("x.dmg"))
+
+    def test_given_app_apple_finds_invalid_when_asking_for_approval_then_nothing_goes_on(self) -> None:
+        # Given
+        answer = json.dumps({"id": "7", "status": "Invalid", "message": "Processing complete"})
+
+        # When / Then
+        with self.assertRaisesRegex(SystemExit, "Apple has not approved x.dmg: Invalid Processing complete"):
+            self.notarized(answer)
+
+    def test_given_no_answer_when_asking_for_approval_then_nothing_goes_on(self) -> None:
+        # Given
+        answer = "Error: HTTP status code: 401"
+
+        # When / Then
+        with self.assertRaisesRegex(SystemExit, "Apple gave no answer about x.dmg: Error: HTTP status code: 401"):
+            self.notarized(answer)
+
+    def test_given_approved_app_when_asking_for_approval_then_it_goes_on(self) -> None:
+        # Given
+        answer = json.dumps({"id": "7", "status": "Accepted"})
+
+        # When
+        result = self.notarized(answer)
+
+        # Then
+        self.assertIsNone(result)
+
+    def test_given_no_certificate_when_asking_for_approval_then_nothing_is_built(self) -> None:
+        # Given
+        arguments = ["package.py", "--notarize"]
+
+        # When / Then
+        with patch.object(sys, "argv", arguments), patch.object(package, "build") as build:
+            with redirect_stderr(io.StringIO()) as told, self.assertRaises(SystemExit):
+                package.main()
+        self.assertIn("--identity is missing", told.getvalue())
+        build.assert_not_called()
 
 
 if __name__ == "__main__":

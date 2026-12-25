@@ -14,11 +14,9 @@ workspace = true
 [dependencies]
 kw-app.workspace = true
 kw-core.workspace = true
+libc.workspace = true
 libghostty-vt.workspace = true
 rustix.workspace = true
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-libc.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true

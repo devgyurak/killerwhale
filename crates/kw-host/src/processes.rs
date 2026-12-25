@@ -13,12 +13,23 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use kw_app::ports::{Process, Processes, TerminalUse};
-use rustix::process::Pid;
 
 pub struct SystemProcesses;
 
-fn pid_of(pid: u32) -> Option<Pid> {
-    Pid::from_raw(i32::try_from(pid).ok()?)
+/// Both are 0 for a part of the Linux kernel, and for a program that came from outside our container. `rustix` takes that for
+/// impossible, and panics.
+#[cfg(target_os = "linux")]
+fn group_and_session(pid: u32) -> Option<(u32, u32)> {
+    let (_, fields) = stat(pid)?;
+    Some((fields.get(2)?.parse().ok()?, fields.get(3)?.parse().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn group_and_session(pid: u32) -> Option<(u32, u32)> {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+    let number = |pid: rustix::process::Pid| u32::try_from(pid.as_raw_nonzero().get()).ok();
+    let (group, session) = (rustix::process::getpgid(Some(pid)).ok()?, rustix::process::getsid(Some(pid)).ok()?);
+    Some((number(group)?, number(session)?))
 }
 
 impl Processes for SystemProcesses {
@@ -33,13 +44,11 @@ impl Processes for SystemProcesses {
     }
 
     fn session_of(&self, pid: u32) -> Option<u32> {
-        let session = rustix::process::getsid(Some(pid_of(pid)?)).ok()?;
-        u32::try_from(session.as_raw_nonzero().get()).ok()
+        Some(group_and_session(pid)?.1)
     }
 
     fn group_of(&self, pid: u32) -> Option<u32> {
-        let group = rustix::process::getpgid(Some(pid_of(pid)?)).ok()?;
-        u32::try_from(group.as_raw_nonzero().get()).ok()
+        Some(group_and_session(pid)?.0)
     }
 
     fn started(&self, pid: u32) -> Option<u64> {

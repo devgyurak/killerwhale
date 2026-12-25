@@ -3,9 +3,23 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-use kw_app::ports::Processes;
+use kw_app::ports::{Process, Processes};
 use kw_host::SystemProcesses;
+
+/// A program that was just started. Linux gives it no arguments for a moment, and then its name stands for them.
+fn listed(pid: u32) -> Process {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == pid);
+        if let Some(process) = found.filter(|process| process.arguments[0].starts_with('/')) {
+            return process;
+        }
+        assert!(Instant::now() < until, "{pid} was never listed with its arguments");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 #[test]
 fn given_program_in_a_subfolder_when_listing_processes_then_its_folder_and_session_are_known() {
@@ -16,13 +30,12 @@ fn given_program_in_a_subfolder_when_listing_processes_then_its_folder_and_sessi
     let mut child = Command::new("/bin/sleep").arg("60").current_dir(&folder).spawn().unwrap();
 
     // When
-    let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());
+    let listed = listed(child.id());
     let place = (SystemProcesses.cwd(child.id()), SystemProcesses.session_of(child.id()));
     child.kill().unwrap();
     child.wait().unwrap();
 
     // Then
-    let listed = listed.unwrap();
     assert_eq!((listed.parent, listed.arguments), (std::process::id(), vec!["/bin/sleep".to_owned(), "60".to_owned()]));
     assert_eq!(place, (Some(folder), SystemProcesses.session_of(std::process::id())));
     assert_eq!(SystemProcesses.cwd(child.id()), None);
@@ -36,12 +49,12 @@ fn given_arguments_with_spaces_when_listing_processes_then_each_stays_whole() {
     let mut child = command.spawn().unwrap();
 
     // When
-    let listed = SystemProcesses.list().unwrap().into_iter().find(|process| process.pid == child.id());
+    let listed = listed(child.id());
     child.kill().unwrap();
     child.wait().unwrap();
 
     // Then
-    assert_eq!(listed.unwrap().arguments, ["/bin/sh", "-c", "read -r line", "/x/My Tools/claude", "fix  it"]);
+    assert_eq!(listed.arguments, ["/bin/sh", "-c", "read -r line", "/x/My Tools/claude", "fix  it"]);
 }
 
 #[test]
@@ -60,6 +73,23 @@ fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_
     assert!(starter.is_some() && starter < times[0] && times[0] == times[1], "{starter:?} {times:?}");
     assert_eq!(group, SystemProcesses.group_of(std::process::id()));
     assert_eq!(SystemProcesses.started(child.id()), None);
+}
+
+/// The kernel of Linux has programs without a session. They are not there in a container, but on every real computer.
+#[test]
+fn given_every_program_when_asking_for_its_group_and_session_then_all_that_are_still_there_have_an_answer() {
+    // Given
+    let own = std::process::id();
+
+    // When
+    let all = SystemProcesses.list().unwrap().into_iter();
+    let told: Vec<_> =
+        all.map(|p| (p.pid, SystemProcesses.group_of(p.pid), SystemProcesses.session_of(p.pid))).collect();
+
+    // Then
+    assert!(told.iter().any(|(pid, group, session)| *pid == own && group.is_some() && session.is_some()), "{told:?}");
+    let is_there = |pid: u32| SystemProcesses.started(pid).is_some();
+    assert!(told.iter().all(|(pid, _, session)| session.is_some() || !is_there(*pid)), "{told:?}");
 }
 
 /// Linux adds this to the name of a deleted folder.

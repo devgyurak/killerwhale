@@ -2,7 +2,11 @@
 """Builds killerwhale and puts what a user needs in one place.
 
 macOS: killerwhale.app with the window, `kw`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local.
-Nothing is installed. Usage: package.py [--out <folder>] [--no-build]
+Nothing is installed.
+
+For others the app needs a certificate of Apple and its approval (.github/workflows/release.yml):
+package.py --identity "Developer ID Application: ..." --notarize, with NOTARY_KEY_FILE, NOTARY_KEY_ID, and NOTARY_ISSUER
+of App Store Connect in the environment. That makes a disk image.
 """
 
 import argparse
@@ -30,6 +34,11 @@ PROGRAMS = ("killerwhale", "kw", "kw-computer")
 TEXTS = ("LICENSE", "NOTICE.md")
 # Of what the terminal library of Ghostty brings along. No list of cargo has it.
 MORE_LICENSES = ROOT / "assets/licenses"
+ENTITLEMENTS = ROOT / "assets/mac/entitlements.plist"
+# The oldest one that Apple still repairs and GitHub has computers with. Pictures of windows need 14.
+OLDEST_MACOS = "15.0"
+# Signed for this computer only.
+NOBODY = "-"
 IDENTITY = "dev.killerwhale"
 ASKED = {
     "AppleEvents": "other applications",
@@ -76,7 +85,8 @@ def build() -> None:
     own = os.environ.get("RUSTFLAGS", "").split()
     flags = [*own, *(f"--remap-path-prefix={folder}={name}" for folder, name in folders.items())]
     packages = [part for name in ("kw", "kw-gui") for part in ("-p", name)]
-    run("cargo", "build", "--release", "--locked", *packages, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
+    settings = {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "MACOSX_DEPLOYMENT_TARGET": OLDEST_MACOS}
+    run("cargo", "build", "--release", "--locked", *packages, **settings)
 
 
 def version() -> str:
@@ -144,13 +154,26 @@ def licenses(platform: str) -> str:
     return "Libraries of others in killerwhale\n\n" + "\n".join(lines) + line + line.join(parts) + "\n"
 
 
-def made_name() -> str:
-    is_mac = sys.platform == "darwin"
-    return "killerwhale.app" if is_mac else f"killerwhale-{version()}-linux-{platform.machine()}.tar.gz"
+def made_name(identity: str) -> str:
+    if sys.platform != "darwin":
+        return f"killerwhale-{version()}-linux-{platform.machine()}.tar.gz"
+    return "killerwhale.app" if identity == NOBODY else f"killerwhale-{version()}-macos-{platform.machine()}.dmg"
 
 
-def app(built: Path, work: Path) -> Path:
-    bundle = work / made_name()
+def sign(target: Path, identity: str, *options: str | Path) -> None:
+    # Apple approves only what has a time of its own servers in the signature.
+    when = "--timestamp=none" if identity == NOBODY else "--timestamp"
+    run("codesign", "--force", "--sign", identity, when, *options, target)
+
+
+def for_everybody(folder: Path) -> None:
+    """Whoever installs it may not be the only one who uses it, and whoever builds it may keep new files to themselves."""
+    for path in (folder, *folder.rglob("*")):
+        path.chmod(0o755 if path.is_dir() or path.parent.name == "MacOS" else 0o644)
+
+
+def app(built: Path, work: Path, identity: str) -> Path:
+    bundle = work / "killerwhale.app"
     programs, resources = bundle / "Contents/MacOS", bundle / "Contents/Resources"
     programs.mkdir(parents=True)
     resources.mkdir()
@@ -168,22 +191,69 @@ def app(built: Path, work: Path) -> Path:
         "CFBundleIconFile": "killerwhale",
         "CFBundlePackageType": "APPL",
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleShortVersionString": version(),
-        "CFBundleVersion": version(),
+        # Numbers only, also for 1.0.0-rc.1.
+        "CFBundleShortVersionString": version().split("-")[0],
+        "CFBundleVersion": version().split("-")[0],
         "LSApplicationCategoryType": "public.app-category.developer-tools",
-        "LSMinimumSystemVersion": "14.0",
+        "LSMinimumSystemVersion": OLDEST_MACOS,
         "NSHighResolutionCapable": True,
         "NSSupportsAutomaticGraphicsSwitching": True,
         # macOS counts what programs in terminals do as done by us, and refuses it without asking when these are missing.
         **{f"NS{key}UsageDescription": f"A program in a terminal wants to use {what}." for key, what in ASKED.items()},
     }
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-    # Signed for this computer only. For others it needs a certificate of Apple, which nobody has set up.
-    for name in ("kw", "kw-computer"):
-        run("codesign", "--force", "--sign", "-", "--identifier", f"{IDENTITY}.{name}", programs / name)
-    run("codesign", "--force", "--sign", "-", bundle)
+    # As strict as for others also when it is only for this computer, so that everybody runs the same.
+    strict = ("--options", "runtime")
+    terminals = (*strict, "--entitlements", ENTITLEMENTS)
+    sign(programs / "kw-computer", identity, *strict, "--identifier", f"{IDENTITY}.kw-computer")
+    sign(programs / "kw", identity, *terminals, "--identifier", f"{IDENTITY}.kw")
+    sign(bundle, identity, *terminals)
+    for_everybody(bundle)
     run("codesign", "--verify", "--strict", "--deep", bundle)
     return bundle
+
+
+def notarize(file: Path) -> None:
+    """Asks Apple to approve it, which takes some minutes."""
+    # Only the name of the file with the key: arguments can be read by every program.
+    key = ["--key", os.environ["NOTARY_KEY_FILE"], "--key-id", os.environ["NOTARY_KEY_ID"]]
+    key += ["--issuer", os.environ["NOTARY_ISSUER"]]
+    tool = ["xcrun", "notarytool"]
+    submit = [*tool, "submit", file, "--wait", "--timeout", "45m", "--output-format", "json", *key]
+    told = subprocess.run(submit, stdout=subprocess.PIPE, text=True)
+    try:
+        answer = json.loads(told.stdout)
+    except ValueError:
+        sys.exit(f"Apple gave no answer about {file.name}: {told.stdout.strip()}")
+    if answer.get("status") != "Accepted":
+        if "id" in answer:
+            subprocess.run([*tool, "log", answer["id"], *key])
+        sys.exit(f"Apple has not approved {file.name}: {answer.get('status')} {answer.get('message', '')}")
+
+
+def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
+    """The app next to the folder it belongs into. Both have the approval in them, so that they open without a network."""
+    if is_notarized:
+        packed = work / "killerwhale.zip"
+        run("ditto", "-c", "-k", "--keepParent", bundle, packed)
+        notarize(packed)
+        run("xcrun", "stapler", "staple", bundle)
+        # The approval is a new file in it.
+        for_everybody(bundle)
+        run("spctl", "--assess", "--type", "execute", "--verbose=2", bundle)
+    shown = work / "image"
+    shown.mkdir()
+    shown.chmod(0o755)
+    bundle.rename(shown / bundle.name)
+    (shown / "Applications").symlink_to("/Applications")
+    made = work / made_name(identity)
+    run("hdiutil", "create", "-quiet", "-volname", "killerwhale", "-srcfolder", shown, "-format", "UDZO", made)
+    sign(made, identity)
+    if is_notarized:
+        notarize(made)
+        run("xcrun", "stapler", "staple", made)
+        run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", made)
+    return made
 
 
 def archive(built: Path, work: Path) -> Path:
@@ -207,7 +277,7 @@ def archive(built: Path, work: Path) -> Path:
         member.mode = 0o755 if member.name.startswith("bin/") else 0o644
         return member
 
-    made = work / made_name()
+    made = work / made_name(NOBODY)
     with tarfile.open(made, "w:gz") as tar:
         for place, source in files.items():
             tar.add(source.resolve(), arcname=place, filter=of_nobody)
@@ -217,10 +287,19 @@ def archive(built: Path, work: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "package")
-    parser.add_argument("--no-build", action="store_true", help="take the release build that is there")
+    steps = parser.add_mutually_exclusive_group()
+    steps.add_argument("--no-build", action="store_true", help="take the release build that is there")
+    steps.add_argument("--only-build", action="store_true", help="package nothing yet")
+    parser.add_argument("--identity", default=NOBODY, help="the certificate to sign with (macOS)")
+    parser.add_argument("--notarize", action="store_true", help="ask Apple to approve it (macOS)")
     options = parser.parse_args()
+    if options.notarize and options.identity == NOBODY:
+        parser.error("Apple approves only what is signed with a certificate: --identity is missing")
+    if options.only_build:
+        build()
+        return 0
     out = options.out.resolve()
-    target = out / made_name()
+    target = out / made_name(options.identity)
     if target.exists():
         # It may be running or not be ours.
         print(f"{target} exists. Move it away first.", file=sys.stderr)
@@ -234,7 +313,12 @@ def main() -> int:
         return 1
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as work:
-        made = app(built, Path(work)) if sys.platform == "darwin" else archive(built, Path(work))
+        if sys.platform != "darwin":
+            made = archive(built, Path(work))
+        else:
+            made = app(built, Path(work), options.identity)
+            if options.identity != NOBODY:
+                made = image(made, Path(work), options.identity, options.notarize)
         made.rename(target)
     print(target)
     return 0

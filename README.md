@@ -27,7 +27,7 @@
 killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
 
 > [!NOTE]
-> This is version 0.1.0 and under development. There are no releases to download yet, but one command builds the app for your computer.
+> This is version 0.1.0 and under development. Until the first [release](https://github.com/devgyurak/killerwhale/releases) is out, one command builds the app for your computer.
 
 ## Why killerwhale
 
@@ -38,6 +38,22 @@ killerwhale is a development environment for working with several coding agents 
 - **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents change only when you install the hooks.
 
 ## Get started
+
+### Download
+
+[Releases](https://github.com/devgyurak/killerwhale/releases) have packages for these systems:
+
+| System | At least | Packages |
+| --- | --- | --- |
+| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
+| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
+
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
+- **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs `libxkbcommon-x11` and Vulkan.
+
+You also need git and at least one coding agent.
+
+### Build it yourself
 
 You need git, [Rust](https://rustup.rs) (the version comes from `rust-toolchain.toml`), Python 3.11 or later, and at least one coding agent.
 
@@ -58,6 +74,8 @@ python3 scripts/package.py    # prints where the package is
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
 - **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
+
+### First start
 
 The window asks which agent you use most, how terminals should look, and for your first project. After that, **Agent** at the top starts an agent in the selected worktree.
 
@@ -196,6 +214,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [Architecture](docs/architecture.md): how it is built, and which decisions are open
 - [Orca parity](docs/orca-parity.md): what is ported, what differs, and why
 - [Agentic workflow](docs/agentic-workflow.md): the checks that run on every change
+- [Releases](docs/releasing.md): how to publish one
 - [AGENTS.md](AGENTS.md): the rules for everybody who changes code here, people and agents
 
 ## License

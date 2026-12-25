@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::{Arc, Mutex, mpsc};
 
-use gpui::MouseButton;
+use gpui::{App, MouseButton};
 use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::WorkspaceId;
@@ -15,10 +15,11 @@ use kw_core::pull_request::{Agreed, Checks, PullAnswer, PullDraft, PullPlan, Pul
 use kw_core::session::Session;
 use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, WorkingTree};
 use kw_core::ui::{Side, StartsWith, Ui};
+use kw_gui::shell::Shell;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk, desk_of, desk_with, selected, session};
-use support::shot;
+use support::{shot, wait_for};
 
 type Answer = Option<Result<Reply, Failure>>;
 
@@ -144,7 +145,9 @@ fn knows(desk: &mut Desk) {
     desk.pass(2_000);
     desk.pass(2_000);
     desk.pass(2_000);
-    desk.asked("GitHub", |request| is_look(request, &Look::PullRequest, "ws_2"));
+    let shell = desk.shell();
+    let is_known = |shell: &Shell, cx: &App| shell.knows_changes(cx) && shell.knows_outcome(cx);
+    wait_for(&mut desk.cx, "all numbers", |cx| shell.read_with(cx, is_known));
     desk.settle();
 }
 

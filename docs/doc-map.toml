@@ -66,7 +66,7 @@ docs = ["docs/architecture.md", "docs/orca-parity.md"]
 
 [[rule]]
 why = "What users get"
-code = ["scripts/package.py", "assets/**"]
+code = ["scripts/package.py", "scripts/release_macos.sh", ".github/workflows/release.yml", "assets/**"]
 docs = ["docs/architecture.md"]
 
 [[rule]]

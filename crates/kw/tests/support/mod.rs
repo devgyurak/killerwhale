@@ -144,13 +144,6 @@ impl World {
         std::fs::set_permissions(self.path("tools").join(name), executable).unwrap();
     }
 
-    /// Another program under the name of a tool.
-    pub fn tool_that_is(&self, name: &str, program: &str) {
-        self.tool(name, "");
-        std::fs::remove_file(self.path("tools").join(name)).unwrap();
-        std::os::unix::fs::symlink(program, self.path("tools").join(name)).unwrap();
-    }
-
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {
         let until = Instant::now() + Duration::from_secs(60);
         while !is_so() {
