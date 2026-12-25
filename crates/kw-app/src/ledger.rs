@@ -76,7 +76,8 @@ impl Ledger {
         let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
         let before = std::mem::replace(&mut *watched, agents);
         let gone = before.into_values().filter(|agent| !watched.contains_key(&agent.id));
-        let gone = gone.map(|agent| Agent { ended_at: agent.ended_at.or(Some(now)), ..agent });
+        let gone: Vec<_> = gone.map(|agent| Agent { ended_at: agent.ended_at.or(Some(now)), ..agent }).collect();
+        self.all_left().retain(|id, _| watched.contains_key(id) || gone.iter().any(|agent| agent.id == *id));
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         reads.retain(|id, _| watched.contains_key(id));
         self.empty().retain(|(id, _), _| watched.contains_key(id));
@@ -88,7 +89,7 @@ impl Ledger {
                 || (agent.is_alive() && now.saturating_sub(read.max(agent.started_at)) >= AGAIN)
         };
         let due: Vec<_> = watched.values().filter(|agent| is_due(agent)).cloned().collect();
-        gone.chain(due).filter(|agent| agent.workspace.is_some() && agent.conversation.is_some()).collect()
+        gone.into_iter().chain(due).filter(|agent| agent.workspace.is_some() && agent.conversation.is_some()).collect()
     }
 
     /// Changes what is known about an agent, and saves it. Tells whether anything is different.

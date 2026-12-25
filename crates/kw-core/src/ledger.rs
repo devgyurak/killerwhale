@@ -132,8 +132,24 @@ pub struct Share {
     pub until: Option<Millis>,
     /// When others have used the same conversation.
     pub theirs: Vec<Span>,
-    /// Turns that others have counted already, as far as they were not before this time.
-    pub taken: BTreeMap<u64, Millis>,
+    /// Turns that others have counted already.
+    pub taken: BTreeMap<u64, Claim>,
+}
+
+/// What another agent has counted of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Claim {
+    /// When that agent began, if it came later.
+    pub since: Millis,
+    /// It has a copy, with everything that was in the turn when the copy was made.
+    pub is_copy: bool,
+}
+
+impl Claim {
+    /// `begun` is when the turn began in this conversation. One that began before the other agent goes on here.
+    fn covers(self, begun: Millis, at: Millis) -> bool {
+        begun >= self.since || self.is_copy && at < self.since
+    }
 }
 
 /// One request in one file. Each file counts its own.
@@ -153,6 +169,8 @@ pub struct Meter {
     unnamed: Vec<Own>,
     times: Vec<Millis>,
     turns: BTreeSet<u64>,
+    /// When each turn began, whoever it belongs to.
+    begun: HashMap<u64, Millis>,
     taken: Vec<Millis>,
     now: Request,
 }
@@ -174,6 +192,7 @@ impl Meter {
             unnamed: Vec::new(),
             times: Vec::new(),
             turns: BTreeSet::new(),
+            begun: HashMap::new(),
             taken: Vec::new(),
             now: (0, 0),
         }
@@ -192,9 +211,10 @@ impl Meter {
         let turn = spend.turn.as_deref().map(hash_of);
         // Without a time it can only be taken for its own.
         let at = spend.at.unwrap_or(self.share.from);
-        let has_counted = |turn: &u64| self.share.taken.get(turn).is_some_and(|since| at >= *since);
-        let is_taken =
-            turn.as_ref().is_some_and(has_counted) || spend.at.is_some_and(|at| covers(&self.share.theirs, at));
+        let begun = turn.map_or(at, |turn| *self.begun.entry(turn).or_insert(at));
+        let claim = turn.and_then(|turn| self.share.taken.get(&turn));
+        let is_taken = claim.is_some_and(|claim| claim.covers(begun, at))
+            || spend.at.is_some_and(|at| covers(&self.share.theirs, at));
         if let Some(key) = &spend.key {
             let grown = spend.clone();
             match self.reached.get_mut(key) {
@@ -216,7 +236,8 @@ impl Meter {
             self.taken.push(at);
             return;
         }
-        self.turns.extend(turn);
+        // Two that claim the same turn would each leave it to the other one.
+        self.turns.extend(turn.filter(|_| claim.is_none()));
         if spend.tokens.sum() == 0 && spend.micros.unwrap_or_default() == 0 {
             return;
         }
@@ -375,11 +396,14 @@ pub fn share_of<'a>(
                 continue;
             }
             for turn in &talk.turns {
-                share.taken.entry(*turn).and_modify(|known| *known = since.min(*known)).or_insert(since);
+                let claim = Claim { since, is_copy: !is_same };
+                let merge = |known: &mut Claim| {
+                    *known = Claim { since: since.min(known.since), is_copy: known.is_copy || claim.is_copy };
+                };
+                share.taken.entry(*turn).and_modify(merge).or_insert(claim);
             }
             if is_same {
-                let spans = talk.spans.iter().filter(|(_, until)| *until >= since);
-                share.theirs.extend(spans.map(|(from, until)| (since.max(*from), *until)));
+                share.theirs.extend(&talk.spans);
             }
             // This one may be a copy of the one it comes from.
             if is_own && other.talk(conversation).is_none() {
@@ -721,7 +745,7 @@ mod tests {
         let second = read(&mut entries, 1, "talk", &records);
 
         // Then
-        assert_eq!((early, first, second), (20, 20, 10));
+        assert_eq!((early, first, second), (20, 10, 20));
     }
 
     #[test]
@@ -786,7 +810,41 @@ mod tests {
         let second = [&copy[..2], &copy].map(|records| read(&mut entries, 1, "copy", records));
 
         // Then
-        assert_eq!((early, first, second), (20, 20, [0, 10]));
+        assert_eq!((early, first, second), (20, 0, [20, 30]));
+    }
+
+    #[test]
+    fn given_copy_that_was_made_in_the_middle_of_a_turn_when_adding_up_then_the_rest_of_it_counts_for_the_first_agent()
+    {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |turn: &str, at| {
+            Record::Spent(Spend { turn: Some(turn.into()), ..spend(Some(&format!("{turn} {at}")), at, 10) })
+        };
+        let first = [own("1", 110_000), own("1", 210_000), own("1", 220_000)];
+        let copy = [own("1", 201_000), own("2", 202_000)];
+
+        // When
+        let sums = [(1, &copy[..]), (0, &first[..]), (1, &copy[..]), (0, &first[..])];
+        let sums = sums.map(|(agent, records)| read(&mut entries, agent, ["talk", "copy"][agent], records));
+
+        // Then
+        assert_eq!(sums, [20, 20, 20, 20]);
+    }
+
+    #[test]
+    fn given_answer_right_before_another_agent_is_noticed_when_adding_up_then_only_one_of_them_pays_for_it() {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let records = [own("1", 110_000), own("2", 199_000), own("3", 205_000)];
+
+        // When
+        let later = read(&mut entries, 1, "talk", &records);
+        let first = read(&mut entries, 0, "talk", &records);
+
+        // Then
+        assert_eq!((later, first), (20, 10));
     }
 
     #[test]

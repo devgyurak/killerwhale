@@ -173,3 +173,26 @@ impl AgentPrograms for Programs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told() -> std::io::Result<Vec<(OsString, OsString)>> {
+        Ok(vec![("CODEX_HOME".into(), "/data/codex".into())])
+    }
+
+    #[test]
+    fn given_shell_that_did_not_answer_when_asking_again_then_it_gets_some_time_and_then_another_try() {
+        // Given
+        let silent = |ago| Theirs(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None))));
+        let (just_now, before) = (silent(Duration::ZERO), silent(SILENT));
+
+        // When
+        let found = [&just_now, &before].map(|theirs| theirs.get(told).len());
+        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).len();
+
+        // Then
+        assert_eq!((found, later), ([0, 1], 1));
+    }
+}
