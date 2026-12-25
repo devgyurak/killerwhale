@@ -438,7 +438,10 @@ impl ChangesPanel {
         let distance = digest.and_then(|digest| digest.distance.as_ref());
         let base = distance.map(|distance| short_ref(&distance.base).to_owned()).unwrap_or_default();
         let has_own = distance.is_some_and(|distance| distance.ahead > 0);
-        let may_have_own = has_own || digest.is_some_and(|digest| digest.distance.is_none() && digest.branch.is_some());
+        // The project's own folder is most likely on the base itself.
+        let may_have_own = has_own
+            || (!workspace.is_main
+                && digest.is_some_and(|digest| digest.distance.is_none() && digest.branch.is_some()));
         let is_base = tree.branch.as_ref().is_some_and(|branch| {
             tree.upstream.as_ref() == Some(&base) && base.split_once('/').is_some_and(|(_, name)| name == branch)
         });

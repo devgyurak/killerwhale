@@ -35,6 +35,8 @@ TEXTS = ("LICENSE", "NOTICE.md")
 # Of what the terminal library of Ghostty brings along. No list of cargo has it.
 MORE_LICENSES = ROOT / "assets/licenses"
 ENTITLEMENTS = ROOT / "assets/mac/entitlements.plist"
+# The oldest one that Apple still repairs and GitHub has computers with. Pictures of windows need 14.
+OLDEST_MACOS = "15.0"
 # Signed for this computer only.
 NOBODY = "-"
 IDENTITY = "dev.killerwhale"
@@ -83,7 +85,8 @@ def build() -> None:
     own = os.environ.get("RUSTFLAGS", "").split()
     flags = [*own, *(f"--remap-path-prefix={folder}={name}" for folder, name in folders.items())]
     packages = [part for name in ("kw", "kw-gui") for part in ("-p", name)]
-    run("cargo", "build", "--release", "--locked", *packages, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
+    settings = {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "MACOSX_DEPLOYMENT_TARGET": OLDEST_MACOS}
+    run("cargo", "build", "--release", "--locked", *packages, **settings)
 
 
 def version() -> str:
@@ -186,7 +189,7 @@ def app(built: Path, work: Path, identity: str) -> Path:
         "CFBundleShortVersionString": version().split("-")[0],
         "CFBundleVersion": version().split("-")[0],
         "LSApplicationCategoryType": "public.app-category.developer-tools",
-        "LSMinimumSystemVersion": "14.0",
+        "LSMinimumSystemVersion": OLDEST_MACOS,
         "NSHighResolutionCapable": True,
         "NSSupportsAutomaticGraphicsSwitching": True,
         # macOS counts what programs in terminals do as done by us, and refuses it without asking when these are missing.

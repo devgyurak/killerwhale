@@ -17,7 +17,12 @@ killerwhale follows the features of [Orca](https://github.com/stablyai/orca), bu
 
 ## Install
 
-[Releases](https://github.com/devgyurak/killerwhale/releases) have packages for macOS 14 or later (`arm64` for Apple silicon, `x86_64` for Intel) and for Linux with glibc 2.35 or later (Ubuntu 22.04, Debian 12).
+[Releases](https://github.com/devgyurak/killerwhale/releases) have packages for these systems:
+
+| System | At least | Packages |
+| --- | --- | --- |
+| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
+| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
 
 - **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
 - **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs Vulkan and `libxkbcommon-x11`.
