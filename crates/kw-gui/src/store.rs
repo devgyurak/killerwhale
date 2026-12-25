@@ -488,8 +488,10 @@ impl Store {
                     Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the settings were not changed"))),
                     Err(failure) => {
                         // What does not stay must not look as if it did.
-                        store.settings = store.settled.clone();
+                        // But what was changed after it still has to be asked for.
+                        store.settings = store.settled.with_changes(&to, &store.settings);
                         cx.emit(Trouble(failure));
+                        store.send_settings(cx);
                     }
                 }
                 cx.notify();

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers,
-    Pixels, ScrollHandle, Subscription, Window, div,
+    Pixels, Point, ScrollHandle, Subscription, Window, div,
 };
 use gpui_component::input::Input;
 use gpui_component::kbd::Kbd;
@@ -237,6 +237,7 @@ impl Shell {
             if let Some(Modal::Keys(form)) = &mut shell.modal {
                 (form.at, form.error) = (0, None);
                 form.scroll.scroll_to_item(0);
+                shell.modal_scroll.set_offset(Point::default());
                 cx.notify();
             }
         });
@@ -261,6 +262,8 @@ impl Shell {
         let before = found.iter().take(form.at + 1);
         let groups = PLACES.iter().filter(|place| before.clone().any(|command| command.place == **place)).count();
         form.scroll.scroll_to_item(form.at + groups);
+        // In a small window all of the dialog scrolls, and the list is at its end.
+        self.modal_scroll.scroll_to_bottom();
     }
 
     /// Enter asks for the keys of the chosen command.
@@ -415,7 +418,15 @@ impl Shell {
                     .gap(dp(8.0))
                     .pt(dp(6.0))
                     .child(file.on_click(cx.listener(|shell, _, _, cx| shell.open_settings(cx))))
-                    .child(div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child(hint))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::SMALL)
+                            .text_color(palette.faint)
+                            .child(hint),
+                    )
                     .child(close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)))),
             )
             .into_any_element()

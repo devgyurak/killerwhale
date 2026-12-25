@@ -226,8 +226,8 @@ impl Keyed {
 pub fn allowed(all: &[Keyed], command: &Keyed, new: &Shortcut, keyboard: Keyboard) -> Result<Shortcut, Refusal> {
     let new = command.check(new)?;
     let is_usual = all.iter().any(|known| known.usual.contains(&new));
-    // A terminal has no fields, and gives its keys to the programs in it.
-    if command.scope != Scope::Terminal && !is_usual && new.is_for_text(keyboard) {
+    // Programs in a terminal are typed into as well, and need them to stop or to paste.
+    if !is_usual && new.is_for_text(keyboard) {
         return Err(Refusal::ForText);
     }
     Ok(new)
@@ -476,7 +476,7 @@ mod tests {
     #[case::begin_of_the_line("ctrl+a", Keyboard::Mac, false)]
     #[case::word_to_the_left("alt+left", Keyboard::Mac, false)]
     #[case::own_ones("cmd+shift+l", Keyboard::Mac, true)]
-    fn given_keys_that_write_or_edit_when_choosing_them_then_fields_keep_them_and_terminals_do_not(
+    fn given_keys_that_write_or_edit_when_choosing_them_then_whoever_types_keeps_them(
         #[case] text: &str,
         #[case] keyboard: Keyboard,
         #[case] expected: bool,
@@ -489,7 +489,7 @@ mod tests {
         let may = [&all[0], &all[1]].map(|command| allowed(&all, command, &shortcut, keyboard).is_ok());
 
         // Then
-        assert_eq!(may, [expected, true]);
+        assert_eq!(may, [expected, expected]);
     }
 
     #[test]

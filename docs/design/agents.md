@@ -115,7 +115,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 - The daemon stores the conversation id.
 - A terminal that was cut off with the daemon continues its agent's conversation when it is restarted.
-- Claude Code also writes it down in `~/.claude/sessions` while it runs, so it goes on when the user has started it without our hooks, too.
+- Claude Code also writes it down in `~/.claude/sessions` while it runs, so it goes on when the user has started it without our hooks, too. We look in the folder the environment of the daemon says, and then in the one from the profile of the user.
 - A note that is older than the process with its number was left behind by another one and does not count. <!-- sync: crates/kw-agents/src/claude.rs::conversation --> Another agent that never told which one it had starts anew.
 - `kw agent resume` does the same in a new terminal.
 
