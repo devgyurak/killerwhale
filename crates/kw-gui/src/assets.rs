@@ -37,6 +37,7 @@ pub const SPLIT_DOWN: &str = "split-down.svg";
 pub const SPLIT_RIGHT: &str = "split-right.svg";
 pub const UNDO: &str = "undo.svg";
 pub const UP: &str = "up.svg";
+pub const WARNING: &str = "warning.svg";
 /// What stands below a row is shown, or hidden.
 const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
@@ -82,6 +83,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         SPLIT_RIGHT => include_bytes!("../assets/split-right.svg"),
         UNDO => include_bytes!("../assets/undo.svg"),
         UP => include_bytes!("../assets/up.svg"),
+        WARNING => include_bytes!("../assets/warning.svg"),
         _ => return None,
     })
 }

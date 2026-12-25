@@ -17,7 +17,7 @@ use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, Wor
 use kw_core::ui::{Side, StartsWith, Ui};
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, desk_with, selected, session};
+use support::desk::{Desk, busy, desk, desk_of, desk_with, selected, session};
 use support::shot;
 
 type Answer = Option<Result<Reply, Failure>>;
@@ -450,6 +450,37 @@ fn given_name_branch_agent_and_prompt_when_creating_a_worktree_then_the_agent_st
     desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one\ntwo")));
 }
 
+/// The list of branches is as long as it gets.
+#[test]
+fn given_window_that_is_not_high_when_a_dialog_has_much_to_show_then_it_scrolls_to_its_buttons() {
+    // Given
+    let ui = Ui { starts_with: Some(StartsWith::Agent(AgentKind::Codex)), ..selected("ws_2") };
+    let mut desk = desk_of((900.0, 460.0), ui, busy(), has_many_branches);
+    desk.opened("se_1");
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.settle();
+    desk.write("tidy");
+    desk.press("tab", "tab");
+    desk.write("part");
+    shot(&mut desk.cx, desk.window.into(), "new-worktree-low");
+
+    // When
+    desk.scroll(450.0, 300.0, -2_000.0);
+    shot(&mut desk.cx, desk.window.into(), "new-worktree-low-scrolled");
+    desk.click(MouseButton::Left, 670.0, 400.0);
+
+    // Then
+    desk.asked("the worktree", |request| is_called(request, "tidy"));
+}
+
+fn has_many_branches(request: &Request) -> Answer {
+    let branch = |number: u32| Branch { name: format!("refs/heads/part-{number}"), time: 1_780_000_000 };
+    match request {
+        Request::Look { look: Look::Branches, .. } => Some(Ok(Reply::Branches((0..20).map(branch).collect()))),
+        request => makes(request),
+    }
+}
+
 fn refuses_agents(request: &Request) -> Answer {
     let refused = || Err(Failure::new(FailureKind::Unavailable, "codex is not installed"));
     if matches!(request, Request::StartAgent(_)) { Some(refused()) } else { makes(request) }
@@ -536,6 +567,59 @@ fn given_worktree_that_is_being_made_when_closing_the_dialog_then_its_agent_star
     desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one")));
     desk.settle();
     assert_eq!(desk.selected(), "ws_2");
+}
+
+#[test]
+fn given_worktree_that_was_made_after_closing_the_dialog_when_opening_it_again_then_it_is_empty() {
+    // Given
+    let mut desk = opens_form(None);
+    let (sender, answers) = held(makes, |request| matches!(request, Request::CreateWorktree { .. }));
+    desk.answers(answers);
+    desk.write("tidy");
+    desk.press("enter", "enter");
+    desk.asked("the worktree", |request| is_called(request, "tidy"));
+    desk.press("escape", "escape");
+    sender.send(()).unwrap();
+    desk.settle();
+
+    // When
+    desk.answers(makes);
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.settle();
+    desk.write("next");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the next worktree", |request| is_called(request, "next"));
+}
+
+fn refuses_worktrees(request: &Request) -> Answer {
+    let refused = || Err(Failure::new(FailureKind::Conflict, "there is one already"));
+    if matches!(request, Request::CreateWorktree { .. }) { Some(refused()) } else { makes(request) }
+}
+
+#[test]
+fn given_worktree_that_cannot_be_made_when_the_dialog_was_closed_then_its_text_is_there_the_next_time() {
+    // Given
+    let mut desk = opens_form(Some(StartsWith::Agent(AgentKind::Codex)));
+    let (sender, answers) = held(refuses_worktrees, |request| matches!(request, Request::CreateWorktree { .. }));
+    desk.answers(answers);
+    desk.write("tidy");
+    desk.press("enter", "enter");
+    desk.asked("the worktree", |request| is_called(request, "tidy"));
+    desk.press("escape", "escape");
+    sender.send(()).unwrap();
+    desk.settle();
+
+    // When
+    desk.answers(makes);
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.settle();
+    desk.write("2");
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the other worktree", |request| is_called(request, "tidy2"));
 }
 
 #[test]

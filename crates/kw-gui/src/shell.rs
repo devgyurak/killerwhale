@@ -37,6 +37,7 @@ use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
+use crate::link::off_thread;
 use crate::motion;
 use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
@@ -221,8 +222,8 @@ pub fn bindings() -> Vec<KeyBinding> {
     all
 }
 
-/// What a terminal needs to be of use.
-const LEAST_CONTENT: Pixels = px(360.0);
+/// What a terminal needs to be of use. The usual sidebar still fits beside it in the smallest window.
+const LEAST_CONTENT: Pixels = px(354.0);
 
 fn pixels(width: u32) -> Pixels {
     #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
@@ -241,7 +242,8 @@ impl Fits {
     /// The sidebar goes first: whoever has opened the other panel works with it now.
     fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>) -> Self {
         let left = window - side.unwrap_or_default() - GAP;
-        Self { sidebar: left - sidebar >= LEAST_CONTENT, side: left >= LEAST_CONTENT }
+        // The sheet has a margin at the left, too, when the sidebar is not there.
+        Self { sidebar: left - sidebar >= LEAST_CONTENT, side: left - GAP >= LEAST_CONTENT }
     }
 }
 
@@ -1376,9 +1378,10 @@ impl Shell {
     /// The setting may have been changed while another window was in front.
     fn ask_motion(&self, cx: &Context<Self>) {
         let Some(is_unwanted) = self.asks_motion else { return };
-        let answer = cx.background_executor().spawn(async move { is_unwanted() });
+        let answer = off_thread(is_unwanted);
         cx.spawn(async move |shell, cx| {
-            let moves = !answer.await;
+            let Ok(is_unwanted) = answer.recv().await else { return };
+            let moves = !is_unwanted;
             // Fails when the window is closed.
             let _ = shell.update(cx, |shell, cx| {
                 shell.moves = moves;
@@ -1392,6 +1395,11 @@ impl Shell {
     fn is_breathing(&self, window: &Window, cx: &App) -> bool {
         let is_working = |agent: &Agent| state_of(agent) == NodeState::Working;
         self.moves && window.is_window_active() && self.store.read(cx).state.agents.iter().any(is_working)
+    }
+
+    /// Is the window drawn anew again and again?
+    pub fn is_moving(&self) -> bool {
+        self.breathing.is_some()
     }
 
     fn breathe(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1754,6 +1762,36 @@ impl Render for Shell {
                     .children(over),
             )
             .child(self.status_bar(cx))
-            .children(self.modal(cx))
+            .children(self.modal(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::smallest_window(640.0, 280.0, None, (true, true))]
+    #[case::sidebar_a_little_wider(640.0, 281.0, None, (false, true))]
+    #[case::both(960.0, 280.0, Some(320.0), (true, true))]
+    #[case::one_of_them(959.0, 280.0, Some(320.0), (false, true))]
+    #[case::margins_at_both_sides(686.0, 0.0, Some(320.0), (true, true))]
+    #[case::none(685.0, 280.0, Some(320.0), (false, false))]
+    fn given_width_of_the_window_when_placing_panels_then_a_terminal_keeps_enough_room(
+        #[case] window: f32,
+        #[case] sidebar: f32,
+        #[case] side: Option<f32>,
+        #[case] expected: (bool, bool),
+    ) {
+        // Given
+        let side = side.map(px);
+
+        // When
+        let fits = Fits::new(px(window), px(sidebar), side);
+
+        // Then
+        assert_eq!((fits.sidebar, fits.side), expected);
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 
 use gpui::{
     Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px, size,
 };
 use gpui_component::Root;
 use kw_app::api::{Failure, Reply, Request, State};
@@ -110,6 +110,9 @@ pub fn desk_with(
     desk_with_tools(ui, value, answer, Arc::new(NoTools))
 }
 
+/// Of the window.
+const USUAL: (f32, f32) = (1180.0, 720.0);
+
 /// Nothing is installed.
 struct NoTools;
 
@@ -129,7 +132,24 @@ pub fn desk_with_tools(
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => answer(request),
     };
-    let mut desk = open_with(reply, value, |_| {}, starter);
+    let mut desk = open_with(reply, value, |_| {}, starter, USUAL);
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
+}
+
+/// A window of another size.
+pub fn desk_of(
+    size: (f32, f32),
+    ui: Ui,
+    value: Value,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> Desk {
+    let reply = move |request: &Request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => answer(request),
+    };
+    let mut desk = open_with(reply, value, |_| {}, Arc::new(NoTools), size);
     let store = desk.store.clone();
     wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
     desk
@@ -141,7 +161,7 @@ pub fn opening(
     value: Value,
     before: impl FnOnce(&FakeDaemon),
 ) -> Desk {
-    open_with(answer, value, before, Arc::new(NoTools))
+    open_with(answer, value, before, Arc::new(NoTools), USUAL)
 }
 
 fn open_with(
@@ -149,6 +169,7 @@ fn open_with(
     value: Value,
     before: impl FnOnce(&FakeDaemon),
     starter: Arc<dyn Starter>,
+    (width, height): (f32, f32),
 ) -> Desk {
     let (daemon, states) = FakeDaemon::new();
     *daemon.answer.lock().unwrap() = Some(Arc::new(answer));
@@ -160,7 +181,7 @@ fn open_with(
     let backend = daemon.clone();
     let mut store = None;
     let settings = Settings { background: Some(Color(23, 22, 20)), ..Settings::default() };
-    let window = cx.open_window(size(px(1180.0), px(720.0)), |window, cx| {
+    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         gpui_component::init(cx);
         cx.bind_keys(bindings());
         let own = cx.new(|cx| Store::new(backend, cx));
@@ -322,6 +343,17 @@ impl Desk {
     }
 
     /// A dialog has everything it shows.
+    pub fn scroll(&mut self, x: f32, y: f32, down: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(down)));
+        let event = ScrollEvent { position: point(px(x), px(y)), delta, ..ScrollEvent::default() };
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     pub fn is_asked(&mut self) {
         let shell = self.shell();
         wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));

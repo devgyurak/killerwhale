@@ -215,8 +215,7 @@ impl Shell {
             .id(SharedString::from(format!("tabs-{id:?}")))
             .flex()
             .items_center()
-            .gap(px(2.0))
-            .pl(px(3.0))
+            .pl(px(2.0))
             .h_full()
             .flex_1()
             .min_w_0()
@@ -423,29 +422,55 @@ impl Shell {
                 shell.close_tab(id, window, cx);
             }))
             .child(icon(CLOSE, px(11.0), palette.dim));
-        div()
-            .id(SharedString::from(format!("tab-{id:?}")))
-            .relative()
+        let name = SharedString::from(format!("tab-{id:?}"));
+        let ground = div()
             .flex()
-            // With little room they get narrower first. The button that closes them stays in sight.
-            .flex_shrink(1.0)
-            .min_w(px(96.0))
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap(px(7.0))
-            .max_w(px(260.0))
             .h(px(24.0))
             .pl(px(10.0))
             .pr(px(4.0))
             .rounded(theme::ROUND)
-            .text_size(theme::BODY)
-            .cursor_pointer()
             .text_color(if is_shown { palette.text } else { palette.dim })
             // The one with the keyboard stands out more than those in the other parts of the window.
-            .map(|tab| match (is_shown, is_focused) {
-                (true, true) => tab.bg(palette.selected),
-                (true, false) => tab.bg(palette.hover),
-                (false, _) => tab.hover(|style| style.text_color(palette.text).bg(palette.hover)),
+            .map(|ground| match (is_shown, is_focused) {
+                (true, true) => ground.bg(palette.selected).font_weight(gpui::FontWeight::SEMIBOLD),
+                (true, false) => ground.bg(palette.hover),
+                (false, _) => {
+                    ground.group_hover(name.clone(), |style| style.text_color(palette.text).bg(palette.hover))
+                }
             })
+            .children(state.map(|state| palette.mark(state)))
+            .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(is_preview, |label| label.italic())
+                    .when(is_gone, |label| label.line_through().text_color(palette.faint))
+                    .child(label.clone()),
+            )
+            .children(has_rung.then(|| icon(BELL, px(12.0), palette.text)))
+            .children(is_unsaved.then(|| div().flex_none().size(px(7.0)).rounded_full().bg(palette.text)))
+            .child(close);
+        // Around the ground it can be clicked and dropped on, too, so that nothing goes past it.
+        div()
+            .id(name.clone())
+            .group(name)
+            .relative()
+            .flex()
+            // With little room they get narrower first. The button that closes them stays in sight.
+            .flex_shrink(1.0)
+            .min_w(px(98.0))
+            .items_center()
+            .max_w(px(262.0))
+            .h_full()
+            .px(px(1.0))
+            .text_size(theme::BODY)
+            .cursor_pointer()
             .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
                 let is_kept = event.click_count() > 1;
                 let show = |layout: &mut Layout| {
@@ -472,20 +497,7 @@ impl Shell {
                 });
                 shell.focus_tab(window, cx);
             }))
-            .children(state.map(|state| palette.mark(state)))
-            .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(is_preview, |label| label.italic())
-                    .when(is_gone, |label| label.line_through().text_color(palette.faint))
-                    .child(label),
-            )
-            .children(has_rung.then(|| icon(BELL, px(12.0), palette.text)))
-            .children(is_unsaved.then(|| div().flex_none().size(px(7.0)).rounded_full().bg(palette.text)))
-            .child(close)
+            .child(ground)
             .context_menu(move |menu, _, _| {
                 let split = |label, edge| {
                     Self::does(&shell, label, move |shell, window, cx| {

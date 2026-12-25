@@ -30,6 +30,7 @@ use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
+use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
@@ -1277,6 +1278,23 @@ fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is
     assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
 }
 
+/// Its ground is lower than the row, but nothing may go past it.
+#[rstest]
+#[case::middle(49.0)]
+#[case::above_its_ground(35.5)]
+#[case::below_its_ground(62.5)]
+fn given_two_tabs_when_dropping_the_second_anywhere_on_the_first_then_it_comes_before_it(#[case] y: f32) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.drag((540.0, 49.0), (330.0, y), "drag-tab-onto-tab");
+
+    // Then
+    assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
+}
+
 #[test]
 fn given_computer_that_stays_awake_with_agents_when_clicking_on_that_then_it_always_does() {
     // Given
@@ -1961,4 +1979,90 @@ fn given_nothing_that_may_move_when_time_goes_by_then_all_stands_still(
 
     // Then
     assert!(now == half && half == whole, "something moves");
+    assert!(!is_moving(&desk), "the window is drawn anew for nothing");
+}
+
+fn is_moving(desk: &Desk) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.is_moving())
+}
+
+fn shine(desk: &mut Desk) -> f32 {
+    desk.cx.update(|cx| Palette::get(cx).breath)
+}
+
+/// Whoever starts to work later must not begin with a faint mark.
+#[test]
+fn given_mark_that_has_faded_when_the_agent_stops_then_nothing_is_drawn_any_more_and_marks_are_whole() {
+    // Given
+    let mut desk = moving(|| false, busy());
+    tick(&mut desk, 15);
+    let (faded, was_moving) = (shine(&mut desk), is_moving(&desk));
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!("idle");
+
+    // When
+    desk.learns(value);
+    tick(&mut desk, 2);
+
+    // Then
+    assert!(was_moving && faded < 0.5, "{faded}");
+    assert!(!is_moving(&desk));
+    assert!(shine(&mut desk) >= 1.0);
+}
+
+#[test]
+fn given_window_that_is_not_in_front_when_an_agent_works_then_nothing_moves() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.follow_motion(|| false, cx));
+    desk.settle();
+    tick(&mut desk, 5);
+
+    // Then
+    assert!(!is_moving(&desk));
+}
+
+/// Letters in the color of the signal, right of where names begin and above the line of the last half hour.
+fn has_word(picture: &image::RgbaImage) -> bool {
+    let is_signal = |[red, green, blue, _]: [u8; 4]| red > 140 && green < 110 && blue < 80;
+    picture.pixels().any(|pixel| is_signal(pixel.0))
+}
+
+/// A narrow sidebar has no room for what the ground of the row already says.
+#[rstest]
+#[case::narrow(180, 80, false)]
+#[case::usual(280, 200, true)]
+fn given_width_of_the_sidebar_when_an_agent_waits_then_its_name_goes_before_the_word_for_what(
+    #[case] width: u32,
+    #[case] x: u32,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut desk = desk(Ui { sidebar_width: Some(width), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    let end_of_row = part(&mut desk, [x, 178, width - x - 10, 16], "waits");
+
+    // Then
+    assert_eq!(has_word(&end_of_row), expected);
+}
+
+/// Its corners are covered, because what is on it is cut off only in straight lines.
+#[test]
+fn given_dark_terminal_when_looking_at_the_corner_of_the_sheet_then_the_terminal_does_not_reach_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "corner");
+    let [around, corner, inside] = [(557, 1300), (561, 1386), (600, 1340)].map(|(x, y)| *picture.get_pixel(x, y));
+
+    // Then
+    assert_eq!(corner, around);
+    assert_ne!(corner, inside);
 }

@@ -26,7 +26,7 @@ use kw_core::ui::Draft;
 use kw_lsp::{Ability, path_of};
 use lsp_types::{ShowDocumentParams, TextEdit};
 
-use crate::assets::{CLOSE, MINUS, icon};
+use crate::assets::{CLOSE, MINUS, WARNING, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::store::{Store, moment};
@@ -895,12 +895,11 @@ impl FileView {
 
     /// The mark of a problem. Each has its own shape, like the states of agents.
     fn sign(severity: DiagnosticSeverity, palette: Palette) -> Div {
-        let (sign, color) = match severity {
-            DiagnosticSeverity::Error => return Self::drawn(CLOSE, palette.danger),
-            DiagnosticSeverity::Warning => ("\u{25b3}", palette.text),
-            DiagnosticSeverity::Info | DiagnosticSeverity::Hint => return Self::drawn(MINUS, palette.dim),
-        };
-        div().flex_none().text_color(color).child(sign)
+        match severity {
+            DiagnosticSeverity::Error => Self::drawn(CLOSE, palette.danger),
+            DiagnosticSeverity::Warning => Self::drawn(WARNING, palette.text),
+            DiagnosticSeverity::Info | DiagnosticSeverity::Hint => Self::drawn(MINUS, palette.dim),
+        }
     }
 
     /// Says what is wrong at the cursor, so that nobody needs the mouse for that.

@@ -692,7 +692,8 @@ impl ClassView {
         let field = div().px(px(6.0)).py(px(3.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&finder.input).appearance(false).bordered(false));
         let list = div().absolute().top(px(6.0)).right(px(12.0)).w(px(380.0)).occlude().text_size(theme::BODY);
-        Some(list.bg(palette.panel).border_1().border_color(palette.line).child(field).children(rows))
+        let list = list.bg(palette.panel).border_1().border_color(palette.line).rounded(theme::ROUND).overflow_hidden();
+        Some(list.shadow_lg().child(field).children(rows))
     }
 }
 

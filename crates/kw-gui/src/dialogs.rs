@@ -769,6 +769,7 @@ impl Shell {
             let Ok(reply) = reply.recv().await else { return };
             let _ = shell.update_in(cx, |shell, window, cx| match reply {
                 Ok(reply) => {
+                    shell.kept.settle(asked, false);
                     let is_open = shell.is_open(asked);
                     if is_open {
                         shell.dismiss(window, cx);
@@ -777,6 +778,7 @@ impl Shell {
                     cx.notify();
                 }
                 Err(failure) => {
+                    shell.kept.settle(asked, true);
                     let is_open = shell.is_open(asked);
                     let again = match shell.modal.as_mut().filter(|_| is_open) {
                         Some(Modal::Name { is_busy, error, .. }) => {
@@ -912,7 +914,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn modal(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn modal(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let palette = Palette::get(cx);
         let modal = self.modal.as_ref()?;
         let content = match modal {
@@ -984,6 +986,7 @@ impl Shell {
         // Whoever changes the look wants to see the terminals meanwhile.
         let is_look = matches!(modal, Modal::Look { .. });
         let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
+        let above = px(if is_welcome { 64.0 } else { 96.0 });
         let sheet = div()
             .id("modal")
             .occlude()
@@ -995,17 +998,24 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &NextRow, window, cx| shell.step_row(1, window, cx)))
             .on_action(cx.listener(|shell, _: &PreviousRow, window, cx| shell.step_row(-1, window, cx)))
             .w(px(if is_welcome { 700.0 } else { 520.0 }))
-            .max_h(gpui::relative(0.8))
+            .max_h(window.viewport_size().height - above - px(24.0))
+            .flex()
+            .flex_col()
             .bg(palette.panel)
             .border_1()
             .rounded(theme::ROUND_LARGE)
-            // Rows of a list go to its edges.
             .overflow_hidden()
             .border_color(palette.line)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|sheet| if is_list { sheet } else { sheet.p(px(if is_welcome { 28.0 } else { 18.0 })) })
-            .child(content);
+            .map(|sheet| {
+                // A list goes to the edges, and scrolls below its field by itself.
+                if is_list {
+                    return sheet.child(content);
+                }
+                let content = div().p(px(if is_welcome { 28.0 } else { 18.0 })).child(content);
+                sheet.child(div().id("modal-content").min_h_0().overflow_y_scroll().child(content))
+            });
         Some(
             div()
                 .id("modal-ground")
@@ -1017,7 +1027,7 @@ impl Shell {
                 .flex()
                 .map(|ground| if is_look { ground.justify_end().pr(px(24.0)) } else { ground.justify_center() })
                 .items_start()
-                .pt(px(if is_welcome { 64.0 } else { 96.0 }))
+                .pt(above)
                 .when(!is_look, |ground| ground.bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 })))
                 .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.turn_away(window, cx)))
                 .child(sheet),
@@ -1041,7 +1051,7 @@ impl Shell {
             .justify_end()
             .gap(px(8.0))
             .pt(px(6.0))
-            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
+            .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.turn_away(window, cx))))
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))))
     }
 
@@ -1317,9 +1327,9 @@ impl Shell {
         let field = div().flex_none().px(px(6.0)).py(px(4.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
         let nothing = found.is_empty().then(|| div().p(px(14.0)).text_color(palette.dim).child("Nothing like this"));
-        let list = div().id("entries").flex().flex_col().max_h(px(ENTRY * 14.0)).overflow_y_scroll();
+        let list = div().id("entries").min_h_0().flex().flex_col().max_h(px(ENTRY * 14.0)).overflow_y_scroll();
         let list = list.track_scroll(scroll).children(rows).children(nothing);
-        div().flex().flex_col().child(field).child(list.py(px(6.0))).into_any_element()
+        div().min_h_0().flex().flex_col().child(field).child(list.py(px(6.0))).into_any_element()
     }
 
     fn unsaved_question(&self, path: &Path, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> AnyElement {
@@ -1390,8 +1400,9 @@ impl Shell {
         };
         let remark = remark.map(|text| div().p(px(14.0)).text_color(palette.dim).child(text));
         let rows: Vec<_> = rows.collect();
-        let rows = (!rows.is_empty()).then(|| div().flex().flex_col().py(px(6.0)).children(rows));
-        div().flex().flex_col().child(field).children(rows).children(remark).into_any_element()
+        let rows = (!rows.is_empty())
+            .then(|| div().id("names").min_h_0().overflow_y_scroll().flex().flex_col().py(px(6.0)).children(rows));
+        div().min_h_0().flex().flex_col().child(field).children(rows).children(remark).into_any_element()
     }
 
     fn archives_list(&self, cx: &Context<Self>) -> AnyElement {

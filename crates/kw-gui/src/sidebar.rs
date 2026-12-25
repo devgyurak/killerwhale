@@ -32,6 +32,8 @@ use crate::tool::tool;
 
 /// From here on there is room for how long an agent has waited, beside what it waits for.
 const WIDE: Pixels = px(340.0);
+/// Below this, only the name of an agent that waits is left in its row.
+const ROOMY: Pixels = px(240.0);
 
 /// A project while it is dragged.
 struct MovedProject {
@@ -674,6 +676,7 @@ impl Shell {
         let changes: Vec<_> = store.history(&agent.id).collect();
         let crew = agent.crew.alive();
         let is_wide = self.sidebar_width(cx) >= WIDE;
+        let has_room = self.sidebar_width(cx) >= ROOMY;
         let given = store.given_name(agent.session.as_ref());
         // What nobody has looked at yet stands out like a letter that was not opened.
         let is_news = agent.status.is_unseen();
@@ -724,15 +727,17 @@ impl Shell {
                     .when(is_news, |label| label.font_weight(gpui::FontWeight::BOLD))
                     .child(label),
             )
-            .when(crew > 0, |row| {
+            // In a narrow sidebar the name needs the room more. The ground already says that it waits.
+            .when(crew > 0 && (has_room || waits_for.is_none()), |row| {
                 let sign = div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL);
                 let sign = sign.text_color(palette.dim).child(icon(CREW, px(11.0), palette.dim));
                 row.child(sign.child(crew.to_string()))
             })
             .children(
-                waits_for.map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
+                waits_for
+                    .filter(|_| has_room)
+                    .map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
             )
-            // In a narrow sidebar the name needs the room more.
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(
                     div()

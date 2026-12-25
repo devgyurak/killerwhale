@@ -132,6 +132,24 @@ pub(crate) struct Kept {
     pub(crate) prompts: HashMap<WorkspaceId, (Option<AgentKind>, String)>,
     /// Title, text and base of a pull request.
     pulls: HashMap<WorkspaceId, [String; 3]>,
+    /// By the number of a dialog that was closed while the daemon was at it. Only needed again when that fails.
+    under_way: HashMap<u64, Written>,
+}
+
+enum Written {
+    Tree(ProjectId, [String; 2]),
+    Pull(WorkspaceId, [String; 3]),
+}
+
+impl Kept {
+    /// The daemon has answered a dialog. What was written since then counts more.
+    pub(crate) fn settle(&mut self, asked: u64, has_failed: bool) {
+        match self.under_way.remove(&asked).filter(|_| has_failed) {
+            Some(Written::Tree(project, texts)) => drop(self.trees.entry(project).or_insert(texts)),
+            Some(Written::Pull(workspace, texts)) => drop(self.pulls.entry(workspace).or_insert(texts)),
+            None => {}
+        }
+    }
 }
 
 impl Shell {
@@ -141,7 +159,9 @@ impl Shell {
             Some(Modal::Worktree(open)) => {
                 let name = open.name.input.read(cx).value().trim().to_owned();
                 let texts = [name, open.prompt.input.read(cx).value().to_string()];
-                if texts.iter().any(|text| !text.trim().is_empty()) {
+                if open.is_busy {
+                    self.kept.under_way.insert(self.asked, Written::Tree(open.project.clone(), texts));
+                } else if texts.iter().any(|text| !text.trim().is_empty()) {
                     self.kept.trees.insert(open.project.clone(), texts);
                 }
             }
@@ -154,7 +174,9 @@ impl Shell {
             Some(Modal::Pull(open)) => {
                 let texts = open.texts(cx);
                 let is_own = open.suggested.as_ref() != Some(&texts) && texts.iter().any(|text| !text.is_empty());
-                if is_own {
+                if open.is_busy {
+                    self.kept.under_way.insert(self.asked, Written::Pull(open.workspace.clone(), texts));
+                } else if is_own {
                     self.kept.pulls.insert(open.workspace.clone(), texts);
                 }
             }
@@ -337,14 +359,12 @@ impl Shell {
         let base = open.base(&open.base.input.read(cx).value());
         let starts = open.starts;
         let prompt = open.prompt.input.read(cx).value().trim().to_owned();
-        let project = open.project.clone();
-        let request = Request::CreateWorktree { project: project.clone(), name, base, exact: false };
+        let request = Request::CreateWorktree { project: open.project.clone(), name, base, exact: false };
         self.run_modal(request, window, cx, move |shell, reply, is_open, window, cx| {
             let Reply::Workspace(workspace) = reply else { return };
             let id = workspace.id.clone();
             if !is_open {
                 // Whoever has closed the dialog is somewhere else now. The agent begins there all the same.
-                shell.kept.trees.remove(&project);
                 if let StartsWith::Agent(kind) = starts {
                     shell.start_quietly(Briefing { kind, workspace: id, prompt, notes: Vec::new() }, cx);
                 }
@@ -573,7 +593,6 @@ impl Shell {
             push,
         };
         self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
-            shell.kept.pulls.remove(&workspace);
             shell.outcomes.update(cx, |outcomes, cx| outcomes.renew(&workspace, cx));
         });
     }

@@ -24,9 +24,8 @@ pub fn is_unwanted() -> bool {
 /// Does the user want less motion? Asks the system, which can take a moment.
 #[cfg(not(target_os = "macos"))]
 pub fn is_unwanted() -> bool {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
-    use std::time::Instant;
 
     const PATIENCE: Duration = Duration::from_secs(2);
     let mut command = Command::new("gsettings");
@@ -34,19 +33,20 @@ pub fn is_unwanted() -> bool {
     let command = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Other desktops do not have it, and then nobody has asked for less.
     let Ok(mut child) = command.spawn() else { return false };
-    let begin = Instant::now();
-    while matches!(child.try_wait(), Ok(None)) {
-        if begin.elapsed() > PATIENCE {
-            // It may have ended just now.
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut answer = String::new();
-    let read = child.stdout.take().map(|output| output.take(100).read_to_string(&mut answer));
-    matches!(read, Some(Ok(_))) && answer.trim() == "false"
+    let Some(output) = child.stdout.take() else { return false };
+    let (sender, answer) = std::sync::mpsc::channel();
+    // Something else can hold the output open for longer than the program lives.
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let is_read = BufReader::new(output.take(100)).read_line(&mut line).is_ok();
+        // Nobody listens any more when it took too long.
+        let _ = sender.send(is_read && line.trim() == "false");
+    });
+    let is_unwanted = answer.recv_timeout(PATIENCE).unwrap_or(false);
+    // It has ended by now, or is not waited for any longer.
+    let _ = child.kill();
+    let _ = child.wait();
+    is_unwanted
 }
 
 #[cfg(test)]
