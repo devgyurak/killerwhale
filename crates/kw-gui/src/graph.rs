@@ -14,7 +14,7 @@ use crate::assets::{icon, icon_of};
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 const WIDTH: f32 = 236.0;
 const HEIGHT: f32 = 44.0;
@@ -54,10 +54,10 @@ pub fn place(trees: &[Node]) -> Vec<Placed<'_>> {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "nobody has millions of agents")]
-fn corner(placed: &Placed<'_>) -> Point<Pixels> {
+fn corner(placed: &Placed<'_>, scale: f32) -> Point<Pixels> {
     let left = MARGIN + placed.column as f32 * (WIDTH + ACROSS);
     let top = MARGIN + placed.row as f32 * (HEIGHT + BETWEEN);
-    point(px(left), px(top))
+    point(px(left), px(top)) * scale
 }
 
 /// A line from one node to the next. Dashed when it is not known who started whom.
@@ -108,16 +108,17 @@ impl Shell {
         trees.retain(|tree| tree.is_in(&own));
         if trees.is_empty() {
             let text = "No agent works in this project. Start one here, or in any terminal below its folder.";
-            let text = div().w(px(420.0)).text_color(palette.dim).child(text);
+            let text = div().w(dp(420.0)).text_color(palette.dim).child(text);
             return div().size_full().flex().items_center().justify_center().child(text).into_any_element();
         }
         let placed = place(&trees);
-        let far = placed.iter().fold(point(px(0.0), px(0.0)), |far, placed| far.max(&corner(placed)));
+        let scale = theme::scale(cx);
+        let far = placed.iter().fold(point(px(0.0), px(0.0)), |far, placed| far.max(&corner(placed, scale)));
         let edges: Vec<_> = placed
             .iter()
             .filter_map(|child| {
-                let middle = |placed: &Placed<'_>| corner(placed) + point(px(0.0), px(HEIGHT / 2.0));
-                let from = middle(&placed[child.parent?]) + point(px(WIDTH), px(0.0));
+                let middle = |placed: &Placed<'_>| corner(placed, scale) + point(px(0.0), px(HEIGHT / 2.0) * scale);
+                let from = middle(&placed[child.parent?]) + point(px(WIDTH) * scale, px(0.0));
                 Some(Edge { from, to: middle(child), is_known: child.node.has_known_parent })
             })
             .collect();
@@ -128,8 +129,8 @@ impl Shell {
         let nodes: Vec<_> = placed.iter().map(|placed| self.graph_node(placed, now, cx)).collect();
         let sheet = div()
             .relative()
-            .w(far.x + px(WIDTH + MARGIN))
-            .h(far.y + px(HEIGHT + MARGIN))
+            .w(far.x + px(WIDTH + MARGIN) * scale)
+            .h(far.y + px(HEIGHT + MARGIN) * scale)
             .child(canvas(|_, _, _| (), lines).absolute().size_full())
             .children(nodes);
         div().id("agents-graph").size_full().overflow_scroll().child(sheet).into_any_element()
@@ -138,7 +139,7 @@ impl Shell {
     fn graph_node(&self, placed: &Placed<'_>, now: Millis, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let node = placed.node;
-        let at = corner(placed);
+        let at = corner(placed, theme::scale(cx));
         let is_over = node.ended_at.is_some();
         let workspace = node.workspace.as_ref().and_then(|id| {
             let store = self.store.read(cx);
@@ -156,13 +157,13 @@ impl Shell {
             .absolute()
             .left(at.x)
             .top(at.y)
-            .w(px(WIDTH))
-            .h(px(HEIGHT))
+            .w(dp(WIDTH))
+            .h(dp(HEIGHT))
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(2.0))
-            .px(px(10.0))
+            .gap(dp(2.0))
+            .px(dp(10.0))
             .bg(if node.kind == NodeKind::Subagent { palette.ground } else { palette.panel })
             .border_1()
             .rounded(theme::ROUND)
@@ -179,17 +180,17 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(dp(7.0))
                     .text_size(theme::BODY)
                     .child(palette.mark(node.state))
-                    .children(node.agent.map(|kind| icon(icon_of(kind), px(12.0), palette.text)))
+                    .children(node.agent.map(|kind| icon(icon_of(kind), dp(12.0), palette.text)))
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
                     .child(div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(took(node, now))),
             )
             .child(
                 div()
                     .flex()
-                    .gap(px(8.0))
+                    .gap(dp(8.0))
                     .text_size(theme::SMALL)
                     .text_color(palette.dim)
                     .child(div().flex_1().min_w_0().truncate().child(detail))

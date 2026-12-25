@@ -437,8 +437,15 @@ fn given_branch_with_commits_and_other_changes_when_comparing_with_its_base_then
 
     // When
     let set = repo.git.changes_since(&repo.dir(), "main").unwrap();
+    let incoming = repo.git.changes_of(&repo.dir(), "main").unwrap();
 
     // Then
+    let theirs = repo.git(&["rev-parse", "main"]);
+    let new: Vec<_> = incoming.files.iter().map(|file| (file.path.to_str().unwrap(), file.kind)).collect();
+    assert_eq!(
+        (incoming.comparison, new),
+        (Comparison::Between(Some(first.clone()), theirs), vec![("other.txt", ChangeKind::Added)])
+    );
     let files: Vec<_> = set.files.iter().map(|file| (file.path.to_str().unwrap(), file.kind)).collect();
     let expected =
         [("committed.txt", ChangeKind::Added), ("new.txt", ChangeKind::Untracked), (FILE, ChangeKind::Modified)];

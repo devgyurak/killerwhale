@@ -19,7 +19,7 @@ use crate::assets::arrow;
 use crate::link::off_thread;
 use crate::shell::StartWithNotes;
 use crate::store::Store;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// Letters of a task that fit on a button.
 const TASK: usize = 28;
@@ -236,7 +236,7 @@ impl Notes {
         div()
             .id(id.into())
             .flex_none()
-            .px(px(7.0))
+            .px(dp(7.0))
             .py(px(1.0))
             .cursor_pointer()
             .text_color(palette.dim)
@@ -258,11 +258,11 @@ impl Notes {
     pub fn below(&self, path: &Path, line: u32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let palette = Palette::get(cx);
         let frame = || {
-            let card = div().w_full().max_w(px(640.0)).border_l_2().border_color(palette.text).bg(palette.panel);
-            card.px(px(10.0)).py(px(6.0)).text_size(theme::BODY).text_color(palette.text)
+            let card = div().w_full().max_w(dp(640.0)).border_l_2().border_color(palette.text).bg(palette.panel);
+            card.px(dp(10.0)).py(dp(6.0)).text_size(theme::BODY).text_color(palette.text)
         };
         let row =
-            |card: AnyElement| div().w_full().pl(px(56.0)).pr(px(12.0)).py(px(3.0)).child(card).into_any_element();
+            |card: AnyElement| div().w_full().pl(dp(56.0)).pr(dp(12.0)).py(dp(3.0)).child(card).into_any_element();
         let is_here = |note: &&Note| note.path == path && note.last == line;
         let replaced = self.draft.as_ref().and_then(|draft| draft.replaces.as_ref());
         let shown = self.known.iter().enumerate().filter(|(_, note)| is_here(note) && Some(*note) != replaced);
@@ -339,7 +339,7 @@ impl Notes {
             })
             .collect();
         let targets = targets.into_iter().map(|(id, name, is_waiting)| {
-            let button = div().id(SharedString::from(format!("send-{id}"))).flex_none().px(px(8.0)).py(px(1.0));
+            let button = div().id(SharedString::from(format!("send-{id}"))).flex_none().px(dp(8.0)).py(px(1.0));
             let button = button.border_1().rounded(theme::ROUND).border_color(palette.line);
             // It would be taken for the answer to its question.
             if is_waiting || !has_unsent {
@@ -353,8 +353,8 @@ impl Notes {
                 .on_click(cx.listener(move |view, _, _, cx| view.send(id.clone(), cx)))
                 .child(format!("Send to {name}"))
         });
-        let fold = Self::button("notes-fold", "", palette).px_0().flex().items_center().gap(px(6.0));
-        let fold = fold.child(arrow(!self.is_folded, px(12.0), palette.dim)).child(count.clone());
+        let fold = Self::button("notes-fold", "", palette).px_0().flex().items_center().gap(dp(6.0));
+        let fold = fold.child(arrow(!self.is_folded, dp(12.0), palette.dim)).child(count.clone());
         let fold = fold.on_click(cx.listener(|view, _, _, cx| {
             view.is_folded = !view.is_folded;
             cx.notify();
@@ -382,7 +382,7 @@ impl Notes {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .gap(dp(6.0))
             .text_size(theme::SMALL)
             .child(fold)
             .children(targets)
@@ -394,16 +394,16 @@ impl Notes {
             div()
                 .id(("note", at))
                 .flex()
-                .gap(px(10.0))
+                .gap(dp(10.0))
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(NotesSignal::Go(path.clone(), line))))
                 .child(div().flex_none().text_color(palette.dim).child(place(note)))
                 .child(div().min_w_0().truncate().child(text))
         });
-        let rows = div().id("notes").max_h(px(110.0)).overflow_y_scroll().children(rows);
+        let rows = div().id("notes").max_h(dp(110.0)).overflow_y_scroll().children(rows);
         let error = self.error.as_ref().map(|why| div().text_color(palette.danger).child(format!("Not sent: {why}")));
-        let shelf = div().flex_none().flex().flex_col().gap(px(4.0)).px(px(12.0)).py(px(6.0)).text_size(theme::BODY);
+        let shelf = div().flex_none().flex().flex_col().gap(dp(4.0)).px(dp(12.0)).py(dp(6.0)).text_size(theme::BODY);
         Some(shelf.border_b_1().border_color(palette.line).child(bar).children(error).child(rows))
     }
 }

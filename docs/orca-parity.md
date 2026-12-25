@@ -23,7 +23,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | done | `kw-core`, `kw-app`, `kw-gui` |
 | Keeping the computer awake | `src/main/power` | done | `kw-app`, `kw-host` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
-| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see `docs/architecture.md#open-decisions` |
+| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see [open decisions](decisions.md) |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
@@ -37,6 +37,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | --- | --- |
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
+| Shortcuts are in `[keys]` of `settings.toml`, which counts as soon as it is saved; Orca has `keybindings.json` with a part for each system, which it reads at the start. No key pressed twice, no `Mod`, and no choice whether the terminal comes first | One file for everything the user chooses, and it belongs to one computer |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Computer use on macOS needs the window in front for the pointer; Orca also sends clicks, scrolls, and drags to windows in the background | Orca uses private functions of SkyLight for it, which any update of macOS may break |
 | Keys for an application in the background go to the window that has its focus, and are refused for any other one | The same: only the public call is used, and it cannot name a window |
@@ -48,7 +49,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | `paste-text` is refused on Linux when the clipboard holds anything besides plain text, such as a formatted copy from a browser; Orca loses it | Rule 2 in `AGENTS.md` |
 | An index without a window is refused when the window it would act on is not the one the agent has read last; Orca looks it up in the new window | The same number would be another element |
 | The pointer is refused where another program's panel or dialog lies over the window, at both ends of a drag | A click must not reach a question of the system |
-| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See `docs/architecture.md#open-decisions` |
+| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See [open decisions](decisions.md) |
 | `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
 | A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |
@@ -64,7 +65,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
-| Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Hooks are given per run where the agent allows it, and installed for all runs only on request. The window offers them where an agent needs them. When the login shell does not tell where the settings of the agent are, nothing is written | The user's settings stay as they are |
 | Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
 | A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool, and an error Copilot gets over counts as work there and as nothing here | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
@@ -169,7 +170,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
-| Worktrees that would conflict, with what is not committed, and a line about it for the agents in them | User decision. `kw conflicts`, and the sidebar | done |
+| Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
 | Agents that go on by themselves when a usage limit is over | User decision. `kw limits --resume on\|off`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |

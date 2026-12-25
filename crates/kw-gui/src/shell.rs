@@ -9,11 +9,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, actions, div, px,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
-use gpui_component::input::{GoToDefinition, ShowCompletions};
-use gpui_component::tooltip::Tooltip;
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Activity, Agent, Need};
 use kw_core::awake::AwakeMode;
@@ -23,11 +21,12 @@ use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::describe;
 use kw_core::project::Millis;
+use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
-use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
+use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
 
-use crate::assets::{self, PLUS, icon};
 use crate::changes::{ChangesPanel, ChangesSignal};
+use crate::clash::Clash;
 use crate::dialogs::{Briefing, Modal};
 use crate::editor::{self, FileView};
 use crate::explorer::Explorer;
@@ -36,6 +35,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
+use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
 use crate::merges::Merges;
@@ -44,11 +44,12 @@ use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
-use crate::review::{self, Review, ReviewSignal};
+use crate::review::{Review, ReviewSignal};
 use crate::sheet::Key;
+use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 use crate::trees::Trees;
 
 const SIDEBAR: u32 = 280;
@@ -62,7 +63,7 @@ const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
 const MOST_HIDDEN: usize = 8;
 /// Room for the buttons macOS draws into the title bar.
-const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
+pub(crate) const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
 pub(crate) const BAR: f32 = 34.0;
 /// The content is a sheet that lies a step higher than what is around it, with this much space at its sides.
 pub(crate) const GAP: Pixels = px(6.0);
@@ -85,6 +86,10 @@ actions!(
         PreviousTab,
         Zoom,
         ToggleSidebar,
+        TogglePanel,
+        LargerText,
+        SmallerText,
+        UsualText,
         OpenPalette,
         NextWaiting,
         GoBack,
@@ -102,6 +107,9 @@ actions!(
         ChangeLook,
         SetUp,
         ShowPermissions,
+        ShowHooks,
+        ShowKeys,
+        OpenSettings,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -133,114 +141,27 @@ pub struct SelectTab(pub usize);
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-const NUMBERS: [[&str; 3]; 9] = [
-    ["cmd-1", "ctrl-1", "alt-1"],
-    ["cmd-2", "ctrl-2", "alt-2"],
-    ["cmd-3", "ctrl-3", "alt-3"],
-    ["cmd-4", "ctrl-4", "alt-4"],
-    ["cmd-5", "ctrl-5", "alt-5"],
-    ["cmd-6", "ctrl-6", "alt-6"],
-    ["cmd-7", "ctrl-7", "alt-7"],
-    ["cmd-8", "ctrl-8", "alt-8"],
-    ["cmd-9", "ctrl-9", "alt-9"],
-];
-
-/// The keys of Orca where it has some. On Linux, Ctrl with a letter belongs to the programs in the terminal.
-pub fn bindings() -> Vec<KeyBinding> {
-    fn bind(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, None)
-    }
-    fn in_terminal(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::CONTEXT))
-    }
-    fn finding(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::FINDING))
-    }
-    let mut all = vec![
-        bind("cmd-n", "ctrl-shift-n", NewWorktree),
-        bind("cmd-shift-backspace", "ctrl-shift-backspace", RemoveWorktree),
-        bind("cmd-t", "ctrl-shift-t", NewTerminal),
-        bind("cmd-alt-t", "ctrl-alt-t", StartAgent),
-        bind("cmd-w", "ctrl-shift-w", CloseTab),
-        bind("cmd-d", "ctrl-shift-d", SplitRight),
-        bind("cmd-shift-d", "ctrl-alt-d", SplitDown),
-        bind("cmd-]", "ctrl-shift-]", NextPane),
-        bind("cmd-[", "ctrl-shift-[", PreviousPane),
-        bind("ctrl-tab", "ctrl-tab", NextTab),
-        bind("ctrl-shift-tab", "ctrl-shift-tab", PreviousTab),
-        bind("cmd-shift-enter", "ctrl-shift-enter", Zoom),
-        bind("cmd-b", "ctrl-shift-b", ToggleSidebar),
-        bind("cmd-k", "ctrl-shift-k", OpenPalette),
-        bind("cmd-j", "ctrl-shift-j", OpenPalette),
-        bind("cmd-shift-u", "ctrl-shift-u", NextWaiting),
-        bind("cmd-alt-u", "ctrl-alt-u", GoBack),
-        bind("cmd-shift-down", "ctrl-shift-down", NextWorkspace),
-        bind("cmd-shift-up", "ctrl-shift-up", PreviousWorkspace),
-        bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
-        bind("cmd-shift-m", "ctrl-shift-m", ShowMerges),
-        bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
-        bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
-        bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
-        bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
-        bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
-        // On Linux the other one looks through the output while a terminal has the keyboard, as in Ghostty.
-        bind("cmd-shift-f", "ctrl-alt-f", SearchFiles),
-        bind("cmd-p", "ctrl-shift-p", OpenFileByName),
-        bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
-        bind("cmd-q", "ctrl-shift-q", Quit),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
-            editor::Save,
-            Some(editor::CONTEXT),
-        ),
-        KeyBinding::new("alt-z", editor::ToggleFileWrap, Some(editor::CONTEXT)),
-        KeyBinding::new("f8", editor::NextProblem, Some(editor::CONTEXT)),
-        KeyBinding::new("shift-f8", editor::PreviousProblem, Some(editor::CONTEXT)),
-        KeyBinding::new("shift-alt-f", editor::FormatFile, Some(editor::CONTEXT)),
-        KeyBinding::new("f12", GoToDefinition, Some(editor::CONTEXT)),
-        KeyBinding::new("ctrl-space", ShowCompletions, Some(editor::CONTEXT)),
-        KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
-        KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
-        KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
-        KeyBinding::new("alt-c", review::ToggleClasses, Some(review::CONTEXT)),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-alt-a" },
-            review::AddNote,
-            Some(review::CONTEXT),
-        ),
-        KeyBinding::new("tab", NextChoice, Some("Dialog")),
-        KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog")),
-        // Before a text of several lines takes them to indent.
-        KeyBinding::new("tab", NextChoice, Some("Dialog > Input")),
-        KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog > Input")),
-        KeyBinding::new("down", NextRow, Some("Dialog > Input")),
-        KeyBinding::new("up", PreviousRow, Some("Dialog > Input")),
-        in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
-        in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
-        in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
-        in_terminal("cmd-f", "ctrl-shift-f", terminal::Find),
-        finding("cmd-f", "ctrl-shift-f", terminal::Find),
-        finding("cmd-g", "f3", terminal::FindOlder),
-        finding("cmd-shift-g", "shift-f3", terminal::FindNewer),
-        in_terminal("cmd-=", "ctrl-=", terminal::Larger),
-        in_terminal("cmd-+", "ctrl-+", terminal::Larger),
-        in_terminal("cmd--", "ctrl--", terminal::Smaller),
-        in_terminal("cmd-0", "ctrl-0", terminal::UsualSize),
-    ];
-    for (nth, [cmd, ctrl, alt]) in NUMBERS.into_iter().enumerate() {
-        all.push(bind(cmd, ctrl, SelectWorkspace(nth)));
-        all.push(bind(ctrl, alt, SelectTab(nth)));
-    }
-    all
-}
-
 /// What a terminal needs to be of use. The usual sidebar still fits beside it in the smallest window.
-const LEAST_CONTENT: Pixels = px(354.0);
+const LEAST_CONTENT: f32 = 354.0;
 
-fn pixels(width: u32) -> Pixels {
+/// Of what lies over the content, so that its edge can be seen and moved also with large text.
+const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
+/// In a narrower window the numbers in the status bar stand without words.
+const ROOM_FOR_WORDS: f32 = 480.0;
+
+/// Widths are kept as they are at the usual size of the text, and grow with it.
+fn pixels(width: u32, cx: &App) -> Pixels {
     #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
     let width = width.clamp(NARROWEST, WIDEST) as f32;
-    px(width)
+    theme::pixels(width, cx)
+}
+
+/// Settings that views had when they were last told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Followed {
+    wraps: bool,
+    review: ReviewStyle,
+    problems: Vec<String>,
 }
 
 /// Which panels have room beside the content. The others lie over it.
@@ -252,10 +173,10 @@ struct Fits {
 
 impl Fits {
     /// The sidebar goes first: whoever has opened the other panel works with it now.
-    fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>) -> Self {
+    fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>, least: Pixels) -> Self {
         let left = window - side.unwrap_or_default() - GAP;
         // The sheet has a margin at the left, too, when the sidebar is not there.
-        Self { sidebar: left - sidebar >= LEAST_CONTENT, side: left - GAP >= LEAST_CONTENT }
+        Self { sidebar: left - sidebar >= least, side: left - GAP >= least }
     }
 }
 
@@ -327,10 +248,10 @@ struct SidebarEdge;
 /// The border of the panel on the right, while it is dragged.
 struct SideEdge;
 
-struct OpenReview {
+pub(crate) struct OpenReview {
     workspace: WorkspaceId,
     scope: Scope,
-    view: Entity<Review>,
+    pub(crate) view: Entity<Review>,
     _signals: Subscription,
 }
 
@@ -362,6 +283,8 @@ pub struct Shell {
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
+    /// Shown instead of the order.
+    pub(crate) clash: Option<Clash>,
     pub(crate) changes: Entity<ChangesPanel>,
     pub(crate) files: Entity<Files>,
     pub(crate) explorer: Entity<Explorer>,
@@ -377,7 +300,7 @@ pub struct Shell {
     /// The file that the explorer was opened at.
     pub(crate) revealed: Option<(WorkspaceId, PathBuf)>,
     /// Looked at last at the end.
-    reviews: Vec<OpenReview>,
+    pub(crate) reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
     /// Terminals that rang while they were behind others, until somebody looks.
@@ -387,6 +310,9 @@ pub struct Shell {
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
     pub(crate) asked_at: Instant,
+    pub(crate) reports: Reports,
+    followed: Followed,
+    pub(crate) keys: Keys,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
@@ -394,7 +320,7 @@ pub struct Shell {
     /// Where the tab that is being dragged would go.
     pub(crate) drop_at: Option<(GroupId, Option<Edge>)>,
     /// The user wants it.
-    has_sidebar: bool,
+    pub(crate) has_sidebar: bool,
     /// There is no room for it beside the content, and the user looks at it for a moment.
     pub(crate) is_sidebar_over: bool,
     /// Asks the system whether the user wants less motion. Nothing moves before somebody told how to ask.
@@ -404,6 +330,8 @@ pub struct Shell {
     breathing: Option<gpui::Task<()>>,
     /// Where the user was before they went to an agent that waited.
     back: Option<SessionId>,
+    /// In percent, as the window has it now.
+    pub(crate) text_size: u16,
     connection: u64,
     was_live: bool,
     focus: FocusHandle,
@@ -540,6 +468,7 @@ impl Shell {
             trees,
             outcomes,
             merges,
+            clash: None,
             changes,
             files,
             explorer,
@@ -551,12 +480,16 @@ impl Shell {
             stamps: (None, HashMap::new()),
             revealed: None,
             reviews: Vec::new(),
+            text_size: 100,
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
             kept: Kept::default(),
             asked: 0,
             asked_at: Instant::now(),
+            reports: Reports::default(),
+            followed: Followed::default(),
+            keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
@@ -618,7 +551,7 @@ impl Shell {
         self.forget_files(cx);
         self.reveal_shown(cx);
         if self.store.read(cx).is_ready() {
-            let asks = self.store.read(cx).ui.edit.asks_servers;
+            let asks = self.store.read(cx).settings.edit.asks_servers;
             if self.languages.read(cx).is_on() != asks {
                 self.languages.update(cx, |languages, cx| languages.set_on(asks, cx));
                 self.consulted = None;
@@ -628,9 +561,11 @@ impl Shell {
             let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
             self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
         }
-        if self.store.read(cx).ui.terminal != self.look {
+        if self.store.read(cx).settings.terminal != self.look {
             self.wear(cx);
         }
+        self.follow_text_size(window, cx);
+        self.follow_settings(window, cx);
         self.enter_awaited(window, cx);
         self.welcome_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
@@ -643,6 +578,42 @@ impl Shell {
         self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
+    }
+
+    fn change_edit(&self, change: impl FnOnce(&mut EditStyle), cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.edit), cx));
+    }
+
+    /// Somebody may have changed them in the file, too.
+    fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_keys(cx);
+        let store = self.store.read(cx);
+        let settings = &store.settings;
+        let now = Followed {
+            wraps: settings.edit.wraps,
+            review: settings.review,
+            problems: store.state.settings.problems.iter().chain(&self.keys.problems).cloned().collect(),
+        };
+        if now == self.followed {
+            return;
+        }
+        let before = std::mem::replace(&mut self.followed, now.clone());
+        if before.wraps != now.wraps {
+            for open in &self.files_open {
+                open.view.update(cx, |view, cx| view.set_wraps(now.wraps, window, cx));
+            }
+        }
+        if before.review != now.review {
+            for open in &self.reviews {
+                open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
+            }
+            self.follow_clash_style(now.review, cx);
+        }
+        if before.problems != now.problems
+            && let Some(first) = now.problems.first()
+        {
+            self.trouble = Some(format!("{FILE}: {first}").into());
+        }
     }
 
     /// Terminals that the end of the daemon has cut off go on as soon as somebody sees them, below their old output. All of
@@ -798,14 +769,11 @@ impl Shell {
             self.reviews.push(open);
             return Some(view);
         }
-        let (store, style) = (self.store.clone(), self.store.read(cx).ui.review);
+        let (store, style) = (self.store.clone(), self.store.read(cx).settings.review);
         let font = terminal::font(&self.settings, cx);
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
-            shell.store.update(cx, |store, cx| {
-                store.ui.review = *style;
-                store.save(cx);
-            });
+            shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -867,7 +835,7 @@ impl Shell {
         self.review(Scope::Since(None), None, window, cx);
     }
 
-    fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
             view.update(cx, |view, cx| view.style(|style| style.shows_classes = true, cx));
@@ -878,7 +846,7 @@ impl Shell {
     fn watch_tree(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         // Language servers hear from us what others write.
-        let asks_servers = store.ui.edit.asks_servers;
+        let asks_servers = store.settings.edit.asks_servers;
         let is_wanted = |content: &Content| match content {
             Content::Review(scope) => matches!(scope, Scope::Uncommitted | Scope::Since(_)),
             Content::File(file) => asks_servers && language_id(&file.0).is_some(),
@@ -1205,140 +1173,32 @@ impl Shell {
         });
     }
 
-    fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let palette = Palette::get(cx);
-        let store = self.store.read(cx);
-        let place = store.selected().map(|workspace| {
-            let project = store.state.projects.iter().find(|p| p.id == workspace.project).map(|p| p.name.clone());
-            let branch = workspace.branch.clone().unwrap_or_default();
-            (
-                project.unwrap_or_default(),
-                workspace.name.clone(),
-                branch,
-                workspace.path.as_path().display().to_string(),
-            )
-        });
-        let button = |id: &'static str, label: &'static str, about: &'static str, action: Box<dyn Action>| {
-            let label = Some(label).filter(|label| !label.is_empty());
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.0))
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(theme::ROUND)
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.text).bg(palette.hover))
-                .tooltip(move |window, cx| Tooltip::new(about).action(action.as_ref(), None).build(window, cx))
-                .children(label)
-        };
-        // Whether it is shown now must be seen without a click.
-        let toggle = |button: Stateful<Div>, is_on: bool| {
-            button
-                .text_color(if is_on { palette.text } else { palette.dim })
-                .when(is_on, |own| own.bg(palette.selected))
-        };
-        let side = store.ui.side.filter(|_| store.selected().is_some());
-        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
-        let shows_classes = store.ui.review.shows_classes && matches!(front, Some(Content::Review(_)));
-        let space = || div().flex_none().w(px(8.0));
-        let sidebar = button("toggle-sidebar", "", "Sidebar", Box::new(ToggleSidebar));
-        let sidebar =
-            sidebar.child(icon(assets::SIDEBAR, px(15.0), if self.has_sidebar { palette.text } else { palette.dim }));
-        let make = |id, label: &'static str, about, action| {
-            let button = button(id, "", about, action).bg(palette.panel).text_color(palette.text);
-            button.child(icon(PLUS, px(12.0), palette.dim)).child(label)
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(BAR))
-            .pl(px(BUTTONS))
-            .pr(px(8.0))
-            .window_control_area(WindowControlArea::Drag)
-            .child(sidebar.on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx))))
-            .when_some(place, |bar, (project, workspace, branch, path)| {
-                let name = div().min_w_0().truncate().text_ellipsis_middle();
-                bar.child(div().flex_none().text_color(palette.dim).child(project))
-                    .child(div().flex_none().text_color(palette.faint).child("/"))
-                    .child(name.font_weight(gpui::FontWeight::SEMIBOLD).child(workspace.clone()))
-                    .when(branch != workspace, |bar| {
-                        let name = div().min_w_0().truncate().text_ellipsis_middle();
-                        bar.child(name.text_color(palette.dim).child(branch))
-                    })
-                    .child(gives_way(div().truncate().text_size(theme::SMALL).text_color(palette.faint).child(path)))
-            })
-            .child(div().flex_1())
-            .child(
-                make("start-agent", "Agent", "Start an agent here", Box::new(StartAgent))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx))),
-            )
-            .child(
-                make("new-terminal", "Terminal", "Open a terminal here", Box::new(NewTerminal))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx))),
-            )
-            .child(space())
-            .child(
-                toggle(
-                    button("agents", "Agents", "All agents of the project, in a tab", Box::new(ShowAgents)),
-                    matches!(front, Some(Content::Agents)),
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))),
-            )
-            .child(
-                toggle(
-                    button(
-                        "merges",
-                        "Merges",
-                        "The worktrees in the order to merge them, in a tab",
-                        Box::new(ShowMerges),
-                    ),
-                    matches!(front, Some(Content::Merges)),
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))),
-            )
-            .child(
-                toggle(
-                    button("classes", "Classes", "Diagram of the changed classes, in a tab", Box::new(ReviewClasses)),
-                    shows_classes,
-                )
-                .on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))),
-            )
-            .child(space())
-            .child(
-                toggle(
-                    button("files", "Files", "Files of the project, beside the terminals", Box::new(ShowFiles)),
-                    side == Some(Side::Files),
-                )
-                .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Files, cx))),
-            )
-            .child(
-                toggle(
-                    button(
-                        "changes",
-                        "Changes",
-                        "What is not committed, beside the terminals",
-                        Box::new(ToggleChanges),
-                    ),
-                    side == Some(Side::Changes),
-                )
-                .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Side::Changes, cx))),
-            )
-    }
-
-    /// Whatever the panel shows, a click on the button of what it shows hides it.
+    /// Whatever the panel shows, the key of what it shows hides it.
     fn toggle_panel(&mut self, side: Side, cx: &mut Context<Self>) {
         if self.store.read(cx).ui.side == Some(side) {
             self.store.update(cx, |store, cx| {
-                store.ui.side = None;
+                store.ui.hide_side();
                 store.save(cx);
             });
         } else {
             self.show_side(side, cx);
+        }
+    }
+
+    /// Hides the panel on the right, or shows what it had last.
+    pub(crate) fn flip_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody would see what changes.
+        if self.store.read(cx).selected().is_none() {
+            return;
+        }
+        self.store.update(cx, |store, cx| {
+            store.ui.flip_side();
+            store.save(cx);
+        });
+        self.reveal_shown(cx);
+        // The keyboard may have been in what is hidden now.
+        if self.store.read(cx).ui.side.is_none() {
+            self.focus_tab(window, cx);
         }
     }
 
@@ -1359,33 +1219,34 @@ impl Shell {
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
         // With wide letters the names are cut and not the tools, which are nowhere else.
-        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(px(14.0));
+        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(dp(14.0));
         let names = names
             .child(tab(Side::Files, "side-files", "Files"))
             .child(tab(Side::Search, "side-search", "Search"))
             .child(tab(Side::Changes, "side-changes", "Changes"));
-        let bar = div().flex().flex_none().items_center().gap(px(8.0)).h(px(30.0)).pl(px(12.0)).pr(px(8.0));
+        let bar = div().flex().flex_none().items_center().gap(dp(8.0)).h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
         bar.text_size(theme::BODY).child(names).child(div().flex_none().child(tools))
     }
 
     pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
-        pixels(self.store.read(cx).ui.sidebar_width.unwrap_or(SIDEBAR))
+        pixels(self.store.read(cx).ui.sidebar_width.unwrap_or(SIDEBAR), cx)
     }
 
     /// The panel on the right that is shown, and how wide it is.
     fn side(&self, cx: &App) -> Option<(Side, Pixels)> {
         let store = self.store.read(cx);
         let side = store.ui.side.filter(|_| store.selected().is_some())?;
-        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE).max(NARROWEST_SIDE))))
+        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE).max(NARROWEST_SIDE), cx)))
     }
 
     fn fits(&self, window: &Window, cx: &App) -> Fits {
         let sidebar = if self.has_sidebar { self.sidebar_width(cx) } else { px(0.0) };
-        Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width))
+        let least = theme::pixels(LEAST_CONTENT, cx);
+        Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width), least)
     }
 
     /// In a narrow window it lies over the content until the user goes somewhere.
-    fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.has_sidebar && !self.fits(window, cx).sidebar {
             self.is_sidebar_over = !self.is_sidebar_over;
         } else {
@@ -1397,7 +1258,7 @@ impl Shell {
     fn side_panel(&self, fits: bool, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
         let (side, width) = self.side(cx)?;
-        let edge = div().id("side-edge").absolute().top_0().left(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize();
+        let edge = div().id("side-edge").absolute().top_0().left(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize();
         let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
         let content = match side {
             Side::Files => self.explorer.clone().into_any_element(),
@@ -1405,7 +1266,7 @@ impl Shell {
             Side::Changes => self.changes.clone().into_any_element(),
         };
         let panel = div().flex_none().w(width).h_full().flex().flex_col().bg(palette.panel).border_l_1().occlude();
-        let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().shadow_lg() };
+        let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().max_w(OVER).shadow_lg() };
         let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
         Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
     }
@@ -1468,7 +1329,7 @@ impl Shell {
         }));
     }
 
-    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn status_bar(&self, has_words: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let kinds = STANDINGS.iter().map(|standing| (standing, store.agents_like(standing.is_like).len()));
@@ -1484,9 +1345,9 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(16.0))
-            .h(px(24.0))
-            .px(px(12.0))
+            .gap(dp(16.0))
+            .h(dp(24.0))
+            .px(dp(12.0))
             .text_size(theme::SMALL)
             .text_color(palette.dim)
             .children(connection.map(|text| div().flex_none().text_color(palette.danger).child(text)))
@@ -1498,17 +1359,21 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(dp(6.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text))
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.next_like(standing.is_like, window, cx)))
                     .child(palette.mark(state))
-                    .child(format!("{count} {}", if count == 1 { one } else { several }))
+                    .child(match (has_words, count) {
+                        (false, count) => count.to_string(),
+                        (true, 1) => format!("1 {one}"),
+                        (true, count) => format!("{count} {several}"),
+                    })
             }))
             .children((questions > 0).then(|| {
                 let text = if questions == 1 { "1 decision".to_owned() } else { format!("{questions} decisions") };
-                let item = div().id("questions").flex().flex_none().items_center().gap(px(6.0)).cursor_pointer();
+                let item = div().id("questions").flex().flex_none().items_center().gap(dp(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
@@ -1517,7 +1382,7 @@ impl Shell {
             // They may be cut off when the window is narrow, and nothing else may.
             .children(
                 (!limits.is_empty())
-                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(px(14.0)).children(limits)),
+                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)),
             )
             .child(self.refresh_button(cx))
             .child(self.awake(cx))
@@ -1564,7 +1429,7 @@ impl Shell {
         };
         let action = div()
             .id("banner-action")
-            .px(px(8.0))
+            .px(dp(8.0))
             .border_1()
             .border_color(palette.line)
             .rounded(theme::ROUND)
@@ -1578,7 +1443,7 @@ impl Shell {
                 cx.notify();
             }))
             .child(if is_lost { "Start" } else { "Dismiss" });
-        let banner = div().flex().flex_none().items_center().gap(px(10.0)).px(px(12.0)).py(px(6.0));
+        let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
         let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         Some(banner.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(text)).child(action))
     }
@@ -1603,14 +1468,17 @@ impl Render for Shell {
                 .id("sidebar-edge")
                 .absolute()
                 .top_0()
-                .right(px(-3.0))
-                .w(px(6.0))
+                .right(dp(-3.0))
+                .w(dp(6.0))
                 .h_full()
                 .cursor_col_resize()
                 .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
             let sidebar = div().flex_none().w(width).h_full().bg(palette.sunken);
-            let sidebar =
-                if fits.sidebar { sidebar.relative() } else { sidebar.absolute().left_0().top_0().shadow_lg() };
+            let sidebar = if fits.sidebar {
+                sidebar.relative()
+            } else {
+                sidebar.absolute().left_0().top_0().max_w(OVER).shadow_lg()
+            };
             sidebar.occlude().child(self.sidebar(cx)).child(edge)
         });
         let (beside, over) = if fits.sidebar { (sidebar, None) } else { (None, sidebar) };
@@ -1683,6 +1551,7 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSidebar, window, cx| shell.toggle_sidebar(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &TogglePanel, window, cx| shell.flip_panel(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
@@ -1710,31 +1579,18 @@ impl Render for Shell {
                 shell.save_files(false, window, cx)
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &SaveAll, window, cx| shell.save_files(true, window, cx)))
-            .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, window, cx| {
-                let wraps = !shell.store.read(cx).ui.edit.wraps;
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.wraps = wraps;
-                    store.save(cx);
-                });
-                for open in &shell.files_open {
-                    open.view.update(cx, |view, cx| view.set_wraps(wraps, window, cx));
-                }
+            .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, _, cx| {
+                shell.change_edit(|edit| edit.wraps = !edit.wraps, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSaveAlone, _, cx| {
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
-                    store.save(cx);
-                });
+                shell.change_edit(|edit| edit.saves_alone = !edit.saves_alone, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleComebacks, _, cx| {
                 let is_on = !shell.store.read(cx).state.has_comebacks;
                 shell.ask(Request::TurnComebacks { is_on }, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleServers, _, cx| {
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.asks_servers = !store.ui.edit.asks_servers;
-                    store.save(cx);
-                });
+                shell.change_edit(|edit| edit.asks_servers = !edit.asks_servers, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &RestartServers, _, cx| {
                 shell.languages.update(cx, Languages::restart);
@@ -1762,11 +1618,21 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
                 shell.change_look(|look| look.larger = 0, cx);
             }))
+            .on_action(cx.listener(|shell, _: &LargerText, _, cx| {
+                shell.resize_text(|chosen| Some(chosen.next_text_size(true)), cx);
+            }))
+            .on_action(cx.listener(|shell, _: &SmallerText, _, cx| {
+                shell.resize_text(|chosen| Some(chosen.next_text_size(false)), cx);
+            }))
+            .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| shell.show_keys(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
-                let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
+                let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0) / theme::scale(cx);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (left as u32).clamp(NARROWEST, WIDEST);
                 shell.store.update(cx, |store, cx| {
@@ -1775,7 +1641,7 @@ impl Render for Shell {
                 });
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
-                let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0);
+                let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0) / theme::scale(cx);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (right as u32).clamp(NARROWEST_SIDE, WIDEST);
                 shell.store.update(cx, |store, cx| {
@@ -1792,7 +1658,7 @@ impl Render for Shell {
             .text_size(theme::BODY)
             .font_family(theme::UI_FONT)
             .map(theme::tabular)
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .children(self.banner(cx))
             .child(
                 div()
@@ -1817,7 +1683,7 @@ impl Render for Shell {
                     )
                     .children(over),
             )
-            .child(self.status_bar(cx))
+            .child(self.status_bar(window.viewport_size().width >= theme::pixels(ROOM_FOR_WORDS, cx), cx))
             .children(self.modal(window, cx))
     }
 }
@@ -1845,7 +1711,7 @@ mod tests {
         let side = side.map(px);
 
         // When
-        let fits = Fits::new(px(window), px(sidebar), side);
+        let fits = Fits::new(px(window), px(sidebar), side, px(LEAST_CONTENT));
 
         // Then
         assert_eq!((fits.sidebar, fits.side), expected);

@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::AgentKind;
+use kw_core::agent::{AgentHooks, AgentKind};
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
 
-use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
+use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::transcripts::{self, Folders};
 use crate::usage;
@@ -30,22 +30,41 @@ const FOLDERS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 const HOME_FOLDERS: &[&str] = &[".local/bin", ".grok/bin", ".bun/bin", ".cargo/bin"];
 
 /// What a shell has told, and when. One that did not answer is asked again, but not at once.
-#[derive(Default)]
-pub struct Theirs(Mutex<Option<(Instant, Option<Arc<Variables>>)>>);
+#[derive(Default, Clone)]
+pub struct Theirs(Arc<Mutex<Option<Answer>>>);
+
+/// None when the shell did not answer.
+type Answer = (Instant, Option<Arc<Variables>>);
 
 type Variables = HashMap<OsString, OsString>;
 
 impl Theirs {
-    fn get(&self, ask: impl FnOnce() -> std::io::Result<Vec<(OsString, OsString)>>) -> Arc<Variables> {
+    /// None when the shell did not tell.
+    fn get(&self, ask: impl FnOnce() -> std::io::Result<Vec<(OsString, OsString)>>) -> Option<Arc<Variables>> {
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &*known {
-            Some((_, Some(told))) => return told.clone(),
-            Some((at, None)) if at.elapsed() < SILENT => return Arc::default(),
+            Some((_, Some(told))) => return Some(told.clone()),
+            Some((at, None)) if at.elapsed() < SILENT => return None,
             _ => {}
         }
         let told = ask().ok().map(|all| Arc::new(all.into_iter().collect::<Variables>()));
         *known = Some((Instant::now(), told.clone()));
-        told.unwrap_or_default()
+        told
+    }
+
+    /// What the shell has told, for those who cannot wait for it. Asks it on a thread that ends with its answer.
+    fn known(&self, shell: &LoginShell) -> Option<Arc<Variables>> {
+        // It is being asked while it is locked.
+        let known = self.0.try_lock().ok()?;
+        match &*known {
+            Some((_, Some(told))) => return Some(told.clone()),
+            Some((at, None)) if at.elapsed() < SILENT => return None,
+            _ => {}
+        }
+        drop(known);
+        let (theirs, shell) = (self.clone(), shell.clone());
+        std::thread::spawn(move || theirs.get(|| shell.variables()));
+        None
     }
 }
 
@@ -60,9 +79,26 @@ pub struct Programs {
 }
 
 impl Programs {
+    /// Where agents that were started from here look for their settings, and whether that is certain.
+    fn hooks_of_the_user(&self) -> (Hooks, bool) {
+        let is_certain = self.theirs.get(|| self.shell.variables()).is_some();
+        let theirs = self.theirs();
+        let variable = |name: &str| theirs(name).or_else(|| std::env::var_os(name));
+        (Hooks::of(variable, self.shell.home(), &self.cli, &self.home), is_certain)
+    }
+
+    /// Their files may be somewhere else, and hooks in the wrong one would look as if they worked.
+    fn uncertain(hooks: AgentHooks) -> AgentHooks {
+        let kind = hooks.kind.id();
+        let why = format!(
+            "your shell did not tell where its settings are; run `kw hooks install {kind}` in a terminal instead"
+        );
+        AgentHooks { state: Err(why), ..hooks }
+    }
+
     /// An application does not get what the user has set for their terminals. To ask starts a shell, so it is done once.
     fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + use<> {
-        let theirs = self.theirs.get(|| self.shell.variables());
+        let theirs = self.theirs.get(|| self.shell.variables()).unwrap_or_default();
         move |name| theirs.get(OsStr::new(name)).cloned()
     }
 
@@ -91,6 +127,25 @@ impl AgentPrograms for Programs {
             if is_complete { found.contains(&kind.program()) } else { self.is_in_a_usual_folder(kind.program()) }
         };
         AgentKind::ALL.into_iter().filter(is_there).collect()
+    }
+
+    fn hooks(&self) -> Vec<AgentHooks> {
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        let all = Hooks::SUPPORTED.into_iter().filter_map(|kind| hooks.told(kind));
+        all.map(|told| if is_certain { told } else { Self::uncertain(told) }).collect()
+    }
+
+    fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks> {
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        if !is_certain {
+            return hooks.told(kind).map(Self::uncertain);
+        }
+        let result = hooks.set(kind, installed);
+        let told = hooks.told(kind)?;
+        Some(match result {
+            Ok(_) => told,
+            Err(e) => AgentHooks { state: Err(e.to_string()), ..told },
+        })
     }
 
     fn in_shell(&self, command: &[String]) -> Vec<String> {
@@ -135,9 +190,18 @@ impl AgentPrograms for Programs {
     }
 
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {
+        if kind != AgentKind::Claude {
+            return None;
+        }
+        let home = self.shell.home();
+        let noted = |variable: &dyn Fn(&str) -> Option<OsString>| {
+            claude::conversation(&Folders { home, variable }.claude(), pid, began, known)
+        };
         // One that was told to use another folder is not found, and then it is as if we had not looked.
-        (kind == AgentKind::Claude)
-            .then(|| claude::conversation(&self.shell.home().join(".claude"), pid, began, known))?
+        noted(&|name| std::env::var_os(name)).or_else(|| {
+            let theirs = self.theirs.known(&self.shell)?;
+            noted(&|name| theirs.get(OsStr::new(name)).cloned())
+        })
     }
 
     fn transcript(
@@ -185,14 +249,14 @@ mod tests {
     #[test]
     fn given_shell_that_did_not_answer_when_asking_again_then_it_gets_some_time_and_then_another_try() {
         // Given
-        let silent = |ago| Theirs(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None))));
+        let silent = |ago| Theirs(Arc::new(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None)))));
         let (just_now, before) = (silent(Duration::ZERO), silent(SILENT));
 
         // When
-        let found = [&just_now, &before].map(|theirs| theirs.get(told).len());
-        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).len();
+        let found = [&just_now, &before].map(|theirs| theirs.get(told).map(|told| told.len()));
+        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).map(|told| told.len());
 
         // Then
-        assert_eq!((found, later), ([0, 1], 1));
+        assert_eq!((found, later), ([None, Some(1)], Some(1)));
     }
 }

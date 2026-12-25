@@ -1,0 +1,210 @@
+# Window
+
+In short:
+
+- The window is a client like any other. What is open in it is kept by the daemon.
+- What the user has chosen is in `settings.toml`, shortcuts included.
+- Tests draw into a picture and never open a window.
+
+## Layout
+
+- Each workspace has its own tabs, in groups that share the window as splits within splits. <!-- sync: crates/kw-core/src/layout.rs::Node -->
+- A tab is shown once.
+- Every terminal of the workspace has a tab, also one an agent or `kw` has started, which does not come to the front by itself.
+
+## Kept by the daemon
+
+- How the window looked is one document. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
+- The layout, the commit message, the notes, and the unsaved text of an archived workspace stay until the archive is discarded.
+- A document nobody can read any more is replaced by an empty one, because the window has to open.
+- A damaged layout is repaired.
+
+## A client like any other
+
+- The window has no data of its own. One thread follows the state of the daemon and keeps only the newest one, each terminal has a reader and a writer, and every request has a thread, so the window never waits. <!-- sync: crates/kw-gui/src/link.rs::Backend --> It starts the daemon once.
+- When the daemon is stopped later, the window says so, keeps what it knew, and starts it only when the user wants that.
+
+## One window
+
+One window for each data folder, because two would undo what the other one has changed. <!-- sync: crates/kw-ipc/src/endpoint.rs::lock_window -->
+
+## Ending
+
+- A shell the user leaves with success closes its tab.
+- Everything else stays with its last screen, to be restarted or closed, and so does a shell nobody has typed into in the window, because a script may still read it.
+- Closing the tab of a shell that waits at its prompt with nothing in the background ends it at once.
+- When something runs, or the system does not tell, the user is asked first. <!-- sync: crates/kw-app/src/sessions.rs::close_terminal -->
+- `kw terminal close` does the same and wants `--force` instead.
+
+## After the daemon has ended
+
+- After the daemon has ended, by a crash, a stop, or a restart of the computer, tabs, folders, and the old output are still there.
+- A shell, and an agent that has told its conversation, starts again below its old output as soon as its tab is shown. That is below the last line with anything in it and not below the old cursor: an agent takes the cells there for empty and would leave the old letters between its own. <!-- sync: crates/kw-term/src/screen.rs::used_rows -->
+- An agent that has not told it would start anew, so it waits.
+- When several agents ran side by side in a terminal, the one started last goes on. <!-- sync: crates/kw-core/src/agent.rs::cut_off_in --> It is tried once for each connection to a daemon; after that, and for every other command, there is a button.
+- What had ended before the daemon was stopped, or was told to end, is not started again: a daemon that somebody stops looks once more before.
+- A daemon that ends with the computer does not look again, because its agents end at the same moment. So these do go on. <!-- sync: crates/kw-app/src/engine.rs::LAST_LOOK=10 --> <!-- sync: crates/kw-gui/src/shell.rs::bring_back -->
+
+## Settings and shortcuts
+
+### Settings
+
+What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
+
+- The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
+- The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone. <!-- sync: crates/kw-core/src/settings.rs::edited -->
+- An entry that cannot be read is named with its line, and the others count. After 20 of them the rest is not read. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
+- What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window -->
+
+### Shortcuts
+
+- Every command has a name, a place where its keys count, and usual keys for macOS and Linux, all in one table. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
+- The palette, the menus, and the dialog "Keyboard shortcuts" are made from it.
+- Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
+- The dialog refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so.
+- Keys that write or edit text in a field, such as Cmd+Z or on macOS Option with a letter, can be chosen only for commands of terminals. The usual keys were looked at before and may go to any command. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
+- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and this dialog, so nobody is locked in.
+
+### Commands
+
+- Everything that can be done has one entry with its name and keys, which the palette, the tooltips, and the menu bar of macOS share. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
+- The ones that switch something say whether it is on.
+
+### Size of the text
+
+- The text of the window has six sizes from 85 to 175 %, chosen in the dialog for the look or with Cmd and `=`, `-`, or `0` where no terminal has the keyboard. <!-- sync: crates/kw-core/src/settings.rs::text_size -->
+- Rows, signs, buttons, and panels grow with it. In a window that is narrow for its text, a panel that lies over the content leaves some of it free, and the status bar has numbers without words. <!-- sync: crates/kw-gui/src/theme.rs::dp -->
+- In a terminal the same keys change only the letters of terminals, which have a size of their own.
+
+### First questions
+
+- Who has no project yet is asked which agent they use most, how terminals look, and for the first project. <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
+- Every answer counts at once, and who closes the window in between is asked the rest the next time.
+- New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
+- "Set up killerwhale" in the list of commands asks again.
+
+## Around the tabs
+
+### Title bar
+
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
+- Files, search, and changes are chosen in the panel itself, or with their keys.
+
+### Sidebar
+
+- Projects, their worktrees, and the agents in our terminals, each with the icon of its harness beside its state. <!-- sync: crates/kw-gui/src/assets.rs::icon_of -->
+- The icons have the color of the text, because a color of a brand could be taken for a signal.
+- A right click renames a session, on its row or on its tab; the name the user gives counts before what the agent or the program tells.
+- Agents in terminals of other applications are not shown in the window; `kw agent list` and the checks before a removal know them. One that works outside of all projects is shown where its terminal belongs, and below all projects when that belongs to none.
+- A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
+- The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->
+- Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
+- An agent that waits says for what, a permission or an answer, and its row has a faint orange ground. One that is done and was not looked at is bold.
+- The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
+
+### What came of a worktree
+
+- What came of a worktree stands below its name: lines, commits to push and to pull, files that are not committed, conflicts, and its pull request with the state of the checks. <!-- sync: crates/kw-gui/src/outcomes.rs::Outcomes --> git is asked for one worktree after the other, first for those where an agent has started or stopped working or a commit has changed.
+- GitHub is asked for one pull request at a time, about the selected worktree every minute, the others every two minutes or, when nothing is expected to change, every 15, and not at all while the window is in the background.
+- After a failure the pauses grow up to 15 minutes.
+- A worktree that git cannot read rests in the same way and does not keep the others from being read.
+- A question under way is waited for, whatever is selected meanwhile, so that none is asked twice.
+
+### Groups
+
+- A group is a name such as "Work", made with a right click in the sidebar.
+- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`.
+- The daemon keeps the name with the project. <!-- sync: crates/kw-core/src/project.rs::group_name -->
+- Projects without a group come first.
+- Projects and groups stand in the order the user has dragged them into, which belongs to the look of the window, as do groups that are empty; new ones come last.
+- The keys for the next workspace follow the order on the screen and leave out what is closed.
+
+### Pictures of owners
+
+- The daemon reads from the remotes of a repository who owns it, without passwords that an address may contain; a fork with the name of its `upstream` counts as that one. <!-- sync: crates/kw-core/src/forge.rs::Forge -->
+- For repositories on github.com the window asks `https://github.com/<owner>.png` with `curl`, which is the only thing it takes from the network, and keeps the picture for a week in `avatars` in the data folder. <!-- sync: crates/kw-gui/src/faces.rs::from_github -->
+- Everybody else has the first letter of the owner or project, and a plain folder has the sign of a folder.
+
+### Status bar
+
+- On the left the plan limits of each harness, with the time until a limit is empty again, such as `2d 1h`, in whole hours, and a button that asks for them again. <!-- sync: crates/kw-core/src/limits.rs::left --> Then how many agents wait, are done, or work; a click on a number goes from one of them to the next.
+- In a narrow window the limits give way first, and the sidebar lies over the content when it is opened.
+- On the right whether the computer stays awake.
+
+### Agents tab
+
+- Trees of who works for whom in the project, with subagents below who started them.
+- A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
+
+### Questions of a run
+
+- Questions of a run that only the user can answer are counted in the status bar and answered in a dialog.
+- Nothing is chosen at first, so Enter alone never answers. <!-- sync: crates/kw-gui/src/questions.rs::Question -->
+
+### Notifications
+
+- Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
+- A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
+
+## Dialogs
+
+### The keyboard
+
+- Dialogs have the keyboard for themselves.
+- Shortcuts of the window do nothing meanwhile, and nothing that happens behind them takes the keyboard away.
+- An answer that arrives after its dialog was closed never touches the next one; a failure is then told above the terminals.
+- In those that can appear while the user types, Enter does nothing before they have chosen the button with Tab, which works half a second after the dialog has appeared.
+- Arrows choose nothing there, because programs in terminals use them. <!-- sync: crates/kw-gui/src/dialogs.rs::needs_choice -->
+
+### Forms
+
+- A new worktree gets its name, base, agent, and first prompt in one dialog, and the base is chosen from the branches there are. <!-- sync: crates/kw-gui/src/forms.rs::NewTree -->
+- Prompts can have several lines: Enter starts, Shift+Enter begins a line.
+- A pull request begins with a title and a text made from the commits, or with the template of the project. <!-- sync: crates/kw-core/src/pull_request.rs::draft -->
+- What was written into a form that is closed is there again when it is opened the next time for the same project or worktree. <!-- sync: crates/kw-gui/src/forms.rs::Kept -->
+- Who closes the one of a new worktree while it is made stays where they are, and the agent starts there all the same.
+
+## Look
+
+### Icons
+
+- Icons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
+- Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
+
+### Motion
+
+- The mark of a working agent breathes, about once in three seconds, and besides the cursor nothing else moves by itself. <!-- sync: crates/kw-gui/src/motion.rs::breath --> It is drawn ten times a second, only while an agent works and the window is in front.
+- When the system asks for less motion, which is looked up each time the window comes to the front, it stands still: on macOS "Reduce motion", on Linux `enable-animations` of GNOME.
+
+### Errors of the libraries that draw
+
+- Errors of the libraries that draw go to the standard error of `killerwhale`.
+- A window that stays black would tell nothing otherwise.
+
+## Working on the window
+
+### Tests
+
+- Tests draw into a picture without a screen, so they never open a window.
+- With `KW_GUI_SHOTS=<folder>` they leave the pictures there, and with `KW_GUI_DARK=1` also those of the dark theme.
+- Tests that count requests fail then, because new colors make the window ask again.
+
+### Trying it out
+
+- `cargo run -p kw-gui --example hidden` opens a real window that is never shown and takes no focus.
+- `cargo run --release -p kw-gui --example measure` measures time and memory against a real daemon in a temporary home, without a screen; build `kw` with `--release` before.
+
+## Measurements
+
+`measure 40` on an Apple computer with 15 cores that had other work to do, 2026-12-24. The window draws without a screen, so what the graphics driver needs for a real one comes on top.
+
+| What | Result |
+| --- | --- |
+| Daemon started and window ready | 63 to 105 ms |
+| Memory after the start | Window 79 MiB, of which about 60 MiB were given back during the rounds below (by whom was not looked into); daemon 5 MiB |
+| 64 MiB of output into a terminal that is shown | 0.6 to 0.8 s, and 2.8 s once while other programs were busy. The window did not answer for 4 ms at most |
+| 20 terminals with full history | Window 34 MiB, daemon 171 MiB, which is less than 9 MiB for each |
+| The same opened and closed 40 times | Memory after closing stays level after the first ten rounds: window 27 MiB, daemon 36 MiB |
+| Longest time the window did not answer while showing terminals with full history | 7 ms, and below 2 ms in half of the turns |
+| One quiet terminal, with 670 programs on the computer | The daemon uses 0.6 % of one core. It starts no other program for that, except `ps` once a minute for programs of other users |

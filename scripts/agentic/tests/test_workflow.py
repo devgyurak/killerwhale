@@ -932,6 +932,18 @@ class DocMarkers(unittest.TestCase):
         self.assertEqual(report.unmapped, ["crates/b/src/lib.rs"])
 
 
+    def test_given_rule_with_a_folder_when_reporting_then_any_doc_in_it_counts_and_nothing_else(self) -> None:
+        doc_map = doc_sync.DocMap(("crates/**",), (), (doc_sync.Rule(("crates/**",), ("docs/design/",), ""),))
+        code = "crates/a/src/lib.rs"
+        inside = ("agents.md", "picture.png", "old/agents.md", "empty.md", "gone.md")
+        others = ("docs/designs.md", *(f"docs/design/{name}" for name in inside))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)), patch.object(doc_sync, "verify", return_value=[]):
+            for other in others[:-1]:
+                (Path(tmp) / other).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / other).write_text("" if "empty" in other else "Text\n", encoding="utf-8")
+            enough = [other for other in others if not doc_sync.build_report([code, other], doc_map, {}, {}).missing]
+        self.assertEqual(enough, ["docs/design/agents.md"])
+
     def test_given_marker_between_two_inline_codes_when_verifying_then_mismatch_is_found(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
             (Path(tmp) / "a.rs").write_text("const MAX: usize = 8;\n", encoding="utf-8")
@@ -2060,6 +2072,32 @@ class ScratchRepo(unittest.TestCase):
         self.assertEqual(self.script(*check).returncode, 1)
         self.git("commit", "-q", "--allow-empty", "-m", "docs: ack\n\nDocs-Ack: docs/agentic-workflow.md: checked")
         self.assertEqual(self.script(*check).returncode, 0)
+
+    def test_given_code_mapped_to_a_folder_when_a_page_or_a_trailer_follows_then_only_code_before_it_is_covered(self) -> None:
+        doc_map, page = self.repo / "docs/doc-map.toml", self.repo / "docs/pages/a.md"
+        rule = '\n[[rule]]\ncode = ["crates/kw-new/**"]\ndocs = ["docs/pages/"]\n'
+        doc_map.write_text(doc_map.read_text(encoding="utf-8") + rule, encoding="utf-8")
+        page.parent.mkdir()
+        page.write_text("One\n", encoding="utf-8")
+        self.commit("docs: a page")
+        base = self.git("rev-parse", "HEAD").strip()
+        code = self.repo / "crates/kw-new/src/lib.rs"
+        code.parent.mkdir(parents=True)
+        steps = (
+            ("feat: a", code, "// 1\n", 1),
+            ("docs: a", page, "Two\n", 0),
+            ("feat: b", code, "// 2\n", 1),
+            ("docs: b\n\nDocs-Ack: docs/pages/: the same", page.with_name("b.png"), "x", 0),
+            ("feat: c", code, "// 3\n", 1),
+        )
+        for message, path, text, returncode in steps:
+            path.write_text(text, encoding="utf-8")
+            self.commit(message)
+            with self.subTest(message):
+                self.assertEqual(self.script("scripts/agentic/doc_sync.py", "check", "--range", f"{base}..HEAD").returncode, returncode)
+        code.write_text("// 4\n", encoding="utf-8")
+        self.script("scripts/agentic/doc_sync.py", "ack", "docs/pages/", "--reason", "the same")
+        self.assertEqual(self.script("scripts/agentic/doc_sync.py", "check", "--working").returncode, 0)
 
     def test_given_undone_change_after_the_doc_edit_when_checking_range_then_it_needs_no_doc(self) -> None:
         target, other = self.repo / "scripts/agentic/orca_ref.sh", self.repo / "scripts/agentic/cross_review.sh"

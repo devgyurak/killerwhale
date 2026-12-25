@@ -1,6 +1,6 @@
 //! What the user has allowed agents to do with other applications.
 
-use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div};
 use kw_app::api::{Reply, Request};
 use kw_core::computer::{Answer, Ask, Grant, Permissions};
 use kw_core::graph::NodeState;
@@ -8,7 +8,7 @@ use kw_core::graph::NodeState;
 use crate::dialogs::Modal;
 use crate::link::off_thread;
 use crate::shell::Shell;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 #[derive(Default)]
 pub(crate) struct Allowed {
@@ -88,7 +88,7 @@ impl Shell {
                 Grant::NotGranted => (NodeState::Stopped, "not allowed"),
                 Grant::NotNeeded => (NodeState::Done, "needs no permission here"),
             };
-            let row = div().flex().items_center().gap(px(8.0)).py(px(5.0)).child(palette.mark(state));
+            let row = div().flex().items_center().gap(dp(8.0)).py(dp(5.0)).child(palette.mark(state));
             row.child(div().flex_1().child(what)).child(div().text_color(palette.dim).child(text))
         };
         let rows = open.known.as_ref().map(|known| {
@@ -107,7 +107,7 @@ impl Shell {
         } else {
             let close = self.button("close", "Close", false, cx);
             let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
-            div().flex().justify_end().pt(px(6.0)).child(close)
+            div().flex().justify_end().pt(dp(6.0)).child(close)
         };
         Self::sheet("Computer use")
             .child(

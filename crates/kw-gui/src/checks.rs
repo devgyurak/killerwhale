@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kw_app::api::Request;
 use kw_core::evidence::{Card, CheckPlan, Ending, Stage, Standing, Swap, USUAL_MINUTES};
@@ -14,7 +14,7 @@ use kw_core::project::ProjectKind;
 use crate::dialogs::{Field, Modal};
 use crate::outcomes::Tone;
 use crate::shell::Shell;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// How a project is checked, as it is being written.
 pub(crate) struct CheckForm {
@@ -183,9 +183,9 @@ impl Shell {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
-        let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
+        let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
         let tick = tick.when(is_on, |tick| tick.bg(palette.text));
-        let line = div().id(id).flex().items_center().gap(px(8.0)).cursor_pointer().child(tick).child(label);
+        let line = div().id(id).flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick).child(label);
         line.on_click(cx.listener(move |shell, _, _, cx| {
             if let Some(Modal::Check(open)) = &mut shell.modal {
                 flip(open);
@@ -198,7 +198,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let projects = &self.store.read(cx).state.projects;
         let name = projects.iter().find(|project| project.id == open.project).map(|project| project.name.clone());
-        let title = format!("How to check {}", name.unwrap_or_default());
+        let title = format!("Test command of {}", name.unwrap_or_default());
         let about = "Runs in your account at the top of the worktree, with the code that agents wrote there.";
         let about = div().text_size(theme::SMALL).text_color(palette.dim).child(about);
         let auto = "Check when an agent has finished";
@@ -250,9 +250,9 @@ impl Shell {
             let run = link("check", "Check now");
             run.on_click(cx.listener(move |shell, _, window, cx| shell.check_worktree(&own, window, cx)))
         });
-        let head = div().flex().gap(px(12.0)).child(div().flex_1().text_color(color).child(label));
+        let head = div().flex().gap(dp(12.0)).child(div().flex_1().text_color(color).child(label));
         let words = card.iter().flat_map(in_words).map(|line| div().text_color(palette.dim).child(line));
-        let lines = div().flex().flex_col().pl(px(28.0)).text_size(theme::SMALL);
+        let lines = div().flex().flex_col().pl(dp(28.0)).text_size(theme::SMALL);
         lines.child(head.children(output).children(run)).children(words)
     }
 }

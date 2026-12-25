@@ -1,12 +1,13 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
-use kw_app::api::{Failure, FailureKind, Reply, Request, State};
+use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
@@ -14,6 +15,7 @@ use kw_core::layout::Layout;
 use kw_core::notes::Note;
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
+use kw_core::settings::Settings;
 use kw_core::ui::Ui;
 
 use crate::link::{Shared, off_thread};
@@ -56,6 +58,13 @@ pub struct Store {
     pub state: State,
     pub connection: Connection,
     pub ui: Ui,
+    /// What the user has chosen, also what the daemon has not heard yet.
+    pub settings: Settings,
+    /// The settings the daemon has told, or taken from us.
+    settled: Settings,
+    settings_revision: u64,
+    /// The change of settings that the daemon has not answered yet, from and to.
+    sent_settings: Option<(Settings, Settings)>,
     /// The stored look has arrived. Before that it must not be overwritten.
     is_ready: bool,
     is_loading: bool,
@@ -176,6 +185,10 @@ impl Store {
             state: State::default(),
             connection: Connection::Opening,
             ui: Ui::default(),
+            settings: Settings::default(),
+            settled: Settings::default(),
+            settings_revision: 0,
+            sent_settings: None,
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
@@ -209,10 +222,13 @@ impl Store {
         match update {
             Update::State(state) => {
                 self.follow_groups(&state);
+                let known = std::mem::take(&mut self.state.settings);
                 self.state = *state;
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.connection = Connection::Live;
+                let view = std::mem::replace(&mut self.state.settings, known);
+                self.settle(view);
                 self.remember();
                 if self.is_ready {
                     self.arrange();
@@ -220,7 +236,11 @@ impl Store {
                     self.load(cx);
                 }
             }
-            Update::Lost(why) => self.connection = Connection::Lost(why.message),
+            Update::Lost(why) => {
+                self.connection = Connection::Lost(why.message);
+                // The next daemon counts from the beginning.
+                self.settings_revision = 0;
+            }
         }
         cx.notify();
     }
@@ -422,6 +442,80 @@ impl Store {
             let _ = self.send_ui().recv_timeout(time);
         }
         self.is_kept()
+    }
+
+    /// Takes over what counts for the daemon, except where the user has just chosen something else here.
+    fn settle(&mut self, view: SettingsView) {
+        // An answer can be faster than the state that was made before it.
+        if view.revision >= self.settings_revision {
+            self.settings_revision = view.revision;
+            self.settings = match &self.sent_settings {
+                // The view may be from before that change, or from after it.
+                Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
+                None => view.settings.with_changes(&self.settled, &self.settings),
+            };
+            self.settled = view.settings.clone();
+            self.state.settings = view;
+        }
+    }
+
+    /// Counts at once here, and as soon as the daemon has it in the file.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        cx.notify();
+        self.send_settings(cx);
+    }
+
+    /// One change after the other, so that an older one never comes last.
+    fn send_settings(&mut self, cx: &mut Context<Self>) {
+        if self.sent_settings.is_some() || self.settings == self.settled {
+            return;
+        }
+        let (from, to) = (self.settled.clone(), self.settings.clone());
+        self.sent_settings = Some((from.clone(), to.clone()));
+        let reply = self.request(Request::ChangeSettings { from: from.clone().into(), to: to.clone().into() }, cx);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            // An error means that the window is gone.
+            let _ = store.update(cx, |store, cx| {
+                store.sent_settings = None;
+                match reply {
+                    Ok(Reply::Settings(view)) => {
+                        store.settled = store.settled.with_changes(&from, &to);
+                        store.settle(*view);
+                        store.send_settings(cx);
+                    }
+                    Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the settings were not changed"))),
+                    Err(failure) => {
+                        // What does not stay must not look as if it did.
+                        store.settings = store.settled.clone();
+                        cx.emit(Trouble(failure));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the file with the settings where the user edits such files. The daemon makes it when there is none.
+    pub fn open_settings(&self, cx: &mut Context<Self>) {
+        let same = self.settled.clone();
+        let reply = self.request(Request::ChangeSettings { from: same.clone().into(), to: same.into() }, cx);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            // An error means that the window is gone.
+            let _ = store.update(cx, |store, cx| match reply {
+                Ok(Reply::Settings(view)) => cx.open_with_system(Path::new(&view.file)),
+                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon gave no answer"))),
+                // One that cannot be read is what the user wants to repair.
+                Err(_) if Path::new(&store.state.settings.file).exists() => {
+                    cx.open_with_system(Path::new(&store.state.settings.file));
+                }
+                Err(failure) => cx.emit(Trouble(failure)),
+            });
+        })
+        .detach();
     }
 
     /// Asks for something and tells the user when it fails.

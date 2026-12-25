@@ -15,25 +15,26 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Content, Tab};
+use kw_core::layout::{Axis, Content, Node, Tab};
 use kw_core::notes::Note;
 use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
-use kw_core::ui::{Draft, FilesUi, FirstSteps, TerminalLook, Ui};
+use kw_core::settings::Settings;
+use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::NextDecision;
+use kw_gui::shell::{LargerText, NextDecision, UsualText};
 use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
+use support::desk::{Desk, busy, chosen, desk, desk_of, desk_with, facts, opening, selected, session, state};
 use support::{shot, wait_for};
 
 fn creates(request: &Request, wanted: &str, called: &str) -> bool {
@@ -1268,6 +1269,119 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
     assert_eq!(desk.parts(), [vec!["se_1", "se_2"], vec!["se_9"]]);
 }
 
+/// Middles of what stands on the right of the title bar.
+const MORE: (f32, f32) = (848.0, 17.0);
+const PANEL: (f32, f32) = (1156.0, 17.0);
+
+/// Chooses the nth entry of the menu beside the button for agents.
+fn make(desk: &mut Desk, nth: usize) {
+    desk.click(MouseButton::Left, MORE.0, MORE.1);
+    shot(&mut desk.cx, desk.window.into(), "title-bar-menu");
+    for _ in 0..nth {
+        desk.press("down", "down");
+    }
+    desk.press("enter", "enter");
+}
+
+/// How the window is split.
+fn axis(desk: &Desk) -> Option<Axis> {
+    desk.store.read_with(&desk.cx, |store, _| match store.layout()?.root {
+        Node::Split { axis, .. } => Some(axis),
+        Node::Group(_) => None,
+    })
+}
+
+#[rstest]
+#[case::right(2, Axis::Row)]
+#[case::down(3, Axis::Column)]
+fn given_menu_beside_the_agent_when_choosing_a_split_then_a_terminal_is_on_that_side(
+    #[case] nth: usize,
+    #[case] expected: Axis,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.starts("se_9");
+
+    // When
+    make(&mut desk, nth);
+    desk.opened("se_9");
+
+    // Then
+    assert_eq!(axis(&desk), Some(expected));
+    assert_eq!(desk.parts(), [vec!["se_1", "se_2"], vec!["se_9"]]);
+}
+
+#[rstest]
+#[case::changes(("cmd-shift-g", "ctrl-shift-g"), Side::Changes)]
+#[case::files(("cmd-shift-e", "ctrl-shift-e"), Side::Files)]
+fn given_panel_that_its_own_key_has_hidden_when_pressing_the_key_for_any_panel_then_it_is_there_again(
+    #[case] (mac, other): (&'static str, &'static str),
+    #[case] expected: Side,
+) {
+    // Given
+    let mut desk = desk(Ui { last_side: Some(Side::Search), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let side = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.side);
+    desk.press(mac, other);
+    desk.press(mac, other);
+    let hidden = side(&desk);
+
+    // When
+    desk.press("cmd-l", "ctrl-shift-l");
+
+    // Then
+    assert_eq!((hidden, side(&desk)), (None, Some(expected)));
+}
+
+#[test]
+fn given_no_worktree_when_clicking_on_the_button_of_the_panel_then_it_is_kept_for_later() {
+    // Given
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { side: Some(Side::Changes), first_steps, ..Ui::default() }, nothing_yet());
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+
+    // Then
+    let sides = desk.store.read_with(&desk.cx, |store, _| (store.ui.side, store.ui.last_side));
+    assert_eq!(sides, (Some(Side::Changes), None));
+}
+
+#[test]
+fn given_smallest_window_and_long_name_of_a_project_when_clicking_on_the_button_of_the_panel_then_it_is_there() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["name"] = json!("a-project-with-a-name-of-forty-letters-x");
+    let mut desk = desk_of((640.0, 460.0), selected("ws_2"), value, |_| None);
+    desk.opened("se_1");
+    shot(&mut desk.cx, desk.window.into(), "title-bar-narrow");
+
+    // When
+    desk.click(MouseButton::Left, 616.0, 17.0);
+
+    // Then
+    assert_eq!(desk.store.read_with(&desk.cx, |store, _| store.ui.side), Some(Side::Files));
+}
+
+#[test]
+fn given_panel_with_the_changes_when_clicking_on_its_button_twice_then_it_goes_and_has_them_again() {
+    // Given
+    let mut desk = desk(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let side = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.side);
+
+    // When
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+    let hidden = side(&desk);
+    desk.click(MouseButton::Left, PANEL.0, PANEL.1);
+    shot(&mut desk.cx, desk.window.into(), "title-bar-panel");
+
+    // Then
+    assert_eq!((hidden, side(&desk)), (None, Some(Side::Changes)));
+}
+
 #[test]
 fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is_beside_and_then_a_tab_again() {
     // Given
@@ -1480,8 +1594,12 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
 }
 
+fn chooses(request: &Request, wanted: impl Fn(&Settings) -> bool) -> bool {
+    matches!(request, Request::ChangeSettings { to, .. } if wanted(to))
+}
+
 fn wears(desk: &Desk) -> TerminalLook {
-    desk.store.read_with(&desk.cx, |store, _| store.ui.terminal.clone())
+    desk.store.read_with(&desk.cx, |store, _| store.settings.terminal.clone())
 }
 
 /// The color of the terminal that is shown, beside its text.
@@ -1500,10 +1618,10 @@ fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_
     let before = ground(&mut desk, "look");
 
     // When
-    desk.click(MouseButton::Left, 832.0, 195.0);
+    desk.click(MouseButton::Left, 832.0, 242.0);
     let changed = ground(&mut desk, "look-changed");
     let look = wears(&desk);
-    desk.click(MouseButton::Left, 800.0, 254.0);
+    desk.click(MouseButton::Left, 800.0, 301.0);
     desk.press("cmd-a", "ctrl-a");
     desk.write("#0d1b2a");
     let typed = ground(&mut desk, "look-typed");
@@ -1512,7 +1630,7 @@ fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_
     // Then
     assert_eq!((before, typed), ([23, 22, 20], [13, 27, 42]));
     assert_eq!(look.background, Some(changed));
-    desk.asked("the look", |request| looks(request, |ui| ui.terminal.background == Some([13, 27, 42])));
+    desk.asked("the look", |request| chooses(request, |settings| settings.terminal.background == Some([13, 27, 42])));
 }
 
 #[test]
@@ -1531,14 +1649,58 @@ fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_an
 
     // Then
     assert_eq!((larger, wears(&desk).larger), (1, 0));
-    desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
+    desk.asked("the look", |request| chooses(request, |settings| settings.terminal.larger == 1));
+}
+
+/// In pixels, of the text that everything else is measured by.
+fn text_height(desk: &mut Desk) -> f32 {
+    desk.settle();
+    let size = desk.window.update(&mut desk.cx, |_, window, _| window.rem_size());
+    f32::from(size.unwrap())
+}
+
+#[test]
+fn given_window_when_making_its_text_larger_and_usual_again_then_the_terminal_stays_as_it_is() {
+    // Given
+    let mut desk = desk(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    desk.does(LargerText);
+    desk.does(LargerText);
+    let larger = text_height(&mut desk);
+    desk.pass(2_000);
+    desk.asked("the size", |request| chooses(request, |settings| settings.text == Some(130)));
+    shot(&mut desk.cx, desk.window.into(), "text-larger");
+    desk.does(UsualText);
+    let usual = text_height(&mut desk);
+
+    // Then
+    assert_eq!([larger, usual].map(|size| format!("{size:.1}")), ["16.9", "13.0"]);
+    assert_eq!(wears(&desk), TerminalLook::default());
+}
+
+#[test]
+fn given_size_of_the_text_from_the_last_time_when_opening_the_window_then_it_has_that_size() {
+    // Given
+    let ui = Ui { side: Some(Side::Files), ..selected("ws_2") };
+    let settings = Settings { text: Some(175), ..Settings::default() };
+
+    // When
+    let mut desk = desk(ui, chosen(settings, busy()));
+    desk.opened("se_1");
+    let size = text_height(&mut desk);
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "text-largest");
+    assert_eq!(format!("{size:.2}"), "22.75");
 }
 
 #[test]
 fn given_largest_letters_when_making_them_larger_then_they_stay() {
     // Given
     let look = TerminalLook { larger: 40, ..TerminalLook::default() };
-    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    let mut desk = desk(selected("ws_2"), chosen(Settings { terminal: look, ..Settings::default() }, busy()));
     desk.opened("se_1");
 
     // When
@@ -1554,7 +1716,7 @@ fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of
     let themes = tempfile::tempdir().unwrap();
     std::fs::write(themes.path().join("Seaweed"), "background = 102030\n").unwrap();
     let look = TerminalLook { background: Some([1, 2, 3]), ..TerminalLook::default() };
-    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    let mut desk = desk(selected("ws_2"), chosen(Settings { terminal: look, ..Settings::default() }, busy()));
     desk.opened("se_1");
     let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
     let shell = desk.shell();
@@ -1563,10 +1725,10 @@ fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of
     desk.settle();
 
     // When
-    desk.click(MouseButton::Left, 800.0, 392.0);
+    desk.click(MouseButton::Left, 800.0, 439.0);
     desk.write("sea");
     shot(&mut desk.cx, desk.window.into(), "look-theme");
-    desk.click(MouseButton::Left, 680.0, 428.0);
+    desk.click(MouseButton::Left, 680.0, 475.0);
 
     // Then
     let look = wears(&desk);
@@ -2088,4 +2250,43 @@ fn given_agent_that_a_limit_has_stopped_when_it_goes_on_later_then_the_switch_fo
 
     // Then
     desk.asked("it is turned off", |request| *request == Request::TurnComebacks { is_on: false });
+}
+
+#[test]
+fn given_settings_changed_in_the_file_when_the_daemon_tells_then_the_window_follows_and_what_is_wrong_is_said() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let mut value = chosen(Settings { text: Some(175), ..Settings::default() }, busy());
+    value["settings"]["problems"] = json!(["line 3: nothing is called colour"]);
+
+    // When
+    desk.learns(value);
+    let size = text_height(&mut desk);
+    shot(&mut desk.cx, desk.window.into(), "settings-problem");
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert_eq!(format!("{size:.2}"), "22.75");
+    assert_eq!(trouble.as_deref(), Some("settings.toml: line 3: nothing is called colour"));
+}
+
+#[test]
+fn given_settings_that_cannot_be_written_when_changing_one_then_it_is_as_before_and_the_reason_is_said() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.answers(|request| {
+        let refusal = || Failure::new(FailureKind::Unavailable, "cannot change settings.toml: line 2: no value");
+        matches!(request, Request::ChangeSettings { .. }).then(|| Err(refusal()))
+    });
+
+    // When
+    desk.does(LargerText);
+    let size = text_height(&mut desk);
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert_eq!(format!("{size:.1}"), "13.0");
+    assert_eq!(trouble.as_deref(), Some("cannot change settings.toml: line 2: no value"));
 }

@@ -811,8 +811,9 @@ impl Agents {
             // It may have ended or spoken meanwhile.
             let is_silent = |agent: &&mut Agent| agent.is_alive() && !agent.status.hooked;
             let Some(agent) = table.records.get_mut(&id).filter(is_silent) else { continue };
-            agent.conversation = Some(found);
+            let before = agent.conversation.replace(found);
             let update = record(agent);
+            lock(&self.left).extend(before.map(|before| (id, before)));
             self.save(update);
             drop(table);
             self.changes.announce();

@@ -19,6 +19,11 @@ const SETTLED: Millis = 2000;
 /// How often one is read that works on and on.
 const AGAIN: Millis = 10 * 60 * 1000;
 
+/// How long one is looked for again whose conversation is not there yet. The shell that knows where it may be can need a
+/// second try.
+const LATE: Millis = 2 * 60 * 1000;
+const NEXT_TRY: Millis = 10 * 1000;
+
 /// Where an agent works. The worktree may be gone by now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
@@ -33,11 +38,27 @@ impl Place {
     }
 }
 
+struct Watched {
+    agent: Agent,
+    /// The last one that was known.
+    place: Option<Place>,
+    /// Since when nobody knows the agent any more.
+    gone: Option<Millis>,
+    /// When it was looked for in vain.
+    tried: Option<Millis>,
+}
+
+impl Watched {
+    fn turned(&self) -> Millis {
+        self.agent.ended_at.unwrap_or(self.agent.status.since).max(self.agent.started_at)
+    }
+}
+
 pub struct Ledger {
     store: Arc<dyn Store>,
     entries: Mutex<BTreeMap<AgentId, Entry>>,
     /// The agents as they were the last time, for the last words of those that go with their terminal.
-    watched: Mutex<BTreeMap<AgentId, Agent>>,
+    watched: Mutex<BTreeMap<AgentId, Watched>>,
     /// Until when the conversations of each were read.
     reads: Mutex<BTreeMap<AgentId, Millis>>,
     /// Conversations that agents have left since they were read.
@@ -71,25 +92,35 @@ impl Ledger {
     }
 
     /// Those whose conversations have to be read now. One that has gone since the last time counts as ended.
-    pub fn due(&self, agents: Vec<Agent>, now: Millis) -> Vec<Agent> {
-        let agents: BTreeMap<_, _> = agents.into_iter().map(|agent| (agent.id.clone(), agent)).collect();
-        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = std::mem::replace(&mut *watched, agents);
-        let gone = before.into_values().filter(|agent| !watched.contains_key(&agent.id));
-        let gone: Vec<_> = gone.map(|agent| Agent { ended_at: agent.ended_at.or(Some(now)), ..agent }).collect();
-        self.all_left().retain(|id, _| watched.contains_key(id) || gone.iter().any(|agent| agent.id == *id));
+    pub fn due(&self, agents: Vec<(Agent, Option<Place>)>, now: Millis) -> Vec<(Agent, Place)> {
+        let mut watched = self.watched();
+        let mut before = std::mem::take(&mut *watched);
+        for (agent, place) in agents {
+            let (known, tried) = before.remove(&agent.id).map(|old| (old.place, old.tried)).unwrap_or_default();
+            // A worktree can go before the last words of its agent were read.
+            let place = place.or(known).or_else(|| self.place(&agent.id));
+            watched.insert(agent.id.clone(), Watched { agent, place, gone: None, tried });
+        }
+        for (id, mut old) in before {
+            let gone = *old.gone.get_or_insert(now);
+            old.agent.ended_at.get_or_insert(gone);
+            if now.saturating_sub(gone) < LATE {
+                watched.insert(id, old);
+            }
+        }
+        self.all_left().retain(|id, _| watched.contains_key(id));
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         reads.retain(|id, _| watched.contains_key(id));
         self.empty().retain(|(id, _), _| watched.contains_key(id));
-        let is_due = |agent: &Agent| {
-            let read = reads.get(&agent.id).copied().unwrap_or_default();
-            let turned = agent.ended_at.unwrap_or(agent.status.since).max(agent.started_at);
-            let is_new = read < turned.saturating_add(SETTLED);
-            (is_new && now >= turned.saturating_add(SETTLED))
-                || (agent.is_alive() && now.saturating_sub(read.max(agent.started_at)) >= AGAIN)
+        let is_due = |one: &&Watched| {
+            let read = reads.get(&one.agent.id).copied().unwrap_or_default();
+            let settled = one.turned().saturating_add(SETTLED);
+            let is_long = one.agent.is_alive() && now.saturating_sub(read.max(one.agent.started_at)) >= AGAIN;
+            one.tried.is_none_or(|tried| now.saturating_sub(tried) >= NEXT_TRY)
+                && (one.gone.is_some() || (read < settled && now >= settled) || is_long)
         };
-        let due: Vec<_> = watched.values().filter(|agent| is_due(agent)).cloned().collect();
-        gone.into_iter().chain(due).filter(|agent| agent.workspace.is_some() && agent.conversation.is_some()).collect()
+        let due = watched.values().filter(is_due).filter(|one| one.agent.conversation.is_some());
+        due.filter_map(|one| Some((one.agent.clone(), one.place.clone()?))).collect()
     }
 
     /// Changes what is known about an agent, and saves it. Tells whether anything is different.
@@ -130,9 +161,31 @@ impl Ledger {
     }
 
     /// Notes that an agent does not have to be read again before it does something.
-    pub fn was_read(&self, agent: &AgentId, now: Millis) {
-        self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(agent.clone(), now);
-        self.all_left().remove(agent);
+    pub fn was_read(&self, id: &AgentId, now: Millis) {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), now);
+        self.all_left().remove(id);
+        let mut watched = self.watched();
+        if watched.get(id).is_some_and(|one| one.gone.is_some()) {
+            watched.remove(id);
+        } else if let Some(one) = watched.get_mut(id) {
+            one.tried = None;
+        }
+    }
+
+    /// A conversation of the agent was not there. It may only be late.
+    pub fn was_missing(&self, id: &AgentId, now: Millis) {
+        let mut watched = self.watched();
+        let Some(one) = watched.get_mut(id) else { return };
+        one.tried = Some(now);
+        let is_late = now.saturating_sub(one.turned()) < LATE;
+        drop(watched);
+        if !is_late {
+            self.was_read(id, now);
+        }
+    }
+
+    fn watched(&self) -> MutexGuard<'_, BTreeMap<AgentId, Watched>> {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// An agent goes on in another conversation than this one, which has to be read once more.

@@ -6,9 +6,8 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
@@ -27,7 +26,7 @@ use kw_core::ui::{StartsWith, TerminalLook};
 use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::checks::CheckForm;
-use crate::commands::{COMMANDS, Switches};
+use crate::commands::{COMMANDS, Command, Switches};
 use crate::costs::Costs;
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
@@ -39,8 +38,9 @@ use crate::palette::search;
 use crate::permissions::Allowed;
 use crate::questions::Question;
 use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
+use crate::shortcuts::KeysForm;
 use crate::store::state_of;
-use crate::theme::{self, Palette, doing};
+use crate::theme::{self, Palette, doing, dp};
 use crate::turns::TurnsForm;
 use crate::welcome::Welcome;
 
@@ -48,7 +48,12 @@ const MOST_FOUND: usize = 12;
 /// Height of a line of the palette.
 const ENTRY: f32 = 30.0;
 /// So long it takes to see that a dialog has appeared.
-const NOTICED: Duration = Duration::from_millis(500);
+/// Room above most dialogs.
+const ABOVE: f32 = 96.0;
+/// A list in a dialog, and all that a dialog has around it. Below the least of a list the whole dialog scrolls.
+const LIST: (f32, f32) = (420.0, 200.0);
+const LEAST_LIST: f32 = 120.0;
+pub(crate) const NOTICED: Duration = Duration::from_millis(500);
 
 /// A line of text, and what happens when something is typed into it.
 pub(crate) struct Field {
@@ -68,6 +73,7 @@ pub(crate) enum Modal {
     Check(Box<CheckForm>),
     Turns(Box<TurnsForm>),
     Handover(Box<HandoverForm>),
+    Keys(Box<KeysForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -94,6 +100,8 @@ pub(crate) enum Modal {
         prompt: Text,
         /// What it is told as well.
         notes: Vec<Note>,
+        /// The task as we have written it, for an agent that puts two sides together.
+        offered: Option<String>,
     },
     Palette {
         query: Field,
@@ -112,6 +120,11 @@ pub(crate) enum Modal {
     /// What somebody new is asked.
     Welcome(Box<Welcome>),
     Computer(Allowed),
+    /// Whether agents report through their settings.
+    Hooks {
+        /// None until the user has gone to one.
+        chosen: Option<usize>,
+    },
     Decision(Question),
     /// Takes a project out of the list.
     Forget(ProjectId),
@@ -208,7 +221,8 @@ impl Modal {
             Self::Unsaved { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
-            Self::Palette { .. } | Self::Archives | Self::Costs(_) | Self::Look { .. } => true,
+            Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
+            Self::Costs(_) | Self::Look { .. } => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -255,7 +269,7 @@ impl Entry {
 enum Does {
     Workspace(WorkspaceId),
     Agent(AgentId),
-    Command(fn() -> Box<dyn Action>),
+    Command(&'static Command),
 }
 
 /// `one` is what it is called when there is one of it.
@@ -428,7 +442,7 @@ impl Shell {
         self.brief(workspace, Some((Some(kind), prompt)), notes, window, cx);
     }
 
-    fn brief(
+    pub(crate) fn brief(
         &mut self,
         workspace: WorkspaceId,
         before: Option<(Option<AgentKind>, String)>,
@@ -442,14 +456,15 @@ impl Shell {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
-        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
+        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes, offered: None }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
+        self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
         cx.spawn(async move |shell, cx| {
             let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).ui.starts_with);
+                let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).settings.starts_with);
                 if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
                     // Whoever was quicker with the arrows has nothing to choose from yet.
                     *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);
@@ -554,8 +569,8 @@ impl Shell {
             text: command.name.into(),
             detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
             state: None,
-            keys: Kbd::binding_for_action((command.does)().as_ref(), None, window),
-            does: Does::Command(command.does),
+            keys: Kbd::binding_for_action(command.action().as_ref(), None, window),
+            does: Does::Command(command),
         });
         let entries: Vec<_> = agents.chain(workspaces).chain(commands).collect();
         let hint = "Go to an agent or a worktree, or run a command. Only commands: >";
@@ -625,6 +640,12 @@ impl Shell {
 
     /// Enter, or the button that does it.
     pub(crate) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An agent may have begun there since the dialog was opened, which says so by now.
+        if let Some(Modal::Agent { workspace, offered: Some(_), .. }) = &self.modal
+            && self.hindrance(workspace, cx).is_some()
+        {
+            return;
+        }
         match &mut self.modal {
             Some(Modal::Worktree(_)) => self.accept_worktree(window, cx),
             Some(Modal::Pull(_)) => self.accept_pull(window, cx),
@@ -684,7 +705,7 @@ impl Shell {
                     }
                 }
             }
-            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes }) => {
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes, .. }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
                 let briefing = Briefing { kind, workspace: workspace.clone(), prompt: text, notes: notes.clone() };
@@ -702,7 +723,7 @@ impl Shell {
                         self.focus_tab(window, cx);
                     }
                     Does::Agent(id) => self.show_agent(&id, window, cx),
-                    Does::Command(action) => window.dispatch_action(action(), cx),
+                    Does::Command(command) => window.dispatch_action(command.action(), cx),
                 }
             }
             Some(Modal::Forget(project)) => {
@@ -745,6 +766,8 @@ impl Shell {
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
+            Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
+            Some(Modal::Keys(_)) => self.accept_keys(window, cx),
             Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
@@ -923,7 +946,20 @@ impl Shell {
             }
             return true;
         }
+        let keys = self.count_keys(cx);
+        if let Some(Modal::Keys(form)) = &mut self.modal {
+            form.step(step, keys);
+            self.reveal_keys(cx);
+            cx.notify();
+            return true;
+        }
+        let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
+            Some(Modal::Hooks { chosen }) => {
+                // The first step goes to one of the ends.
+                let ends = if step < 0 { 0 } else { hooks.saturating_sub(1) };
+                (chosen.get_or_insert(ends), hooks)
+            }
             Some(Modal::Palette { at, found, .. }) => (at, found.len()),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
@@ -948,7 +984,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let palette = Palette::get(cx);
         let button =
-            div().id(id).flex_none().px(px(12.0)).py(px(5.0)).border_1().rounded(theme::ROUND).cursor_pointer();
+            div().id(id).flex_none().px(dp(12.0)).py(dp(5.0)).border_1().rounded(theme::ROUND).cursor_pointer();
         if is_main {
             button.bg(palette.text).border_color(palette.text).text_color(palette.ground).child(label)
         } else {
@@ -960,6 +996,8 @@ impl Shell {
     pub(crate) fn modal(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let palette = Palette::get(cx);
         let modal = self.modal.as_ref()?;
+        let left = window.viewport_size().height - theme::pixels(ABOVE + LIST.1, cx);
+        let high = left.max(theme::pixels(LEAST_LIST, cx)).min(theme::pixels(LIST.0, cx));
         let content = match modal {
             Modal::Worktree(open) => self.worktree_question(open, cx),
             Modal::Pull(open) => self.pull_question(open, cx),
@@ -973,8 +1011,9 @@ impl Shell {
             Modal::Name { what, field, is_busy, error } => {
                 self.name_question(what, field, *is_busy, error.as_deref(), cx)
             }
-            Modal::Agent { workspace, kinds, chosen, prompt, notes } => {
-                self.agent_question(workspace, kinds, *chosen, prompt, notes.len(), cx)
+            Modal::Agent { workspace, kinds, chosen, prompt, notes, offered } => {
+                let hindrance = offered.as_ref().and_then(|_| self.hindrance(workspace, cx));
+                self.agent_question(workspace, (kinds, *chosen), prompt, notes.len(), hindrance, cx)
             }
             Modal::Palette { query, entries, found, at, scroll } => {
                 self.palette_list(query, entries, found, *at, scroll, cx)
@@ -984,6 +1023,8 @@ impl Shell {
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Computer(open) => self.permissions_sheet(open, cx),
+            Modal::Hooks { chosen } => self.hooks_sheet(*chosen, high, cx),
+            Modal::Keys(form) => self.keys_sheet(form, high, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1034,7 +1075,7 @@ impl Shell {
         // Whoever changes the look wants to see the terminals meanwhile.
         let is_look = matches!(modal, Modal::Look { .. });
         let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
-        let above = px(if is_welcome { 64.0 } else { 96.0 });
+        let above = theme::pixels(if is_welcome { 64.0 } else { ABOVE }, cx);
         let sheet = div()
             .id("modal")
             .occlude()
@@ -1045,8 +1086,12 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &PreviousChoice, window, cx| shell.step_with_tab(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &NextRow, window, cx| shell.step_row(1, window, cx)))
             .on_action(cx.listener(|shell, _: &PreviousRow, window, cx| shell.step_row(-1, window, cx)))
-            .w(px(if is_welcome { 700.0 } else { 520.0 }))
-            .max_h(window.viewport_size().height - above - px(24.0))
+            .w(dp(match modal {
+                Modal::Welcome(_) => 700.0,
+                Modal::Keys(_) => 640.0,
+                _ => 520.0,
+            }))
+            .max_h(window.viewport_size().height - above - theme::pixels(24.0, cx))
             .flex()
             .flex_col()
             .bg(palette.panel)
@@ -1061,7 +1106,7 @@ impl Shell {
                 if is_list {
                     return sheet.child(content);
                 }
-                let content = div().p(px(if is_welcome { 28.0 } else { 18.0 })).child(content);
+                let content = div().p(dp(if is_welcome { 28.0 } else { 18.0 })).child(content);
                 sheet.child(div().id("modal-content").min_h_0().overflow_y_scroll().child(content))
             });
         Some(
@@ -1073,7 +1118,7 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .flex()
-                .map(|ground| if is_look { ground.justify_end().pr(px(24.0)) } else { ground.justify_center() })
+                .map(|ground| if is_look { ground.justify_end().pr(dp(24.0)) } else { ground.justify_center() })
                 .items_start()
                 .pt(above)
                 .when(!is_look, |ground| ground.bg(gpui::black().opacity(if palette.is_dark { 0.45 } else { 0.2 })))
@@ -1087,7 +1132,7 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(dp(12.0))
             .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
     }
 
@@ -1097,8 +1142,8 @@ impl Shell {
         div()
             .flex()
             .justify_end()
-            .gap(px(8.0))
-            .pt(px(6.0))
+            .gap(dp(8.0))
+            .pt(dp(6.0))
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.turn_away(window, cx))))
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))))
     }
@@ -1118,8 +1163,8 @@ impl Shell {
         let buttons = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .pt(px(6.0))
+            .gap(dp(8.0))
+            .pt(dp(6.0))
             .child(hint)
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
@@ -1131,12 +1176,12 @@ impl Shell {
         let input = div().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
         let input = input.child(Input::new(&field.input).appearance(false).bordered(false));
         let label = div().text_size(theme::SMALL).text_color(palette.dim).child(label);
-        div().flex().flex_col().gap(px(4.0)).child(label).child(input)
+        div().flex().flex_col().gap(dp(4.0)).child(label).child(input)
     }
 
     pub(crate) fn problem(error: Option<&str>, palette: Palette) -> Option<Div> {
         let error = error?.to_owned();
-        let row = div().flex().items_start().gap(px(8.0));
+        let row = div().flex().items_start().gap(dp(8.0));
         Some(row.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(error)))
     }
 
@@ -1170,7 +1215,7 @@ impl Shell {
                 .id(id)
                 .flex_1()
                 .min_w_0()
-                .p(px(10.0))
+                .p(dp(10.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
@@ -1188,7 +1233,7 @@ impl Shell {
         let keep = "Keeps a copy of everything that is not committed, and can be restored.";
         let choices = div()
             .flex()
-            .gap(px(8.0))
+            .gap(dp(8.0))
             .child(choice("archive", RemovalMode::Archive, "Archive", keep))
             .child(choice("delete", RemovalMode::Delete, "Delete", "Nothing brings it back."));
         let blockers = if mode == RemovalMode::Archive { &plans.archive } else { &plans.delete };
@@ -1198,12 +1243,12 @@ impl Shell {
             .enumerate()
             .map(|(at, blocker)| {
                 let (blocker, text) = (*blocker, describe(*blocker, &plans.facts));
-                let row = div().id(("blocker", at)).flex().items_center().gap(px(8.0));
+                let row = div().id(("blocker", at)).flex().items_center().gap(dp(8.0));
                 if blocker.is_absolute() {
                     return row.child(palette.mark(NodeState::Failed)).child(div().flex_1().child(text));
                 }
                 let is_agreed = confirmed.contains(&blocker);
-                let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
+                let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
                 let tick = tick.when(is_agreed, |tick| tick.bg(palette.text));
                 row.cursor_pointer().child(tick).child(div().flex_1().child(text)).on_click(cx.listener(
                     move |shell, _, _, cx| {
@@ -1262,8 +1307,8 @@ impl Shell {
                     let input = field.input.clone();
                     let row = div()
                         .id(("group", at))
-                        .px(px(10.0))
-                        .py(px(4.0))
+                        .px(dp(10.0))
+                        .py(dp(4.0))
                         .border_1()
                         .rounded(theme::ROUND)
                         .border_color(palette.line);
@@ -1275,7 +1320,7 @@ impl Shell {
                     )
                 });
                 Self::sheet(format!("Group of {name}"))
-                    .child(div().flex().flex_wrap().gap(px(6.0)).children(known))
+                    .child(div().flex().flex_wrap().gap(dp(6.0)).children(known))
                     .child(self.labelled("Group", field, cx))
                     .child(small("Projects with the same group stand together. Leave it empty for none."))
             }
@@ -1287,10 +1332,10 @@ impl Shell {
     fn agent_question(
         &self,
         workspace: &WorkspaceId,
-        kinds: &[AgentKind],
-        chosen: usize,
+        (kinds, chosen): (&[AgentKind], usize),
         prompt: &Text,
         notes: usize,
+        hindrance: Option<&'static str>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = Palette::get(cx);
@@ -1304,7 +1349,7 @@ impl Shell {
                 },
             ))
         });
-        let rows = div().flex().flex_wrap().gap(px(6.0)).children(rows);
+        let rows = div().flex().flex_wrap().gap(dp(6.0)).children(rows);
         let workspaces = &self.store.read(cx).state.workspaces;
         let place = workspaces.iter().find(|w| w.id == *workspace).map(|w| w.name.clone()).unwrap_or_default();
         Self::sheet(format!("Start an agent in {place}"))
@@ -1315,7 +1360,9 @@ impl Shell {
                 let notes = if notes == 1 { "your note".to_owned() } else { format!("your {notes} notes") };
                 div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
             }))
-            .child(self.buttons("Start", !kinds.is_empty(), cx))
+            .children(kinds.get(chosen).and_then(|kind| self.hooks_remark(*kind, cx)))
+            .children(hindrance.map(|why| div().text_color(palette.danger).child(why)))
+            .child(self.buttons("Start", !kinds.is_empty() && hindrance.is_none(), cx))
             .into_any_element()
     }
 
@@ -1335,27 +1382,27 @@ impl Shell {
         let rows = found.iter().filter_map(|at| entries.get(*at)).enumerate().map(|(at, entry)| {
             let part = Some(entry.section()).filter(|part| has_parts && last.replace(*part) != Some(*part));
             let part = part.map(|part| {
-                let part = div().px(px(14.0)).pt(px(8.0)).pb(px(3.0)).child(part);
+                let part = div().px(dp(14.0)).pt(dp(8.0)).pb(dp(3.0)).child(part);
                 part.text_size(theme::SMALL).text_color(palette.faint)
             });
             let row = div()
                 .id(("entry", at))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .h(px(ENTRY))
-                .mx(px(6.0))
-                .px(px(8.0))
+                .gap(dp(8.0))
+                .h(dp(ENTRY))
+                .mx(dp(6.0))
+                .px(dp(8.0))
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .map(|row| if at == chosen { row.bg(palette.selected) } else { row.hover(|s| s.bg(palette.hover)) })
                 .children(entry.state.map(|(state, _)| palette.mark(state)))
-                .children(entry.state.map(|(_, kind)| icon(icon_of(kind), px(13.0), palette.text)))
+                .children(entry.state.map(|(_, kind)| icon(icon_of(kind), dp(13.0), palette.text)))
                 .child(div().flex_1().min_w_0().truncate().text_ellipsis_middle().child(entry.text.clone()))
                 .child(
                     div()
                         .min_w_0()
-                        .max_w(px(260.0))
+                        .max_w(dp(260.0))
                         .truncate()
                         .text_ellipsis_middle()
                         .text_size(theme::SMALL)
@@ -1372,12 +1419,12 @@ impl Shell {
             div().flex_none().flex().flex_col().children(part).child(row)
         });
         let rows: Vec<_> = rows.collect();
-        let field = div().flex_none().px(px(6.0)).py(px(4.0)).border_b_1().border_color(palette.line);
+        let field = div().flex_none().px(dp(6.0)).py(dp(4.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
-        let nothing = found.is_empty().then(|| div().p(px(14.0)).text_color(palette.dim).child("Nothing like this"));
-        let list = div().id("entries").min_h_0().flex().flex_col().max_h(px(ENTRY * 14.0)).overflow_y_scroll();
+        let nothing = found.is_empty().then(|| div().p(dp(14.0)).text_color(palette.dim).child("Nothing like this"));
+        let list = div().id("entries").min_h_0().flex().flex_col().max_h(dp(ENTRY * 14.0)).overflow_y_scroll();
         let list = list.track_scroll(scroll).children(rows).children(nothing);
-        div().min_h_0().flex().flex_col().child(field).child(list.py(px(6.0))).into_any_element()
+        div().min_h_0().flex().flex_col().child(field).child(list.py(dp(6.0))).into_any_element()
     }
 
     fn unsaved_question(&self, path: &Path, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> AnyElement {
@@ -1389,8 +1436,8 @@ impl Shell {
         let buttons = div()
             .flex()
             .justify_end()
-            .gap(px(8.0))
-            .pt(px(6.0))
+            .gap(dp(8.0))
+            .pt(dp(6.0))
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
             .child(lose.on_click(cx.listener(|shell, _, window, cx| shell.finish_closing(false, window, cx))))
             .child(save.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
@@ -1419,14 +1466,14 @@ impl Shell {
                 .id(("name", at))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .h(px(30.0))
-                .mx(px(6.0))
-                .px(px(8.0))
+                .gap(dp(10.0))
+                .h(dp(30.0))
+                .mx(dp(6.0))
+                .px(dp(8.0))
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .when(at == chosen, |row| row.bg(palette.selected))
-                .child(div().flex_none().max_w(px(280.0)).truncate().child(title(path)))
+                .child(div().flex_none().max_w(dp(280.0)).truncate().child(title(path)))
                 .child(
                     div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(folder),
                 )
@@ -1437,7 +1484,7 @@ impl Shell {
                     shell.accept(window, cx);
                 }))
         });
-        let field = div().px(px(6.0)).py(px(4.0)).border_b_1().border_color(palette.line);
+        let field = div().px(dp(6.0)).py(dp(4.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
         let has_query = !query.input.read(cx).value().trim().is_empty();
         let remark = match error {
@@ -1446,10 +1493,10 @@ impl Shell {
             None if !is_listed => Some("Looking for files\u{2026}".to_owned()),
             None => Some(if has_query { "No matching files" } else { "Type a part of the name" }.to_owned()),
         };
-        let remark = remark.map(|text| div().p(px(14.0)).text_color(palette.dim).child(text));
+        let remark = remark.map(|text| div().p(dp(14.0)).text_color(palette.dim).child(text));
         let rows: Vec<_> = rows.collect();
         let rows = (!rows.is_empty())
-            .then(|| div().id("names").min_h_0().overflow_y_scroll().flex().flex_col().py(px(6.0)).children(rows));
+            .then(|| div().id("names").min_h_0().overflow_y_scroll().flex().flex_col().py(dp(6.0)).children(rows));
         div().min_h_0().flex().flex_col().child(field).children(rows).children(remark).into_any_element()
     }
 
@@ -1462,7 +1509,7 @@ impl Shell {
             let is_sure = self.discarding.as_ref() == Some(&archive.id);
             let small = |id: SharedString, label: &'static str| {
                 let button =
-                    div().id(id).px(px(8.0)).py(px(3.0)).border_1().rounded(theme::ROUND).border_color(palette.line);
+                    div().id(id).px(dp(8.0)).py(dp(3.0)).border_1().rounded(theme::ROUND).border_color(palette.line);
                 button.cursor_pointer().hover(|style| style.bg(palette.hover)).child(label)
             };
             let detail = format!(
@@ -1473,8 +1520,8 @@ impl Shell {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .py(px(5.0))
+                .gap(dp(8.0))
+                .py(dp(5.0))
                 .child(div().flex_none().child(archive.workspace.name.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_color(palette.dim).child(detail))
                 .child(
@@ -1488,7 +1535,7 @@ impl Shell {
         });
         let nothing = div().text_color(palette.dim).child("No worktree is archived.");
         let is_empty = store.state.archives.is_empty();
-        let list = div().id("archive-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll().children(rows);
+        let list = div().id("archive-list").flex().flex_col().max_h(dp(420.0)).overflow_y_scroll().children(rows);
         Self::sheet("Archived worktrees").child(list).children(is_empty.then_some(nothing)).into_any_element()
     }
 

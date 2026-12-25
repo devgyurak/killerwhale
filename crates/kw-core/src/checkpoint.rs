@@ -1,6 +1,7 @@
 //! How the files of a worktree were before and after the turns of its agents.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +15,7 @@ pub const BATCH: u32 = 25;
 /// So between 50 and 75 are kept.
 const BATCHES: u32 = 3;
 /// Files closed to others whose modes are noted one by one.
-pub const MOST_CLOSED: usize = 1000;
+pub const MOST_CLOSED: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +49,11 @@ impl Saved {
     pub fn staying(&self, now: &Self) -> BTreeSet<FileName> {
         self.omitted.iter().chain(&now.omitted).cloned().collect()
     }
+}
+
+/// Whether a path is one of these, or in a folder that has the name of one of them by now.
+pub fn is_below(names: &BTreeSet<FileName>, path: &Path) -> bool {
+    path.ancestors().any(|place| names.contains(place))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +172,25 @@ mod tests {
         assert_eq!(last, Some(100));
         assert_eq!(history.checkpoints.first().map(|one| (one.number, one.batch())), Some((50, 2)));
         assert_eq!((history.checkpoints.len(), history.has_batch(1), history.has_batch(4)), (51, false, true));
+    }
+
+    #[rstest]
+    #[case::itself("web/b.txt", true)]
+    #[case::in_a_folder_of_that_name("web/b.txt/new/c.txt", true)]
+    #[case::beside_it("web/b.txt.old", false)]
+    #[case::above_it("web", false)]
+    fn given_file_that_stays_when_asking_for_a_path_then_all_below_that_name_stay(
+        #[case] path: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let names = BTreeSet::from([FileName("web/b.txt".into())]);
+
+        // When
+        let stays = is_below(&names, Path::new(path));
+
+        // Then
+        assert_eq!(stays, expected);
     }
 
     const DONE: Activity = Activity::Done(Outcome::Completed);

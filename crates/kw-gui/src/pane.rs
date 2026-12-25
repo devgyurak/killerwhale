@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, div,
 };
 use kw_app::api::{Failure, StreamEvent};
 use kw_core::id::SessionId;
@@ -15,7 +15,7 @@ use crate::ghostty::Settings;
 use crate::link::{Attached, Output, Shared, off_thread};
 use crate::links::Target;
 use crate::terminal::{TerminalSignal, TerminalView};
-use crate::theme::Palette;
+use crate::theme::{Palette, dp};
 
 /// Output that is taken in one go. More would keep the window from answering keys.
 const MOST_AT_ONCE: usize = 256 * 1024;
@@ -241,7 +241,7 @@ impl Render for TerminalPane {
                     _ => String::new(),
                 };
                 // It has the keyboard until then, and shortcuts of the window start at whoever has it.
-                content.track_focus(&self.focus).p(px(12.0)).text_color(palette.dim).child(text)
+                content.track_focus(&self.focus).p(dp(12.0)).text_color(palette.dim).child(text)
             }
         }
     }

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Hsla, IntoElement, Pixels, SharedString, Styled, svg};
+use gpui::{AssetSource, Hsla, IntoElement, Rems, SharedString, Styled, svg};
 use kw_core::agent::AgentKind;
 
 /// Where the icon of a kind of agent is.
@@ -22,16 +22,21 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
 // One set: lines of the same weight on a square of 16, drawn for this window.
 pub const BELL: &str = "bell.svg";
 pub const CHECK: &str = "check.svg";
+pub const CLASSES: &str = "classes.svg";
 pub const CLOSE: &str = "close.svg";
 pub const COLLAPSE: &str = "collapse.svg";
 pub const CREW: &str = "crew.svg";
 pub const DOWN: &str = "down.svg";
 pub const FOLDER: &str = "folder.svg";
+pub const KEYS: &str = "keys.svg";
+pub const MERGES: &str = "merges.svg";
 pub const MINUS: &str = "minus.svg";
 pub const NEW_FOLDER: &str = "new-folder.svg";
 pub const OUTSIDE: &str = "outside.svg";
+pub const PANEL: &str = "panel.svg";
 pub const PLUS: &str = "plus.svg";
 pub const REFRESH: &str = "refresh.svg";
+pub const SEARCH: &str = "search.svg";
 pub const SIDEBAR: &str = "sidebar.svg";
 pub const SPLIT_DOWN: &str = "split-down.svg";
 pub const SPLIT_RIGHT: &str = "split-right.svg";
@@ -43,12 +48,12 @@ const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
 
 /// Shapes in the color of the text around them. The colors of the brands would drown the one that means "needs you".
-pub fn icon(path: &'static str, side: Pixels, color: Hsla) -> impl IntoElement + use<> {
+pub fn icon(path: &'static str, side: Rems, color: Hsla) -> impl IntoElement + use<> {
     svg().path(path).size(side).flex_none().text_color(color)
 }
 
 /// Shows that a click on the row hides what stands below it, or shows it again.
-pub fn arrow(is_open: bool, side: Pixels, color: Hsla) -> impl IntoElement + use<> {
+pub fn arrow(is_open: bool, side: Rems, color: Hsla) -> impl IntoElement + use<> {
     icon(if is_open { OPEN } else { CLOSED }, side, color)
 }
 
@@ -66,18 +71,23 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
         BELL => include_bytes!("../assets/bell.svg"),
         CHECK => include_bytes!("../assets/check.svg"),
+        CLASSES => include_bytes!("../assets/classes.svg"),
         CLOSE => include_bytes!("../assets/close.svg"),
         CLOSED => include_bytes!("../assets/closed.svg"),
         COLLAPSE => include_bytes!("../assets/collapse.svg"),
         CREW => include_bytes!("../assets/crew.svg"),
         DOWN => include_bytes!("../assets/down.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),
+        KEYS => include_bytes!("../assets/keys.svg"),
+        MERGES => include_bytes!("../assets/merges.svg"),
         MINUS => include_bytes!("../assets/minus.svg"),
         NEW_FOLDER => include_bytes!("../assets/new-folder.svg"),
         OPEN => include_bytes!("../assets/open.svg"),
         OUTSIDE => include_bytes!("../assets/outside.svg"),
+        PANEL => include_bytes!("../assets/panel.svg"),
         PLUS => include_bytes!("../assets/plus.svg"),
         REFRESH => include_bytes!("../assets/refresh.svg"),
+        SEARCH => include_bytes!("../assets/search.svg"),
         SIDEBAR => include_bytes!("../assets/sidebar.svg"),
         SPLIT_DOWN => include_bytes!("../assets/split-down.svg"),
         SPLIT_RIGHT => include_bytes!("../assets/split-right.svg"),

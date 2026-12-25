@@ -36,7 +36,7 @@ fn planned() -> Value {
 }
 
 fn order(request: &Request) -> Option<Result<Reply, Failure>> {
-    let step = |workspace: &str, missing: Value| json!({"workspace": workspace, "missing": missing, "files": 2, "conflict": null, "with": [], "with_base": false});
+    let step = |workspace: &str, missing: Value| json!({"workspace": workspace, "missing": missing, "files": 2, "conflict": null, "with": []});
     let order = json!({"base": "refs/heads/main", "blind": [], "steps": [
         step("ws_2", json!(["check"])), step("ws_3", json!(["check"])), step("ws_1", json!([])),
     ]});

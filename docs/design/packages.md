@@ -1,0 +1,37 @@
+# Packages
+
+In short:
+
+- `scripts/package.py` makes a disk image for macOS and an archive for Linux.
+- A tag on `main` makes a release. The steps are in [releasing](../releasing.md).
+
+`scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there. Programs that would name the home folder of whoever builds them are refused.
+
+## macOS
+
+`killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it, with the same limits as a release: the hardened runtime, and `assets/mac/entitlements.plist` for what programs in terminals may ask the user for.
+
+- It says why programs in its terminals may want the microphone, other applications, and the like, because macOS refuses them otherwise.
+
+## Linux
+
+An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop. It holds only files, which belong to whoever unpacks them.
+
+## In both
+
+- Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
+- `assets/licenses` has those of what the terminal library brings along.
+- The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux.
+- `assets/logo/README.md` tells what the other files of the logo are for.
+
+## Releases
+
+- A tag `v<version>` on `main` starts `.github/workflows/release.yml`. It runs everything `ci.yml` does, builds for macOS and Linux on arm64 and x86_64, and publishes the packages with their checksums on GitHub.
+- Nothing is published when one of them fails.
+- The app for macOS is signed with a Developer ID certificate, approved by Apple, and comes in a disk image that is signed and approved, too.
+- The approval is attached to both, so that they open without a network.
+- `scripts/release_macos.sh` puts the certificate into a keychain of its own.
+- The secrets for that are given only to a job that builds nothing, on a computer of its own, because building runs code of others.
+- The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
+- Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04.
+- A Linux program needs at least the glibc it was built with.

@@ -14,14 +14,14 @@ For docs-only or config-only changes, do only steps 1, 5, and 6.
 - If it deals with agents, cwd, or workspaces, put the table in `docs/orca-parity.md#subfolder-recognition` into the completion criteria.
 - For a bug, start by reproducing the cause.
 - Write completion criteria as observable sentences. Example: "The PID of a running shell is the same after the daemon restarts."
-- If it conflicts with `docs/architecture.md#decisions`, ask the user. Implement the recommended option for anything new to decide and record it with the reason in `#open-decisions`.
+- If it conflicts with `docs/architecture.md#decisions`, ask the user. Implement the recommended option for anything new to decide and record it with the reason in `docs/decisions.md`.
 
 ## 2. Placement
 
 Choose the location by `docs/architecture.md#layers`. For a new crate, include the following in the same change.
 
 - `[package.metadata.killerwhale] layer` and `[lints] workspace = true` in `Cargo.toml`
-- A `docs/doc-map.toml` mapping and the `docs/architecture.md` crate table
+- A `docs/doc-map.toml` mapping to a page in `docs/design/`, and the `docs/architecture.md` crate table
 
 For the first crate, also create the root `Cargo.toml` and `clippy.toml` from `docs/architecture.md#workspace-settings`.
 

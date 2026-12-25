@@ -39,6 +39,10 @@ fn workspace() -> Workspace {
     .unwrap()
 }
 
+fn at_work(agent: Agent) -> Vec<(Agent, Option<Place>)> {
+    vec![(agent, Some(Place::of(&workspace())))]
+}
+
 /// The conversation, which has cost this much by now.
 fn talk(micros: u64) -> Talk {
     let bill = Bill { micros, tokens: Tokens { output: micros, ..Tokens::default() }, ..Bill::default() };
@@ -69,7 +73,7 @@ fn given_conversation_read_after_ten_seconds_when_time_passes_then_it_is_read_ag
     let ledger = ledger(&Arc::default(), 10 * SECOND);
 
     // When
-    let due = ledger.due(vec![agent(since, ended_at)], now);
+    let due = ledger.due(at_work(agent(since, ended_at)), now);
 
     // Then
     assert_eq!(!due.is_empty(), expected);
@@ -79,14 +83,15 @@ fn given_conversation_read_after_ten_seconds_when_time_passes_then_it_is_read_ag
 fn given_agent_that_goes_with_its_terminal_when_looking_then_it_is_read_one_last_time() {
     // Given
     let ledger = ledger(&Arc::default(), 10 * SECOND);
-    ledger.due(vec![agent(0, None)], 20 * SECOND);
+    ledger.due(at_work(agent(0, None)), 20 * SECOND);
 
     // When
     let last = ledger.due(Vec::new(), 22 * SECOND);
+    ledger.was_read(&agent(0, None).id, 22 * SECOND);
     let later = ledger.due(Vec::new(), 24 * SECOND);
 
     // Then
-    let ends: Vec<_> = last.iter().map(|agent| agent.ended_at).collect();
+    let ends: Vec<_> = last.iter().map(|(agent, _)| agent.ended_at).collect();
     assert_eq!((ends, later.len()), (vec![Some(22 * SECOND)], 0));
 }
 
@@ -147,14 +152,68 @@ fn given_conversation_without_anything_of_the_agent_when_it_has_not_changed_then
     let ledger = Ledger::open(Arc::<MemoryStore>::default());
     let own = agent(0, None);
     let talk = Talk { conversation: "talk-1".into(), seen: 5, ..Talk::default() };
-    ledger.due(vec![own.clone()], SECOND);
+    ledger.due(at_work(own.clone()), SECOND);
 
     // When
     let is_new = ledger.note(&own, &Place::of(&workspace()), talk).unwrap();
     let known = [5, 6].map(|seen| ledger.has_seen(&own.id, "talk-1", seen));
     ledger.due(Vec::new(), MINUTE);
+    ledger.due(Vec::new(), 4 * MINUTE);
 
     // Then
     assert_eq!((is_new, known), (false, [true, false]));
     assert!(!ledger.has_seen(&own.id, "talk-1", 5));
+}
+
+#[test]
+fn given_worktree_that_goes_before_anything_was_noted_when_its_agent_is_read_then_the_place_is_still_known() {
+    // Given
+    let ledger = Ledger::open(Arc::<MemoryStore>::default());
+    ledger.due(at_work(agent(0, None)), SECOND);
+
+    // When
+    let without_worktree = ledger.due(vec![(agent(0, None), None)], 3 * SECOND);
+    let gone = ledger.due(Vec::new(), 4 * SECOND);
+
+    // Then
+    let places = [without_worktree, gone].map(|due| due.into_iter().map(|(_, place)| place.name).collect::<Vec<_>>());
+    assert_eq!(places, [["fix"], ["fix"]]);
+}
+
+#[rstest]
+#[case::at_once(33 * SECOND, false)]
+#[case::a_little_later(43 * SECOND, true)]
+fn given_conversation_that_is_not_there_yet_when_time_passes_then_it_is_looked_for_again(
+    #[case] now: Millis,
+    #[case] expected: bool,
+) {
+    // Given
+    let [there, gone] = [Ledger::open(Arc::<MemoryStore>::default()), Ledger::open(Arc::<MemoryStore>::default())];
+    let own = agent(30 * SECOND, None);
+    [&there, &gone].into_iter().for_each(|ledger| drop(ledger.due(at_work(own.clone()), 32 * SECOND)));
+    there.was_missing(&own.id, 32 * SECOND);
+    gone.due(Vec::new(), 32 * SECOND);
+    gone.was_missing(&own.id, 32 * SECOND);
+
+    // When
+    let due = [there.due(at_work(own.clone()), now), gone.due(Vec::new(), now)];
+
+    // Then
+    assert_eq!(due.map(|due| !due.is_empty()), [expected, expected]);
+}
+
+#[test]
+fn given_conversation_that_never_comes_when_two_minutes_have_passed_then_it_is_left_alone() {
+    // Given
+    let ledger = Ledger::open(Arc::<MemoryStore>::default());
+    let own = agent(30 * SECOND, None);
+    let count = |now| ledger.due(at_work(own.clone()), now).len();
+
+    // When
+    let first = count(3 * MINUTE);
+    ledger.was_missing(&own.id, 3 * MINUTE);
+    let second = count(4 * MINUTE);
+
+    // Then
+    assert_eq!([first, second], [1, 0]);
 }

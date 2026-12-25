@@ -91,6 +91,8 @@ pub enum Scope {
     Uncommitted,
     /// Since the branch left this one. None means the one the worktree was made from.
     Since(Option<String>),
+    /// What another branch has got since this one left it.
+    Incoming(String),
     Commit(String),
 }
 

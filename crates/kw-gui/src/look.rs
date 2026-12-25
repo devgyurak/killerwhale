@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kw_core::ui::TerminalLook;
 
@@ -15,7 +15,7 @@ use crate::ghostty::{BACKGROUND, Color, FONT_SIZE, Places, Settings};
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::terminal::hsla;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// Grounds that text is easy to read on, and what they are called.
 const GROUNDS: [(&str, Color); 9] = [
@@ -70,7 +70,7 @@ impl Shell {
 
     /// Puts the look that is chosen now on all terminals.
     pub(crate) fn wear(&mut self, cx: &mut Context<Self>) {
-        self.look = self.store.read(cx).ui.terminal.clone();
+        self.look = self.store.read(cx).settings.terminal.clone();
         self.settings = Rc::new(self.ghostty.clone().changed(&self.look, &self.places));
         for pane in self.all_panes() {
             pane.update(cx, |pane, cx| pane.set_look(self.settings.clone(), cx));
@@ -79,15 +79,36 @@ impl Shell {
     }
 
     pub(crate) fn change_look(&mut self, change: impl FnOnce(&mut TerminalLook), cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            change(&mut store.ui.terminal);
-            store.save(cx);
-        });
+        self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.terminal), cx));
         self.wear(cx);
     }
 
     pub(crate) fn enlarge(&mut self, by: i8, cx: &mut Context<Self>) {
         self.change_look(|look| look.larger = look.larger.saturating_add(by).clamp(LEAST_LARGER, MOST_LARGER), cx);
+    }
+
+    /// Gives the whole window the size of text the user has chosen.
+    pub(crate) fn follow_text_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.store.read(cx).settings.text_size();
+        if self.text_size != wanted {
+            self.text_size = wanted;
+            theme::enlarge(wanted, window, cx);
+            // Lists remember how high their rows were.
+            for open in &self.reviews {
+                open.view.update(cx, |review, _| review.measure_again());
+            }
+            for review in self.clash.iter().flat_map(crate::clash::Clash::reviews) {
+                review.update(cx, |review, _| review.measure_again());
+            }
+        }
+    }
+
+    pub(crate) fn resize_text(
+        &mut self,
+        choose: impl FnOnce(&kw_core::settings::Settings) -> Option<u16>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.update(cx, |store, cx| store.change_settings(|settings| settings.text = choose(settings), cx));
     }
 
     pub(crate) fn look_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> LookForm {
@@ -118,7 +139,7 @@ impl Shell {
 
     pub(crate) fn ask_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = self.look_form(window, cx);
-        let before = self.store.read(cx).ui.terminal.clone();
+        let before = self.store.read(cx).settings.terminal.clone();
         self.ask_plain(Modal::Look { form, before }, window, cx);
     }
 
@@ -132,8 +153,8 @@ impl Shell {
         let done = self.button("accept", "Done", true, cx);
         let buttons = div()
             .flex()
-            .gap(px(8.0))
-            .pt(px(6.0))
+            .gap(dp(8.0))
+            .pt(dp(6.0))
             .child(reset.on_click(cx.listener(|shell, _, _, cx| {
                 shell.change_look(|look| *look = TerminalLook::default(), cx);
             })))
@@ -142,14 +163,15 @@ impl Shell {
                 shell.change_look(|look| *look = before.clone(), cx);
             })))
             .child(done.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
-        Self::sheet("Terminal look").child(self.look_choices(form, cx)).child(buttons).into_any_element()
+        Self::sheet("Look: text size, terminals").child(self.look_choices(form, cx)).child(buttons).into_any_element()
     }
 
     pub(crate) fn look_choices(&self, form: &LookForm, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(dp(14.0))
+            .child(self.text_sizes(cx))
             .child(self.grounds(form, cx))
             .child(self.sizes(cx))
             .child(self.themes(form, cx))
@@ -165,7 +187,7 @@ impl Shell {
             let ink = if color.is_light() { gpui::black() } else { gpui::white() };
             div()
                 .id(SharedString::from(format!("ground-{name}")))
-                .size(px(34.0))
+                .size(dp(34.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -178,7 +200,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.change_look(|look| look.background = Some([red, green, blue]), cx);
                 }))
-                .children(is_chosen.then(|| icon(CHECK, px(16.0), ink)))
+                .children(is_chosen.then(|| icon(CHECK, dp(16.0), ink)))
         });
         let typed = form.color.input.read(cx).value();
         let is_wrong = !typed.trim().is_empty() && Color::read(&typed).is_none();
@@ -188,26 +210,41 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(heading("Background", now.to_string(), palette))
-            .child(div().flex().gap(px(6.0)).children(swatches))
+            .gap(dp(6.0))
+            .child(heading("Terminal background", now.to_string(), palette))
+            .child(div().flex().gap(dp(6.0)).children(swatches))
             .child(self.labelled("Another color", &form.color, cx))
             .children(remark)
     }
 
-    fn sizes(&self, cx: &Context<Self>) -> Div {
-        let palette = Palette::get(cx);
-        let size = self.settings.font_size.unwrap_or(FONT_SIZE);
-        let step = |id: &'static str, sign: &'static str, by: i8| {
-            // The empty text keeps it as high as buttons with one.
-            let button = self.button(id, "", false, cx).flex().items_center().child(icon(sign, px(14.0), palette.text));
-            button.on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)))
+    fn text_sizes(&self, cx: &Context<Self>) -> Div {
+        let now = self.store.read(cx).settings.text_size();
+        let step = |id, sign, is_larger| {
+            self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| {
+                shell.resize_text(|chosen| Some(chosen.next_text_size(is_larger)), cx);
+            }))
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(div().flex_1().child(heading("Text size", format!("{size} pt"), palette)))
+        Self::steps("Text size of the window", format!("{now} %"), cx)
+            .child(step("text-smaller", MINUS, false))
+            .child(step("text-larger", PLUS, true))
+    }
+
+    fn step(&self, id: &'static str, sign: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        // The empty text keeps it as high as buttons with one.
+        let button = self.button(id, "", false, cx).flex().items_center();
+        button.child(icon(sign, dp(14.0), Palette::get(cx).text))
+    }
+
+    fn steps(name: &'static str, now: String, cx: &Context<Self>) -> Div {
+        let name = div().flex_1().child(heading(name, now, Palette::get(cx)));
+        div().flex().items_center().gap(dp(6.0)).child(name)
+    }
+
+    fn sizes(&self, cx: &Context<Self>) -> Div {
+        let size = self.settings.font_size.unwrap_or(FONT_SIZE);
+        let step =
+            |id, sign, by| self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)));
+        Self::steps("Text size of terminals", format!("{size} pt"), cx)
             .child(step("smaller", MINUS, -1))
             .child(step("larger", PLUS, 1))
     }
@@ -222,8 +259,8 @@ impl Shell {
             let (name, is_chosen) = (name.clone(), now.as_ref() == Some(name));
             let chip = div()
                 .id(SharedString::from(format!("theme-{name}")))
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(dp(8.0))
+                .py(dp(3.0))
                 .border_1()
                 .rounded(theme::ROUND);
             chip.border_color(if is_chosen { palette.text } else { palette.line })
@@ -248,10 +285,10 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(heading("Theme", now.unwrap_or_else(|| "as in Ghostty".to_owned()), palette))
-            .child(self.labelled("Look for one", &form.theme, cx))
-            .child(div().flex().flex_wrap().gap(px(6.0)).children(chips))
+            .gap(dp(6.0))
+            .child(heading("Terminal theme", now.unwrap_or_else(|| "as in Ghostty".to_owned()), palette))
+            .child(self.labelled("Search themes", &form.theme, cx))
+            .child(div().flex().flex_wrap().gap(dp(6.0)).children(chips))
             .children(remark)
     }
 }
@@ -259,5 +296,5 @@ impl Shell {
 /// What can be chosen, and what is chosen now.
 fn heading(name: &'static str, now: String, palette: Palette) -> Div {
     let now = div().text_size(theme::SMALL).text_color(palette.dim).child(now);
-    div().flex().items_baseline().gap(px(8.0)).child(name).child(now)
+    div().flex().items_baseline().gap(dp(8.0)).child(name).child(now)
 }

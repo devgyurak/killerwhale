@@ -50,6 +50,10 @@ impl SystemGit {
             None => None,
             Some(Scope::Uncommitted) => self.commit_of(dir, "HEAD")?,
             Some(Scope::Since(base)) => Some(self.fork_point(worktree, base.as_deref().unwrap_or("HEAD"))?),
+            Some(Scope::Incoming(base)) => {
+                let before = self.tree(dir, &self.fork_point(worktree, base)?, &wants)?;
+                return Ok(paired(before, self.tree(dir, &self.existing_commit(worktree, base)?, &wants)?));
+            }
             Some(Scope::Commit(commit)) => {
                 let commit = self.existing_commit(worktree, commit)?;
                 let parent = self.commit_of(dir, &format!("{commit}^"))?;

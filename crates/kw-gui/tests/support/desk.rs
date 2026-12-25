@@ -15,11 +15,13 @@ use kw_core::layout::{Content, Tab};
 use kw_core::project::Project;
 use kw_core::removal::{Known, RemovalFacts};
 use kw_core::session::Session;
+use kw_core::settings::Settings;
 use kw_core::ui::Ui;
-use kw_gui::ghostty::{Color, Settings};
+use kw_gui::ghostty::{Color, Settings as TerminalSettings};
 use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::pane::Link;
-use kw_gui::shell::{Shell, bindings};
+use kw_gui::shell::Shell;
+use kw_gui::shortcuts;
 use kw_gui::store::{Store, now};
 use kw_lsp::Client;
 use serde_json::{Value, json};
@@ -39,6 +41,12 @@ pub fn session(id: &str, workspace: &str, dir: &str, title: &str) -> Value {
         "id": id, "workspace": workspace, "start_dir": dir, "cwd": dir, "command": [], "name": null, "title": title,
         "size": {"cols": 60, "rows": 12}, "started_at": now(), "state": "running",
     })
+}
+
+/// The same state for somebody who has chosen these settings.
+pub fn chosen(settings: Settings, mut value: Value) -> Value {
+    value["settings"] = json!({"settings": settings, "is_readable": true});
+    value
 }
 
 pub fn state(value: Value) -> State {
@@ -180,10 +188,10 @@ fn open_with(
     let mut cx = application();
     let backend = daemon.clone();
     let mut store = None;
-    let settings = Settings { background: Some(Color(23, 22, 20)), ..Settings::default() };
+    let settings = TerminalSettings { background: Some(Color(23, 22, 20)), ..TerminalSettings::default() };
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         gpui_component::init(cx);
-        cx.bind_keys(bindings());
+        shortcuts::install(cx);
         let own = cx.new(|cx| Store::new(backend, cx));
         store = Some(own.clone());
         let shell = cx.new(|cx| Shell::new(own, settings, starter, window, cx));
@@ -204,6 +212,12 @@ impl Desk {
         let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { mac } else { other }).unwrap();
         self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Changes the settings, as a dialog would.
+    pub fn chooses(&mut self, change: impl FnOnce(&mut Settings)) {
+        self.store.update(&mut self.cx, |store, cx| store.change_settings(change, cx));
+        self.settle();
     }
 
     pub fn does(&mut self, action: impl Action) {
@@ -255,7 +269,9 @@ impl Desk {
         let new = state(value);
         self.states.send(new.clone()).unwrap();
         let store = self.store.clone();
-        wait_for(&mut self.cx, "the new state", |cx| store.read_with(cx, |store, _| store.state == new));
+        // The daemon counts the changes of the settings by itself.
+        let is_there = |store: &Store| State { settings: new.settings.clone(), ..store.state.clone() } == new;
+        wait_for(&mut self.cx, "the new state", |cx| store.read_with(cx, |store, _| is_there(store)));
         self.cx.run_until_parked();
     }
 

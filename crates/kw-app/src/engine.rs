@@ -41,6 +41,7 @@ use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
+use crate::settings::Preferences;
 use crate::teams::Teams;
 use crate::ui::Window;
 use crate::working_trees::{self, PullWish, WorkingTrees};
@@ -71,6 +72,7 @@ pub struct Parts {
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
     pub window: Arc<Window>,
+    pub preferences: Preferences,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
@@ -95,6 +97,7 @@ pub struct Engine {
     prompts: Prompts,
     teams: Teams,
     window: Arc<Window>,
+    preferences: Preferences,
     awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
@@ -151,6 +154,7 @@ impl Engine {
             sessions,
             teams,
             window,
+            preferences,
             awake,
             files,
             git,
@@ -175,6 +179,7 @@ impl Engine {
             prompts: Prompts::default(),
             teams,
             window,
+            preferences,
             awake,
             files,
             git,
@@ -324,6 +329,7 @@ impl Engine {
             radar: self.radar.mode(),
             checks: self.checks.cards(),
             plans: self.checks.plans(),
+            settings: self.preferences.view(),
         }
     }
 
@@ -716,20 +722,29 @@ impl Engine {
             self.follow_worktrees();
         }
         self.stay_awake();
+        if self.preferences.look() {
+            self.changes.announce();
+        }
     }
 
     /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
     fn follow_worktrees(&self) {
         let view = self.view();
         for project in view.projects.iter().filter(|project| project.kind == ProjectKind::Git) {
-            // Taken before git is asked, so that nothing that happens meanwhile is missed.
-            let Some(stamp) = self.git.stamp(&project.root) else { continue };
-            let known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner).insert(project.id.clone(), stamp);
-            if known != Some(stamp) {
-                // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
-                let _ = self.change(|w| w.refresh(&project.id));
-            }
+            // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
+            let _ = self.follow_worktrees_of(project);
         }
+    }
+
+    fn follow_worktrees_of(&self, project: &Project) -> Result<(), Failure> {
+        // Taken before git is asked, so that nothing that happens meanwhile is missed.
+        let Some(stamp) = self.git.stamp(&project.root) else { return Ok(()) };
+        let known = self.stamps().insert(project.id.clone(), stamp);
+        if known == Some(stamp) { Ok(()) } else { self.change(|w| w.refresh(&project.id)) }
+    }
+
+    fn stamps(&self) -> MutexGuard<'_, HashMap<ProjectId, u64>> {
+        self.stamps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stay_awake(&self) {
@@ -1095,6 +1110,11 @@ impl Engine {
                 Reply::Done
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::Hooks => Reply::Hooks(self.programs.hooks()),
+            Request::SetHooks { kind, installed } => {
+                self.check_user(caller, "change the settings of agents")?;
+                Reply::Hooks(self.programs.set_hooks(kind, installed).into_iter().collect())
+            }
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();
                 self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
@@ -1139,6 +1159,11 @@ impl Engine {
                 let known = view.workspaces.iter().map(|workspace| workspace.id.clone()).chain(archived).collect();
                 self.window.save(*ui, &known)?;
                 Reply::Done
+            }
+            Request::ChangeSettings { from, to } => {
+                self.preferences.change(&from, &to)?;
+                self.changes.announce();
+                Reply::Settings(Box::new(self.preferences.view()))
             }
             Request::ListRuns => Reply::Runs(self.teams.runs()),
             Request::ShowRun { run } => {

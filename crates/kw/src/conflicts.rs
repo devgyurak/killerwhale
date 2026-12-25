@@ -46,27 +46,48 @@ fn unseen(state: &State, blind: &[Blind]) -> Vec<String> {
         .collect()
 }
 
+/// One worktree, or all of a project. What was found elsewhere is counted, so that nobody takes the answer about one
+/// worktree for one about all.
 fn told(state: &State, findings: &Findings, own: Option<&WorkspaceId>) -> String {
-    let mut lines = Vec::new();
     let is_wanted =
         |one: &WorkspaceId, other: Option<&WorkspaceId>| own.is_none_or(|own| own == one || Some(own) == other);
-    for clash in findings.clashes.iter().filter(|clash| is_wanted(&clash.one, clash.other.as_ref())) {
+    let (clashes, others): (Vec<_>, Vec<_>) =
+        findings.clashes.iter().partition(|clash| is_wanted(&clash.one, clash.other.as_ref()));
+    let (blind, unseen_others): (Vec<_>, Vec<_>) =
+        findings.blind.iter().cloned().partition(|blind| is_wanted(&blind.workspace, None));
+    let mut lines = Vec::new();
+    for clash in &clashes {
         let other = clash.other.as_ref().map_or_else(|| short_ref(&findings.base).to_owned(), |id| name(state, id));
         lines.push(format!("{} and {other} conflict in", name(state, &clash.one)));
         lines.extend(files(&clash.conflict));
     }
-    let blind: Vec<_> = findings.blind.iter().filter(|blind| is_wanted(&blind.workspace, None)).cloned().collect();
-    if lines.is_empty() && blind.is_empty() {
-        lines.push("nothing conflicts".into());
+    let is_quiet = others.is_empty() && unseen_others.is_empty();
+    if clashes.is_empty() && blind.is_empty() {
+        lines.push(match own {
+            None => "no conflicts in this project".to_owned(),
+            Some(own) if is_quiet => {
+                format!("no conflicts in {}, and none elsewhere in this project", name(state, own))
+            }
+            Some(own) if unseen_others.is_empty() => format!("no conflicts in {}", name(state, own)),
+            Some(own) => format!("no conflicts in {} with the worktrees that could be looked at", name(state, own)),
+        });
     }
     lines.extend(unseen(state, &blind));
+    let elsewhere = [
+        (others.len(), "conflict", "conflicts", ""),
+        (unseen_others.len(), "worktree", "worktrees", " could not be looked at"),
+    ];
+    for (count, one, many, what) in elsewhere.into_iter().filter(|(count, ..)| *count > 0) {
+        let (noun, it) = if count == 1 { (one, "it") } else { (many, "them") };
+        lines.push(format!("{count} {noun} elsewhere in this project{what}; `kw conflicts --all` shows {it}"));
+    }
     lines.join("\n")
 }
 
 fn step(state: &State, base: &str, at: usize, step: &Step) -> String {
     let count = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
     let missing = step.missing.iter().map(|missing| match missing {
-        Missing::Rest => "an agent works in it",
+        Missing::Rest => "an agent may be at work in it",
         Missing::Commit => "not everything is committed",
         Missing::Check => "its check has not passed with these files",
     });

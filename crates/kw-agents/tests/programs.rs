@@ -5,10 +5,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use kw_agents::{LoginShell, Programs, Theirs, user_status_line};
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::AgentKind;
+use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
 use serde_json::json;
 
@@ -52,9 +53,78 @@ impl Home {
     }
 }
 
+fn until<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = look();
+        if found.is_some() || Instant::now() > end {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Not every system has every shell.
 fn installed(shell: &str) -> &str {
     if Path::new(shell).exists() || shell == UNKNOWN { shell } else { "/bin/sh" }
+}
+
+#[test]
+fn given_folder_of_an_agent_set_in_the_profile_when_installing_hooks_then_they_go_there_and_out_again() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\n");
+    home.write("mine/hooks.json", "{\"kept\": 1}");
+    let programs = home.programs("/bin/sh");
+
+    // When
+    let installed = programs.set_hooks(AgentKind::Codex, true).unwrap();
+    let with = home.read("mine/hooks.json");
+    let removed = programs.set_hooks(AgentKind::Codex, false).unwrap();
+
+    // Then
+    assert!(installed.file.ends_with("/mine/hooks.json"), "{}", installed.file);
+    assert_eq!(installed.state, Ok(HookState::Installed));
+    assert!(with.contains("kw") && with.contains("\"kept\": 1"), "{with}");
+    assert_eq!((removed.state, home.read("mine/hooks.json").as_str()), (Ok(HookState::Missing), "{\"kept\": 1}"));
+    assert!(!home.path(".codex").exists());
+}
+
+#[test]
+fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_is_guessed() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
+    let programs = home.programs("/bin/sh");
+
+    // When
+    let told = programs.set_hooks(AgentKind::Codex, true).unwrap();
+    let listed = programs.hooks();
+
+    // Then
+    assert!(told.state.unwrap_err().contains("run `kw hooks install codex` in a terminal"));
+    assert!(listed.iter().all(|hooks| hooks.state.is_err()));
+    assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
+}
+
+#[rstest]
+#[case::unreadable(AgentKind::Codex, Some(false))]
+#[case::has_none(AgentKind::Cursor, None)]
+fn given_settings_that_cannot_take_hooks_when_installing_then_the_reason_is_told_and_nothing_changes(
+    #[case] kind: AgentKind,
+    #[case] expected: Option<bool>,
+) {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\n");
+    home.write("mine/hooks.json", "not json");
+
+    // When
+    let told = home.programs("/bin/sh").set_hooks(kind, true);
+
+    // Then
+    assert_eq!(told.map(|told| told.state.is_ok()), expected);
+    assert_eq!(home.read("mine/hooks.json"), "not json");
 }
 
 #[rstest]
@@ -428,6 +498,28 @@ fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_th
     // Then
     assert_eq!(String::from_utf8(shown.unwrap()).unwrap(), format!("{status} mine\n"));
     assert_eq!(none, [None, None]);
+}
+
+#[test]
+fn given_note_about_a_conversation_where_only_the_profile_says_when_looking_then_it_is_found_without_waiting() {
+    // Given
+    let home = Home::new();
+    home.write(
+        ".profile",
+        "export CLAUDE_CONFIG_DIR=\"$HOME/other\"\nuntil [ -e \"$HOME/go\" ]; do sleep 0.05; done\n",
+    );
+    home.write("other/projects/web/talk-1.jsonl", "{}\n");
+    home.write("other/sessions/7.json", r#"{"pid": 7, "sessionId": "talk-1"}"#);
+    let programs = home.programs("/bin/sh");
+    let found = || programs.conversation(AgentKind::Claude, 7, UNIX_EPOCH, None);
+
+    // When
+    let at_once = found();
+    home.write("go", "");
+    let later = until(found);
+
+    // Then
+    assert_eq!((at_once, later.as_deref()), (None, Some("talk-1")));
 }
 
 #[test]

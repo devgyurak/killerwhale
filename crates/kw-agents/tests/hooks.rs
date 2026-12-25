@@ -7,8 +7,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kw_agents::{HookState, Hooks};
-use kw_core::agent::AgentKind;
+use kw_agents::Hooks;
+use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
 use serde_json::Value;
 
@@ -38,17 +38,7 @@ struct Setup {
 fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let hooks = Hooks {
-        claude: home.join(".claude"),
-        codex: home.join(".codex"),
-        grok: home.join(".grok"),
-        gemini: home.join(".gemini"),
-        copilot: home.join(".copilot"),
-        opencode: home.join(".config/opencode"),
-        pi: home.join(".pi/agent"),
-        cli: home.join("it's here/kw"),
-        backups: home.join("kw/backups"),
-    };
+    let hooks = Hooks::of(|_| None, home, &home.join("it's here/kw"), &home.join("kw"));
     Setup { dir, hooks }
 }
 
@@ -82,6 +72,28 @@ fn run(command: &str) -> (Option<i32>, String) {
     child.stdin.take().unwrap().write_all(&vec![b' '; 1 << 20]).unwrap();
     let output = child.wait_with_output().unwrap();
     (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
+#[rstest]
+#[case::codex(AgentKind::Codex, "CODEX_HOME", "/mine/codex", "/mine/codex/hooks.json")]
+#[case::usual(AgentKind::Codex, "CODEX_HOME", "", "/home/.codex/hooks.json")]
+#[case::pi_with_a_home(AgentKind::Pi, "PI_CODING_AGENT_DIR", "~/pi", "/home/pi/extensions/killerwhale.ts")]
+#[case::config(AgentKind::Opencode, "XDG_CONFIG_HOME", "/mine", "/mine/opencode/plugins/killerwhale/tui.js")]
+#[case::own(AgentKind::Opencode, "OPENCODE_CONFIG_DIR", "/mine", "/mine/plugins/killerwhale/tui.js")]
+fn given_folder_that_the_user_has_set_when_looking_for_the_file_then_it_is_there(
+    #[case] kind: AgentKind,
+    #[case] name: &str,
+    #[case] folder: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let variable = |wanted: &str| (wanted == name).then(|| folder.into());
+
+    // When
+    let hooks = Hooks::of(variable, Path::new("/home"), Path::new("/kw"), Path::new("/data"));
+
+    // Then
+    assert_eq!(hooks.told(kind).map(|told| told.file), Some(expected.to_owned()));
 }
 
 #[test]

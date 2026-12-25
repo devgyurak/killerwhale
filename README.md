@@ -21,13 +21,25 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/review-dark.png" />
+    <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
+  </picture>
 </p>
 
 killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
 
 > [!NOTE]
 > This is version 0.1.0 and under development. Until the first [release](https://github.com/devgyurak/killerwhale/releases) is out, one command builds the app for your computer.
+
+## What sets killerwhale apart
+
+- **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and agents at work there can be told (Claude Code, Codex, Gemini, OpenCode, and Pi). An agent can solve it.
+- **Proposes the order to merge.** Worktrees that are ready go first, and of these the one that is in the way of the fewest others, so that there is least to solve.
+- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. With `--swap` it also tries new tests with the old code, where they have to fail.
+- **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
+
+You have to agree to a check for each project, because it runs the code of the repository.
 
 ## Why killerwhale
 
@@ -85,6 +97,23 @@ The window asks which agent you use most, how terminals should look, and for you
 <tr>
 <td width="45%" valign="middle">
 
+### Conflicts and the order to merge
+
+The view "Merges" tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
+
+Each worktree also shows whether its tests have passed with exactly these files.
+
+</td>
+<td width="55%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/merges-dark.png" />
+  <img src="assets/readme/merges.png" alt="The order to merge two worktrees, the tests that passed in the first one, and the files in which the second one conflicts" width="100%" />
+</picture>
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
 ### Agents and their subagents
 
 See who works, who is done, and who waits for you. The Agents tab draws who started whom, down to the subagents.
@@ -93,7 +122,10 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 </td>
 <td width="55%">
-<img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/agents-dark.png" />
+  <img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -107,7 +139,10 @@ The diagram reads Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust
 
 </td>
 <td width="55%">
-<img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/classes-dark.png" />
+  <img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -121,7 +156,10 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 </td>
 <td width="55%">
-<img src="assets/readme/pull-request.png" alt="The dialog for a new pull request with a title, a description, and the branch to merge into" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/pull-request-dark.png" />
+  <img src="assets/readme/pull-request.png" alt="The dialog for a new pull request with a title, a description, and the branch to merge into" width="100%" />
+</picture>
 </td>
 </tr>
 <tr>
@@ -133,7 +171,10 @@ Open, search, and edit files beside your terminals. Files are checked, completed
 
 </td>
 <td width="55%">
-<img src="assets/readme/editor.png" alt="The editor with a Rust file and an error from rust-analyzer below it" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/editor-dark.png" />
+  <img src="assets/readme/editor.png" alt="The editor with a Rust file and an error from rust-analyzer below it" width="100%" />
+</picture>
 </td>
 </tr>
 </table>
@@ -144,7 +185,11 @@ And also:
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
-- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew.
+- **Going back** to the files as they were before a turn of an agent.
+- **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
+- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does.
+- **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
+- **Your keys and settings** in one file, `~/.killerwhale/settings.toml`, and in the window.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
 ## Supported agents
@@ -173,6 +218,11 @@ kw agent start claude "Fix the login" --worktree fix-login
 kw status                                 # projects, worktrees, and terminals
 kw agent tree                             # who works for whom
 kw changes fix-login                      # what has changed
+kw conflicts --all                        # which worktrees would conflict, and in which files
+kw merge-order                            # what to merge first
+kw check set "cargo test"                 # how this project is tested
+kw check run fix-login                    # runs it, whatever the agent says
+kw rewind                                 # the files before and after each turn of an agent
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 
@@ -190,6 +240,8 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
+
+"Keyboard shortcuts" in the command palette lists all of them and changes them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
 
 ## Your data
 
@@ -211,7 +263,8 @@ cargo nextest run --workspace               # all tests
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-- [Architecture](docs/architecture.md): how it is built, and which decisions are open
+- [Architecture](docs/architecture.md): how it is built, on one page, and where to read more
+- [Open decisions](docs/decisions.md): what was chosen while building, and why
 - [Orca parity](docs/orca-parity.md): what is ported, what differs, and why
 - [Agentic workflow](docs/agentic-workflow.md): the checks that run on every change
 - [Releases](docs/releasing.md): how to publish one

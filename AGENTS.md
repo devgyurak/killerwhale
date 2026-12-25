@@ -4,11 +4,12 @@ killerwhale is an ADE (Agentic Development Environment) that ports the core feat
 
 ## Read first
 
-- Structure and decisions not yet made: `docs/architecture.md`
+- Structure on one page, with links to the page of each subject: `docs/architecture.md`
+- Decisions not yet confirmed: `docs/decisions.md`
 - Porting scope and status per Orca feature: `docs/orca-parity.md`
 - How hooks, gates, and reviews run in each tool: `docs/agentic-workflow.md`
 
-`docs/architecture.md#decisions` was decided by the user, so ask before changing it. When something new needs deciding, implement the recommended option and record it with the reason in `#open-decisions`. Report them all at once on completion.
+`docs/architecture.md#decisions` was decided by the user, so ask before changing it. When something new needs deciding, implement the recommended option and record it with the reason in `docs/decisions.md`. Report them all at once on completion.
 
 ## Commands
 

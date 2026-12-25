@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, SystemTime};
 
-use kw_core::agent::{AgentKind, Signal};
+use kw_core::agent::{AgentHooks, AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::checkpoint::Saved;
 use kw_core::classes::{ClassAnswer, ClassQuery};
@@ -210,6 +210,8 @@ pub trait SourceControl: Send + Sync {
     fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError>;
     /// Everything that was done since the branch left `base`, committed or not.
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
+    /// Everything that `base` has got since the branch left it.
+    fn changes_of(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
     fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
     /// Those of the paths that git ignores.
     fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError>;
@@ -629,6 +631,11 @@ pub trait AgentPrograms: Send + Sync {
     fn line(&self, line: &str) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// Whether our entries are in the settings of the agents that can have them.
+    fn hooks(&self) -> Vec<AgentHooks>;
+    /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have
+    /// none.
+    fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks>;
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
     /// before. What was written down before the program `began` is about another one with the same number.
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;
@@ -672,4 +679,13 @@ pub trait Terminals: Send + Sync {
     fn spawn(&self, spec: &TerminalSpec, notices: NoticeSink) -> Result<Arc<dyn Terminal>, TerminalError>;
     /// Text of a saved screen.
     fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError>;
+}
+
+/// The settings the user can edit as text.
+pub trait SettingsFile: Send + Sync {
+    fn path(&self) -> &Path;
+    /// None when there is none.
+    fn read(&self) -> Result<Option<String>, String>;
+    /// Replaces it in one step, unless it is no longer what it was before.
+    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String>;
 }

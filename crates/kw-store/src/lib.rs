@@ -1,4 +1,6 @@
-//! Stores JSON documents in SQLite.
+//! Stores JSON documents in SQLite, and settings in a file the user can edit.
+
+mod text;
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -6,6 +8,8 @@ use std::time::Duration;
 
 use kw_app::ports::{Change, Store, StoreError};
 use rusqlite::{Connection, TransactionBehavior};
+
+pub use text::TextFile;
 
 /// Version of the on-disk format. Files with a newer version are not opened.
 const SCHEMA_VERSION: u32 = 1;

@@ -17,7 +17,8 @@ use kw_core::languages::Tool;
 use kw_gui::ghostty::Settings;
 use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::link::{Backend, Daemon};
-use kw_gui::shell::{Shell, bindings};
+use kw_gui::shell::Shell;
+use kw_gui::shortcuts;
 use kw_gui::store::{Connection, Store};
 use kw_ipc::Endpoint;
 use kw_lsp::Client;
@@ -89,7 +90,7 @@ impl Bench {
         let (backend, mut store) = (daemon.clone(), None);
         let window = cx.open_window(size(px(1600.0), px(1000.0)), |window, cx| {
             gpui_component::init(cx);
-            cx.bind_keys(bindings());
+            shortcuts::install(cx);
             let own = cx.new(|cx| Store::new(backend, cx));
             store = Some(own.clone());
             let shell = cx.new(|cx| Shell::new(own, Settings::default(), Arc::new(NoTools), window, cx));

@@ -1,0 +1,152 @@
+# Open decisions
+
+What was decided while building, without asking first. Each one works today and can be changed. The decisions of the user are in the [architecture](architecture.md#decisions).
+
+A new entry gets one row: what was chosen, and the reason, in at most three sentences.
+
+## Terminals and daemon
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Terminal library | Only `libghostty-vt`, the public C API for terminal state. Drawing and input are ours. The full `ghostty.h` is internal to the Ghostty macOS app and changes without notice |
+| Rust binding for libghostty | `libghostty-rs` pinned to a git commit, because its published release cannot build the library from source. Move to a release when one can |
+| Data folder | `~/.killerwhale` on both systems, like the agents' own folders. One place to look at, back up, or delete |
+| Settings in a file | `settings.toml` has what the user chooses, the database what the window remembers by itself, such as tabs and widths. Switches of the daemon (watch for conflicts, going on after a limit, staying awake) are still in the database |
+| Starting the daemon | Any client starts it on demand. No login item or system service is installed |
+| Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |
+| Terminals that were cut off | Shells and agents with a conversation start again when their tab is shown, as Orca does for its panes. Not all at once, because many agents would start that nobody needs now. Commands such as `make deploy` wait for the user, because running them twice may do harm |
+| Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
+| Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
+| Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise |
+| Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release, and what an older daemon does not know yet asks for its restart |
+
+## Workspaces
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Removing a worktree | Archive by default, so it can be brought back. Orca deletes. Permanent deletion needs a confirmation per kind of loss |
+| Archived places | The path and ports of an archived worktree stay reserved, so restoring does not collide |
+| Ports | Ten ports per worktree from 41000, so dev servers of parallel worktrees do not collide |
+| Ignored files of archived worktrees | Kept on disk next to the original place, because git cannot store them. Only build and test folders with the tag of a cache are deleted. `node_modules` stays, because nothing tells whether somebody has patched a package, and a restored worktree works at once |
+| Restoring without the checkout hook | The hook ran when the worktree was created, and could overwrite what the archive brings back |
+| Commits of a worktree without a branch | Permanent deletion puts them on a new branch, `detached-<name>-<commit>`, as Orca does. When that fails nothing is deleted; Orca deletes and shows the command that recovers them. Commits the user has reset away before are only in the reflog of the worktree and go with it, as with `git worktree remove` and in Orca. git may delete them at its next cleanup |
+| Branch of a deleted worktree | Deleted with it when it is merged, as Orca does, and kept otherwise |
+| Private files in an archive | `.env` and other ignored files stay on disk next to the old place, and are never written into git |
+| `--lose running` | Ends the terminals of the worktree. Programs outside of killerwhale are never ended, and block the removal |
+| Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
+| Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
+| Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
+| Groups of projects | Names the user gives, on one level. Orca also has groups in groups and makes them from the folders it scans |
+
+## Agents
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing, and nothing is written when the shell of the user does not tell where the settings are. Claude Code and Pi report without them when they are started from killerwhale |
+| Codex trust | Left to the user. Orca writes the trust hashes itself |
+| Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
+| Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, the older Cursor CLI, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
+| Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
+| Several conversations in one OpenCode | A terminal counts as doing what it shows. One that goes on in the background of the server is not seen until it is shown again |
+| Agents in other terminals | All that have a terminal are shown, those outside every workspace as unregistered. Removing a workspace cannot pull the folder away from them |
+| Agents of other applications | Known to the daemon and to `kw`, but not shown in the window (user request) |
+| Prompts to silent agents | Refused unless `--unsure` is given. Without hooks nobody can say whether Enter would allow something |
+| Titles that end a question | A title that rested and shows work again counts as an answer, because hooks tell about it only after the work. A program that prints two such titles while a question is open could fake that |
+| Interrupting background work | After Ctrl-C an agent that still has work in the background stays "working", because the interrupt ends only the turn |
+| Changing the agent | The next one starts in the same terminal, so that the tab, the task and the mail stay, and the old output is above it. It gets the talk as text in its first prompt. A summary by the old agent would be better, but costs usage and is not possible after a limit |
+| Agents after a usage limit | They go on by themselves, as the user asked for, also after the end of a week. `kw limits --resume off` and a command of the window turn it off. Only the user can change that, because it spends their usage |
+| Costs and scores | At the prices of the API, also with a subscription, because a plan has no price for one task. Prices are in the program and get old with it, so their date is shown; asking for them would be a request to the network. Scores are only shown, and nothing chooses an agent by them. A review is what the user says is one, because nobody can tell that from the words of a prompt |
+
+## Orchestration
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Coordinators | A terminal coordinates one open run at a time, and coordinating another releases the first. Mail then always has one reader |
+| A worker that cannot start | Its task has failed and is tried again only with `--retry`, as in Orca, because the reason rarely goes away by itself |
+| Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |
+| Who may decide | Workers only about what is below their own task, and nobody in a run answers a question for the user. Names of terminals are believed, because programs of the same user can do everything the user can |
+| Graph of agents and subagents | A tab with one tree for each agent the user started, for the whole project. A line means that one was told to have started the other |
+
+## Source control and merging
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Discarded changes | Gone after a confirmation, as in Orca. A copy would have to be kept and cleaned up somewhere |
+| Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
+| Merging the base | A merge, and not a rebase as in Orca: nothing here rewrites commits an agent or a pull request may already use |
+| Asking GitHub about pull requests | By itself, in the background, with the user's `gh`, because Orca does and the list would be old otherwise. Only while the window is in front, at most one question every ten seconds after the first round, except right after the user has done something with the branch. Who does not want it signs `gh` out or does not install it; a switch can follow |
+| Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `kw conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
+| Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
+| Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The swap check is off at first, because most projects need a command to prepare a fresh copy |
+| Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
+| Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+
+## Files and editor
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Editor | The one of `gpui-component`: tree-sitter colors, folding, find and replace, several cursors, and wrapping. An own one would take much longer without being better at first |
+| Saving files | In place, as Orca and VSCode do. A new file in the place of the old one would survive a power failure, but lose links and some attributes |
+| Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |
+| Unsaved text | Kept by the daemon in the document of the window, as Orca does in its session. A deletion of the worktree, or taking its project off the list, has to be confirmed with `--lose unsaved-files`, and an archive keeps it. A worktree that somebody else removed stays in the list as missing while it has unsaved text, also when another one is in its place by now; giving the text up touches nothing there |
+| Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
+| Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
+| Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
+| Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
+
+## Window
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
+| Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
+| Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
+| One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
+| First questions | Agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
+| Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
+| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
+| Closing the dialog of a new worktree while it is made | Goes on: the worktree is made and its agent starts there with the prompt, and the dialog says so. Stopping halfway would leave a worktree nobody knows of |
+| Look of terminals | One for the window, over the settings of Ghostty. Nothing is written into the files of Ghostty, because its own terminals would change, too |
+| Cursor of terminals | Blinks when the program or the settings of the user want that, only in the terminal with the keyboard, and stays while somebody types |
+| Clipboard | A program in a terminal may write the clipboard (OSC 52), as in Ghostty, but not read it. `clipboard-write = ask` counts as `deny` |
+| Option key on macOS | `macos-option-as-alt = left` or `right` are not told apart, because the toolkit does not say which Option key it was. Both count as the left one |
+| Shortcuts on Linux | Ctrl+Shift and Ctrl+Alt, because the terminal needs Ctrl alone |
+| Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search, and the keys for editing stay with the fields. Orca only does the last for its chat |
+| Pictures of owners | Fetched from github.com, as in Orca, which tells GitHub that this computer has a repository of that owner. There is no switch for it yet |
+| Icons of harnesses | Shapes of the brands in the color of the text. Those of Gemini and Cursor are drawn by us after theirs, because Orca has only pixels for them |
+
+## Computer use
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Computer use without private calls | Orca reaches windows in the background with private functions of macOS. We refuse the pointer there, and the agent asks the user for `--restore-window` |
+| Permission for computer use | Given to `kw-computer` alone. macOS ties it to the signature, so an app that somebody builds themselves loses it with every update. Releases keep it, because they are signed with the same certificate |
+| Who may ask the helper for computer use | Whoever starts it. It speaks only with its parent, through pipes, and has no socket. Orca checks the program at the other end, which on macOS keeps other programs of the user from borrowing the permission. That needs a stable signing identity, so it can come with the releases |
+| Computer use for every agent | Any agent in a terminal can use it once the user has allowed the helper. There is no list of allowed applications, only of refused ones, as in Orca |
+
+## Packages
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Identity of the app | `dev.killerwhale`. Notifications and permissions of the system are tied to it, so it should not change after the first release |
+| Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
+| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
+| License | MIT, in the name of "The killerwhale authors" |
+
+## Ideas from other tools
+
+These are no decisions, but where some of the above comes from. The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.
+
+| Idea | From | Here |
+| --- | --- | --- |
+| Finished work that nobody has looked at is told apart from rest, and what is not known is said to be unknown | [herdr](https://herdr.dev/tui/docs/concepts/) | Status of agents |
+| One key goes to the agent that needs the user, another one back | [cmux](https://github.com/manaflow-ai/cmux) | Shortcuts of the window |
+| A removed worktree can be brought back, with its uncommitted work | [Zed](https://zed.dev/docs/ai/parallel-agents), Codex app | Archive |
+| Ports of its own for each worktree | [Conductor](https://www.conductor.build/docs) | Ten for each |
+| Worktrees that would conflict are known before they are merged | [Clash](https://github.com/clash-sh/clash), [Grove](https://github.com/NathanDrake2406/grove) | Conflicts before a merge, here also between changes that are not committed |
+| The tool runs the tests again, and what it saw is out of date after the next change | [Loom](https://github.com/nickthelegend/loom/pull/227) | Checks, here with a trial of the new tests on the old code |
+| Agents that stand still are reported | [Gas Town](https://github.com/gastownhall/gastown) | Workers of a run |
+| Terminals look as in the user's Ghostty | cmux | Colors, fonts, and keys |
+| Strong color only for what needs the user | A rule of our own, drawn from comparing all of them | One orange, and a shape for every state |
+
+Not taken over so far: the changes since the last prompt (Conductor), one worktree shown in the main checkout for testing (Conductor), and one task given to several agents whose results are compared in a table (Cursor). Runs with several workers cover a part of the last one.

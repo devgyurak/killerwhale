@@ -110,6 +110,18 @@ class DocMap:
         return matches(path, self.watched) and not matches(path, self.ignored)
 
 
+def is_part(path: str, doc: str) -> bool:
+    """Whether a changed file updates a mapped doc: itself, or a page right in it when it is a folder (`docs/design/`).
+
+    A page that is gone or empty says nothing about the code.
+    """
+    if path == doc:
+        return True
+    name = path.removeprefix(doc) if doc.endswith("/") and path.startswith(doc) else ""
+    page = ROOT / path
+    return name.endswith(".md") and "/" not in name and page.is_file() and page.stat().st_size > 0
+
+
 def load_map() -> DocMap:
     data = tomllib.loads(DOC_MAP.read_text(encoding="utf-8"))
     rules = tuple(Rule(tuple(r["code"]), tuple(r["docs"]), r.get("why", "")) for r in data.get("rule", []))
@@ -162,6 +174,7 @@ def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> 
         "log", "-z", "--reverse", "--topo-order", "--no-renames", "--name-only", "--diff-merges=remerge",
         "--format=%x01%H %P%n%(trailers:key=Docs-Ack,unfold)%x02", rev_range,
     )  # fmt: skip
+    mapped = {doc for rule in doc_map.rules for doc in rule.docs}
     remaining = set(range_changes(rev_range))  # what was undone again needs no doc
     earlier: dict[str, set[str]] = {}  # each commit with the ones before it
     changes: dict[str, set[str]] = {}
@@ -172,8 +185,9 @@ def range_acks(rev_range: str, doc_map: DocMap, updated: Iterable[str] = ()) -> 
         commit, *parents = ids.split()
         earlier[commit] = {commit}.union(*(earlier.get(p, set()) for p in parents))
         for path in (name.lstrip("\n") for name in files.split("\0")):
-            if path in updated:
-                acks.setdefault(path, []).append((commit, "updated"))
+            for doc in mapped if path in updated else ():
+                if is_part(path, doc):
+                    acks.setdefault(doc, []).append((commit, "updated"))
             for doc in doc_map.docs_for(path) if path in remaining and doc_map.is_watched(path) else ():
                 changes.setdefault(doc, set()).add(commit)
         for doc, reason in trailer_acks(trailers).items():
@@ -387,7 +401,7 @@ def build_report(changed: list[str], doc_map: DocMap, acks: dict[str, str], ack_
         for d in docs:
             by_doc.setdefault(d, set()).add(path)
     for doc, codes in by_doc.items():
-        if doc in updated:
+        if any(is_part(path, doc) for path in updated):
             continue
         if doc in acks and (doc not in ack_fps or ack_fps[doc] == _fingerprint(codes)):
             continue
@@ -407,7 +421,7 @@ def working_report(doc_map: DocMap | None = None) -> Report:
 def range_report(commits: str, doc_map: DocMap) -> Report:
     """A doc has to be updated together with the code or later. An earlier edit was about something else."""
     changed = set(range_changes(commits))
-    docs = changed & {doc for rule in doc_map.rules for doc in rule.docs}
+    docs = {path for path in changed if any(is_part(path, doc) for rule in doc_map.rules for doc in rule.docs)}
     return build_report(sorted(changed), doc_map, range_acks(commits, doc_map, docs), {}, updated=set())
 
 
@@ -416,8 +430,10 @@ def branch_report(base: str) -> Report:
     doc_map, commits = load_map(), f"{base}..HEAD"
     report = range_report(commits, doc_map)
     report.committed = True
-    for doc in working_changes():
-        report.missing.pop(doc, None)
+    edited = working_changes()
+    for doc in list(report.missing):
+        if any(is_part(path, doc) for path in edited):
+            del report.missing[doc]
     return report
 
 

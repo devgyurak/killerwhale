@@ -104,7 +104,7 @@ Output without a `### Verdict:` line is treated as a failure. Results are kept i
 
 ## Doc sync
 
-- **Mapping**: `docs/doc-map.toml` links code to docs. It is a violation if only mapped code changes and the doc stays the same. A watched file with no mapping is also a violation.
+- **Mapping**: `docs/doc-map.toml` links code to docs. It is a violation if only mapped code changes and the doc stays the same. A watched file with no mapping is also a violation. A rule can name a folder such as `docs/design/`: then a change of one page right in it is enough, unless that page is gone or empty. Files that belong to one page are mapped to it as well.
 - **Order**: in a range of commits a doc edit counts for the code changes in its own commit and in the commits before it. Code that changes later needs the doc, or a trailer, again.
 - **ack**: when there is nothing to change in the doc, `doc_sync.py ack <doc> --reason "…"`. In commits, put the `Docs-Ack: <doc>: <reason>` trailer in the last paragraph of the message. CI accepts a trailer for the code changes in its own commit and in the commits before it, not for those on a parallel branch or in later commits. With a squash merge, keep the trailer in the last paragraph.
 - **sync markers**: compare values and names in docs with the Rust source.

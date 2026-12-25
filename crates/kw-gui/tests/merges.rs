@@ -4,13 +4,22 @@
 
 mod support;
 
-use kw_app::api::{Failure, Reply, Request};
+use gpui::MouseButton;
+use kw_app::api::{Failure, Look, Reply, Request};
+use kw_core::agent::AgentKind;
 use kw_core::id::WorkspaceId;
 use kw_core::radar::{MergeOrder, RadarMode};
-use kw_gui::merges::clashes;
+use kw_core::source_control::{ChangeSet, Comparison, Content, Versions};
+use kw_gui::merges::conflicts;
+use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
+
+/// Places in the tab with the order.
+const LOGIN: (f32, f32) = (396.0, 396.0);
+const SESSION: (f32, f32) = (404.0, 354.0);
+const SOLVE: (f32, f32) = (400.0, 441.0);
 
 /// Two worktrees of the project conflict, and one of them with the base, too.
 fn clashing(count: u32) -> Value {
@@ -23,15 +32,24 @@ fn clashing(count: u32) -> Value {
             {"one": "ws_2", "other": null, "conflict": conflict, "since": 0},
         ],
     }]);
+    value["checks"] = json!([{
+        "workspace": "ws_3", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_3", "session": "se_1", "command": "cargo test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": "passed", "began": 0, "took": 4000, "swap": "proven",
+        },
+    }]);
     value
 }
 
-fn order() -> MergeOrder {
+fn order(missing: &[&str]) -> MergeOrder {
     serde_json::from_value(json!({
         "base": "refs/remotes/origin/main",
         "steps": [
-            {"workspace": "ws_3", "missing": [], "files": 1, "conflict": null, "with": [], "with_base": false},
-            {"workspace": "ws_2", "missing": ["rest", "commit"], "files": 12, "with": ["ws_3"], "with_base": true,
+            {"workspace": "ws_3", "missing": [], "files": 1, "conflict": null, "with": []},
+            {"workspace": "ws_2", "missing": missing, "files": 12,
+             "with": [{"workspace": null, "conflict": {"files": ["packages/web/session.ts"], "count": 1}},
+                      {"workspace": "ws_3", "conflict": {"files": ["packages/web/login.ts"], "count": 6}}],
              "conflict": {"files": ["packages/web/login.ts", "packages/web/session.ts"], "count": 7}},
         ],
         "blind": [{"workspace": "ws_1", "why": "its branch has no commit"}],
@@ -40,11 +58,16 @@ fn order() -> MergeOrder {
 }
 
 fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
-    matches!(request, Request::OrderMerges { .. }).then(|| Ok(Reply::MergeOrder(order())))
+    matches!(request, Request::OrderMerges { .. }).then(|| Ok(Reply::MergeOrder(order(&["rest", "commit"]))))
 }
 
 fn times_asked(desk: &Desk) -> usize {
     desk.daemon.count(|request| matches!(request, Request::OrderMerges { project } if project.as_str() == "pr_1"))
+}
+
+/// An agent with the prompt the user has begun.
+fn starts_with_mine(request: &Request) -> bool {
+    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some("mine"))
 }
 
 #[test]
@@ -93,12 +116,186 @@ fn given_worktrees_that_clash_when_describing_one_then_all_it_clashes_with_are_n
     let name = |id: &WorkspaceId| format!("<{id}>");
 
     // When
-    let own = clashes(&state.conflicts[0], &WorkspaceId::new("ws_2"), name);
-    let other = clashes(&state.conflicts[0], &WorkspaceId::new("ws_3"), name);
+    let own = conflicts(&state.conflicts[0], &WorkspaceId::new("ws_2"), name);
+    let other = conflicts(&state.conflicts[0], &WorkspaceId::new("ws_3"), name);
 
     // Then
     let words = ["Would conflict with <ws_3> in 3 files", "Would conflict with origin/main in 3 files"];
-    assert_eq!(own, Some(("clashes with 2".to_owned(), words.map(str::to_owned).to_vec())));
-    assert_eq!(other.map(|(short, _)| short), Some("clashes with <ws_2>".to_owned()));
+    assert_eq!(own, Some(("conflicts with 2".to_owned(), words.map(str::to_owned).to_vec())));
+    assert_eq!(other.map(|(short, _)| short), Some("conflicts with <ws_2>".to_owned()));
     assert_eq!(state.radar, RadarMode::Tell);
+}
+
+/// Both worktrees change the file with the conflict, and one more.
+fn compares(request: &Request) -> Option<Result<Reply, Failure>> {
+    let changed = |path: &str| json!({"path": path, "area": "changes", "kind": "modified", "on_disk": 0, "stamp": 1});
+    match request {
+        Request::Look { look: Look::Since { .. } | Look::Incoming { .. }, .. } => {
+            let files = [changed("README.md"), changed("packages/web/login.ts"), changed("packages/web/session.ts")];
+            let files = files.map(|file| serde_json::from_value(file).unwrap()).to_vec();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { look: Look::Versions { .. }, workspace } => {
+            let after = Content::Text(format!("export const next = \"/{workspace}\";\n"));
+            let before = Content::Text("export const next = \"/\";\n".into());
+            Some(Ok(Reply::Versions(Box::new(Versions { before, after }))))
+        }
+        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
+        _ => answer(request),
+    }
+}
+
+/// The same when no agent works in the second worktree.
+fn rests(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::OrderMerges { .. } => Some(Ok(Reply::MergeOrder(order(&["commit"])))),
+        _ => compares(request),
+    }
+}
+
+/// The state in which the agents of the second worktree are in this activity.
+fn clashing_with(activity: &str) -> Value {
+    let mut value = clashing(1);
+    value["agents"][0]["status"]["activity"] = json!(activity);
+    value
+}
+
+fn times_started(desk: &Desk) -> usize {
+    desk.daemon.count(|request| matches!(request, Request::StartAgent(_)))
+}
+
+/// Who was asked what they have changed, in this order.
+fn compared(desk: &Desk) -> Vec<String> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let asked = requests.iter().filter_map(|request| match request {
+        Request::Look { workspace, look: Look::Since { base: Some(base) } } => {
+            Some(format!("{workspace} since {base}"))
+        }
+        Request::Look { workspace, look: Look::Incoming { base } } => Some(format!("{base} for {workspace}")),
+        _ => None,
+    });
+    let mut asked: Vec<_> = asked.collect();
+    asked.sort();
+    asked
+}
+
+#[test]
+fn given_file_with_a_conflict_when_clicking_it_then_both_sides_are_compared_next_to_each_other() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), compares);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "merges-both-sides");
+    assert_eq!(compared(&desk), ["ws_2 since refs/remotes/origin/main", "ws_3 since refs/remotes/origin/main"]);
+}
+
+#[test]
+fn given_file_that_conflicts_with_the_base_when_clicking_it_then_the_news_of_the_base_are_the_other_side() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), compares);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SESSION.0, SESSION.1);
+    desk.settle();
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "merges-with-base");
+    assert_eq!(compared(&desk), ["refs/remotes/origin/main for ws_2", "ws_2 since refs/remotes/origin/main"]);
+}
+
+#[test]
+fn given_worktree_with_a_conflict_when_asking_an_agent_then_the_user_reads_the_task_before_it_starts() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "merges-task");
+    let has_started = times_started(&desk);
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(has_started, 0);
+    desk.asked("the agent", |request| {
+        let Request::StartAgent(new) = request else { return false };
+        let prompt = new.prompt.clone().unwrap_or_default();
+        new.workspace == Some(WorkspaceId::new("ws_2"))
+            && prompt.contains("- \"packages/web/login.ts\"\n")
+            && prompt.contains("\"origin/main\": merge it")
+    });
+}
+
+#[rstest]
+#[case::works("working")]
+#[case::nobody_can_tell("unknown")]
+fn given_agent_in_the_worktree_when_clicking_where_the_button_would_be_then_no_other_one_is_offered(
+    #[case] activity: &str,
+) {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with(activity), rests);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(times_started(&desk), 0);
+}
+
+#[test]
+fn given_open_task_when_an_agent_begins_to_work_there_then_no_second_one_is_started() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+
+    // When
+    desk.learns(clashing_with("working"));
+    desk.press("enter", "enter");
+    let meanwhile = times_started(&desk);
+    shot(&mut desk.cx, desk.window.into(), "merges-task-busy");
+    desk.learns(clashing_with("idle"));
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!([meanwhile, times_started(&desk)], [0, 1]);
+}
+
+#[test]
+fn given_prompt_the_user_has_begun_when_a_task_is_looked_at_and_dismissed_then_the_prompt_is_still_there() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
+    desk.press("cmd-alt-t", "ctrl-alt-t");
+    desk.settle();
+    desk.write("mine");
+    desk.press("escape", "escape");
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+    desk.press("escape", "escape");
+    desk.press("cmd-alt-t", "ctrl-alt-t");
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the agent", starts_with_mine);
 }

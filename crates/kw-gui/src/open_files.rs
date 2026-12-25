@@ -640,7 +640,7 @@ impl Shell {
         let is_shown = self.store.read(cx).ui.side == Some(side);
         if is_shown && handle.as_ref().is_none_or(|handle| handle.contains_focused(window, cx)) {
             self.store.update(cx, |store, cx| {
-                store.ui.side = None;
+                store.ui.hide_side();
                 store.save(cx);
             });
             return self.focus_tab(window, cx);

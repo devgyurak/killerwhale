@@ -19,7 +19,7 @@ use crate::assets::arrow;
 use crate::editor::Goal;
 use crate::files::Files;
 use crate::store::Store;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 const ROW: f32 = 22.0;
 const WAIT: Duration = Duration::from_millis(300);
@@ -185,7 +185,7 @@ impl Finder {
         div()
             .id(hint)
             .flex_none()
-            .px(px(5.0))
+            .px(dp(5.0))
             .py(px(1.0))
             .border_1()
             .rounded(theme::ROUND)
@@ -215,15 +215,15 @@ impl Finder {
 
     fn line(&self, found: &Found, line: Line, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let row = div().w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).pr(px(10.0)).text_size(theme::BODY);
+        let row = div().w_full().flex().items_center().gap(dp(6.0)).h(dp(ROW)).pr(dp(10.0)).text_size(theme::BODY);
         match line {
             Line::File(at) => {
                 let file = &found.files[at];
                 let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let folder = file.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
-                let sign = arrow(!self.folded.contains(&at), px(12.0), palette.dim);
+                let sign = arrow(!self.folded.contains(&at), dp(12.0), palette.dim);
                 row.id(("found-file", at))
-                    .pl(px(10.0))
+                    .pl(dp(10.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
                     .on_click(cx.listener(move |finder, _, _, cx| {
@@ -233,7 +233,7 @@ impl Finder {
                         cx.notify();
                     }))
                     .child(sign)
-                    .child(div().flex_none().max_w(px(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(div().flex_none().max_w(dp(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()
                             .flex_1()
@@ -260,7 +260,7 @@ impl Finder {
                 let text = StyledText::new(text.to_owned()).with_highlights(marks);
                 let (path, goal) = (path.clone(), goal(line));
                 row.id(SharedString::from(format!("found-{at}-{nth}")))
-                    .pl(px(26.0))
+                    .pl(dp(26.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -301,14 +301,14 @@ impl Render for Finder {
         };
         let options = div()
             .flex()
-            .gap(px(4.0))
+            .gap(dp(4.0))
             .child(self.option(MATCH_CASE, "Aa", "Match case", cx))
             .child(self.option(WHOLE_WORD, "ab|", "Whole words", cx))
             .child(self.option(REGEX, ".*", "Regular expression", cx));
-        let form = div().flex_none().flex().flex_col().gap(px(6.0)).p(px(10.0));
+        let form = div().flex_none().flex().flex_col().gap(dp(6.0)).p(dp(10.0));
         let form = form.border_b_1().border_color(palette.line).child(field(&self.text)).child(options);
         let form = form.child(field(&self.include)).child(field(&self.exclude));
-        let quiet = |text: String| div().flex_1().p(px(12.0)).text_color(palette.dim).child(text).into_any_element();
+        let quiet = |text: String| div().flex_1().p(dp(12.0)).text_color(palette.dim).child(text).into_any_element();
         let mut remark = None;
         let content = match &self.state {
             State::Nothing => quiet(String::new()),
@@ -328,8 +328,8 @@ impl Render for Finder {
                 remark = Some(
                     div()
                         .flex_none()
-                        .px(px(12.0))
-                        .py(px(5.0))
+                        .px(dp(12.0))
+                        .py(dp(5.0))
                         .text_size(theme::SMALL)
                         .text_color(palette.dim)
                         .child(text),

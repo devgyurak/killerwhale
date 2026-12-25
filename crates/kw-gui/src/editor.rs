@@ -11,7 +11,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
+    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
@@ -31,7 +31,7 @@ use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 pub const CONTEXT: &str = "File";
 /// How soon unsaved text is kept for the next start.
@@ -256,7 +256,7 @@ impl FileView {
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let language = language(&self.path).unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
-        let wraps = self.store.read(cx).ui.edit.wraps;
+        let wraps = self.store.read(cx).settings.edit.wraps;
         let helper = Rc::new(Helper { languages: self.languages.clone(), path: self.place.clone() });
         let go = self.going(cx);
         let editor = cx.new(|cx| {
@@ -322,7 +322,7 @@ impl FileView {
             // Without a view there is nothing to keep: whoever closed it has decided that.
             let _ = view.update(cx, Self::keep_draft);
         }));
-        if self.is_dirty() && self.store.read(cx).ui.edit.saves_alone {
+        if self.is_dirty() && self.store.read(cx).settings.edit.saves_alone {
             self.saving_alone = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(SAVE_ALONE_AFTER).await;
                 // A save ends this task, so it must not depend on it. The view shows what goes wrong.
@@ -791,8 +791,8 @@ impl FileView {
         let button = div()
             .id(id)
             .flex_none()
-            .px(px(8.0))
-            .py(px(2.0))
+            .px(dp(8.0))
+            .py(dp(2.0))
             .border_1()
             .rounded(theme::ROUND)
             .border_color(palette.line);
@@ -804,10 +804,10 @@ impl FileView {
         let palette = Palette::get(cx);
         let Shown::Text(open) = &self.shown else { return None };
         let row = |text: SharedString| {
-            let row = div().flex().flex_none().flex_wrap().items_center().gap(px(8.0)).px(px(12.0)).py(px(6.0));
+            let row = div().flex().flex_none().flex_wrap().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(6.0));
             let row = row.bg(palette.panel).border_b_1().border_color(palette.line).text_size(theme::BODY);
             row.child(palette.mark(kw_core::graph::NodeState::Failed))
-                .child(div().flex_1().min_w(px(200.0)).child(text))
+                .child(div().flex_1().min_w(dp(200.0)).child(text))
         };
         let overwrite =
             Self::small("overwrite", "Overwrite", palette).on_click(cx.listener(|view, _, _, cx| view.overwrite(cx)));
@@ -857,20 +857,20 @@ impl FileView {
                 Row::Added(line) => (&own.mine, line, "+", Some(palette.added_ground), palette.added),
                 Row::Removed(line) => (&own.disk, line, "\u{2212}", Some(palette.removed_ground), palette.removed),
                 Row::Folded { lines, .. } => {
-                    let row = div().h(px(LINE)).pl(px(60.0)).bg(palette.panel).text_color(palette.faint);
+                    let row = div().h(dp(LINE)).pl(dp(60.0)).bg(palette.panel).text_color(palette.faint);
                     return row.child(format!("\u{22ef}  {lines} unchanged lines")).into_any_element();
                 }
             };
             let drawn = draw(text.line(line), text.start(line), &[], &[], palette.hover);
-            let number = div().w(px(44.0)).flex_none().pr(px(6.0)).text_right().text_color(palette.faint);
+            let number = div().w(dp(44.0)).flex_none().pr(dp(6.0)).text_right().text_color(palette.faint);
             div()
                 .flex()
-                .h(px(LINE))
+                .h(dp(LINE))
                 .w_full()
                 .whitespace_nowrap()
                 .when_some(ground, |row, ground| row.bg(ground))
                 .child(number.child((line + 1).to_string()))
-                .child(div().w(px(16.0)).flex_none().text_color(color).child(sign))
+                .child(div().w(dp(16.0)).flex_none().text_color(color).child(sign))
                 .child(div().flex_1().min_w_0().overflow_hidden().child(StyledText::new(drawn.text)))
                 .into_any_element()
         };
@@ -879,18 +879,18 @@ impl FileView {
             own.rows[range].iter().map(&line).collect::<Vec<_>>()
         });
         let list = list.track_scroll(&self.scroll).size_full();
-        let title = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(theme::SMALL).text_color(palette.dim);
+        let title = div().flex_none().px(dp(12.0)).py(dp(4.0)).text_size(theme::SMALL).text_color(palette.dim);
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(title.child("\u{2212} on disk   + your unsaved edits"))
-            .child(div().flex_1().min_h_0().font(font).text_size(px(TEXT)).line_height(px(LINE)).child(list))
+            .child(div().flex_1().min_h_0().font(font).text_size(dp(TEXT)).line_height(dp(LINE)).child(list))
             .into_any_element()
     }
 
     fn drawn(sign: &'static str, color: gpui::Hsla) -> Div {
-        div().flex().flex_none().items_center().child(icon(sign, px(12.0), color))
+        div().flex().flex_none().items_center().child(icon(sign, dp(12.0), color))
     }
 
     /// The mark of a problem. Each has its own shape, like the states of agents.
@@ -906,8 +906,8 @@ impl FileView {
     fn advice(&self, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
         let problem = self.problem_here(cx)?;
-        let row = div().flex().flex_none().gap(px(8.0)).px(px(12.0)).py(px(4.0)).bg(palette.panel);
-        let row = row.border_t_1().border_color(palette.line).text_size(theme::BODY).max_h(px(120.0)).overflow_hidden();
+        let row = div().flex().flex_none().gap(dp(8.0)).px(dp(12.0)).py(dp(4.0)).bg(palette.panel);
+        let row = row.border_t_1().border_color(palette.line).text_size(theme::BODY).max_h(dp(120.0)).overflow_hidden();
         let source = [problem.source.clone(), problem.code.clone()].into_iter().flatten();
         let source = source.map(String::from).collect::<Vec<_>>().join(" ");
         Some(
@@ -923,9 +923,9 @@ impl FileView {
         let kinds = [DiagnosticSeverity::Error, DiagnosticSeverity::Warning];
         let kinds = kinds.map(|kind| (kind, count(kind))).into_iter().filter(|(_, count)| *count > 0);
         let parts = kinds
-            .map(|(kind, count)| div().flex().gap(px(3.0)).child(Self::sign(kind, palette)).child(count.to_string()));
+            .map(|(kind, count)| div().flex().gap(dp(3.0)).child(Self::sign(kind, palette)).child(count.to_string()));
         let parts: Vec<_> = parts.collect();
-        let row = div().id("problems").flex().flex_none().gap(px(8.0)).cursor_pointer().children(parts);
+        let row = div().id("problems").flex().flex_none().gap(dp(8.0)).cursor_pointer().children(parts);
         let go = cx.listener(|view, _, window, cx| view.go_to_problem(true, window, cx));
         (!self.problems.is_empty()).then(|| row.on_click(go))
     }
@@ -945,19 +945,19 @@ impl FileView {
             .flex_none()
             .items_center()
             .overflow_hidden()
-            .gap(px(14.0))
-            .h(px(22.0))
-            .px(px(12.0))
+            .gap(dp(14.0))
+            .h(dp(22.0))
+            .px(dp(12.0))
             .bg(palette.panel)
             .border_t_1()
             .border_color(palette.line)
             .text_size(theme::SMALL)
             .text_color(palette.dim)
             // In a narrow place the state of the language server gives way first.
-            .child(div().flex_1().min_w(px(72.0)).truncate().child(self.path.display().to_string()))
+            .child(div().flex_1().min_w(dp(72.0)).truncate().child(self.path.display().to_string()))
             .children(self.counts(cx))
             .children(self.status(cx).map(|status| {
-                div().flex_initial().min_w_0().max_w(px(260.0)).truncate().text_color(palette.faint).child(status)
+                div().flex_initial().min_w_0().max_w(dp(260.0)).truncate().text_color(palette.faint).child(status)
             }))
             .children(self.is_saving.then(|| part("Saving\u{2026}".to_owned())))
             .children((selected > 0).then(|| part(format!("{selected} selected"))))
@@ -1016,13 +1016,13 @@ impl Render for FileView {
                 .bordered(false)
                 .readonly(open.buffer.is_lossy)
                 .font_family(self.font.family.clone())
-                .text_size(px(TEXT))
+                .text_size(dp(TEXT))
                 .size_full()
                 .into_any_element(),
             (Shown::Loading, _) => div().into_any_element(),
             (Shown::Remark(text), _) => {
                 let name = self.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let remark = div().flex().flex_col().gap(px(6.0)).items_center();
+                let remark = div().flex().flex_col().gap(dp(6.0)).items_center();
                 let remark = remark.child(div().font_weight(FontWeight::SEMIBOLD).child(name));
                 let remark = remark.child(div().text_color(palette.dim).child(text.clone()));
                 div().size_full().flex().items_center().justify_center().child(remark).into_any_element()

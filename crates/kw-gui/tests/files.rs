@@ -20,7 +20,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::notes::Note;
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
-use kw_core::ui::{Draft, EditStyle, FilesUi, Side, Ui};
+use kw_core::ui::{Draft, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal};
 use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
@@ -884,8 +884,8 @@ fn given_unsaved_text_that_cannot_be_saved_when_its_folder_is_deleted_then_nothi
 #[test]
 fn given_files_that_save_themselves_when_typing_then_the_disk_gets_it() {
     // Given
-    let (mut desk, disk) =
-        desk(Ui { edit: EditStyle { saves_alone: true, ..EditStyle::default() }, ..selected("ws_2") });
+    let (mut desk, disk) = desk(selected("ws_2"));
+    desk.chooses(|settings| settings.edit.saves_alone = true);
     let view = open(&mut desk, "README.md");
 
     // When

@@ -178,20 +178,14 @@ pub struct Ui {
     #[serde(deserialize_with = "or_none")]
     pub bounds: Option<Bounds>,
     #[serde(deserialize_with = "or_none")]
-    pub review: ReviewStyle,
-    #[serde(deserialize_with = "or_none")]
     pub side: Option<Side>,
+    /// What the panel on the right had when it was hidden.
+    #[serde(deserialize_with = "or_none")]
+    pub last_side: Option<Side>,
     #[serde(deserialize_with = "or_none")]
     pub side_width: Option<u32>,
-    #[serde(deserialize_with = "or_none")]
-    pub edit: EditStyle,
     #[serde(deserialize_with = "readable")]
     pub files: BTreeMap<WorkspaceId, FilesUi>,
-    #[serde(deserialize_with = "or_none")]
-    pub terminal: TerminalLook,
-    /// None: the user has not chosen, and gets a terminal.
-    #[serde(deserialize_with = "or_none")]
-    pub starts_with: Option<StartsWith>,
     #[serde(deserialize_with = "or_none")]
     pub first_steps: FirstSteps,
     /// Commit messages that are not finished.
@@ -203,7 +197,7 @@ pub struct Ui {
 }
 
 /// What another version has written in another way is as if it were not there, and the rest stays.
-fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
 }
 
@@ -241,6 +235,20 @@ impl Ui {
         let layout = self.layouts.entry(workspace.clone()).or_default();
         layout.follow(terminals);
         layout
+    }
+
+    /// Hides the panel on the right, which has the same again the next time.
+    pub fn hide_side(&mut self) {
+        self.last_side = self.side.take().or(self.last_side);
+    }
+
+    /// Hides the panel on the right, or shows what it had last.
+    pub fn flip_side(&mut self) {
+        if self.side.is_some() {
+            self.hide_side();
+        } else {
+            self.side = Some(self.last_side.unwrap_or(Side::Files));
+        }
     }
 
     /// Forgets the layouts of workspaces that nothing can bring back.
@@ -348,7 +356,7 @@ mod tests {
         let draft = Draft { path, text: "mine".into(), form: Form::default(), over: 1 };
         let own = serde_json::to_string(&draft).unwrap();
         let json = format!(
-            r#"{{"files":{{"ws_1":{{"recent":"all","drafts":[{{"hologram":1}},{own}]}}}},"side":"moon","edit":7}}"#
+            r#"{{"files":{{"ws_1":{{"recent":"all","drafts":[{{"hologram":1}},{own}]}}}},"side":"moon","first_steps":7}}"#
         );
 
         // When
@@ -356,7 +364,7 @@ mod tests {
 
         // Then
         assert_eq!(read.files[&id].drafts, [draft]);
-        assert_eq!((read.side, read.edit.wraps), (None, true));
+        assert_eq!((read.side, read.first_steps), (None, FirstSteps::default()));
     }
 
     #[test]
@@ -373,6 +381,26 @@ mod tests {
         // Then
         assert_eq!((read.sidebar_width, read.bounds), (Some(280), None));
         assert_eq!(read.layouts.keys().collect::<Vec<_>>(), [&WorkspaceId::new("ws_2")]);
+    }
+
+    #[rstest]
+    #[case::never_shown(None, None, Some(Side::Files), None)]
+    #[case::hidden(None, Some(Side::Search), Some(Side::Search), Some(Side::Search))]
+    #[case::shown(Some(Side::Changes), Some(Side::Files), None, Some(Side::Changes))]
+    fn given_panel_when_flipping_it_then_it_is_hidden_or_has_what_it_had_last(
+        #[case] side: Option<Side>,
+        #[case] last_side: Option<Side>,
+        #[case] expected: Option<Side>,
+        #[case] remembered: Option<Side>,
+    ) {
+        // Given
+        let mut ui = Ui { side, last_side, ..Ui::default() };
+
+        // When
+        ui.flip_side();
+
+        // Then
+        assert_eq!((ui.side, ui.last_side), (expected, remembered));
     }
 
     #[test]

@@ -11,10 +11,11 @@ use kw_core::classes::{
     Doubt, Member, MemberChange, MemberKind, Place, Relation, RelationChange, RelationKind, Unresolved, Visibility,
 };
 use kw_core::git::ChangeKind;
+use kw_core::settings::Settings;
 use kw_core::source_control::{Area, ChangedFile, Content, Versions, WorkingTree};
-use kw_core::ui::{ReviewStyle, Ui};
+use kw_core::ui::ReviewStyle;
 use kw_gui::shell::ReviewChanges;
-use support::desk::{Desk, busy, desk_with, selected};
+use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
 const FILE: &str = "src/shop/order.py";
@@ -123,8 +124,9 @@ fn window(report: ClassReport) -> Desk {
         on_disk: 0,
     };
     let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
-    let ui = Ui { review: ReviewStyle { shows_classes: true, ..ReviewStyle::default() }, ..selected("ws_2") };
-    let mut desk = desk_with(ui, busy(), move |request| {
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
         let Request::Look { look, .. } = request else { return None };
         let answer = |report: &ClassReport| Reply::Classes(ClassAnswer::Report(Box::new(report.clone())));
         Some(Ok(match look {
@@ -185,7 +187,7 @@ fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is
     desk.opened("se_1");
 
     // When
-    click(&mut desk, 1007.0, 17.0);
+    click(&mut desk, 1001.0, 17.0);
 
     // Then
     desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));
@@ -210,7 +212,7 @@ const LINKS_OF_BASE: (f32, f32) = (499.0, 162.0);
 const FIND: (f32, f32) = (1040.0, 78.0);
 
 fn shows_classes(desk: &Desk) -> bool {
-    desk.store.read_with(&desk.cx, |store, _| store.ui.review.shows_classes)
+    desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes)
 }
 
 fn around(desk: &Desk) -> Vec<Vec<String>> {

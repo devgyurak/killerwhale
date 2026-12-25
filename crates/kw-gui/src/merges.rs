@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, div,
 };
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{Reply, Request};
@@ -16,7 +16,7 @@ use kw_core::source_control::short_ref;
 
 use crate::shell::Shell;
 use crate::store::{Connection, Store};
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// What the order depends on, as far as the window knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,13 +102,13 @@ impl Merges {
     }
 
     /// None while nothing is known about this project.
-    fn answer(&self, project: &ProjectId) -> Option<&Result<MergeOrder, String>> {
+    pub(crate) fn answer(&self, project: &ProjectId) -> Option<&Result<MergeOrder, String>> {
         self.known.as_ref().filter(|(basis, _)| basis.project == *project).map(|(_, answer)| answer)
     }
 }
 
 /// With whom a worktree would conflict, for its line in the sidebar and in words.
-pub fn clashes(
+pub fn conflicts(
     findings: &Findings,
     own: &WorkspaceId,
     name: impl Fn(&WorkspaceId) -> String,
@@ -122,14 +122,14 @@ pub fn clashes(
     });
     let short = match others.as_slice() {
         [] => return None,
-        [(other, _)] => format!("clashes with {}", called(*other)),
-        several => format!("clashes with {}", several.len()),
+        [(other, _)] => format!("conflicts with {}", called(*other)),
+        several => format!("conflicts with {}", several.len()),
     };
     Some((short, in_words.collect()))
 }
 
 impl Shell {
-    fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
+    pub(crate) fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
         let workspaces = &self.store.read(cx).state.workspaces;
         workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
     }
@@ -140,6 +140,12 @@ impl Shell {
             return div().into_any_element();
         };
         let merges = self.merges.read(cx);
+        if let Some(clash) = self.clash.as_ref().filter(|clash| clash.project == project) {
+            // The comparison stays while the order is worked out again.
+            let order = merges.answer(&project).and_then(|answer| answer.as_ref().ok());
+            let (steps, base) = order.map_or((&[][..], ""), |order| (&order.steps, &order.base));
+            return self.clash_view(clash, steps, base, cx);
+        }
         let say = |text: String| div().text_color(palette.dim).child(text).into_any_element();
         let content = match merges.answer(&project) {
             None => vec![say("Trying out the merges\u{2026}".to_owned())],
@@ -148,29 +154,29 @@ impl Shell {
                 vec![say(format!("No worktree has work that {} does not have.", short_ref(&order.base)))]
             }
             Some(Ok(order)) => {
-                let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, &order.base, cx));
+                let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, order, cx));
                 steps.chain(order.blind.iter().map(|blind| self.unseen(blind, cx))).collect()
             }
         };
         let base = merges.answer(&project).and_then(|answer| answer.as_ref().ok()).map(|order| short_ref(&order.base));
         let title = base.map_or_else(|| "Merge order".to_owned(), |base| format!("Merge order into {base}"));
-        let refresh = self.button("renew-merges", "Try again", false, cx);
+        let refresh = self.button("renew-merges", "Refresh", false, cx);
         let refresh = refresh.when(merges.asking.is_some(), |button| button.opacity(0.4));
         let head = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w(px(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .gap(dp(8.0))
+            .child(div().flex_1().min_w(dp(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(self.radar_choice(cx))
             .child(
-                self.button("set-check", "Check with\u{2026}", false, cx)
+                self.button("set-check", "Set test command\u{2026}", false, cx)
                     .on_click(cx.listener(|shell, _, window, cx| shell.set_check(window, cx))),
             )
             .child(refresh.on_click(cx.listener(|shell, _, _, cx| shell.merges.update(cx, Merges::renew))));
         let about = "Tried out with what is not committed. Nothing is merged: that stays with you.";
         let about = div().text_size(theme::SMALL).text_color(palette.faint).child(about);
-        let sheet = div().flex().flex_col().gap(px(10.0)).max_w(px(760.0)).p(px(20.0)).child(head).child(about);
+        let sheet = div().flex().flex_col().gap(dp(10.0)).max_w(dp(760.0)).p(dp(20.0)).child(head).child(about);
         div().id("merges").size_full().overflow_y_scroll().child(sheet.children(content)).into_any_element()
     }
 
@@ -179,15 +185,15 @@ impl Shell {
         let palette = Palette::get(cx);
         let now = self.store.read(cx).state.radar;
         let choices = [
-            (RadarMode::Off, "Off", "Worktrees are not compared unless you look here."),
+            (RadarMode::Off, "Off", "Worktrees are only compared while you look here."),
             (RadarMode::Show, "Show", "Worktrees that would conflict are marked in the sidebar."),
             (RadarMode::Tell, "Tell agents", "They are marked, and agents that work in them get one line about it."),
         ];
         let choices = choices.into_iter().map(|(mode, label, about)| {
             div()
                 .id(label)
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(dp(8.0))
+                .py(dp(3.0))
                 .cursor_pointer()
                 .rounded(theme::ROUND)
                 .text_color(if mode == now { palette.text } else { palette.dim })
@@ -197,7 +203,8 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::WatchConflicts { mode }, cx)))
                 .child(label)
         });
-        div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL).children(choices)
+        let label = div().pr(dp(4.0)).text_color(palette.dim).child("Conflict watch");
+        div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL).child(label).children(choices)
     }
 
     fn unseen(&self, blind: &Blind, cx: &Context<Self>) -> AnyElement {
@@ -206,11 +213,11 @@ impl Shell {
         div().text_color(palette.dim).child(text).into_any_element()
     }
 
-    fn merge_step(&self, at: usize, step: &Step, base: &str, cx: &Context<Self>) -> AnyElement {
+    fn merge_step(&self, at: usize, step: &Step, order: &MergeOrder, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let files = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
         let missing = step.missing.iter().map(|missing| match missing {
-            Missing::Rest => "an agent works in it".to_owned(),
+            Missing::Rest => "an agent may be at work in it".to_owned(),
             Missing::Commit => "not everything is committed".to_owned(),
             Missing::Check => "its check has not passed with these files".to_owned(),
         });
@@ -231,19 +238,16 @@ impl Shell {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_none().w(px(20.0)).text_color(palette.faint).child((at + 1).to_string()))
+            .gap(dp(8.0))
+            .child(div().flex_none().w(dp(20.0)).text_color(palette.faint).child((at + 1).to_string()))
             .child(name)
             .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(about));
-        let conflict = step
-            .conflict
-            .as_ref()
-            .map(|conflict| Self::conflict_of(&step.against(base, |id| self.worktree_name(id, cx)), conflict, palette));
+        let conflict = step.conflict.as_ref().map(|conflict| self.conflict_of(step, conflict, order, cx));
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
+            .gap(dp(6.0))
+            .p(dp(10.0))
             .bg(palette.panel)
             .rounded(theme::ROUND)
             .child(head)
@@ -252,18 +256,59 @@ impl Shell {
             .into_any_element()
     }
 
-    fn conflict_of(with: &str, conflict: &Conflict, palette: Palette) -> Div {
-        let named = u32::try_from(conflict.files.len()).unwrap_or(u32::MAX);
-        let rest = conflict.count.saturating_sub(named);
-        let names = conflict.files.iter().map(FileName::shown);
-        let names = names.chain((rest > 0).then(|| format!("and {rest} more")));
-        let names = names.map(|name| div().truncate().text_ellipsis_middle().text_color(palette.dim).child(name));
+    fn conflict_of(&self, step: &Step, conflict: &Conflict, order: &MergeOrder, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let own = &step.workspace;
+        let mut groups = Vec::new();
+        for (nth, rival) in step.with.iter().enumerate() {
+            let other = rival.workspace.as_ref();
+            let name = other.map_or_else(|| short_ref(&order.base).to_owned(), |id| self.worktree_name(id, cx));
+            let files: Vec<_> = rival.conflict.files.iter().collect();
+            groups.push((format!("{own}-{nth}"), name, Some(other), files, rival.conflict.count));
+        }
+        let others = step.others();
+        if !others.is_empty() || step.with.is_empty() {
+            let count = if step.with.is_empty() { conflict.count } else { count_of(&others) };
+            groups.push((format!("{own}-all"), "the ones before it together".to_owned(), None, others, count));
+        }
+        let groups = groups.into_iter().map(|(id, name, other, files, count)| {
+            let rest = count.saturating_sub(count_of(&files));
+            let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
+            let rows = files.into_iter().enumerate().map(|(at, file)| {
+                let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
+                let (file, all) = (file.clone(), all.clone());
+                div()
+                    .id(SharedString::from(format!("clash-{id}-{at}")))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_color(palette.dim)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.text).underline())
+                    .child(file.shown())
+                    .tooltip(|window, cx| Tooltip::new("Compare what both sides changed").build(window, cx))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(palette.danger).child(format!("Conflicts with {name}")))
+                .children(rows)
+                .children((rest > 0).then(|| div().text_color(palette.dim).child(format!("and {rest} more"))))
+        });
         div()
             .flex()
             .flex_col()
-            .pl(px(28.0))
+            .items_start()
+            .gap(dp(6.0))
+            .pl(dp(28.0))
             .text_size(theme::SMALL)
-            .child(div().text_color(palette.danger).child(format!("Conflicts with {with}")))
-            .children(names)
+            .children(groups)
+            .child(self.solve_button(step, &order.steps, &order.base, cx))
     }
+}
+
+fn count_of(files: &[&FileName]) -> u32 {
+    u32::try_from(files.len()).unwrap_or(u32::MAX)
 }

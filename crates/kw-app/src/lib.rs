@@ -16,6 +16,7 @@ pub mod prompts;
 pub mod radar;
 pub mod rewinds;
 pub mod sessions;
+pub mod settings;
 pub mod teams;
 pub mod ui;
 pub mod working_trees;
