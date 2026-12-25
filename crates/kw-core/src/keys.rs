@@ -375,6 +375,26 @@ mod tests {
         assert_eq!(problems, [expected]);
     }
 
+    #[rstest]
+    #[case::different_places(Scope::Terminal, Scope::Review, 0)]
+    #[case::the_field_of_a_terminal(Scope::Terminal, Scope::Finding, 1)]
+    #[case::the_same_place(Scope::Review, Scope::Review, 1)]
+    #[case::everywhere(Scope::Editor, Scope::Everywhere, 1)]
+    fn given_the_same_keys_in_two_places_when_reading_then_they_conflict_only_where_both_could_be_meant(
+        #[case] one: Scope,
+        #[case] other: Scope,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let all = [keyed("one", one, &["cmd+j"]), keyed("other", other, &["cmd+k"])];
+
+        // When
+        let (_, problems) = effective(&all, &chosen(&[("one", "cmd+k")]));
+
+        // Then
+        assert_eq!(problems.len(), expected);
+    }
+
     #[test]
     fn given_shortcut_both_have_from_the_beginning_when_adding_another_then_they_go_on_sharing_it() {
         // Given

@@ -552,6 +552,24 @@ mod tests {
         assert_eq!(step.others().len(), 1);
     }
 
+    #[test]
+    fn given_worktree_that_conflicts_only_with_all_others_together_when_asking_an_agent_then_the_task_says_so() {
+        // Given
+        let step = Step {
+            workspace: WorkspaceId::new("late"),
+            missing: Vec::new(),
+            files: 1,
+            conflict: Some(conflict(&["a.ts"])),
+            with: Vec::new(),
+        };
+
+        // When
+        let task = task(&step, "refs/heads/main", &[]);
+
+        // Then
+        assert!(task.contains("- several worktrees, only all together. `kw merge-order` shows"), "{task}");
+    }
+
     fn names(steps: &[Step]) -> Vec<&str> {
         steps.iter().map(|step| step.workspace.as_str()).collect()
     }
