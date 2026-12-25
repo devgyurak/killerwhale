@@ -3,6 +3,7 @@
 mod checks;
 mod comebacks;
 mod conflicts;
+mod handover;
 mod rewind;
 
 use std::cell::Cell;
@@ -960,6 +961,7 @@ impl Engine {
                 Reply::Done
             }
             Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
+            Request::HandOver { agent, to, is_sure } => Reply::Session(self.hand_over(caller, &agent, to, is_sure)?),
             Request::TurnComebacks { is_on } => {
                 self.turn_comebacks(caller, is_on)?;
                 Reply::Done

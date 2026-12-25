@@ -26,6 +26,7 @@ use kw_core::session::GridSize;
 use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
 };
+use kw_core::transcript::Record;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -629,6 +630,15 @@ pub trait AgentPrograms: Send + Sync {
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
     /// before. What was written down before the program `began` is about another one with the same number.
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;
+    /// Tells what an agent has written down about a conversation, in its order. `whole` is with what its subagents have
+    /// used. False when nothing was found.
+    fn transcript(
+        &self,
+        kind: AgentKind,
+        conversation: &str,
+        whole: bool,
+        each: &mut dyn FnMut(Record),
+    ) -> Result<bool, String>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }

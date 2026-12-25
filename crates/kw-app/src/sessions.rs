@@ -601,12 +601,26 @@ impl Sessions {
                 return Err(Failure::new(FailureKind::Conflict, format!("something runs in terminal {id}")));
             }
             terminal.terminate();
-            let until = std::time::Instant::now() + LONGEST_END;
-            while self.table().live.contains_key(id) && std::time::Instant::now() < until {
-                std::thread::sleep(INPUT_RETRY);
-            }
+            self.await_end(id);
         }
         self.forget(id)
+    }
+
+    fn await_end(&self, id: &SessionId) {
+        let until = std::time::Instant::now() + LONGEST_END;
+        while self.table().live.contains_key(id) && std::time::Instant::now() < until {
+            std::thread::sleep(INPUT_RETRY);
+        }
+    }
+
+    /// Ends the program of a terminal, which stays.
+    pub fn stop_and_wait(&self, id: &SessionId) -> Result<(), Failure> {
+        self.stop(id)?;
+        self.await_end(id);
+        if self.table().live.contains_key(id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("what runs in terminal {id} does not end")));
+        }
+        Ok(())
     }
 
     /// Does this shell wait at its prompt, with nothing in the background? No when the system does not tell.

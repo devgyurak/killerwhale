@@ -427,9 +427,12 @@ impl Shell {
     }
 
     pub(crate) fn session_menu(shell: &WeakEntity<Self>, session: &SessionId, menu: PopupMenu) -> PopupMenu {
-        let (rename, close) = (session.clone(), session.clone());
+        let (rename, next, close) = (session.clone(), session.clone(), session.clone());
         menu.item(Self::does(shell, "Rename\u{2026}", move |shell, window, cx| {
             shell.ask_name(Naming::Terminal(rename.clone()), window, cx);
+        }))
+        .item(Self::does(shell, "Continue with another agent\u{2026}", move |shell, window, cx| {
+            shell.ask_handover(Some(next.clone()), window, cx);
         }))
         .item(Self::does(shell, "Close", move |shell, window, cx| shell.close_session(close.clone(), window, cx)))
     }

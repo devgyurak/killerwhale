@@ -19,6 +19,7 @@ pub mod finder;
 mod forms;
 pub mod ghostty;
 pub mod graph;
+mod handover;
 mod hangul;
 pub mod keys;
 pub mod languages;

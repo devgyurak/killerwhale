@@ -153,6 +153,17 @@ The daemon runs the tests of a worktree itself, so that nobody has to believe an
 - **By itself.** With `--auto` a worktree is checked when an agent has finished in it, none is at work there, and the files are not the ones checked last. An end from before the start of the daemon does not count, nor does that of an agent which is itself a part of the check.
 - **Swap check.** New tests should fail without the change they are for. With `--swap` the code from where the branch began is put into a repository of its own in a temporary folder. The command has to pass there with the old tests first. Then the changed tests are put in, and it has to fail. At last the rest of the change follows, and it has to pass again: otherwise something else is missing in the copy, such as a new file above 5 MiB, and nothing is claimed. <!-- sync: crates/kw-core/src/evidence.rs::judged --> `--setup` prepares that folder before the first and the last run, for example with `npm ci`, because it has only files of git, and no submodules. Tests are told by their names and folders, as test runners do, and the card names the files it took for tests. <!-- sync: crates/kw-core/src/evidence.rs::is_test --> Tests within a file with code, as in Rust, cannot be exchanged without the code. A test that does not even compile with the old code counts as one that fails.
 
+## Changing the agent
+
+`kw agent replace <agent> <kind>` and "Continue with another agent" in the window end an agent and start the next one in the same terminal and folder. Mail and a task of a run go to it, because both belong to the terminal. <!-- sync: crates/kw-app/src/engine/handover.rs::hand_over -->
+
+- **Another model of the same agent** continues the conversation itself, with the option of that agent for it.
+- **Another agent** gets one prompt with the request the conversation began with, the latest messages, and what the user adds. It has 24,000 characters at most, and long messages are cut in the middle. <!-- sync: crates/kw-core/src/handover.rs::MOST=24_000 --> The words come from what the agents write down about their conversations. <!-- sync: crates/kw-agents/src/transcripts.rs::read --> When that cannot be read, the end of the terminal takes its place. The provider of the next agent gets all this, which the dialog says.
+- **Nothing is lost unasked.** While the agent works, asks something, has subagents at work or something on its input line, or when nobody knows what it does, the user has to confirm. Everything the next one needs is read before the old one ends. Its conversation stays and can be resumed with `kw agent resume`.
+- **Who.** Only the user: it ends an agent, and tells another provider what was said.
+
+**What agents write down.** `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok, Cursor and Gemini, a database for OpenCode. They are only read. Compressed rollouts of Codex are not read. The forms were taken from Orca and are checked with written examples, not with files of real agents. <!-- sync: crates/kw-core/src/transcript.rs::Reader -->
+
 ## After a usage limit
 
 An agent whose turn has ended because a usage limit was reached is told to go on when the limit is over. The sidebar and `kw limits` show when that will be.
@@ -402,6 +413,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
 | Agents after a usage limit | They go on by themselves, as the user asked for, also after the end of a week. `kw limits --resume off` and a command of the window turn it off. Only the user can change that, because it spends their usage |
+| Changing the agent | The next one starts in the same terminal, so that the tab, the task and the mail stay, and the old output is above it. It gets the talk as text in its first prompt. A summary by the old agent would be better, but costs usage and is not possible after a limit |
 | Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
 | Saving files | In place, as Orca and VSCode do. A new file in the place of the old one would survive a power failure, but lose links and some attributes |
 | Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |

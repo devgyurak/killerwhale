@@ -321,7 +321,11 @@ impl Shell {
 
     /// Are the arrows for the text that is written, and not for the agents beside it?
     pub(crate) fn needs_arrows(&self, cx: &Context<Self>) -> bool {
-        matches!(&self.modal, Some(Modal::Agent { prompt, .. }) if !prompt.input.read(cx).value().is_empty())
+        match &self.modal {
+            Some(Modal::Agent { prompt, .. }) => !prompt.input.read(cx).value().is_empty(),
+            Some(Modal::Handover(open)) => open.has_text(cx),
+            _ => false,
+        }
     }
 
     /// The arrows go through the branches while somebody writes one, and through who works there. Returns whether they did.

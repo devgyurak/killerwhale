@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::{Activity, Agent};
+use kw_core::agent::{Activity, Agent, AgentKind};
 use kw_core::id::{DecisionId, MailId, RunId, SessionId, WorkerId};
 use kw_core::orchestration::{
     Address, Board, BoardError, Charge, Key, Letter, Mail, MailKind, Now, Overview, Run, Worker, WorkerState, pointer,
@@ -53,6 +53,20 @@ pub struct Teams {
     changes: Arc<Changes>,
     board: Mutex<Arc<Board>>,
     told: Mutex<HashMap<SessionId, Told>>,
+    /// Terminals in which nothing runs for a moment, because another agent takes over.
+    held: Mutex<HashSet<SessionId>>,
+}
+
+/// For as long as it is there, a worker without a program is not given up.
+pub struct Held<'a> {
+    teams: &'a Teams,
+    session: SessionId,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.teams.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.session);
+    }
 }
 
 impl From<BoardError> for Failure {
@@ -155,7 +169,8 @@ impl Teams {
             load(store, MAIL)?,
             load(store, DECISION)?,
         );
-        let teams = Self { ports, changes, board: Mutex::new(Arc::new(board)), told: Mutex::default() };
+        let teams =
+            Self { ports, changes, board: Mutex::new(Arc::new(board)), told: Mutex::default(), held: Mutex::default() };
         teams.change(|board, now| board.cut_off(|session| sessions.get(session).is_ok(), now))?;
         Ok(teams)
     }
@@ -190,6 +205,19 @@ impl Teams {
         Ok(result)
     }
 
+    pub fn hold(&self, session: &SessionId) -> Held<'_> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone());
+        Held { teams: self, session: session.clone() }
+    }
+
+    /// Another agent does the work of the one in this terminal now.
+    pub fn handed_over(&self, session: &SessionId, kind: AgentKind) -> Result<(), Failure> {
+        self.change(|board, now| {
+            board.handed_over(session, kind, now);
+            Ok(())
+        })
+    }
+
     /// Compares every worker with what its terminal shows. `agents` must have been looked at just before.
     pub fn observe(&self, sessions: &Sessions) {
         let board = self.board();
@@ -212,6 +240,9 @@ impl Teams {
             // Asked after looking. All terminals end with the daemon, and those workers are cut off, not lost.
             if sessions.is_shut() {
                 return;
+            }
+            if self.held.lock().unwrap_or_else(PoisonError::into_inner).contains(&worker.session) {
+                continue;
             }
             // Whoever changed it meanwhile knows better, so a refused change is not repeated here.
             let _ = match seen {

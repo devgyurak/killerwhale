@@ -3630,6 +3630,7 @@ dependencies = [
  "kw-app",
  "kw-core",
  "rstest",
+ "rusqlite",
  "rustix",
  "serde_json",
  "tempfile",

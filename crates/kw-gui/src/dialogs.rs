@@ -30,6 +30,7 @@ use crate::checks::CheckForm;
 use crate::commands::{COMMANDS, Switches};
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
+use crate::handover::HandoverForm;
 use crate::link::{Backend, off_thread};
 use crate::look::LookForm;
 use crate::open_files::Away;
@@ -65,6 +66,7 @@ pub(crate) enum Modal {
     Pull(Box<PullForm>),
     Check(Box<CheckForm>),
     Turns(Box<TurnsForm>),
+    Handover(Box<HandoverForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -196,6 +198,7 @@ impl Modal {
             Self::Pull(open) => !open.is_busy,
             Self::Check(open) => !open.is_busy,
             Self::Turns(open) => open.is_ready(),
+            Self::Handover(open) => open.is_ready(),
             Self::Name { is_busy, .. } => !is_busy,
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
@@ -625,6 +628,7 @@ impl Shell {
             Some(Modal::Pull(_)) => self.accept_pull(window, cx),
             Some(Modal::Check(_)) => self.accept_check(window, cx),
             Some(Modal::Turns(_)) => self.accept_turn(window, cx),
+            Some(Modal::Handover(_)) => self.accept_handover(window, cx),
             Some(Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error }) => {
                 let Some(plans) = plans else { return };
                 let blockers = if *mode == RemovalMode::Archive { &plans.archive } else { &plans.delete };
@@ -805,6 +809,10 @@ impl Shell {
                             (open.is_busy, open.error) = (false, Some(failure.message));
                             false
                         }
+                        Some(Modal::Handover(open)) => {
+                            open.fail(failure);
+                            false
+                        }
                         Some(Modal::Turns(open)) => {
                             open.fail(failure);
                             false
@@ -879,7 +887,9 @@ impl Shell {
 
     /// Tab goes to the next choice, and in dialogs without one to the next field. A text of several lines would take it.
     fn step_with_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.step_choice(step, cx) {
+        // It has fields as well, so the choice is left to the arrows.
+        let has_fields = matches!(self.modal, Some(Modal::Handover(_)));
+        if !has_fields && self.step_choice(step, cx) {
             return;
         }
         if step < 0 { window.focus_prev(cx) } else { window.focus_next(cx) }
@@ -896,6 +906,11 @@ impl Shell {
             return true;
         }
         if let Some(Modal::Decision(open)) = &mut self.modal {
+            open.step(step);
+            cx.notify();
+            return true;
+        }
+        if let Some(Modal::Handover(open)) = &mut self.modal {
             open.step(step);
             cx.notify();
             return true;
@@ -948,6 +963,7 @@ impl Shell {
             Modal::Pull(open) => self.pull_question(open, cx),
             Modal::Check(open) => self.check_question(open, cx),
             Modal::Turns(open) => self.turns_question(open, cx),
+            Modal::Handover(open) => self.handover_question(open, cx),
             Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error } => {
                 let place = (workspace, path.as_path());
                 self.removal_question(place, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)

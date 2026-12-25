@@ -69,6 +69,15 @@ pub struct NewAgent {
     pub size: Option<GridSize>,
 }
 
+/// Who goes on for an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Successor {
+    pub kind: AgentKind,
+    pub model: Option<String>,
+    /// What the user adds to the request.
+    pub more: Option<String>,
+}
+
 /// Where a new worker works.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -397,6 +406,14 @@ pub enum Request {
     /// What the last check has shown, compared with the files as they are now.
     ShowCheck {
         workspace: WorkspaceId,
+    },
+    /// Lets another agent go on in the terminal of this one, which ends. Only for the user.
+    HandOver {
+        agent: AgentId,
+        to: Successor,
+        /// Also when something is lost by ending it now.
+        #[serde(default)]
+        is_sure: bool,
     },
     /// Whether agents go on by themselves when a usage limit is over. Only for the user.
     TurnComebacks {

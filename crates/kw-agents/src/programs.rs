@@ -1,5 +1,7 @@
 //! Which agents are installed, and how to start them so that they report to us.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -7,10 +9,12 @@ use kw_app::ports::AgentPrograms;
 use kw_core::agent::AgentKind;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
+use kw_core::transcript::Record;
 use serde_json::json;
 
 use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
+use crate::transcripts::{self, Folders};
 use crate::usage;
 use crate::{claude, codex};
 
@@ -103,6 +107,24 @@ impl AgentPrograms for Programs {
         // One that was told to use another folder is not found, and then it is as if we had not looked.
         (kind == AgentKind::Claude)
             .then(|| claude::conversation(&self.shell.home().join(".claude"), pid, began, known))?
+    }
+
+    fn transcript(
+        &self,
+        kind: AgentKind,
+        conversation: &str,
+        whole: bool,
+        each: &mut dyn FnMut(Record),
+    ) -> Result<bool, String> {
+        let home = self.shell.home();
+        let own = |name: &str| std::env::var_os(name);
+        if transcripts::read(&Folders { home, variable: &own }, kind, conversation, whole, each)? {
+            return Ok(true);
+        }
+        // An application does not get what the user has set for their terminals. To ask takes a moment.
+        let theirs: HashMap<_, _> = self.shell.variables().unwrap_or_default().into_iter().collect();
+        let variable = |name: &str| theirs.get(OsStr::new(name)).cloned();
+        transcripts::read(&Folders { home, variable: &variable }, kind, conversation, whole, each)
     }
 
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {
