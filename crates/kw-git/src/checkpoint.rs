@@ -1,0 +1,213 @@
+//! Keeps the files of a worktree in a folder outside of the repository, and brings them back.
+
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use kw_app::ports::{Checkpoints, GitError};
+use kw_core::checkpoint::Saved;
+use kw_core::evidence::Changed;
+use kw_core::path::{CanonicalPath, FileName};
+
+use crate::converted::records;
+use crate::rehearsal::{failed, large_among, left_out, name_status};
+use crate::run::Invocation;
+use crate::snapshot::copy_with_time;
+use crate::{SystemGit, record_path, text};
+
+/// After that nothing has the same time as an index that is made then, also where clocks of file systems are coarse.
+const SECOND: Duration = Duration::from_millis(1100);
+
+/// The filters of git-lfs and git-annex keep what they are given in the repository. Without them the files themselves are
+/// kept here, and when they are brought back these filters pass on what is not one of their pointers.
+const TAKING: &[&str] = &[
+    "filter.lfs.clean=",
+    "filter.lfs.process=",
+    "filter.lfs.required=false",
+    "filter.annex.clean=",
+    "filter.annex.process=",
+    "filter.annex.required=false",
+    "advice.addEmbeddedRepo=false",
+];
+
+/// An index of ours with all files as they are now.
+struct Capture {
+    _scratch: tempfile::TempDir,
+    index: PathBuf,
+    saved: Saved,
+    /// A file is not older than the index, by the seconds that git goes by. Git would compare it by its content, for which it
+    /// runs the filters that were left out here.
+    is_fresh: bool,
+}
+
+/// Git beside the repository: it writes objects only to `store`, and finds the others where they are.
+struct Aside<'a> {
+    git: &'a SystemGit,
+    worktree: &'a Path,
+    store: &'a Path,
+}
+
+fn mode_at(path: &Path) -> Option<u32> {
+    path.symlink_metadata().ok().filter(std::fs::Metadata::is_file).map(|file| file.permissions().mode() & 0o7777)
+}
+
+fn seconds_of(path: &Path) -> Option<i64> {
+    path.symlink_metadata().ok().map(|file| file.mtime())
+}
+
+fn is_closed(mode: u32) -> bool {
+    mode & 0o077 == 0
+}
+
+impl Aside<'_> {
+    fn call(&self, index: &Path, settings: &[&str], command: &[&str]) -> Invocation<'_> {
+        let mut call = Invocation::write(self.worktree, &[]);
+        for setting in
+            ["core.fsmonitor=false", "core.splitIndex=false", "core.hooksPath=/dev/null"].iter().chain(settings)
+        {
+            call = call.args(&["-c", setting]);
+        }
+        let call = call.args(command).env("GIT_INDEX_FILE", index).env("GIT_NO_LAZY_FETCH", "1");
+        call.env("GIT_OBJECT_DIRECTORY", self.store.join("objects"))
+    }
+
+    fn open(&self) -> Result<(), GitError> {
+        let info = self.store.join("objects/info");
+        std::fs::create_dir_all(&info).map_err(failed("folder for checkpoints"))?;
+        let objects = ["rev-parse", "--path-format=absolute", "--git-path", "objects"];
+        let mut objects = crate::output_path(&self.git.ok(Invocation::read(self.worktree, &objects))?).into_os_string();
+        objects.push("\n");
+        std::fs::write(info.join("alternates"), objects.as_bytes()).map_err(failed("folder for checkpoints"))
+    }
+
+    fn capture(&self) -> Result<Capture, GitError> {
+        if self.worktree.join(".git").symlink_metadata().is_err() {
+            return Err(GitError::Refused("it is no worktree of git any more".into()));
+        }
+        // Git would neither store nor bring back what such a checkout does not show, and would not say so.
+        if self.git.flag(self.worktree, "core.sparseCheckout")? == Some(true) {
+            return Err(GitError::Refused("a sparse checkout has no checkpoints".into()));
+        }
+        self.open()?;
+        let head = self.git.commit_of(self.worktree, "HEAD")?;
+        let head = head.ok_or_else(|| GitError::Refused("its branch has no commit".into()))?;
+        let scratch = tempfile::tempdir_in(self.store).map_err(failed("temporary index"))?;
+        let index = scratch.path().join("index");
+        match copy_with_time(&self.git.git_dir(self.worktree)?.join("index"), &index) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed("copy index")(e)),
+            _ => {}
+        }
+        let new = self.git.ok(self.call(&index, TAKING, &["ls-files", "--others", "--exclude-standard", "-z"]))?;
+        let changed = self.git.ok(self.call(&index, TAKING, &["diff-files", "--name-only", "-z"]))?;
+        let mut omitted = left_out(self.worktree, &new)?;
+        omitted.extend(large_among(self.worktree, &changed));
+        let mut wanted = b":/".to_vec();
+        for path in &omitted {
+            wanted.extend([b"\0:(top,exclude,literal)", path.as_os_str().as_bytes()].concat());
+        }
+        let list = scratch.path().join("paths");
+        std::fs::write(&list, wanted).map_err(failed("list of files"))?;
+        let add = ["add", "--all", "--pathspec-file-nul", "--pathspec-from-file"];
+        self.git.ok(self.call(&index, TAKING, &add).arg(&list))?;
+        let tree = text(&self.git.ok(self.call(&index, TAKING, &["write-tree"]))?);
+        let closed = records(&new).chain(records(&changed)).map(record_path);
+        let closed = closed.filter_map(|path| {
+            let mode = mode_at(&self.worktree.join(&path)).filter(|mode| is_closed(*mode))?;
+            Some((FileName(path), mode))
+        });
+        let closed = closed.collect();
+        // Folders in the list are other repositories, which nobody expects to go back.
+        let omitted = omitted.into_iter().filter(|path| !path.as_os_str().as_bytes().ends_with(b"/"));
+        let saved = Saved { head, tree, omitted: omitted.map(FileName).collect(), closed };
+        let taken = seconds_of(&index).unwrap_or_default();
+        let mut own = records(&new).chain(records(&changed)).map(record_path);
+        let is_fresh = own.any(|path| seconds_of(&self.worktree.join(path)).is_some_and(|time| time >= taken));
+        Ok(Capture { _scratch: scratch, index, saved, is_fresh })
+    }
+}
+
+impl Checkpoints for SystemGit {
+    fn save(&self, worktree: &CanonicalPath, store: &Path) -> Result<Saved, GitError> {
+        let aside = Aside { git: self, worktree: worktree.as_path(), store };
+        aside.capture().map(|capture| capture.saved)
+    }
+
+    fn between(
+        &self,
+        worktree: &CanonicalPath,
+        stores: [&Path; 2],
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<Changed>, GitError> {
+        let aside = Aside { git: self, worktree: worktree.as_path(), store: stores[1] };
+        let compare = ["diff-tree", "-r", "--name-status", "--no-renames", "-z", from, to, "--"];
+        let call = aside.call(Path::new("no-index"), &[], &compare);
+        let call = call.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[0].join("objects"));
+        self.ok(call).map(|names| name_status(&names))
+    }
+
+    fn discard(&self, folder: &Path) -> Result<(), GitError> {
+        match std::fs::remove_dir_all(folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed("delete checkpoints")(e)),
+            _ => Ok(()),
+        }
+    }
+
+    fn bring_back(
+        &self,
+        worktree: &CanonicalPath,
+        stores: [&Path; 2],
+        now: &Saved,
+        then: &Saved,
+    ) -> Result<Vec<Changed>, GitError> {
+        let place = worktree.as_path();
+        let changes = self.between(worktree, [stores[1], stores[0]], &now.tree, &then.tree)?;
+        let aside = Aside { git: self, worktree: place, store: stores[0] };
+        let mut capture = aside.capture()?;
+        if capture.is_fresh {
+            std::thread::sleep(SECOND);
+            capture = aside.capture()?;
+        }
+        if capture.saved.tree != now.tree {
+            return Err(GitError::Refused("somebody is changing files there; try again".into()));
+        }
+        let kept = self.ok(aside.call(&capture.index, &[], &["ls-files", "-z"]))?;
+        let kept: std::collections::HashSet<_> = records(&kept).map(record_path).collect();
+        for file in changes.iter().filter(|file| !file.is_gone && !kept.contains(&file.path.0)) {
+            // Git would write over files that it ignores.
+            if place.join(&file.path.0).symlink_metadata().is_ok() {
+                let name = file.path.0.display();
+                let message = format!("{name} is there and is not in any checkpoint; move it away first");
+                return Err(GitError::Refused(message));
+            }
+        }
+        let modes: Vec<_> = changes
+            .iter()
+            .filter(|file| !file.is_gone)
+            .map(|file| {
+                let path = place.join(&file.path.0);
+                let known = then.closed.iter().find(|(closed, _)| *closed == file.path).map(|(_, mode)| *mode);
+                (known.or_else(|| mode_at(&path).filter(|mode| is_closed(*mode))), path)
+            })
+            .collect();
+        // Reads all that is going to be written. Git deletes the old files first, and only then notices that the repository has
+        // cleaned up what a checkpoint had in common with it.
+        let read = ["diff-tree", "-r", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", "-z"];
+        let read = aside.call(&capture.index, &[], &read).args(&[&now.tree, &then.tree, "--"]);
+        let read = self.ok(read.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[1].join("objects")));
+        read.map_err(|_| GitError::Refused("git has cleaned up files of this checkpoint".into()))?;
+        // Git checks each file again before it writes, and changes none when one is not as in the index.
+        let read = aside.call(&capture.index, &[], &["read-tree", "-m", "-u", &now.tree, &then.tree]);
+        self.ok(read.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[1].join("objects")))?;
+        for (mode, path) in modes {
+            if let Some((mode, now)) = mode.zip(mode_at(&path)) {
+                // Whether it can be run comes from the checkpoint.
+                let mode = mode & 0o666 | now & 0o100;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                    .map_err(failed("mode of a file"))?;
+            }
+        }
+        Ok(changes)
+    }
+}

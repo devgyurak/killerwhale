@@ -18,6 +18,7 @@ use kw_app::checks::Checks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
 use kw_app::radar::Radar;
+use kw_app::rewinds::Rewinds;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
@@ -46,6 +47,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 /// Folder in ours where merges are tried out.
 const BENCH: &str = "bench";
+/// How soon the files are kept after a turn has begun or ended. An agent thinks longer than that before its first edit.
+const TURN_INTERVAL: Duration = Duration::from_millis(300);
 /// How soon a check begins that somebody asks for.
 const CHECK_INTERVAL: Duration = Duration::from_millis(300);
 /// How soon a resting agent hears about its mail.
@@ -101,6 +104,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let radar = Radar::open(git.clone(), store.clone());
     let checks = Checks::open(git.clone(), store.clone());
+    let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -129,6 +133,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         work_files,
         radar,
         checks,
+        rewinds,
         programs,
         computer,
         changes,
@@ -221,6 +226,14 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             watching.follow_checks(since);
             std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
+    let turning = engine.clone();
+    std::thread::spawn(move || {
+        let since = turning.sessions().agents().now();
+        loop {
+            turning.follow_turns(since);
+            std::thread::sleep(TURN_INTERVAL);
         }
     });
     let merging = engine.clone();

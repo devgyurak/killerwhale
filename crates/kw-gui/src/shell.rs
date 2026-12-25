@@ -93,6 +93,7 @@ actions!(
         ShowAgents,
         ShowMerges,
         CheckWorktree,
+        ShowTurns,
         SetCheck,
         AddProject,
         ShowArchives,
@@ -1684,6 +1685,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowTurns, window, cx| shell.show_turns(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
                 shell.open_tab(Content::Merges, window, cx);

@@ -28,17 +28,17 @@ fn refused(message: impl Into<String>) -> Failure {
 impl Engine {
     /// Only the user decides what is run without being asked again. This keeps an agent from doing it by itself, and is no
     /// wall: what runs in the account of the user can do whatever they can.
-    fn check_user(&self, caller: &Caller) -> Result<(), Failure> {
+    pub(super) fn check_user(&self, caller: &Caller, what: &str) -> Result<(), Failure> {
         // One that has just started is not known yet.
         self.find_agents();
         match self.speaker(caller) {
             Address::User => Ok(()),
-            _ => Err(refused("only the user can change how a project is checked")),
+            _ => Err(refused(format!("only the user can {what}"))),
         }
     }
 
     pub(super) fn set_check(&self, caller: &Caller, plan: CheckPlan) -> Result<(), Failure> {
-        self.check_user(caller)?;
+        self.check_user(caller, "change how a project is checked")?;
         let view = self.view();
         let project = view.projects.iter().find(|project| project.id == plan.project);
         let project = project.ok_or_else(|| Failure::new(FailureKind::NotFound, "no such project"))?;
@@ -52,7 +52,7 @@ impl Engine {
     }
 
     pub(super) fn unset_check(&self, caller: &Caller, project: &ProjectId) -> Result<(), Failure> {
-        self.check_user(caller)?;
+        self.check_user(caller, "change how a project is checked")?;
         self.checks.unset(project)?;
         self.changes.announce();
         Ok(())

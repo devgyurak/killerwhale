@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::checkpoint::History;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
 use kw_core::evidence::{Card, CheckPlan};
@@ -396,6 +397,25 @@ pub enum Request {
     ShowCheck {
         workspace: WorkspaceId,
     },
+    /// Whether files are kept at the turns of agents. Off deletes what there is. Only for the user.
+    KeepTurns {
+        is_on: bool,
+    },
+    ShowTurns {
+        workspace: WorkspaceId,
+    },
+    /// Which files would be different after going back.
+    PreviewRewind {
+        workspace: WorkspaceId,
+        to: u32,
+    },
+    /// Makes the files as they were in a checkpoint. Only for the user, and while no agent works there. It has to be sure
+    /// when nobody can tell whether one does.
+    Rewind {
+        workspace: WorkspaceId,
+        to: u32,
+        is_sure: bool,
+    },
     /// Makes one on GitHub for the branch. Answered with its address.
     CreatePullRequest {
         workspace: WorkspaceId,
@@ -684,6 +704,12 @@ pub enum Reply {
     Conflicts(Findings),
     MergeOrder(MergeOrder),
     Check(Card),
+    Turns(History),
+    /// `undo` is the checkpoint with what was there before. None when nothing was done.
+    Rewound {
+        undo: Option<u32>,
+        files: Vec<FileName>,
+    },
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),

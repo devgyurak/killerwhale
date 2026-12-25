@@ -9,6 +9,7 @@ mod computer;
 mod conflicts;
 mod daemon;
 mod hook;
+mod rewind;
 mod select;
 mod team;
 
@@ -64,6 +65,26 @@ enum Command {
         /// Also what is committed since the branch left this one. Defaults to the one it was made from.
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
+    },
+    /// Bring the files of a worktree back to how they were before or after a turn of an agent.
+    ///
+    /// Without a number it lists the checkpoints. Only files go back: commits, what is staged, and the conversation of the
+    /// agent stay as they are.
+    Rewind {
+        /// Number of the checkpoint to go back to.
+        to: Option<u32>,
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        #[arg(long)]
+        worktree: Option<String>,
+        /// Only show which files would be different.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also when nobody can tell whether an agent is at work there.
+        #[arg(long)]
+        force: bool,
+        /// Keep files at the turns of agents, or not. "off" deletes what there is.
+        #[arg(long, value_name = "on|off", conflicts_with_all = ["to", "dry_run", "worktree"])]
+        keep: Option<rewind::Keep>,
     },
     /// Run the tests of a worktree yourself instead of believing an agent, and show what came of it.
     #[command(subcommand)]
@@ -838,6 +859,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Rewind { to, worktree, dry_run, force, keep } => {
+            app.rewind(to, worktree.as_deref(), dry_run, force, keep)?
+        }
         Command::Check(command) => {
             if !app.check(command)? {
                 return Ok(ExitCode::FAILURE);

@@ -93,6 +93,7 @@ pub const COMMANDS: &[Command] = commands! {
     Changes: "Review the whole branch" => shell::ReviewBranch;
     Changes: "Merge order of the worktrees" => shell::ShowMerges;
     Changes: "Check the worktree" => shell::CheckWorktree;
+    Changes: "Go back to earlier files\u{2026}" => shell::ShowTurns;
     Changes: "How to check the project\u{2026}" => shell::SetCheck;
     Changes: "Class diagram of the changes" => shell::ReviewClasses;
     App: "Set up killerwhale: default agent, look, first project\u{2026}" => shell::SetUp;

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod archive;
 pub mod awake;
 pub mod buffer;
+pub mod checkpoint;
 pub mod classes;
 pub mod computer;
 pub mod diff;

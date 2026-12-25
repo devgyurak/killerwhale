@@ -26,11 +26,49 @@ const ALOOF: &[&str] = &[
     "core.fsmonitor=false",
     "core.looseCompression=0",
     "core.splitIndex=false",
+    "core.hooksPath=/dev/null",
     "advice.addEmbeddedRepo=false",
     "filter.annex.clean=",
     "filter.annex.process=",
     "filter.annex.required=false",
 ];
+
+/// New files that are not looked at: large ones, and other repositories, such as worktrees inside of this one. `new` lists
+/// all that git does not ignore.
+pub(crate) fn left_out(worktree: &Path, new: &[u8]) -> Result<Vec<PathBuf>, GitError> {
+    let (mut left_out, mut sum) = (Vec::new(), 0_u64);
+    for path in records(new).map(record_path) {
+        if path.as_os_str().as_bytes().ends_with(b"/") {
+            left_out.push(path);
+            continue;
+        }
+        // One that is gone by now is not new any more.
+        let Ok(size) = worktree.join(&path).symlink_metadata().map(|file| file.len()) else { continue };
+        if size > LARGEST_NEW { left_out.push(path) } else { sum += size }
+    }
+    if sum > MOST_NEW {
+        return Err(GitError::Refused("too much in it is new and not ignored".into()));
+    }
+    Ok(left_out)
+}
+
+/// Which of the changed files are too large to be copied.
+pub(crate) fn large_among(worktree: &Path, changed: &[u8]) -> Vec<PathBuf> {
+    let is_large = |path: &PathBuf| {
+        worktree.join(path).symlink_metadata().is_ok_and(|file| file.is_file() && file.len() > LARGEST_CHANGED)
+    };
+    records(changed).map(record_path).filter(is_large).collect()
+}
+
+/// Reads the output of `--name-status -z`. A renamed file has to be told as one that is gone and a new one.
+pub(crate) fn name_status(output: &[u8]) -> Vec<Changed> {
+    let mut names = records(output);
+    let next = || {
+        let (kind, path) = (names.next()?, names.next()?);
+        Some(Changed { path: FileName(record_path(path)), is_gone: kind == b"D" })
+    };
+    std::iter::from_fn(next).collect()
+}
 
 /// An empty folder within ours.
 const NOWHERE: &str = "nowhere";
@@ -44,7 +82,7 @@ struct Bench<'a> {
     folder: tempfile::TempDir,
 }
 
-fn failed(what: &'static str) -> impl Fn(std::io::Error) -> GitError {
+pub(crate) fn failed(what: &'static str) -> impl Fn(std::io::Error) -> GitError {
     move |e| io_failed(what, e)
 }
 
@@ -98,9 +136,8 @@ impl Bench<'_> {
     fn heavy(&self, worktree: &Path, index: &Path) -> Result<Vec<(PathBuf, String)>, GitError> {
         let changed = self.ok(self.with_index(worktree, index, &["diff-files", "--name-only", "-z"]))?;
         let mut heavy = Vec::new();
-        for path in records(&changed).map(record_path) {
-            let Ok(file) = worktree.join(&path).symlink_metadata() else { continue };
-            if file.is_file() && file.len() > LARGEST_CHANGED {
+        for path in large_among(worktree, &changed) {
+            if let Ok(file) = worktree.join(&path).symlink_metadata() {
                 let mark = format!("{} {} {} {}\n", file.len(), file.ino(), file.mtime(), file.mtime_nsec());
                 let mut write = self.with_index(worktree, index, &["hash-object", "-w", "--stdin"]);
                 write.input = Some(mark.into_bytes());
@@ -134,26 +171,6 @@ impl Bench<'_> {
         }
         self.ok(call).map(|out| text(&out))
     }
-
-    /// New files that are not looked at: large ones, and other repositories, such as worktrees inside of this one.
-    fn left_out(&self, worktree: &Path, index: &Path) -> Result<Vec<PathBuf>, GitError> {
-        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let new = self.ok(self.with_index(worktree, index, &new))?;
-        let (mut left_out, mut sum) = (Vec::new(), 0_u64);
-        for path in records(&new).map(record_path) {
-            if path.as_os_str().as_bytes().ends_with(b"/") {
-                left_out.push(path);
-                continue;
-            }
-            // One that is gone by now is not new any more.
-            let Ok(size) = worktree.join(&path).symlink_metadata().map(|file| file.len()) else { continue };
-            if size > LARGEST_NEW { left_out.push(path) } else { sum += size }
-        }
-        if sum > MOST_NEW {
-            return Err(GitError::Refused("too much in it is new and not ignored".into()));
-        }
-        Ok(left_out)
-    }
 }
 
 impl Rehearsal for Bench<'_> {
@@ -173,7 +190,8 @@ impl Rehearsal for Bench<'_> {
         }
         let mut wanted = b":/".to_vec();
         let heavy = self.heavy(worktree, &index)?;
-        let left_out = self.left_out(worktree, &index)?;
+        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let left_out = left_out(worktree, &self.ok(self.with_index(worktree, &index, &new))?)?;
         for path in left_out.iter().chain(heavy.iter().map(|(path, _)| path)) {
             wanted.extend([b"\0:(top,exclude,literal)", path.as_os_str().as_bytes()].concat());
         }
@@ -234,15 +252,9 @@ impl Rehearsal for Bench<'_> {
 
     fn changes(&self, base: &str, commit: &str) -> Result<Vec<Changed>, GitError> {
         let range = format!("{base}...{commit}");
-        // A renamed file is one that is gone and a new one.
         let names = ["diff", "--name-status", "--no-renames", "-z", "--no-ext-diff", &range, "--"];
         let names = self.ok(Invocation::read(&self.repo, &names))?;
-        let mut names = records(&names);
-        let next = || {
-            let (kind, path) = (names.next()?, names.next()?);
-            Some(Changed { path: FileName(record_path(path)), is_gone: kind == b"D" })
-        };
-        Ok(std::iter::from_fn(next).collect())
+        Ok(name_status(&names))
     }
 
     fn fork_of(&self, one: &str, other: &str) -> Result<Option<String>, GitError> {

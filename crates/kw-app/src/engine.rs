@@ -2,6 +2,7 @@
 
 mod checks;
 mod conflicts;
+mod rewind;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -33,6 +34,7 @@ use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
+use crate::rewinds::Rewinds;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
@@ -71,6 +73,7 @@ pub struct Parts {
     pub work_files: WorkFiles,
     pub radar: Radar,
     pub checks: Checks,
+    pub rewinds: Rewinds,
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
@@ -92,6 +95,7 @@ pub struct Engine {
     work_files: WorkFiles,
     radar: Radar,
     checks: Checks,
+    rewinds: Rewinds,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
@@ -145,6 +149,7 @@ impl Engine {
             work_files,
             radar,
             checks,
+            rewinds,
             programs,
             computer,
             changes,
@@ -166,6 +171,7 @@ impl Engine {
             work_files,
             radar,
             checks,
+            rewinds,
             programs,
             computer,
             changes,
@@ -945,6 +951,20 @@ impl Engine {
                 Reply::Done
             }
             Request::RunCheck { workspace, swaps } => Reply::Check(self.ask_check(&workspace, swaps)?),
+            Request::KeepTurns { is_on } => {
+                self.keep_turns(caller, is_on)?;
+                Reply::Done
+            }
+            Request::ShowTurns { workspace } => Reply::Turns(self.show_turns(&workspace)?),
+            Request::PreviewRewind { workspace, to } => {
+                let files = self.preview_rewind(&workspace, to)?;
+                Reply::Rewound { undo: None, files: files.into_iter().map(|file| file.path).collect() }
+            }
+            Request::Rewind { workspace, to, is_sure } => {
+                let done = self.rewind(caller, &workspace, to, is_sure)?;
+                let files = done.files.into_iter().map(|file| file.path).collect();
+                Reply::Rewound { undo: Some(done.undo), files }
+            }
             Request::ShowCheck { workspace } => Reply::Check(self.show_check(&workspace)?),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
                 let place = || self.working_tree(&workspace).map(|(tree, project)| (tree.path, project.forge));

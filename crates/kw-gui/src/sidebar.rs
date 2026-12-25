@@ -670,12 +670,9 @@ impl Shell {
             }))
             .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
             .when(is_git, |menu| {
-                menu.item(there(shell, "Review the whole branch", id, Self::review_branch)).item(there(
-                    shell,
-                    "Check",
-                    id,
-                    Self::check_selected,
-                ))
+                menu.item(there(shell, "Review the whole branch", id, Self::review_branch))
+                    .item(there(shell, "Check", id, Self::check_selected))
+                    .item(there(shell, "Go back to earlier files\u{2026}", id, Self::show_turns))
             })
             .separator()
         });
