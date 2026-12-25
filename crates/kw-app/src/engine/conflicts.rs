@@ -40,6 +40,7 @@ impl Engine {
             repo: project.root.clone(),
             base: self.git.default_base(&project.root)?,
             sides: sides.collect(),
+            passed: self.checks.passed(id),
         })
     }
 

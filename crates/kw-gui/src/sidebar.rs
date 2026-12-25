@@ -21,6 +21,7 @@ use kw_core::pull_request::{PullAnswer, PullRequest};
 use kw_core::source_control::Digest;
 
 use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
+use crate::checks::{in_words, part};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
 use crate::merges::clashes;
@@ -560,8 +561,10 @@ impl Shell {
             about.extend(in_words);
             short
         });
+        let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
+        about.extend(card.into_iter().flat_map(in_words));
         let about: SharedString = about.join("\n").into();
-        let outcome = Self::outcome_line(digest, pull, clash, palette);
+        let outcome = Self::outcome_line(digest, pull, clash, card.and_then(part), palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
         let text = if workspace.present { palette.text } else { palette.faint };
@@ -617,10 +620,12 @@ impl Shell {
         digest: Option<&Digest>,
         pull: Option<&PullRequest>,
         clash: Option<String>,
+        check: Option<(&'static str, Tone)>,
         palette: Palette,
     ) -> Option<Div> {
         let mut parts: Vec<_> = digest.map(parts).unwrap_or_default();
         parts.extend(clash.map(|clash| (clash, Tone::Danger)));
+        parts.extend(check.map(|(check, tone)| (check.to_owned(), tone)));
         let link = pull.map(|pull| {
             let ((text, tone), url) = (pull_part(pull), pull.url.clone());
             let link = div().id("pull-request").flex_none().text_color(tone_of(tone, &palette)).child(text);
@@ -660,7 +665,14 @@ impl Shell {
                 shell.ask_agent(Vec::new(), window, cx);
             }))
             .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
-            .when(is_git, |menu| menu.item(there(shell, "Review the whole branch", id, Self::review_branch)))
+            .when(is_git, |menu| {
+                menu.item(there(shell, "Review the whole branch", id, Self::review_branch)).item(there(
+                    shell,
+                    "Check",
+                    id,
+                    Self::check_selected,
+                ))
+            })
             .separator()
         });
         let copy = |label, text: String| {

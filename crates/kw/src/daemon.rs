@@ -14,6 +14,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
+use kw_app::checks::Checks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
 use kw_app::radar::Radar;
@@ -43,6 +44,8 @@ const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+/// How soon a check begins that somebody asks for.
+const CHECK_INTERVAL: Duration = Duration::from_millis(300);
 /// How soon a resting agent hears about its mail.
 const MAIL_INTERVAL: Duration = Duration::from_secs(1);
 /// A new daemon looks at all worktrees before it answers. One that fails is noticed at once.
@@ -95,6 +98,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let radar = Radar::open(git.clone(), store.clone());
+    let checks = Checks::open(git.clone(), store.clone());
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -122,6 +126,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         working_trees,
         work_files,
         radar,
+        checks,
         programs,
         computer,
         changes,
@@ -196,6 +201,22 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             telling.deliver_mail();
             std::thread::sleep(MAIL_INTERVAL);
+        }
+    });
+    let checking = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            if !checking.work_on_checks() {
+                std::thread::sleep(CHECK_INTERVAL);
+            }
+        }
+    });
+    let watching = engine.clone();
+    std::thread::spawn(move || {
+        let since = watching.sessions().agents().now();
+        loop {
+            watching.follow_checks(since);
+            std::thread::sleep(LOOK_INTERVAL);
         }
     });
     let merging = engine.clone();

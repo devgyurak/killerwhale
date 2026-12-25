@@ -11,6 +11,7 @@ use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
+use kw_core::evidence::Changed;
 use kw_core::files::{Entry, Found, Search};
 use kw_core::forge::{Forge, Remote};
 use kw_core::git::{ListedWorktree, Status};
@@ -263,8 +264,19 @@ pub trait Rehearsal {
     fn is_in(&self, commit: &str, later: &str) -> Result<bool, GitError>;
     /// Merges two commits. Answers the merged one, or the files that somebody has to put together.
     fn merge(&self, ours: &str, theirs: &str) -> Result<Result<String, Vec<PathBuf>>, GitError>;
-    /// How many files a commit changes since it left `base`.
-    fn changed(&self, base: &str, commit: &str) -> Result<u32, GitError>;
+    /// The files a commit changes since it left `base`.
+    fn changes(&self, base: &str, commit: &str) -> Result<Vec<Changed>, GitError>;
+    /// The commit where two have parted.
+    fn fork_of(&self, one: &str, other: &str) -> Result<Option<String>, GitError>;
+    /// A repository of its own with the files of a commit, below a temporary folder. It is gone with the result.
+    fn copy<'a>(&'a self, commit: &str) -> Result<Box<dyn WorkCopy + 'a>, GitError>;
+}
+
+/// Files somebody can run programs in without touching a worktree.
+pub trait WorkCopy {
+    fn path(&self) -> &Path;
+    /// Makes these files as they are in another commit.
+    fn take(&self, commit: &str, files: &[Changed]) -> Result<(), GitError>;
 }
 
 /// The current branch on its remote.
@@ -584,6 +596,8 @@ pub trait AgentPrograms: Send + Sync {
     /// Command line that runs a program from the user's login shell, with everything the profile sets up, and leaves the
     /// user in that shell afterwards.
     fn in_shell(&self, command: &[String]) -> Vec<String>;
+    /// Runs one line of the user in their login shell, which ends with it.
+    fn line(&self, line: &str) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had

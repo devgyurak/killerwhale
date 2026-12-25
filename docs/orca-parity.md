@@ -170,6 +170,8 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 | Worktrees that would conflict, with what is not committed, and a line about it for the agents in them | User decision. `kw conflicts`, and the sidebar | done |
+| Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
+| New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
 
 ## Moving the pinned commit

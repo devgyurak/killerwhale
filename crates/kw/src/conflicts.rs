@@ -68,6 +68,7 @@ fn step(state: &State, base: &str, at: usize, step: &Step) -> String {
     let missing = step.missing.iter().map(|missing| match missing {
         Missing::Rest => "an agent works in it",
         Missing::Commit => "not everything is committed",
+        Missing::Check => "its check has not passed with these files",
     });
     let about = std::iter::once(count).chain(missing.map(str::to_owned)).collect::<Vec<_>>().join(", ");
     let mut lines = vec![format!("{}. {}  ({about})", at + 1, name(state, &step.workspace))];
@@ -80,7 +81,7 @@ fn step(state: &State, base: &str, at: usize, step: &Step) -> String {
 }
 
 impl App {
-    fn project_or_current(&mut self, wanted: Option<&str>) -> Result<ProjectId> {
+    pub(crate) fn project_or_current(&mut self, wanted: Option<&str>) -> Result<ProjectId> {
         match wanted {
             Some(wanted) => self.project_named(wanted),
             None => Ok(self.workspace(None)?.project),

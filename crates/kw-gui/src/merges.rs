@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{Reply, Request};
 use kw_core::agent::Activity;
+use kw_core::evidence::{CheckPlan, Evidence, Standing};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::radar::{Blind, Conflict, Findings, MergeOrder, Missing, RadarMode, Step};
 use kw_core::source_control::short_ref;
@@ -23,6 +24,8 @@ struct Basis {
     findings: Option<Findings>,
     /// Commit of each worktree, and whether an agent works there.
     worktrees: Vec<(WorkspaceId, Option<String>, bool)>,
+    plan: Option<CheckPlan>,
+    checks: Vec<(WorkspaceId, Option<Evidence>, Standing)>,
 }
 
 pub struct Merges {
@@ -47,9 +50,13 @@ impl Merges {
             store.agents_in(id).any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
         };
         let own = store.state.workspaces.iter().filter(|w| w.project == project && w.present);
+        let is_own = |id: &WorkspaceId| store.state.workspaces.iter().any(|w| w.id == *id && w.project == project);
+        let checks = store.state.checks.iter().filter(|card| is_own(&card.workspace));
+        let checks = checks.map(|card| (card.workspace.clone(), card.evidence.clone(), card.standing)).collect();
+        let plan = store.state.plans.iter().find(|plan| plan.project == project).cloned();
         let worktrees = own.map(|w| (w.id.clone(), w.head.clone(), is_busy(&w.id))).collect();
         let findings = store.state.conflicts.iter().find(|findings| findings.project == project).cloned();
-        Some(Basis { project, findings, worktrees })
+        Some(Basis { project, findings, worktrees, plan, checks })
     }
 
     pub fn show(&mut self, is_shown: bool, cx: &mut Context<Self>) {
@@ -155,6 +162,10 @@ impl Shell {
             .gap(px(8.0))
             .child(div().flex_1().min_w(px(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(self.radar_choice(cx))
+            .child(
+                self.button("set-check", "Check with\u{2026}", false, cx)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.set_check(window, cx))),
+            )
             .child(refresh.on_click(cx.listener(|shell, _, _, cx| shell.merges.update(cx, Merges::renew))));
         let about = "Tried out with what is not committed. Nothing is merged: that stays with you.";
         let about = div().text_size(theme::SMALL).text_color(palette.faint).child(about);
@@ -200,6 +211,7 @@ impl Shell {
         let missing = step.missing.iter().map(|missing| match missing {
             Missing::Rest => "an agent works in it".to_owned(),
             Missing::Commit => "not everything is committed".to_owned(),
+            Missing::Check => "its check has not passed with these files".to_owned(),
         });
         let about = std::iter::once(files).chain(missing).collect::<Vec<_>>().join(", ");
         let there = step.workspace.clone();
@@ -234,6 +246,7 @@ impl Shell {
             .bg(palette.panel)
             .rounded(theme::ROUND)
             .child(head)
+            .child(self.check_lines(&step.workspace, cx))
             .children(conflict)
             .into_any_element()
     }

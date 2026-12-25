@@ -7,6 +7,7 @@ use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
+use kw_core::evidence::{Card, CheckPlan};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -380,6 +381,21 @@ pub enum Request {
     WatchConflicts {
         mode: RadarMode,
     },
+    /// Sets how the worktrees of a project are checked. Only for the user.
+    SetCheck(CheckPlan),
+    UnsetCheck {
+        project: ProjectId,
+    },
+    /// Checks a worktree when it is its turn. `swaps` tries the new tests with the old code, too, or does not, whatever is
+    /// set for the project.
+    RunCheck {
+        workspace: WorkspaceId,
+        swaps: Option<bool>,
+    },
+    /// What the last check has shown, compared with the files as they are now.
+    ShowCheck {
+        workspace: WorkspaceId,
+    },
     /// Makes one on GitHub for the branch. Answered with its address.
     CreatePullRequest {
         workspace: WorkspaceId,
@@ -608,6 +624,10 @@ pub struct State {
     pub conflicts: Vec<Findings>,
     #[serde(default)]
     pub radar: RadarMode,
+    #[serde(default)]
+    pub checks: Vec<Card>,
+    #[serde(default)]
+    pub plans: Vec<CheckPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -663,6 +683,7 @@ pub enum Reply {
     Classes(ClassAnswer),
     Conflicts(Findings),
     MergeOrder(MergeOrder),
+    Check(Card),
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),

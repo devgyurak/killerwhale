@@ -118,6 +118,7 @@ pub const COMMANDS: &[&str] = &[
     "guide",
     "changes",
     "classes",
+    "check",
     "conflicts",
     "merge-order",
     "read-classes",

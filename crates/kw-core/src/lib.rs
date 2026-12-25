@@ -8,6 +8,7 @@ pub mod classes;
 pub mod computer;
 pub mod diff;
 pub mod environment;
+pub mod evidence;
 pub mod explorer;
 pub mod files;
 pub mod forge;

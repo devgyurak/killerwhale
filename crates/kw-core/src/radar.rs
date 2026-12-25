@@ -217,6 +217,8 @@ pub enum Missing {
     Rest,
     /// Some of its work is in no commit.
     Commit,
+    /// The project has a check, and it is not known that these files pass it.
+    Check,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

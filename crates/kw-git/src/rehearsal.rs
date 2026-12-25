@@ -4,8 +4,9 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use kw_app::ports::{GitError, Rehearsal, Rehearsals, Taken};
-use kw_core::path::CanonicalPath;
+use kw_app::ports::{GitError, Rehearsal, Rehearsals, Taken, WorkCopy};
+use kw_core::evidence::Changed;
+use kw_core::path::{CanonicalPath, FileName};
 
 use crate::converted::records;
 use crate::run::{Invocation, Output};
@@ -146,10 +147,79 @@ impl Rehearsal for Bench<'_> {
         }
     }
 
-    fn changed(&self, base: &str, commit: &str) -> Result<u32, GitError> {
+    fn changes(&self, base: &str, commit: &str) -> Result<Vec<Changed>, GitError> {
         let range = format!("{base}...{commit}");
-        let names =
-            self.ok(Invocation::read(&self.repo, &["diff", "--name-only", "-z", "--no-ext-diff", &range, "--"]))?;
-        Ok(u32::try_from(records(&names).count()).unwrap_or(u32::MAX))
+        // A renamed file is one that is gone and a new one.
+        let names = ["diff", "--name-status", "--no-renames", "-z", "--no-ext-diff", &range, "--"];
+        let names = self.ok(Invocation::read(&self.repo, &names))?;
+        let mut names = records(&names);
+        let next = || {
+            let (kind, path) = (names.next()?, names.next()?);
+            Some(Changed { path: FileName(record_path(path)), is_gone: kind == b"D" })
+        };
+        Ok(std::iter::from_fn(next).collect())
+    }
+
+    fn fork_of(&self, one: &str, other: &str) -> Result<Option<String>, GitError> {
+        let output = self.call(Invocation::read(&self.repo, &["merge-base", one, other]))?;
+        match output.stderr.is_empty() {
+            true => Ok(Some(text(&output.stdout)).filter(|commit| !commit.is_empty())),
+            false => Err(GitError::Failed { command: "merge-base".into(), message: output.stderr }),
+        }
+    }
+
+    fn copy<'s>(&'s self, commit: &str) -> Result<Box<dyn WorkCopy + 's>, GitError> {
+        let folder = tempfile::Builder::new().prefix("copy-").tempdir_in(self.folder.path());
+        let folder = folder.map_err(failed("temporary copy"))?;
+        // Some tools look for the root of a repository above a folder, and take the first one.
+        let format = text(&self.ok(Invocation::read(&self.repo, &["rev-parse", "--show-object-format"]))?);
+        let init = ["init", "-q", "--template=", "--object-format", &format];
+        self.git.ok(Invocation::write(folder.path(), &init))?;
+        let mut objects = self.folder.path().join("objects").into_os_string();
+        objects.push("\n");
+        let info = folder.path().join(".git/objects/info");
+        std::fs::create_dir_all(&info).map_err(failed("temporary copy"))?;
+        std::fs::write(info.join("alternates"), objects.as_bytes()).map_err(failed("temporary copy"))?;
+        let copy = Sandbox { git: self.git, folder };
+        copy.ok(&["checkout", "-q", "--detach", commit], &[])?;
+        Ok(Box::new(copy))
+    }
+}
+
+struct Sandbox<'a> {
+    git: &'a SystemGit,
+    folder: tempfile::TempDir,
+}
+
+impl Sandbox<'_> {
+    /// `files` are paths from the top, taken as they are.
+    fn ok(&self, command: &[&str], files: &[&Changed]) -> Result<(), GitError> {
+        let mut args = vec!["-c", "core.hooksPath=/dev/null"];
+        args.extend(command);
+        let mut call = Invocation::write(self.folder.path(), &args);
+        let list = self.folder.path().join(".git/killerwhale-files");
+        if !files.is_empty() {
+            let paths = files.iter().map(|file| [b":(top,literal)", file.path.0.as_os_str().as_bytes()].concat());
+            std::fs::write(&list, paths.collect::<Vec<_>>().join(&0)).map_err(failed("list of files"))?;
+            call = call.arg("--pathspec-file-nul").arg("--pathspec-from-file").arg(&list);
+        }
+        self.git.ok(call).map(drop)
+    }
+}
+
+impl WorkCopy for Sandbox<'_> {
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    fn take(&self, commit: &str, files: &[Changed]) -> Result<(), GitError> {
+        let (gone, there): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_gone);
+        if !there.is_empty() {
+            self.ok(&["checkout", "-q", commit], &there)?;
+        }
+        if !gone.is_empty() {
+            self.ok(&["rm", "-q", "-f", "--ignore-unmatch"], &gone)?;
+        }
+        Ok(())
     }
 }

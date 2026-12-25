@@ -167,7 +167,7 @@ fn given_merged_commit_when_merging_a_third_into_it_then_the_work_of_both_counts
     assert_eq!(third, Err(vec![PathBuf::from("f.txt")]));
     assert!(bench.is_in(&one.commit, &merged).unwrap());
     assert!(!bench.is_in(&three.commit, &merged).unwrap());
-    assert_eq!(bench.changed(&one.head, &merged).unwrap(), 1);
+    assert_eq!(bench.changes(&one.head, &merged).unwrap().len(), 1);
 }
 
 #[test]
@@ -199,4 +199,38 @@ fn given_worktree_inside_of_the_main_one_when_taking_that_then_it_has_no_work_of
 
     // Then
     assert_eq!(taken.commit, taken.head);
+}
+
+#[test]
+fn given_change_that_is_not_committed_when_copying_the_old_code_then_only_chosen_files_are_new() {
+    // Given
+    let repo = Repo::new();
+    write(&repo.main.join("packages/web/a.test.txt"), "old test\n");
+    write(&repo.main.join("packages/web/b.test.txt"), "b\n");
+    git(&repo.main, &["add", "."]);
+    git(&repo.main, &["commit", "-qm", "tests"]);
+    let one = repo.worktree("one");
+    write(&one.join("packages/web/a.txt"), "new\n");
+    write(&one.join("packages/web/a.test.txt"), "new test\n");
+    write(&one.join("packages/web/*.txt"), "strange name\n");
+    std::fs::remove_file(one.join("packages/web/b.test.txt")).unwrap();
+    let before = repo.inside();
+    let git = git_adapter();
+    let bench = git.open(&real(&repo.main)).unwrap();
+    let taken = bench.take(&real(&one)).unwrap();
+    let fork = bench.fork_of("refs/heads/main", &taken.commit).unwrap().unwrap();
+    let changes = bench.changes(&fork, &taken.commit).unwrap();
+
+    // When
+    let copy = bench.copy(&fork).unwrap();
+    let web = copy.path().join("packages/web");
+    let old = std::fs::read_to_string(web.join("a.test.txt")).unwrap();
+    let tests: Vec<_> = changes.into_iter().filter(|file| !file.path.0.ends_with("a.txt")).collect();
+    copy.take(&taken.commit, &tests).unwrap();
+
+    // Then
+    let now = ["a.txt", "a.test.txt", "*.txt"].map(|name| std::fs::read_to_string(web.join(name)).unwrap());
+    assert_eq!((old.as_str(), now), ("old test\n", ["a\n", "new test\n", "strange name\n"].map(str::to_owned)));
+    assert!(!web.join("b.test.txt").exists());
+    assert_eq!((tests.len(), repo.inside() == before), (3, true));
 }

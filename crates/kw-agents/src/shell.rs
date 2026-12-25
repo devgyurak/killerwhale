@@ -78,6 +78,11 @@ impl LoginShell {
         wrapped
     }
 
+    /// The user has written it for this shell, so nothing in it is quoted.
+    pub(crate) fn line(&self, line: &str) -> Vec<String> {
+        vec![self.program.clone(), "-lic".into(), line.into()]
+    }
+
     /// Runs a script without a terminal. `script` is for POSIX shells, `fish` for fish.
     pub(crate) fn script(&self, script: &str, fish: &str, arguments: &[&str]) -> Command {
         let mut command = Command::new(&self.program);

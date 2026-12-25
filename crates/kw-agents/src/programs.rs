@@ -62,6 +62,10 @@ impl AgentPrograms for Programs {
         self.shell.wrap(command)
     }
 
+    fn line(&self, line: &str) -> Vec<String> {
+        self.shell.line(line)
+    }
+
     fn reporting(&self, kind: AgentKind) -> Vec<String> {
         match kind {
             AgentKind::Claude => {

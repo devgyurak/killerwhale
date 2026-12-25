@@ -92,6 +92,8 @@ actions!(
         PreviousWorkspace,
         ShowAgents,
         ShowMerges,
+        CheckWorktree,
+        SetCheck,
         AddProject,
         ShowArchives,
         ChangeLook,
@@ -977,7 +979,7 @@ impl Shell {
         self.focus_tab(window, cx);
     }
 
-    fn open_tab(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_tab(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
         let open = |layout: &mut Layout| {
             layout.open(content);
         };
@@ -1681,6 +1683,8 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
                 shell.open_tab(Content::Merges, window, cx);
             }))

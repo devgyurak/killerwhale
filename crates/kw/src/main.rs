@@ -3,6 +3,7 @@
 mod agents;
 mod attach;
 mod changes;
+mod check;
 mod classes;
 mod computer;
 mod conflicts;
@@ -64,6 +65,9 @@ enum Command {
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
     },
+    /// Run the tests of a worktree yourself instead of believing an agent, and show what came of it.
+    #[command(subcommand)]
+    Check(check::CheckCommand),
     /// Show which worktrees would conflict when they are merged, with what is not committed.
     Conflicts {
         /// Id, branch, folder name or path. Defaults to the one of the current folder.
@@ -834,6 +838,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Check(command) => {
+            if !app.check(command)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Command::Conflicts { worktree, all, watch } => app.conflicts(worktree.as_deref(), all, watch)?,
         Command::MergeOrder { project } => app.merge_order(project.as_deref())?,
         Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,

@@ -13,14 +13,13 @@ use kw_core::radar::{
 };
 
 use crate::api::{Failure, FailureKind};
+use crate::pace::Pace;
 use crate::ports::{Change, GitError, Rehearsal, Rehearsals, Store, Taken};
 
 const KIND: &str = "radar";
 const ID: &str = "mode";
 /// Shortest time between two looks at a project.
 const PAUSE: Duration = Duration::from_secs(15);
-/// A look rests this many times as long as it took.
-const REST: u32 = 20;
 /// More worktrees than anybody works in at once. Every pair has to be tried.
 const MOST_WORKTREES: usize = 40;
 
@@ -41,6 +40,8 @@ pub struct Field {
     pub repo: CanonicalPath,
     pub base: String,
     pub sides: Vec<Side>,
+    /// The files that have passed the check of the project, by worktree. None when it has no check.
+    pub passed: Option<HashMap<WorkspaceId, String>>,
 }
 
 /// Two states that were merged, and what came of it.
@@ -58,35 +59,10 @@ struct Seen {
     tried: Results,
 }
 
-/// Whose turn it is. All looks together use only a small part of the computer, however many projects there are.
-#[derive(Default)]
-struct Pace {
-    looked: HashMap<ProjectId, Instant>,
-    rests_until: Option<Instant>,
-}
-
-impl Pace {
-    /// The project nobody has looked at for the longest time.
-    fn next(&self, projects: Vec<ProjectId>, now: Instant) -> Option<ProjectId> {
-        if self.rests_until.is_some_and(|until| now < until) {
-            return None;
-        }
-        let looked = |project: &ProjectId| self.looked.get(project).copied();
-        let is_due = |project: &ProjectId| looked(project).is_none_or(|at| now.saturating_duration_since(at) >= PAUSE);
-        projects.into_iter().filter(is_due).min_by_key(looked)
-    }
-
-    fn looked(&mut self, project: &ProjectId, took: Duration, now: Instant) {
-        self.looked.insert(project.clone(), now);
-        self.rests_until = Some(now + took * REST);
-    }
-}
-
-#[derive(Default)]
 struct Inner {
     mode: RadarMode,
     projects: BTreeMap<ProjectId, Seen>,
-    pace: Pace,
+    pace: Pace<ProjectId>,
     tidings: Tidings,
 }
 
@@ -183,7 +159,12 @@ impl Radar {
     pub fn open(git: Arc<dyn Rehearsals>, store: Arc<dyn Store>) -> Self {
         let stored = store.load(KIND).unwrap_or_default();
         let mode = stored.iter().find(|(id, _)| id == ID).and_then(|(_, json)| serde_json::from_str(json).ok());
-        let inner = Inner { mode: mode.unwrap_or_default(), ..Inner::default() };
+        let inner = Inner {
+            mode: mode.unwrap_or_default(),
+            projects: BTreeMap::new(),
+            pace: Pace::new(PAUSE),
+            tidings: Tidings::default(),
+        };
         Self { git, store, inner: Mutex::new(inner), looking: Mutex::new(()) }
     }
 
@@ -215,7 +196,7 @@ impl Radar {
     /// Forgets projects that are not there any more. True when one was shown.
     pub fn keep(&self, known: &HashSet<ProjectId>) -> bool {
         let mut inner = self.inner();
-        inner.pace.looked.retain(|project, _| known.contains(project));
+        inner.pace.keep(|project| known.contains(project));
         let before = inner.projects.len();
         inner.projects.retain(|project, _| known.contains(project));
         inner.projects.len() != before
@@ -283,15 +264,19 @@ impl Radar {
         let Gathered { base, works, blind } = gathered;
         let mut merged = base.clone();
         let mut waiting = Vec::new();
+        let has_to_pass = |workspace: &WorkspaceId, tree: &String| {
+            field.passed.as_ref().is_some_and(|passed| passed.get(workspace) != Some(tree))
+        };
         for work in &works {
             let missing = [
                 work.side.is_busy.then_some(Missing::Rest),
                 (work.taken.commit != work.taken.head).then_some(Missing::Commit),
+                has_to_pass(&work.workspace, &work.taken.tree).then_some(Missing::Check),
             ];
             waiting.push(Candidate {
                 workspace: work.workspace.clone(),
                 missing: missing.into_iter().flatten().collect(),
-                files: bench.changed(&base, &work.taken.commit)?,
+                files: u32::try_from(bench.changes(&base, &work.taken.commit)?.len()).unwrap_or(u32::MAX),
                 created_at: work.side.created_at,
             });
         }
@@ -306,34 +291,5 @@ impl Radar {
             })
         })?;
         Ok(MergeOrder { base: field.base.clone(), steps, blind })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn given_several_projects_when_looking_at_them_then_all_have_their_turn_and_the_computer_a_rest() {
-        // Given
-        let start = Instant::now();
-        let after = |seconds: u64| start + Duration::from_secs(seconds);
-        let projects = || ["a", "b"].map(ProjectId::new).to_vec();
-        let mut pace = Pace::default();
-
-        // When
-        pace.looked(&ProjectId::new("a"), Duration::from_secs(2), start);
-        let too_soon = pace.next(projects(), after(39));
-        let second = pace.next(projects(), after(40));
-        pace.looked(&ProjectId::new("b"), Duration::from_millis(100), after(40));
-        let third = pace.next(projects(), after(42));
-        pace.looked(&ProjectId::new("a"), Duration::from_millis(100), after(42));
-        let nobody = pace.next(projects(), after(54));
-
-        // Then
-        assert_eq!(
-            [too_soon, second, third, nobody],
-            [None, Some("b"), Some("a"), None].map(|id| id.map(ProjectId::new))
-        );
     }
 }

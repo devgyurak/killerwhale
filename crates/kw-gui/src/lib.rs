@@ -6,6 +6,7 @@ pub mod app;
 pub mod assets;
 pub mod boxes;
 pub mod changes;
+pub mod checks;
 pub mod classes;
 pub mod commands;
 pub mod dialogs;
