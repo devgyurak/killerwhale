@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use gpui::{Entity, MouseButton};
+use gpui::{App, Entity, MouseButton, Window};
 use kw_app::api::{
     Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Look, Reply, Request, Seen,
 };
@@ -21,7 +21,7 @@ use kw_core::notes::Note;
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, FilesUi, Side, Ui};
-use kw_gui::editor::{FileView, Goal};
+use kw_gui::editor::{FileView, Goal, Reading};
 use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
 use rstest::rstest;
@@ -220,6 +220,12 @@ fn open(desk: &mut Desk, path: &str) -> Entity<FileView> {
         .unwrap();
     let own = view.clone();
     wait_for(&mut desk.cx, path, |cx| own.read_with(cx, |view, _| !view.is_loading()));
+    // These tests are about text. Files with Markdown are shown as readers see them at first.
+    let own = view.clone();
+    let source = |window: &mut Window, cx: &mut App| {
+        own.update(cx, |view, cx| view.read_as(Reading::Source, window, cx));
+    };
+    desk.cx.update_window(window, |_, window, cx| source(window, cx)).unwrap();
     view
 }
 

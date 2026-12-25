@@ -40,6 +40,7 @@ pub mod palette;
 pub mod pane;
 pub mod panes;
 mod permissions;
+pub mod preview;
 mod questions;
 pub mod review;
 pub mod sheet;

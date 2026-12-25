@@ -27,6 +27,7 @@ pub const CHECK: &str = "check.svg";
 pub const CLASSES: &str = "classes.svg";
 pub const CLOSE: &str = "close.svg";
 pub const COLLAPSE: &str = "collapse.svg";
+pub const COPY: &str = "copy.svg";
 pub const CREW: &str = "crew.svg";
 pub const DOWN: &str = "down.svg";
 pub const FOLDER: &str = "folder.svg";
@@ -77,6 +78,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         CLOSE => include_bytes!("../assets/close.svg"),
         CLOSED => include_bytes!("../assets/closed.svg"),
         COLLAPSE => include_bytes!("../assets/collapse.svg"),
+        COPY => include_bytes!("../assets/copy.svg"),
         CREW => include_bytes!("../assets/crew.svg"),
         DOWN => include_bytes!("../assets/down.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),

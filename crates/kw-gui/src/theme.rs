@@ -107,25 +107,33 @@ pub fn paint(palette: Palette, window: &mut Window, cx: &mut App) {
     let mode = if palette.is_dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
     let scale = scale(cx);
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(USUAL * scale);
-    theme.radius = ROUND;
-    theme.radius_lg = ROUND_LARGE;
-    theme.background = palette.ground;
-    theme.foreground = palette.text;
-    theme.muted_foreground = palette.dim;
-    theme.border = palette.line;
-    theme.popover = palette.panel;
-    theme.popover_foreground = palette.text;
-    theme.caret = palette.text;
-    theme.selection = palette.selected;
-    let mut colors = HighlightTheme::clone(&theme.highlight_theme);
-    colors.style.editor_background = Some(palette.ground);
-    colors.style.editor_gutter_background = Some(palette.ground);
-    colors.style.editor_active_line = Some(palette.panel);
-    colors.style.editor_line_number = Some(palette.faint);
-    colors.style.editor_active_line_number = Some(palette.text);
-    theme.highlight_theme = Arc::new(colors);
+    // This also changes the copies that the widget library keeps of its colors.
+    Theme::update(cx, |theme| {
+        theme.font_size = px(USUAL * scale);
+        theme.radius = ROUND;
+        theme.radius_lg = ROUND_LARGE;
+        theme.background = palette.ground;
+        theme.foreground = palette.text;
+        theme.muted_foreground = palette.dim;
+        theme.border = palette.line;
+        theme.popover = palette.panel;
+        theme.popover_foreground = palette.text;
+        theme.caret = palette.text;
+        theme.selection = palette.selected;
+        theme.link = palette.text;
+        theme.link_hover = palette.dim;
+        theme.table = palette.ground;
+        theme.table_hover = palette.panel;
+        theme.description_list_label = palette.panel;
+        theme.description_list_label_foreground = palette.dim;
+        let mut colors = HighlightTheme::clone(&theme.highlight_theme);
+        colors.style.editor_background = Some(palette.ground);
+        colors.style.editor_gutter_background = Some(palette.ground);
+        colors.style.editor_active_line = Some(palette.panel);
+        colors.style.editor_line_number = Some(palette.faint);
+        colors.style.editor_active_line_number = Some(palette.text);
+        theme.highlight_theme = Arc::new(colors);
+    });
 }
 
 impl Palette {

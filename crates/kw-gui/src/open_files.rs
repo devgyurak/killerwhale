@@ -12,7 +12,8 @@ use kw_core::buffer::SaveBy;
 use kw_core::files::{Names, Target, moved};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::layout::{Content, TabId};
-use kw_core::path::FileName;
+use kw_core::markdown::FileLink;
+use kw_core::path::{FileName, one_line};
 use kw_core::ui::Side;
 
 use crate::dialogs::Modal;
@@ -86,8 +87,18 @@ impl Shell {
         let place = (workspace.clone(), root, path.to_path_buf());
         let view = cx.new(|cx| FileView::new(place, sources, font, window, cx));
         let signals = cx.subscribe_in(&view, window, |shell, view, signal, window, cx| {
-            if let EditorSignal::Go { path, goal } = signal {
-                return shell.go_to(&view.read(cx).workspace.clone(), path, *goal, window, cx);
+            match signal {
+                EditorSignal::Edited => {}
+                EditorSignal::Go { path, goal } => {
+                    return shell.go_to(&view.read(cx).workspace.clone(), path, *goal, window, cx);
+                }
+                EditorSignal::Follow(link) => {
+                    return shell.follow_link(view.read(cx).workspace.clone(), link.clone(), window, cx);
+                }
+                EditorSignal::Trouble(trouble) => {
+                    shell.trouble = Some(trouble.clone());
+                    return cx.notify();
+                }
             }
             let (workspace, content) = {
                 let view = view.read(cx);
@@ -157,6 +168,38 @@ impl Shell {
                     shell.trouble = Some(format!("There is no such file: {}", path.display()).into());
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens what a link in a file leads to.
+    fn follow_link(&mut self, workspace: WorkspaceId, link: FileLink, window: &mut Window, cx: &mut Context<Self>) {
+        let FileLink { path, line, column, place } = link;
+        let wanted = path.clone();
+        // A folder in a network can keep us waiting.
+        let found = off_thread(move || path.canonicalize().ok().map(|path| (path.is_file(), path)));
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(found) = found.recv().await else { return };
+            // The window is gone.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                let refused = match found {
+                    Some((true, file)) => {
+                        let part = column.map(|column| (column - 1, column - 1));
+                        shell.show_found(&workspace, &file, line.map(|line| Goal { line, part }), window, cx);
+                        let view = place.and_then(|place| Some((place, shell.file_shown(window, cx)?)));
+                        if let Some((place, view)) = view
+                            && view.read(cx).is_at(&file)
+                        {
+                            view.update(cx, |view, cx| view.show_place(place, cx));
+                        }
+                        return;
+                    }
+                    Some((false, _)) => "This is a folder",
+                    None => "There is no such file",
+                };
+                shell.trouble = Some(format!("{refused}: {}", one_line(&wanted.to_string_lossy())).into());
+                cx.notify();
             });
         })
         .detach();

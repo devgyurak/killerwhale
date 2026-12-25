@@ -54,13 +54,15 @@ pub struct EditStyle {
     pub wraps: bool,
     /// Files are saved without being asked, soon after the last key.
     pub saves_alone: bool,
+    /// Files with Markdown are first shown as readers see them, and not as they are written.
+    pub previews: bool,
     /// Language servers and linters look at open files. Some of them run code of the project for that.
     pub asks_servers: bool,
 }
 
 impl Default for EditStyle {
     fn default() -> Self {
-        Self { wraps: true, saves_alone: false, asks_servers: true }
+        Self { wraps: true, saves_alone: false, previews: true, asks_servers: true }
     }
 }
 

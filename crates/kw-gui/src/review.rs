@@ -28,7 +28,7 @@ use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::{self, Palette, dp};
-use crate::tool::tool;
+use crate::tool::{toggle, tool};
 
 pub const CONTEXT: &str = "Review";
 const LINE: f32 = 19.0;
@@ -749,19 +749,7 @@ impl Review {
             lines.map(count).fold(0, u32::saturating_add)
         };
         let lines = LineCount { added: sum(|lines| lines.added), removed: sum(|lines| lines.removed) };
-        let toggle = |id: &'static str, label: &'static str, is_on: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(dp(7.0))
-                .py(dp(2.0))
-                .rounded(theme::ROUND)
-                .cursor_pointer()
-                .text_color(if is_on { palette.text } else { palette.dim })
-                .when(is_on, |button| button.bg(palette.selected))
-                .hover(|style| style.text_color(palette.text))
-                .child(label)
-        };
+        let toggle = |id, label, is_on| toggle(id, label, is_on, palette);
         let ReviewStyle { is_split, wraps, shows_whitespace, shows_classes } = self.style;
         let is_part = self.only.is_some();
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);

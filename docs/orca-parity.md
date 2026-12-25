@@ -16,7 +16,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | done | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | done | `kw-core`, `kw-app`, `kw` |
 | Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | done | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
-| File explorer, editor, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | done | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
+| File explorer, editor, preview of Markdown, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | done | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | done | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
 | CLI | `src/cli` | done | `kw` |
 | Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | done | `kw-gui`, `kw-core` |
@@ -108,6 +108,11 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
 | Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
 | Files cannot be dropped into the explorer from other applications | Not yet done |
+| Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
+| The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
+| Pictures from the web are not loaded in a preview | The address could carry away what an agent has read |
+| Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
+| A preview has no search, table of contents, formulas, Mermaid diagrams, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |

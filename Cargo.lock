@@ -3671,7 +3671,10 @@ dependencies = [
 name = "kw-core"
 version = "0.1.0"
 dependencies = [
+ "html5ever",
  "imara-diff",
+ "markdown",
+ "markup5ever_rcdom",
  "rstest",
  "serde",
  "serde_json",
