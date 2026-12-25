@@ -1,7 +1,7 @@
 //! Which agents are installed, and how to start them so that they report to us.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::AgentKind;
@@ -9,10 +9,10 @@ use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use serde_json::json;
 
-use crate::codex;
 use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::usage;
+use crate::{claude, codex};
 
 /// Startup files of a shell can be slow.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -95,13 +95,19 @@ impl AgentPrograms for Programs {
         }
     }
 
+    fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {
+        // One that was told to use another folder is not found, and then it is as if we had not looked.
+        (kind == AgentKind::Claude)
+            .then(|| claude::conversation(&self.shell.home().join(".claude"), pid, began, known))?
+    }
+
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {
         match kind {
             AgentKind::Codex => codex::limits(&self.shell, now),
             AgentKind::Grok | AgentKind::Cursor => usage::grok(&self.shell, kind, now),
             AgentKind::Opencode => usage::opencode(&self.shell, now),
             AgentKind::Copilot => usage::copilot(&self.shell, now),
-            AgentKind::Claude => Err("it cannot be asked, and tells while it works".into()),
+            AgentKind::Claude => usage::claude(&self.shell, now),
             // Its terms do not allow other programs to ask the service behind it.
             AgentKind::Gemini => Err("it does not tell other programs".into()),
             AgentKind::Pi => Err("it has no plan of its own".into()),

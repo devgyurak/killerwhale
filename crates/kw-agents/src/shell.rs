@@ -102,7 +102,7 @@ impl Group {
     }
 
     /// Leaves the child for `end` to reap: until then nobody else can get the number of the group.
-    fn has_ended(&self) -> Result<bool> {
+    pub(crate) fn has_ended(&self) -> Result<bool> {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         Ok(rustix::process::waitid(WaitId::Pid(Pid::from_child(&self.0)), options)?.is_some())
     }

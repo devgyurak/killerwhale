@@ -36,6 +36,10 @@ impl Home {
         std::fs::write(path, content).unwrap();
     }
 
+    fn read(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.path(relative)).unwrap()
+    }
+
     fn program(&self, name: &str, script: &str) {
         let relative = format!("tools/{name}");
         self.write(&relative, &format!("#!/bin/sh\n{script}"));
@@ -241,6 +245,96 @@ fn given_program_that_would_take_usage_for_a_prompt_when_asking_for_limits_then_
     // Then
     assert_eq!(limits, Err("this version does not tell".to_owned()));
     assert_eq!(std::fs::read_to_string(home.path("calls")).unwrap(), "usage --help\n");
+}
+
+/// Answers the question about its usage like Claude Code, and writes down what it was started with and asked.
+fn claude(response: &serde_json::Value) -> Home {
+    let home = Home::new();
+    let note = json!({"type": "system", "subtype": "ui_invalidate"});
+    let answer = json!({"type": "control_response", "response": response});
+    let script = format!(
+        "printf '%s|' \"$@\" > \"$HOME/started\"; read -r ask; echo \"$ask\" > \"$HOME/asked\"\n\
+         echo '{note}'; echo '{answer}'; cat >> \"$HOME/asked\"; echo done > \"$HOME/ended\"\n"
+    );
+    home.program("claude", &script);
+    home
+}
+
+#[rstest]
+#[case("/bin/sh")]
+#[case("/bin/bash")]
+#[case("/bin/zsh")]
+fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single_models_without_a_prompt(
+    #[case] shell: &str,
+) {
+    // Given
+    // Without `tools` on the PATH the one of whoever runs the tests would be asked.
+    let rename = "export PATH=\"$HOME/tools:$PATH\"\nclaude() { echo function > \"$HOME/function\"; }\n";
+    let home = claude(&json!({"subtype": "success", "request_id": "usage", "response": {
+        "subscription_type": "max", "rate_limits_available": true, "rate_limits": {
+            "five_hour": {"utilization": 12, "resets_at": null},
+            "model_scoped": [{"display_name": "Fable", "utilization": 72, "resets_at": null}],
+        },
+    }}));
+
+    [".zshrc", ".bash_profile", ".profile"].iter().for_each(|file| home.write(file, rename));
+
+    // When
+    let limits = home.programs(installed(shell)).limits(AgentKind::Claude, 7).unwrap();
+
+    // Then
+    let windows: Vec<_> = limits.windows.iter().map(|window| (window.label(), window.used_percent)).collect();
+    assert_eq!(windows, [("5h".to_owned(), 12), ("Fable week".to_owned(), 72)]);
+    // It had the time to end by itself, and no function of the user ran in its place.
+    assert_eq!((home.read("ended").as_str(), home.path("function").exists()), ("done\n", false));
+    let asked: serde_json::Value = serde_json::from_str(&home.read("asked")).unwrap();
+    let request = json!({"subtype": "get_usage", "skip_behaviors": true});
+    assert_eq!(asked, json!({"type": "control_request", "request_id": "usage", "request": request}));
+    assert_eq!(
+        home.read("started"),
+        "-p|--safe-mode|--strict-mcp-config|--no-session-persistence|--tools||--input-format|stream-json|\
+         --output-format|stream-json|--verbose|"
+    );
+}
+
+#[rstest]
+#[case::with_a_key(
+    json!({"subtype": "success", "request_id": "usage", "response": {"rate_limits_available": false, "rate_limits": null}}),
+    "nobody has signed in with a plan"
+)]
+#[case::that_could_not_find_out(
+    json!({"subtype": "success", "request_id": "usage", "response": {"rate_limits_available": true, "rate_limits": null}}),
+    "it does not know them now"
+)]
+#[case::that_does_not_know_the_question(
+    json!({"subtype": "error", "request_id": "usage", "error": "Unsupported control request subtype: get_usage"}),
+    "this version does not tell"
+)]
+fn given_claude_without_limits_when_asking_for_them_then_it_says_why(
+    #[case] response: serde_json::Value,
+    #[case] expected: &str,
+) {
+    // Given
+    let home = claude(&response);
+
+    // When
+    let limits = home.programs("/bin/sh").limits(AgentKind::Claude, 7);
+
+    // Then
+    assert_eq!(limits, Err(expected.to_owned()));
+}
+
+#[test]
+fn given_claude_that_does_not_know_an_option_when_asking_for_limits_then_nobody_waits_for_it() {
+    // Given
+    let home = Home::new();
+    home.program("claude", "echo \"error: unknown option '--safe-mode'\" >&2; exit 1\n");
+
+    // When
+    let limits = home.programs("/bin/sh").limits(AgentKind::Claude, 7);
+
+    // Then
+    assert_eq!(limits, Err("it did not answer".to_owned()));
 }
 
 fn opencode(version: &str) -> Home {

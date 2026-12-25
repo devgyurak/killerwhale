@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
@@ -537,10 +537,12 @@ pub trait Processes: Send + Sync {
     /// Leader of the terminal session a process belongs to. None when it is gone. 0 when it is there without one that has a
     /// number here, as parts of the Linux kernel are.
     fn session_of(&self, pid: u32) -> Option<u32>;
-    /// Process group, which is what a terminal has in front.
+    /// Process group, which is what a terminal has in front. None and 0 mean the same as for the session.
     fn group_of(&self, pid: u32) -> Option<u32>;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;
+    /// The same as a time, to compare with that of a file. Exact to a second or two.
+    fn began(&self, pid: u32) -> Option<SystemTime>;
     /// What happens in the terminal of a process. None when that cannot be told.
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse>;
 }
@@ -554,6 +556,9 @@ pub trait AgentPrograms: Send + Sync {
     fn in_shell(&self, command: &[String]) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
+    /// before. What was written down before the program `began` is about another one with the same number.
+    fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }

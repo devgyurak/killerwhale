@@ -14,7 +14,7 @@ use kw_app::sessions::TerminalInput;
 
 use crate::endpoint::is_own;
 use crate::frame::{self, Kind};
-use crate::{Answer, Hello, Side, Welcome};
+use crate::{Answer, Hello, Side, UNREADABLE, Welcome};
 
 /// Pause between two state updates. Agents that print produce many changes per second.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(40);
@@ -81,7 +81,7 @@ impl Connection {
             let request = match frame::parse::<Request>(Some(frame)) {
                 Ok(request) => request,
                 Err(e) => {
-                    self.reply(Err(Failure::new(FailureKind::Invalid, format!("unreadable request: {e}"))))?;
+                    self.reply(Err(Failure::new(FailureKind::Invalid, format!("{UNREADABLE}: {e}"))))?;
                     continue;
                 }
             };

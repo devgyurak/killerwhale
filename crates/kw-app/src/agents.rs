@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use kw_core::agent::{
     Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
@@ -254,6 +255,9 @@ impl Sign {
 }
 
 type Signs = HashMap<AgentId, Sign>;
+
+/// Finds the conversation of the agent with this process and its start, given the one it had before.
+type Conversations<'a> = &'a dyn Fn(AgentKind, u32, SystemTime, Option<&str>) -> Option<String>;
 
 /// What a process has to do with agents.
 #[derive(Debug, PartialEq, Eq)]
@@ -771,6 +775,31 @@ impl Agents {
             changes.extend(record(&agent));
             table.records.insert(agent.id.clone(), agent);
             self.save(changes);
+            drop(table);
+            self.changes.announce();
+        }
+    }
+
+    /// Agents that the user has started without our hooks do not tell their conversation. `find` may know it all the same.
+    pub fn follow_silent(&self, find: Conversations<'_>) {
+        let table = self.table();
+        let silent = table.alive().filter(|agent| !agent.status.hooked).filter_map(|agent| {
+            let root = agent.pid?;
+            let pid = table.itself.get(&root).map_or(root, |own| own.pid);
+            Some((agent.id.clone(), agent.kind, pid, agent.conversation.clone()))
+        });
+        let silent: Vec<_> = silent.collect();
+        drop(table);
+        for (id, kind, pid, known) in silent {
+            let found = self.ports.processes.began(pid).and_then(|began| find(kind, pid, began, known.as_deref()));
+            let Some(found) = found.filter(|found| known.as_ref() != Some(found)) else { continue };
+            let mut table = self.table();
+            // It may have ended or spoken meanwhile.
+            let is_silent = |agent: &&mut Agent| agent.is_alive() && !agent.status.hooked;
+            let Some(agent) = table.records.get_mut(&id).filter(is_silent) else { continue };
+            agent.conversation = Some(found);
+            let update = record(agent);
+            self.save(update);
             drop(table);
             self.changes.announce();
         }

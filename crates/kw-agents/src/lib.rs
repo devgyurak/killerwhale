@@ -1,6 +1,7 @@
 //! The agent programs of the user: whether they run, how they are started so that they report to us, what their hooks
 //! are, and how much of their plan is used.
 
+mod claude;
 mod codex;
 mod hooks;
 mod programs;

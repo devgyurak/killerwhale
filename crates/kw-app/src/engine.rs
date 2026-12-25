@@ -223,7 +223,16 @@ impl Engine {
             let dir = self.unmoved(dir).or_else(|| CanonicalPath::new(dir).ok())?;
             Some(self.owner_in(&dir, &view.workspaces).map(|w| w.id.clone()))
         };
-        self.sessions.assign(started, |dir| self.owner_of(dir).ok().map(|owner| owner.map(|w| w.id)));
+        // Where a worktree was that has moved is something else now, and nobody has looked yet what that belongs to.
+        let has_moved = |w: &Workspace| {
+            let now = self.files.identity(w.path.as_path());
+            now.is_some() && w.identity.is_some() && now != w.identity
+        };
+        let current = |dir: &Path| {
+            let owner = self.owner_of(dir).ok()?;
+            (!owner.as_ref().is_some_and(has_moved)).then(|| owner.map(|w| w.id))
+        };
+        self.sessions.assign(started, current);
         // A worktree inside of the one we know. Its `.git` is a file, while that of a repository is a folder.
         let may_be_other = |dir: &Path| {
             let around = CanonicalPath::new(dir).ok().and_then(|dir| project::owner(&dir, &view.workspaces));
@@ -630,6 +639,9 @@ impl Engine {
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
         self.with_owners(|owner| self.sessions.agents().scan(&|| self.sessions.places(), owner));
+        self.sessions
+            .agents()
+            .follow_silent(&|kind, pid, began, known| self.programs.conversation(kind, pid, began, known));
         self.teams.observe(&self.sessions);
     }
 

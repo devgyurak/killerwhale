@@ -180,6 +180,19 @@ fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
+/// The same for a folder above `from`, when one further up got a new name in its place.
+fn above(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let (mut from, mut to) = (from, to);
+    while from != path && from.file_name() == to.file_name() {
+        (from, to) = (from.parent()?, to.parent()?);
+    }
+    let mut roots = (from, to);
+    while roots.0.file_name() == roots.1.file_name() {
+        roots = (roots.0.parent()?, roots.1.parent()?);
+    }
+    (from == path && roots.0.parent() == roots.1.parent()).then(|| to.into())
+}
+
 impl Sessions {
     /// Records that still say "running" belong to a daemon that is gone.
     pub fn open(
@@ -784,7 +797,16 @@ impl Sessions {
             if let Some(path) = moved
                 && matches!(started(&path), Some(Some(_)))
             {
-                if let Some(cwd) = rebased(&session.cwd, &session.start_dir, &path) {
+                let cwd = rebased(&session.cwd, &session.start_dir, &path);
+                // When the old one is still a part of the same worktree, only the folder it was started in went elsewhere,
+                // and one outside of the worktree did not move along with it.
+                let was_inside = standing.get(&session.id) == session.workspace.as_ref();
+                let has_moved = || {
+                    let is_same = current(&session.cwd).is_some_and(|owner| owner == session.workspace);
+                    was_inside && !is_same || !self.ports.files.is_dir(&session.cwd)
+                };
+                let above = || above(&session.cwd, &session.start_dir, &path).filter(|_| has_moved());
+                if let Some(cwd) = cwd.or_else(above) {
                     session.cwd = cwd;
                 }
                 session.start_dir = path;
@@ -966,5 +988,33 @@ impl LiveSessions for Sessions {
         terminals.extend(agents.into_iter().filter_map(|agent| agent.session));
         let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
         Known::Yes(Working { terminals: count(terminals.len()), outside: count(outside.len()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::between_both("/a/trees/fix/packages", "/a/trees/new/packages/web", Some("/a/trees/new/packages"))]
+    #[case::the_renamed_one("/a/trees/fix", "/a/trees/new/packages/web", Some("/a/trees/new"))]
+    #[case::above_all("/a/trees", "/a/trees/new/packages/web", None)]
+    #[case::beside_it("/a/trees/fix/docs", "/a/trees/new/packages/web", None)]
+    #[case::only_the_last_one_moved_away("/a/trees/fix/packages", "/b/web", None)]
+    fn given_folder_above_the_one_that_was_followed_when_a_folder_was_renamed_then_it_went_along(
+        #[case] path: &str,
+        #[case] to: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let from = Path::new("/a/trees/fix/packages/web");
+
+        // When
+        let now = above(Path::new(path), from, Path::new(to));
+
+        // Then
+        assert_eq!(now.as_deref(), expected.map(Path::new));
     }
 }
