@@ -14,7 +14,7 @@ In short:
 
 ## Where it comes from
 
-- What agents write down about their conversations, subagents included. It is read two seconds after a turn, every ten minutes in a long one, and at the end, if something was written since then. <!-- sync: crates/kw-app/src/ledger.rs::Ledger -->
+- What agents write down about their conversations, subagents included. It is read two seconds after a turn, every ten minutes in a long one, and at the end, if something was written since then. One that is not there yet is looked for again during two minutes. <!-- sync: crates/kw-app/src/ledger.rs::Ledger -->
 - Only what was used while the agent ran counts, and each answer once, so a resumed or copied conversation is not paid twice. <!-- sync: crates/kw-core/src/ledger.rs::share_of -->
 - When several agents use the same conversation, each time of it belongs to the one that was read first, whoever is older.
 - A copy that Codex makes has new times, but the same turns, which tell what is old; when the agent it was copied from is not known here, its past counts for the copy.
@@ -23,7 +23,7 @@ In short:
 - An agent that changes its conversation several times within two seconds can lose answers in the sum.
 - Only numbers and ids are stored, never words.
 - The id of a conversation of Pi is the path of its file. <!-- sync: crates/kw-core/src/ledger.rs::Talk -->
-- The files are looked for where the environment of the daemon or the profile of the user says, not where a single command was told to put them.
+- The files are looked for where the environment of the daemon or the profile of the user says, also by the id of a Claude Code that reports nothing, not where a single command was told to put them.
 
 ## Prices
 
@@ -44,7 +44,7 @@ The first check that ends after an agent has changed something counts for it: fo
 
 - The share of lines an agent changed after it got remarks, compared with those before. <!-- sync: crates/kw-core/src/ledger.rs::Course -->
 - Remarks are those sent from the review of changes, or with `kw agent send --review`.
-- The lines come from the checkpoints before and after each turn, so there are none with `kw rewind --keep off`.
+- The lines come from the checkpoints before and after each turn. When several agents work in a worktree at the same time, all that changes meanwhile counts for each of them. <!-- sync: crates/kw-app/src/rewinds.rs::save --> So there are none with `kw rewind --keep off`.
 
 ## Small numbers
 

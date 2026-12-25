@@ -12,6 +12,12 @@ use super::Engine;
 use crate::api::Failure;
 use crate::ledger::Place;
 
+struct Read {
+    has_more: bool,
+    /// Every conversation was there.
+    is_whole: bool,
+}
+
 impl Engine {
     /// Reads the conversations of agents whose turns are over.
     pub fn follow_costs(&self) {
@@ -22,15 +28,17 @@ impl Engine {
             self.ledger.left(agent, conversation);
         }
         let mut is_new = false;
-        for agent in self.ledger.due(agents.all(), agents.now()) {
-            let workspace = view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
-            // A worktree can go before the last words of its agent were read.
-            let place = workspace.map(Place::of).or_else(|| self.ledger.place(&agent.id));
-            let result = place.map_or(Ok(false), |place| self.read_costs(&agent, &place));
+        let place =
+            |agent: &Agent| view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref()).map(Place::of);
+        let all = agents.all().into_iter().map(|agent| (agent.clone(), place(&agent))).collect();
+        for (agent, place) in self.ledger.due(all, agents.now()) {
             // What could not be saved is tried again the next time.
-            if let Ok(has_more) = result {
-                is_new |= has_more;
+            let Ok(read) = self.read_costs(&agent, &place) else { continue };
+            is_new |= read.has_more;
+            if read.is_whole {
                 self.ledger.was_read(&agent.id, agents.now());
+            } else {
+                self.ledger.was_missing(&agent.id, agents.now());
             }
         }
         self.note_checks();
@@ -45,17 +53,20 @@ impl Engine {
         let _ = self.ledger.checked(&self.checks.finished());
     }
 
-    fn read_costs(&self, agent: &Agent, place: &Place) -> Result<bool, Failure> {
+    fn read_costs(&self, agent: &Agent, place: &Place) -> Result<Read, Failure> {
         let board = self.teams.board();
         let own = board.workers().filter(|worker| Some(&worker.session) == agent.session.as_ref());
         let stints: Vec<_> = own
             .map(|worker| Stint { task: worker.task.clone(), from: worker.started_at, until: worker.ended_at })
             .collect();
-        let mut is_new = false;
+        let mut read = Read { has_more: false, is_whole: true };
         for conversation in self.ledger.conversations(agent) {
             let share = self.ledger.share(agent, &conversation);
             // Taken before it is read, so that nothing that is written meanwhile is missed.
-            let Some(state) = self.programs.transcript_state(agent.kind, &conversation) else { continue };
+            let Some(state) = self.programs.transcript_state(agent.kind, &conversation) else {
+                read.is_whole = false;
+                continue;
+            };
             let mut seen = DefaultHasher::new();
             (state, &share, &stints).hash(&mut seen);
             let seen = seen.finish();
@@ -65,9 +76,9 @@ impl Engine {
             let mut meter = Meter::new(share);
             // What could be read counts. An error in the middle is as good as an agent that has not finished writing.
             let _ = self.programs.transcript(agent.kind, &conversation, true, &mut |record| meter.add(record));
-            is_new |= self.ledger.note(agent, place, meter.talk(&conversation, &stints, seen))?;
+            read.has_more |= self.ledger.note(agent, place, meter.talk(&conversation, &stints, seen))?;
         }
-        Ok(is_new)
+        Ok(read)
     }
 
     pub(super) fn note_turn(&self, agent: &Agent, workspace: &Workspace, lines: u32) {

@@ -30,8 +30,11 @@ const FOLDERS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 const HOME_FOLDERS: &[&str] = &[".local/bin", ".grok/bin", ".bun/bin", ".cargo/bin"];
 
 /// What a shell has told, and when. One that did not answer is asked again, but not at once.
-#[derive(Default)]
-pub struct Theirs(Mutex<Option<(Instant, Option<Arc<Variables>>)>>);
+#[derive(Default, Clone)]
+pub struct Theirs(Arc<Mutex<Option<Answer>>>);
+
+/// None when the shell did not answer.
+type Answer = (Instant, Option<Arc<Variables>>);
 
 type Variables = HashMap<OsString, OsString>;
 
@@ -47,6 +50,21 @@ impl Theirs {
         let told = ask().ok().map(|all| Arc::new(all.into_iter().collect::<Variables>()));
         *known = Some((Instant::now(), told.clone()));
         told
+    }
+
+    /// What the shell has told, for those who cannot wait for it. Asks it on a thread that ends with its answer.
+    fn known(&self, shell: &LoginShell) -> Option<Arc<Variables>> {
+        // It is being asked while it is locked.
+        let known = self.0.try_lock().ok()?;
+        match &*known {
+            Some((_, Some(told))) => return Some(told.clone()),
+            Some((at, None)) if at.elapsed() < SILENT => return None,
+            _ => {}
+        }
+        drop(known);
+        let (theirs, shell) = (self.clone(), shell.clone());
+        std::thread::spawn(move || theirs.get(|| shell.variables()));
+        None
     }
 }
 
@@ -172,9 +190,18 @@ impl AgentPrograms for Programs {
     }
 
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {
+        if kind != AgentKind::Claude {
+            return None;
+        }
+        let home = self.shell.home();
+        let noted = |variable: &dyn Fn(&str) -> Option<OsString>| {
+            claude::conversation(&Folders { home, variable }.claude(), pid, began, known)
+        };
         // One that was told to use another folder is not found, and then it is as if we had not looked.
-        (kind == AgentKind::Claude)
-            .then(|| claude::conversation(&self.shell.home().join(".claude"), pid, began, known))?
+        noted(&|name| std::env::var_os(name)).or_else(|| {
+            let theirs = self.theirs.known(&self.shell)?;
+            noted(&|name| theirs.get(OsStr::new(name)).cloned())
+        })
     }
 
     fn transcript(
@@ -222,7 +249,7 @@ mod tests {
     #[test]
     fn given_shell_that_did_not_answer_when_asking_again_then_it_gets_some_time_and_then_another_try() {
         // Given
-        let silent = |ago| Theirs(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None))));
+        let silent = |ago| Theirs(Arc::new(Mutex::new(Some((Instant::now().checked_sub(ago).unwrap(), None)))));
         let (just_now, before) = (silent(Duration::ZERO), silent(SILENT));
 
         // When

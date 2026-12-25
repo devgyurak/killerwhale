@@ -25,6 +25,7 @@ while :; do
   tell UserPromptSubmit
   until [ -e "$HOME/go-$turn" ]; do sleep 0.1; done
   cat "$HOME/go-$turn" >> made.txt
+  until [ "$(wc -l < made.txt)" -ge "$(cat "$HOME/least" 2>/dev/null || echo 0)" ]; do sleep 0.1; done
   spend "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" "$turn" 1000
   tell Stop
   echo "finished $turn"
@@ -113,7 +114,7 @@ fn given_files_that_git_stores_in_another_form_when_checking_the_work_then_it_co
     let world = world();
     std::fs::write(world.path("app/.gitattributes"), "*.txt filter=lfs\n").unwrap();
     world.git("app", &["add", ".gitattributes"]);
-    world.git("app", &["commit", "-qm", "large files"]);
+    world.git("app", &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "large files"]);
     world.git("app", &["config", "filter.lfs.clean", "tr a-z A-Z"]);
     world.kw("app", &["check", "set", "true"]);
     let terminal = world.id("app", &["agent", "start", "claude", "mend it"]);
@@ -128,6 +129,24 @@ fn given_files_that_git_stores_in_another_form_when_checking_the_work_then_it_co
 
     // Then
     until_told(&world, "score", "Claude Code  1 work  1 of 1 passed (100%)  never reviewed");
+}
+
+#[test]
+fn given_two_agents_in_a_worktree_when_their_turns_end_with_the_same_files_then_the_work_counts_for_both() {
+    // Given
+    let world = world();
+    std::fs::write(world.path("least"), "2\n").unwrap();
+    world.id("app", &["agent", "start", "claude", "mend it"]);
+    until_kept_in(&world, "app", 1);
+    std::fs::write(world.path("app/mine.txt"), "so that the next one has a checkpoint\n").unwrap();
+    world.id("app", &["agent", "start", "claude", "mend it, too"]);
+    until_kept_in(&world, "app", 2);
+
+    // When
+    std::fs::write(world.path("go-1"), "1\n").unwrap();
+
+    // Then
+    until_told(&world, "score", "Claude Code  2 works  never checked  never reviewed");
 }
 
 #[test]

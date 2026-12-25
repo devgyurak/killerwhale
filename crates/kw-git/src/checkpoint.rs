@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kw_app::ports::{Checkpoints, GitError};
-use kw_core::checkpoint::{MOST_CLOSED, Saved};
+use kw_core::checkpoint::{MOST_CLOSED, Saved, is_below};
 use kw_core::evidence::Changed;
 use kw_core::path::{CanonicalPath, FileName};
 use kw_core::source_control::parse_line_counts;
@@ -149,8 +149,7 @@ impl Aside<'_> {
             self.call(&index, &[], command).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", other.join("objects"))
         };
         self.git.ok(call(&["read-tree", tree]))?;
-        let staying: HashSet<&Path> = staying.iter().map(|name| name.0.as_path()).collect();
-        let stays = |path: &Path| path.ancestors().any(|place| staying.contains(place));
+        let stays = |path: &Path| is_below(staying, path);
         let theirs = self.git.ok(call(&["ls-files", "-z"]))?;
         let own = self.git.ok(self.call(&capture.index, &[], &["ls-files", "--stage", "-z"]))?;
         let mut wanted = Vec::new();

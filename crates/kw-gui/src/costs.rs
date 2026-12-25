@@ -114,7 +114,8 @@ impl Shell {
             scores.children(report.scores.iter().map(score))
         };
         let is_thin = report.scores.iter().any(Score::is_thin);
-        let mut about = format!("At the prices of the API on {AS_OF}, up to the last finished turn.");
+        let mut about =
+            format!("At the prices of the API on {AS_OF}. A turn that still runs is read every 10 minutes.");
         if is_thin {
             about.push_str(&format!(" With fewer than {FEW} checks a share says little."));
         }

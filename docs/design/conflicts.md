@@ -130,7 +130,7 @@ The daemon keeps the files of a worktree before and after each turn of an agent.
 
 ### Left out
 
-- New files above 5 MiB and changed ones above 32 MiB stay as they are, and are named when somebody goes back. <!-- sync: crates/kw-core/src/checkpoint.rs::Saved -->
+- New files above 5 MiB and changed ones above 32 MiB stay as they are, and are named when somebody goes back. So is a folder that has the name of such a file by now. <!-- sync: crates/kw-core/src/checkpoint.rs::Saved -->
 - With more than 256 MiB of new files nothing is kept.
 - The list of checkpoints says why the last turn is missing.
 - Other repositories inside of the worktree and submodules stay as they are, too. Nothing is done when a file would have to go into a folder that has become one.

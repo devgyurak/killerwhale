@@ -28,26 +28,18 @@ impl Engine {
             )
         };
         let is_new = |id: &_| agents.iter().any(|agent| agent.id == *id && agent.started_at >= since);
-        let mut done = Vec::new();
         for (id, moment) in self.rewinds.notice(agents.iter().map(glance).collect(), is_new) {
-            let agent = agents.iter().find(|agent| agent.id == id);
-            let there =
-                agent.and_then(|agent| view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref()));
+            let Some(agent) = agents.iter().find(|agent| agent.id == id) else { continue };
             let is_git = |w: &&Workspace| {
                 let mut projects = view.projects.iter();
                 w.present && projects.any(|project| project.id == w.project && project.kind == ProjectKind::Git)
             };
+            let there = view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
             let Some(workspace) = there.filter(is_git) else { continue };
-            // One checkpoint is enough for several agents in the same moment.
-            if !done.contains(&(&workspace.id, moment)) {
-                done.push((&workspace.id, moment));
-                let now = self.sessions.agents().now();
-                let kind = agent.map(|agent| agent.kind);
-                let lines = self.rewinds.save(&workspace.id, &workspace.path, moment, kind, now);
-                // Some worktrees cannot be kept, such as sparse ones, and the list of checkpoints says so.
-                if let (Some(agent), Ok(Some(lines @ 1..))) = (agent, lines) {
-                    self.note_turn(agent, workspace, lines);
-                }
+            let now = self.sessions.agents().now();
+            // Some worktrees cannot be kept, such as sparse ones, and the list of checkpoints says so.
+            if let Ok(lines @ 1..) = self.rewinds.save(&workspace.id, &workspace.path, moment, agent, now) {
+                self.note_turn(agent, workspace, lines);
             }
         }
     }

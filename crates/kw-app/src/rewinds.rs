@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::AgentKind;
-use kw_core::checkpoint::{BATCH, Glance, History, Moment, Saved};
+use kw_core::agent::{Agent, AgentKind};
+use kw_core::checkpoint::{BATCH, Glance, History, Moment, Saved, is_below};
 use kw_core::evidence::Changed;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::path::{CanonicalPath, FileName};
@@ -25,6 +25,8 @@ struct Inner {
     glances: HashMap<AgentId, Glance>,
     /// Why the files of a worktree could not be kept the last time.
     troubles: HashMap<WorkspaceId, String>,
+    /// The checkpoints at which the turns that go on have begun.
+    begun: HashMap<AgentId, (WorkspaceId, u32)>,
 }
 
 pub struct Rewinds {
@@ -64,7 +66,13 @@ impl Rewinds {
         let histories = histories.iter().filter_map(|(_, json)| serde_json::from_str::<History>(json).ok());
         let is_on = store.load(SETTING).unwrap_or_default().iter().all(|(_, json)| json != "false");
         let histories = histories.map(|history| (history.workspace.clone(), history)).collect();
-        let inner = Mutex::new(Inner { is_on, histories, glances: HashMap::new(), troubles: HashMap::new() });
+        let inner = Mutex::new(Inner {
+            is_on,
+            histories,
+            glances: HashMap::new(),
+            troubles: HashMap::new(),
+            begun: HashMap::new(),
+        });
         Self { git, store, place, inner, working: Mutex::new(()) }
     }
 
@@ -141,34 +149,42 @@ impl Rewinds {
         });
         let turned = turned.collect();
         inner.glances = now.into_iter().collect();
+        let Inner { glances, begun, .. } = &mut *inner;
+        begun.retain(|id, _| glances.contains_key(id));
         turned
     }
 
-    /// Keeps the files as they are now. Tells what a turn that is over has changed, if anything.
+    /// Keeps the files as they are now, unless they are the same as the last time. Tells how many lines were changed in
+    /// the turn when it is over, also by others who worked there meanwhile: nobody knows who it was.
     pub fn save(
         &self,
         workspace: &WorkspaceId,
         path: &CanonicalPath,
         moment: Moment,
-        agent: Option<AgentKind>,
+        agent: &Agent,
         now: Millis,
-    ) -> Result<Option<u32>, Failure> {
+    ) -> Result<u32, Failure> {
         let _one = self.one_at_a_time();
         if !self.is_on() {
-            return Ok(None);
+            return Ok(0);
         }
         let before = self.history(workspace).checkpoints.last().cloned();
-        let kept = self.keep(workspace, path, moment, agent, now);
+        let kept = self.keep(workspace, path, moment, Some(agent.kind), now);
         match &kept {
             Ok(_) => self.inner().troubles.remove(workspace),
             Err(failure) => self.inner().troubles.insert(workspace.clone(), failure.message.clone()),
         };
         let (number, saved) = kept?;
-        let before = before.filter(|before| moment == Moment::After && before.number != number);
-        let Some(before) = before else { return Ok(None) };
+        if moment == Moment::Before {
+            self.inner().begun.insert(agent.id.clone(), (workspace.clone(), number));
+            return Ok(0);
+        }
+        let begun = self.inner().begun.remove(&agent.id).filter(|(place, _)| place == workspace);
+        // The begin of a short turn is not seen.
+        let before = begun.and_then(|(_, number)| self.history(workspace).get(number).cloned()).or(before);
+        let Some(before) = before.filter(|before| before.number != number) else { return Ok(0) };
         let stores = [before.batch(), number / BATCH].map(|batch| self.folder(workspace, batch));
-        let lines = self.git.lines(path, [&stores[0], &stores[1]], &before.saved.tree, &saved.tree)?;
-        Ok(Some(lines))
+        Ok(self.git.lines(path, [&stores[0], &stores[1]], &before.saved.tree, &saved.tree)?)
     }
 
     /// The number of the checkpoint that has the files as they are now, a new one if need be.
@@ -212,7 +228,8 @@ impl Rewinds {
         let stores = [folder, self.folder(workspace, then.batch())];
         let mut files = self.git.between(path, [&stores[0], &stores[1]], &now.tree, &then.saved.tree)?;
         let staying = then.saved.staying(&now);
-        files.retain(|file| !staying.contains(&file.path));
+        // A file that is left alone may be a folder by now, whose files stay with it.
+        files.retain(|file| !is_below(&staying, &file.path.0));
         Ok(Changes { files, staying: staying.into_iter().collect() })
     }
 

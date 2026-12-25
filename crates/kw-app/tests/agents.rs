@@ -976,6 +976,22 @@ fn given_agent_with_a_note_about_its_conversation_when_it_tells_by_itself_then_o
     assert_eq!(s.only().conversation.as_deref(), expected);
 }
 
+#[test]
+fn given_agent_that_tells_nothing_when_it_goes_on_in_another_conversation_then_the_one_it_left_is_told() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
+    s.scan();
+
+    // When
+    s.agents.follow_silent(&|_, _, _, _| Some("first".to_owned()));
+    s.agents.follow_silent(&|_, _, _, _| Some("second".to_owned()));
+
+    // Then
+    let left: Vec<_> = s.agents.take_left().into_iter().map(|(_, conversation)| conversation).collect();
+    assert_eq!((left, s.only().conversation.as_deref()), (vec!["first".to_owned()], Some("second")));
+}
+
 /// The first hook comes while the note is being read.
 #[test]
 fn given_agent_that_speaks_while_its_note_is_read_when_following_then_its_own_word_counts() {

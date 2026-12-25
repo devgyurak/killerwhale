@@ -5,6 +5,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use kw_agents::{LoginShell, Programs, Theirs, user_status_line};
 use kw_app::ports::AgentPrograms;
@@ -49,6 +50,17 @@ impl Home {
     fn programs(&self, shell: &str) -> Programs {
         let shell = LoginShell::new(Some(shell.into()), self.path(""));
         Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: Theirs::default() }
+    }
+}
+
+fn until<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = look();
+        if found.is_some() || Instant::now() > end {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -486,6 +498,28 @@ fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_th
     // Then
     assert_eq!(String::from_utf8(shown.unwrap()).unwrap(), format!("{status} mine\n"));
     assert_eq!(none, [None, None]);
+}
+
+#[test]
+fn given_note_about_a_conversation_where_only_the_profile_says_when_looking_then_it_is_found_without_waiting() {
+    // Given
+    let home = Home::new();
+    home.write(
+        ".profile",
+        "export CLAUDE_CONFIG_DIR=\"$HOME/other\"\nuntil [ -e \"$HOME/go\" ]; do sleep 0.05; done\n",
+    );
+    home.write("other/projects/web/talk-1.jsonl", "{}\n");
+    home.write("other/sessions/7.json", r#"{"pid": 7, "sessionId": "talk-1"}"#);
+    let programs = home.programs("/bin/sh");
+    let found = || programs.conversation(AgentKind::Claude, 7, UNIX_EPOCH, None);
+
+    // When
+    let at_once = found();
+    home.write("go", "");
+    let later = until(found);
+
+    // Then
+    assert_eq!((at_once, later.as_deref()), (None, Some("talk-1")));
 }
 
 #[test]

@@ -73,6 +73,10 @@ impl Folders<'_> {
         set.map_or_else(|| self.home.join(default), PathBuf::from)
     }
 
+    pub fn claude(&self) -> PathBuf {
+        self.own("CLAUDE_CONFIG_DIR", ".claude")
+    }
+
     /// The conversation itself, and then what its subagents have written for themselves.
     fn files(&self, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         let line = format!("{id}.jsonl");
@@ -82,7 +86,7 @@ impl Folders<'_> {
         let agent = Path::new("agent-transcripts");
         let found = match kind {
             AgentKind::Claude => {
-                let projects = self.own("CLAUDE_CONFIG_DIR", ".claude").join("projects");
+                let projects = self.claude().join("projects");
                 let main = in_each(projects, line.into());
                 let own = main.iter().map(|main| main.with_extension("").join("subagents"));
                 let own: Vec<_> = own.flat_map(|folder| lines_below(&folder, 3)).collect();

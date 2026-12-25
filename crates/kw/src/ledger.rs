@@ -43,7 +43,7 @@ fn told_costs(state: &State, report: &Report, is_all: bool) -> String {
         lines.push("tasks of runs:".to_owned());
         lines.extend(tasks);
     }
-    lines.push(format!("at the prices of the API on {AS_OF}, up to the last finished turn"));
+    lines.push(format!("at the prices of the API on {AS_OF}; a turn that still runs is read every 10 minutes"));
     lines.join("\n")
 }
 
