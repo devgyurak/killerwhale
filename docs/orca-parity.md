@@ -40,6 +40,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Computer use on macOS needs the window in front for the pointer; Orca also sends clicks, scrolls, and drags to windows in the background | Orca uses private functions of SkyLight for it, which any update of macOS may break |
 | Keys for an application in the background go to the window that has its focus, and are refused for any other one | The same: only the public call is used, and it cannot name a window |
+| An action in a window that takes more than four seconds to read is never called without effect; Orca has no such limit | Before and after are too far apart to compare, and reading it twice more can take longer than an agent waits |
 | Computer use on Linux is Rust in the same helper; Orca runs a Python script | No Python with bindings has to be installed |
 | Under Wayland there are no screenshots, keys, or pointer for other applications; Orca tries the tools of some desktops | They differ by desktop, and some ask the user each time. Elements work everywhere |
 | A picture on X11 is refused when another window covers it and there is no compositor; Orca shows the other window | The other window may show what nobody asked for |

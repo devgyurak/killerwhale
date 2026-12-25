@@ -14,9 +14,8 @@ use super::{Aim, Aimed, Computer, Desktop, FieldText, Gesture, LIMITS, Snapshot,
 use kw_core::project::Millis;
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
-/// How often to look whether something has happened: for a value, for an effect anywhere, and for typed text.
+/// How often to look whether something has happened: for a value, and for typed text.
 const VALUE_POLLS: u32 = 5;
-const EFFECT_POLLS: u32 = 11;
 const TEXT_POLLS: u32 = 20;
 /// In milliseconds. An application can take many seconds for one answer, and the whole action has a minute.
 const LONGEST_POLLING: Millis = 5_000;
@@ -320,7 +319,7 @@ impl<D: Desktop> Doing<'_, D> {
     fn effect_since(&self, before: Option<&(Vec<Node>, Option<u64>, Vec<String>)>) -> Verification {
         let Some(before) = before else { return doubt(Doubt::AccessibilityActionUnasserted) };
         let started = self.ticks();
-        for _ in 0..EFFECT_POLLS {
+        loop {
             let is_settled = self.since(started) >= SETTLED;
             // A window that cannot be read any more was closed, which is an effect as well.
             if self.look_of_app().as_ref() != Some(before) {
@@ -335,7 +334,6 @@ impl<D: Desktop> Doing<'_, D> {
             }
             self.computer.clock.wait(POLL);
         }
-        doubt(Doubt::SuspectedNoop)
     }
 
     fn on_screen(&self, point: Point) -> Result<Point, Refusal> {
