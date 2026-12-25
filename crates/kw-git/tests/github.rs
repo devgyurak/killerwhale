@@ -25,7 +25,10 @@ fn place(script: &str) -> Place {
     let program = place.path("tools/gh");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     let home = place.path("");
-    let start = format!("#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" >> args\nenv > env\n", home.display());
+    let start = format!(
+        "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" >> args\necho \"${{GH_PROMPT_DISABLED-}} ${{GIT_DIR-}}\" > env\n",
+        home.display()
+    );
     std::fs::write(&program, start + script).unwrap();
     std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
     place
@@ -52,6 +55,10 @@ fn forge() -> Forge {
     Forge { host: "github.com".into(), owner: "acme".into(), repo: "shop".into() }
 }
 
+fn fork() -> Forge {
+    Forge { owner: "me".into(), ..forge() }
+}
+
 fn new_pull() -> NewPull {
     NewPull {
         owner: "me".into(),
@@ -69,14 +76,45 @@ fn given_pull_request_from_a_fork_when_asking_for_the_branch_then_it_is_found_wi
     let place = place(&format!("cat <<'END'\n{LISTED}\nEND\n"));
 
     // When
-    let found = place.github().of_branch(&forge(), "me", "--web", Some("c1")).unwrap();
+    let found = place.github().of_branch(&forge(), &fork(), "--web", Some("c1")).unwrap();
 
     // Then
     assert_eq!(found.map(|one| one.number), Some(7));
     let args = place.args();
     assert_eq!(args[..4], ["pr", "list", "--repo=github.com/acme/shop", "--head=--web"]);
     let env = std::fs::read_to_string(place.path("env")).unwrap();
-    assert!(env.contains("GH_PROMPT_DISABLED=1") && !env.contains("GIT_DIR="), "{env}");
+    assert_eq!(env, "1 \n");
+}
+
+/// `gh` that knows this many pull requests of others from branches with this name, and in a long list also ours.
+fn crowded(others: usize) -> Place {
+    let place = place("cat -- \"$6\"\n");
+    let other = r#"{"number": 1, "title": "x", "url": "u", "state": "OPEN", "baseRefName": "main", "headRefOid": "c0", "headRepositoryOwner": {"login": "you"}, "isCrossRepository": true}"#;
+    let own = other.replace("you", "me").replace(": 1,", ": 7,");
+    let all: Vec<_> = std::iter::repeat_n(other, others).chain([own.as_str()]).collect();
+    for most in [10, 100] {
+        let list = format!("[{}]", all[..most.min(all.len())].join(","));
+        std::fs::write(place.path(&format!("--limit={most}")), list).unwrap();
+    }
+    place
+}
+
+#[rstest]
+#[case::few(3, Ok(Some(7)))]
+#[case::more_than_a_short_list(10, Ok(Some(7)))]
+#[case::more_than_any_list(100, Err(PullError::Failed("too many pull requests have a branch called fix".into())))]
+fn given_requests_of_others_from_branches_of_the_same_name_when_asking_then_ours_is_never_said_to_be_missing(
+    #[case] others: usize,
+    #[case] expected: Result<Option<u64>, PullError>,
+) {
+    // Given
+    let place = crowded(others);
+
+    // When
+    let found = place.github().of_branch(&forge(), &fork(), "fix", None);
+
+    // Then
+    assert_eq!(found.map(|one| one.map(|one| one.number)), expected);
 }
 
 #[rstest]
@@ -89,7 +127,7 @@ fn given_gh_that_fails_when_asking_then_the_reason_is_told(#[case] message: &str
     let place = place(&format!("echo \"{message}\" >&2\nexit 1\n"));
 
     // When
-    let result = place.github().of_branch(&forge(), "acme", "fix", None);
+    let result = place.github().of_branch(&forge(), &forge(), "fix", None);
 
     // Then
     assert_eq!(result.unwrap_err(), expected);
@@ -102,7 +140,7 @@ fn given_rate_limit_when_asking_again_then_github_is_left_alone() {
     let github = place.github();
 
     // When
-    let results = [(); 2].map(|()| github.of_branch(&forge(), "acme", "fix", None).unwrap_err());
+    let results = [(); 2].map(|()| github.of_branch(&forge(), &forge(), "fix", None).unwrap_err());
 
     // Then
     assert_eq!(results, [PullError::RateLimited, PullError::RateLimited]);
@@ -116,7 +154,7 @@ fn given_no_gh_when_asking_then_that_is_told() {
     std::fs::remove_file(place.path("tools/gh")).unwrap();
 
     // When
-    let result = place.github().of_branch(&forge(), "acme", "fix", None);
+    let result = place.github().of_branch(&forge(), &forge(), "fix", None);
 
     // Then
     assert_eq!(result, Err(PullError::Missing));

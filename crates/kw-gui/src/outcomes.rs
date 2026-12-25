@@ -17,6 +17,8 @@ use crate::theme::Palette;
 use crate::trees::pause;
 
 /// Between two worktrees nobody has asked about yet.
+/// While no worktree can be read, something may still happen that is worth a look.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const FIRST_PAUSE: Duration = Duration::from_millis(100);
 /// GitHub is asked for one pull request at a time, with a rest after each.
 const GAP: Duration = Duration::from_secs(10);
@@ -34,6 +36,13 @@ struct Pull {
     asked: Instant,
 }
 
+/// A worktree whose numbers could not be read.
+struct Unread {
+    times: u32,
+    /// Nobody looks at it by himself before.
+    until: Instant,
+}
+
 enum Next {
     Ask(WorkspaceId),
     Wait(Duration),
@@ -44,6 +53,7 @@ enum Next {
 pub struct Outcomes {
     store: Entity<Store>,
     digests: HashMap<WorkspaceId, Digest>,
+    unread: HashMap<WorkspaceId, Unread>,
     /// These are looked at before the others.
     soon: VecDeque<WorkspaceId>,
     /// The one that was looked at last.
@@ -63,6 +73,9 @@ pub struct Outcomes {
     is_live: bool,
     looking: Option<Task<()>>,
     asking: Option<Task<()>>,
+    /// The daemon has been asked and has not answered yet. That is waited for whatever happens, or it would be asked twice.
+    is_looking: bool,
+    is_asking: bool,
     _store: Subscription,
 }
 
@@ -90,6 +103,7 @@ impl Outcomes {
         Self {
             store,
             digests: HashMap::new(),
+            unread: HashMap::new(),
             soon: VecDeque::new(),
             last: None,
             marks: HashMap::new(),
@@ -103,6 +117,8 @@ impl Outcomes {
             is_live: false,
             looking: None,
             asking: None,
+            is_looking: false,
+            is_asking: false,
             _store: subscription,
         }
     }
@@ -124,7 +140,8 @@ impl Outcomes {
         if self.is_window_active != is_window_active {
             self.is_window_active = is_window_active;
             self.soon.extend(self.selected.clone());
-            self.restart(cx);
+            self.look_on(cx);
+            self.ask_on(cx);
         }
     }
 
@@ -132,7 +149,8 @@ impl Outcomes {
     pub fn renew(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         self.soon.push_front(workspace.clone());
         self.urgent = Some(workspace.clone());
-        self.restart(cx);
+        self.look_on(cx);
+        self.ask_on(cx);
     }
 
     /// Those in the sidebar that somebody can see.
@@ -161,6 +179,7 @@ impl Outcomes {
         let is_gone = |id: &WorkspaceId| !store.state.workspaces.iter().any(|workspace| workspace.id == *id);
         self.digests.retain(|id, _| !is_gone(id));
         self.pulls.retain(|id, _| !is_gone(id));
+        self.unread.retain(|id, _| !is_gone(id));
         for (id, mark) in &marks {
             if self.marks.get(id).is_some_and(|before| before != mark) && !self.soon.contains(id) {
                 self.soon.push_back(id.clone());
@@ -168,38 +187,57 @@ impl Outcomes {
         }
         let is_new = marks.keys().any(|id| !self.marks.contains_key(id));
         self.marks = marks;
-        if is_new || self.is_live != is_live || self.selected != selected {
-            (self.is_live, self.selected) = (is_live, selected);
-            self.restart(cx);
+        let has_changed = is_new || self.is_live != is_live;
+        if is_live && !self.is_live {
+            // Nothing that failed before says anything about the daemon that is there now.
+            self.unread.clear();
+            (self.fails, self.trouble, self.rests_until) = (0, None, None);
+        }
+        let is_other = self.selected != selected;
+        (self.is_live, self.selected) = (is_live, selected);
+        if has_changed {
+            self.look_on(cx);
+        }
+        if has_changed || is_other {
+            self.ask_on(cx);
         }
     }
 
-    /// Begins anew, without the pause that is under way. The rests of GitHub stay.
-    fn restart(&mut self, cx: &mut Context<Self>) {
-        (self.looking, self.asking) = (None, None);
-        if !self.is_live || !self.is_window_active {
+    fn is_at_work(&self) -> bool {
+        self.is_live && self.is_window_active
+    }
+
+    /// Looks at worktrees from now on, without the pause that is under way.
+    fn look_on(&mut self, cx: &mut Context<Self>) {
+        if self.is_looking {
             return;
         }
         self.looking = Some(cx.spawn(async move |outcomes, cx| {
             loop {
-                let Ok(Some(workspace)) = outcomes.update(cx, |outcomes, cx| outcomes.next_look(cx)) else { return };
+                let Ok(next) = outcomes.update(cx, |outcomes, cx| outcomes.next_look(cx)) else { return };
+                let workspace = match next {
+                    Next::Ask(workspace) => workspace,
+                    Next::Wait(time) => {
+                        cx.background_executor().timer(time).await;
+                        continue;
+                    }
+                    Next::End => return,
+                };
                 let started = Instant::now();
                 let request = Request::Look { workspace: workspace.clone(), look: Look::Digest };
-                let Ok(reply) = outcomes.update(cx, |outcomes, cx| outcomes.store.read(cx).request(request, cx)) else {
+                let Ok(reply) = outcomes.update(cx, |outcomes, cx| {
+                    outcomes.is_looking = true;
+                    outcomes.store.read(cx).request(request, cx)
+                }) else {
                     return;
                 };
                 let reply = reply.await;
                 let took = started.elapsed();
                 let Ok(rest) = outcomes.update(cx, |outcomes, cx| {
-                    outcomes.last = Some(workspace.clone());
-                    // What cannot be read now is shown as it was. The changes panel says why.
-                    if let Ok(Reply::Digest(digest)) = reply
-                        && outcomes.digests.get(&workspace) != Some(&digest)
-                    {
-                        outcomes.digests.insert(workspace, digest);
-                        cx.notify();
-                    }
-                    let is_known = |id: &WorkspaceId| outcomes.digests.contains_key(id);
+                    outcomes.is_looking = false;
+                    outcomes.keep(workspace, reply.ok(), cx);
+                    let is_known =
+                        |id: &WorkspaceId| outcomes.digests.contains_key(id) || outcomes.unread.contains_key(id);
                     if outcomes.marks.keys().all(is_known) { pause(took, true) } else { took.max(FIRST_PAUSE) }
                 }) else {
                     return;
@@ -207,6 +245,29 @@ impl Outcomes {
                 cx.background_executor().timer(rest).await;
             }
         }));
+    }
+
+    /// What cannot be read now is shown as it was. The changes panel says why.
+    fn keep(&mut self, workspace: WorkspaceId, reply: Option<Reply>, cx: &mut Context<Self>) {
+        self.last = Some(workspace.clone());
+        let Some(Reply::Digest(digest)) = reply else {
+            let times = self.unread.get(&workspace).map_or(1, |unread| unread.times.saturating_add(1));
+            let until = cx.background_executor().now() + rest_after(times);
+            self.unread.insert(workspace, Unread { times, until });
+            return;
+        };
+        self.unread.remove(&workspace);
+        if self.digests.get(&workspace) != Some(&digest) {
+            self.digests.insert(workspace, digest);
+            cx.notify();
+        }
+    }
+
+    /// Asks GitHub from now on, without the pause that is under way. The rests of GitHub stay.
+    fn ask_on(&mut self, cx: &mut Context<Self>) {
+        if self.is_asking {
+            return;
+        }
         self.asking = Some(cx.spawn(async move |outcomes, cx| {
             loop {
                 let Ok(next) = outcomes.update(cx, |outcomes, cx| outcomes.next_question(cx)) else { return };
@@ -219,7 +280,10 @@ impl Outcomes {
                     Next::End => return,
                 };
                 let request = Request::Look { workspace: workspace.clone(), look: Look::PullRequest };
-                let Ok(reply) = outcomes.update(cx, |outcomes, cx| outcomes.store.read(cx).request(request, cx)) else {
+                let Ok(reply) = outcomes.update(cx, |outcomes, cx| {
+                    outcomes.is_asking = true;
+                    outcomes.store.read(cx).request(request, cx)
+                }) else {
                     return;
                 };
                 let answer = match reply.await {
@@ -227,26 +291,45 @@ impl Outcomes {
                     Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
                     Err(failure) => Err(failure.message),
                 };
-                if outcomes.update(cx, |outcomes, cx| outcomes.receive(workspace, answer, cx)).is_err() {
+                let is_heard = outcomes.update(cx, |outcomes, cx| {
+                    outcomes.is_asking = false;
+                    outcomes.receive(workspace, answer, cx);
+                });
+                if is_heard.is_err() {
                     return;
                 }
             }
         }));
     }
 
-    fn next_look(&mut self, cx: &Context<Self>) -> Option<WorkspaceId> {
+    fn next_look(&mut self, cx: &Context<Self>) -> Next {
+        if !self.is_at_work() {
+            return Next::End;
+        }
         let shown: Vec<_> = self.shown(cx).into_iter().map(|(workspace, _)| workspace.id).collect();
         while let Some(next) = self.soon.pop_front() {
             if shown.contains(&next) {
-                return Some(next);
+                return Next::Ask(next);
             }
         }
-        let unknown = shown.iter().find(|id| !self.digests.contains_key(*id) && self.last.as_ref() != Some(*id));
+        let now = cx.background_executor().now();
+        let wait = |id: &WorkspaceId| {
+            self.unread.get(id).map_or(Duration::ZERO, |unread| unread.until.saturating_duration_since(now))
+        };
+        let is_due = |id: &&WorkspaceId| wait(id).is_zero();
+        let unknown = shown.iter().filter(is_due).find(|id| !self.digests.contains_key(*id));
         let after = shown.iter().position(|id| self.last.as_ref() == Some(id)).map_or(0, |at| at + 1);
-        unknown.or_else(|| shown.get(after)).or(shown.first()).cloned()
+        let next = unknown.or_else(|| shown.iter().skip(after).chain(&shown).find(is_due));
+        match next {
+            Some(next) => Next::Ask(next.clone()),
+            None => shown.iter().map(wait).min().map_or(Next::End, |wait| Next::Wait(wait.min(LOOK_AGAIN))),
+        }
     }
 
     fn next_question(&mut self, cx: &Context<Self>) -> Next {
+        if !self.is_at_work() {
+            return Next::End;
+        }
         let now = cx.background_executor().now();
         let shown = self.shown(cx);
         let own: Vec<_> = shown
@@ -274,12 +357,7 @@ impl Outcomes {
             .map(|id| (wait(id), self.selected.as_ref() != Some(id), *id))
             .min_by_key(|(wait, other, _)| (*wait, *other));
         match next {
-            Some((Duration::ZERO, _, id)) => {
-                let id = id.clone();
-                // Beginning anew forgets this question, but GitHub has got it.
-                self.rests_until = Some(now + FIRST_GAP);
-                Next::Ask(id)
-            }
+            Some((Duration::ZERO, _, id)) => Next::Ask(id.clone()),
             Some((wait, ..)) => Next::Wait(wait),
             None => Next::End,
         }

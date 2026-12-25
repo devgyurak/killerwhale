@@ -1,18 +1,20 @@
 //! Dialogs with several fields: new worktrees with somebody to work in them, and new pull requests.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
-use kw_app::api::{Edit, Look, Reply, Request};
+use kw_app::api::{Look, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::project::ProjectKind;
-use kw_core::source_control::{Branch, Digest, Exchange};
+use kw_core::pull_request::PullPlan;
+use kw_core::source_control::Branch;
 use kw_core::ui::StartsWith;
 
 use crate::assets::{icon, icon_of};
@@ -64,10 +66,10 @@ pub(crate) struct PullForm {
     body: Text,
     base: Field,
     is_draft: bool,
-    /// Has the remote less than this computer?
-    needs_push: bool,
-    /// Why there can be none now.
-    blocked: Option<&'static str>,
+    /// None until the daemon has told it.
+    plan: Option<PullPlan>,
+    /// Title, text and base as they were suggested.
+    suggested: Option<[String; 3]>,
     pub(crate) is_busy: bool,
     pub(crate) error: Option<String>,
 }
@@ -93,18 +95,73 @@ impl NewTree {
     }
 }
 
-/// Why no pull request can be made of a worktree that is like this.
-fn blocked(digest: &Digest) -> Option<&'static str> {
-    match () {
-        () if digest.branch.is_none() => Some("No branch is checked out."),
-        () if digest.operation.is_some() => Some("Finish the merge or rebase first."),
-        () if digest.uncommitted > 0 => Some("Commit or discard the changes first. They would not be in it."),
-        () if digest.behind > 0 => Some("The remote has commits that are not here. Pull first."),
-        () => None,
+impl PullForm {
+    fn needs_push(&self) -> bool {
+        matches!(self.plan, Some(PullPlan::Possible { needs_push: true, .. }))
+    }
+
+    /// Why there can be none like this. None also while nobody knows yet.
+    fn blocked(&self, base: &str) -> Option<String> {
+        match &self.plan {
+            Some(PullPlan::Blocked { why }) => Some(why.clone()),
+            Some(PullPlan::Possible { from, .. }) if from == base => {
+                Some("A branch cannot be merged into itself. Make a worktree for the changes.".to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn texts(&self, cx: &App) -> [String; 3] {
+        let line = |field: &Field| field.input.read(cx).value().trim().to_owned();
+        [line(&self.title), self.body.input.read(cx).value().to_string(), line(&self.base)]
+    }
+
+    fn is_possible(&self, cx: &App) -> bool {
+        let [title, _, base] = self.texts(cx);
+        let is_known = self.plan.is_some() && self.blocked(&base).is_none();
+        is_known && !self.is_busy && !title.is_empty() && !base.is_empty()
     }
 }
 
+/// What was written into dialogs that were closed. It is there again when they are opened the next time.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// Name and prompt of a new worktree.
+    trees: HashMap<ProjectId, [String; 2]>,
+    /// Which agent, if that was known, and what it was to do.
+    pub(crate) prompts: HashMap<WorkspaceId, (Option<AgentKind>, String)>,
+    /// Title, text and base of a pull request.
+    pulls: HashMap<WorkspaceId, [String; 3]>,
+}
+
 impl Shell {
+    /// Before a dialog goes away without having done anything.
+    pub(crate) fn keep_text(&mut self, cx: &App) {
+        match &self.modal {
+            Some(Modal::Worktree(open)) => {
+                let name = open.name.input.read(cx).value().trim().to_owned();
+                let texts = [name, open.prompt.input.read(cx).value().to_string()];
+                if texts.iter().any(|text| !text.trim().is_empty()) {
+                    self.kept.trees.insert(open.project.clone(), texts);
+                }
+            }
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, .. }) => {
+                let text = prompt.input.read(cx).value().to_string();
+                if !text.trim().is_empty() {
+                    self.kept.prompts.insert(workspace.clone(), (kinds.get(*chosen).copied(), text));
+                }
+            }
+            Some(Modal::Pull(open)) => {
+                let texts = open.texts(cx);
+                let is_own = open.suggested.as_ref() != Some(&texts) && texts.iter().any(|text| !text.is_empty());
+                if is_own {
+                    self.kept.pulls.insert(open.workspace.clone(), texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn text(
         &self,
         placeholder: &'static str,
@@ -139,7 +196,12 @@ impl Shell {
         let name = self.field("fix-login", window, cx, |_, _, cx| cx.notify());
         let base = Self::base_field(window, cx);
         let prompt = self.text("What should it do? (optional)", (3, 12), OnEnter::Accept, window, cx);
-        name.input.update(cx, |input, cx| input.focus(window, cx));
+        let [own_name, own_prompt] = self.kept.trees.remove(&project).unwrap_or_default();
+        name.input.update(cx, |input, cx| {
+            input.set_value(own_name, window, cx);
+            input.focus(window, cx);
+        });
+        prompt.input.update(cx, |input, cx| input.set_value(own_prompt, window, cx));
         let open = NewTree {
             project,
             name,
@@ -275,14 +337,19 @@ impl Shell {
         let base = open.base(&open.base.input.read(cx).value());
         let starts = open.starts;
         let prompt = open.prompt.input.read(cx).value().trim().to_owned();
-        let request = Request::CreateWorktree { project: open.project.clone(), name, base, exact: false };
+        let project = open.project.clone();
+        let request = Request::CreateWorktree { project: project.clone(), name, base, exact: false };
         self.run_modal(request, window, cx, move |shell, reply, is_open, window, cx| {
-            // Whoever has closed the dialog is somewhere else now.
             let Reply::Workspace(workspace) = reply else { return };
+            let id = workspace.id.clone();
             if !is_open {
+                // Whoever has closed the dialog is somewhere else now. The agent begins there all the same.
+                shell.kept.trees.remove(&project);
+                if let StartsWith::Agent(kind) = starts {
+                    shell.start_quietly(Briefing { kind, workspace: id, prompt, notes: Vec::new() }, cx);
+                }
                 return;
             }
-            let id = workspace.id.clone();
             shell.store.update(cx, |store, cx| {
                 // The state with the new worktree may arrive after this answer.
                 if !store.state.workspaces.iter().any(|known| known.id == id) {
@@ -428,11 +495,16 @@ impl Shell {
 
     /// Asks what a new pull request says. Nothing is sent before the user presses the button.
     pub(crate) fn ask_pull(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let digest = self.outcomes.read(cx).digest(&workspace).cloned().unwrap_or_default();
         let title = self.field("What it does", window, cx, |_, _, cx| cx.notify());
         let base = self.field("main", window, cx, |_, _, cx| cx.notify());
         let body = self.text("Why, and what to look at (optional)", (6, 14), OnEnter::NewLine, window, cx);
-        title.input.update(cx, |input, cx| input.focus(window, cx));
+        let [own_title, own_body, own_base] = self.kept.pulls.remove(&workspace).unwrap_or_default();
+        title.input.update(cx, |input, cx| {
+            input.set_value(own_title, window, cx);
+            input.focus(window, cx);
+        });
+        body.input.update(cx, |input, cx| input.set_value(own_body, window, cx));
+        base.input.update(cx, |input, cx| input.set_value(own_base, window, cx));
         let fields = (title.input.clone(), base.input.clone(), body.input.clone());
         let open = PullForm {
             workspace: workspace.clone(),
@@ -440,20 +512,27 @@ impl Shell {
             body,
             base,
             is_draft: false,
-            needs_push: digest.upstream.is_none() || digest.ahead > 0,
-            blocked: blocked(&digest),
+            plan: None,
+            suggested: None,
             is_busy: false,
             error: None,
         };
         let asked = self.show(Modal::Pull(Box::new(open)), window, cx);
         let draft = self.store.read(cx).request(Request::Look { workspace, look: Look::PullDraft }, cx);
         cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Reply::PullDraft(draft)) = draft.await else { return };
+            let draft = draft.await;
             // The window may be gone.
             let _ = shell.update_in(cx, |shell, window, cx| {
-                if !shell.is_open(asked) {
-                    return;
-                }
+                let is_open = shell.is_open(asked);
+                let Some(Modal::Pull(open)) = shell.modal.as_mut().filter(|_| is_open) else { return };
+                cx.notify();
+                let draft = match draft {
+                    Ok(Reply::PullDraft(draft)) => draft,
+                    Ok(_) => return,
+                    Err(failure) => return open.error = Some(failure.message),
+                };
+                let suggested = [draft.title.trim(), &draft.body, draft.base.trim()].map(str::to_owned);
+                (open.plan, open.suggested) = (Some(draft.plan), Some(suggested));
                 let (title, base, body) = fields;
                 // What the user was quicker to type stays.
                 title.update(cx, |input, cx| {
@@ -471,7 +550,6 @@ impl Shell {
                         input.set_value(draft.body, window, cx);
                     }
                 });
-                cx.notify();
             });
         })
         .detach();
@@ -479,33 +557,35 @@ impl Shell {
 
     pub(crate) fn accept_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::Pull(open)) = &mut self.modal else { return };
-        let read = |field: &Field, cx: &Context<Self>| field.input.read(cx).value().trim().to_owned();
-        let (title, base) = (read(&open.title, cx), read(&open.base, cx));
-        if open.is_busy || open.blocked.is_some() || title.is_empty() || base.is_empty() {
+        if !open.is_possible(cx) {
             return;
         }
+        let ([title, body, base], push) = (open.texts(cx), open.needs_push());
         (open.is_busy, open.error) = (true, None);
-        let (workspace, needs_push, draft) = (open.workspace.clone(), open.needs_push, open.is_draft);
-        let body = open.body.input.read(cx).value().to_string();
-        let (own, renewed) = (workspace.clone(), workspace.clone());
-        self.run_modal_with(
-            move |backend| {
-                if needs_push {
-                    let edit = Edit::Exchange { exchange: Exchange::Push };
-                    backend.request(Request::Edit { workspace: own.clone(), edit })?;
-                }
-                backend.request(Request::CreatePullRequest { workspace: own, base, title, body, draft })
-            },
-            window,
-            cx,
-            move |shell, _, _, _, cx| shell.outcomes.update(cx, |outcomes, cx| outcomes.renew(&renewed, cx)),
-        );
+        let workspace = open.workspace.clone();
+        let request = Request::CreatePullRequest {
+            workspace: workspace.clone(),
+            base,
+            title,
+            body,
+            draft: open.is_draft,
+            // The daemon does it once nothing else is in the way.
+            push,
+        };
+        self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
+            shell.kept.pulls.remove(&workspace);
+            shell.outcomes.update(cx, |outcomes, cx| outcomes.renew(&workspace, cx));
+        });
     }
 
     pub(crate) fn pull_question(&self, open: &PullForm, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let is_empty = |field: &Field| field.input.read(cx).value().trim().is_empty();
-        let is_ready = !open.is_busy && open.blocked.is_none() && !is_empty(&open.title) && !is_empty(&open.base);
+        let blocked = open.blocked(open.base.input.read(cx).value().trim());
+        let way = match &open.plan {
+            Some(PullPlan::Possible { into, from, .. }) => Some(format!("From {from} into {into}")),
+            _ => None,
+        };
+        let way = way.map(|way| div().text_size(theme::SMALL).text_color(palette.dim).child(way));
         let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
         let tick = tick.when(open.is_draft, |tick| tick.bg(palette.text));
         let draft = div().id("draft").flex().items_center().gap(px(8.0)).cursor_pointer().child(tick);
@@ -515,7 +595,7 @@ impl Shell {
                 cx.notify();
             }
         }));
-        let action = match (open.is_busy, open.needs_push) {
+        let action = match (open.is_busy, open.needs_push()) {
             (true, _) => "Creating\u{2026}",
             (false, true) => "Push and create",
             (false, false) => "Create",
@@ -524,41 +604,10 @@ impl Shell {
             .child(self.labelled("Title", &open.title, cx))
             .child(self.text_field("Description", &open.body, cx))
             .child(self.labelled("Merge into", &open.base, cx))
+            .children(way)
             .child(draft)
-            .children(Self::problem(open.error.as_deref().or(open.blocked), palette))
-            .child(self.buttons(action, is_ready, cx))
+            .children(Self::problem(open.error.as_deref().or(blocked.as_deref()), palette))
+            .child(self.buttons(action, open.is_possible(cx), cx))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use kw_core::source_control::Operation;
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case::ready(Digest { branch: Some("fix".into()), ahead: 2, ..Digest::default() }, None)]
-    #[case::no_branch(Digest::default(), Some("branch"))]
-    #[case::in_a_merge(
-        Digest { branch: Some("fix".into()), operation: Some(Operation::Merge), uncommitted: 2, ..Digest::default() },
-        Some("Finish")
-    )]
-    #[case::dirty(Digest { branch: Some("fix".into()), uncommitted: 2, ..Digest::default() }, Some("Commit"))]
-    #[case::behind(Digest { branch: Some("fix".into()), behind: 1, ..Digest::default() }, Some("Pull"))]
-    fn given_worktree_when_making_a_pull_request_then_what_is_in_the_way_is_told(
-        #[case] digest: Digest,
-        #[case] expected: Option<&str>,
-    ) {
-        // Given
-        let digest = &digest;
-
-        // When
-        let why = blocked(digest);
-
-        // Then
-        assert_eq!(why.is_some(), expected.is_some());
-        assert!(why.unwrap_or_default().contains(expected.unwrap_or_default()), "{why:?}");
     }
 }

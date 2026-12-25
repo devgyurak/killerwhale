@@ -366,7 +366,7 @@ pub enum Request {
         workspace: WorkspaceId,
         edit: Edit,
     },
-    /// Makes one on GitHub for the branch, which has to be pushed. Answered with its address.
+    /// Makes one on GitHub for the branch. Answered with its address.
     CreatePullRequest {
         workspace: WorkspaceId,
         /// Branch it goes into, as the remote calls it.
@@ -375,6 +375,9 @@ pub enum Request {
         body: String,
         #[serde(default)]
         draft: bool,
+        /// Pushes the branch before, once nothing else is in the way. Without it, one that was not pushed is refused.
+        #[serde(default)]
+        push: bool,
     },
     Files {
         workspace: WorkspaceId,

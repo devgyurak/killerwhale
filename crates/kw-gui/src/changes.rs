@@ -437,6 +437,9 @@ impl ChangesPanel {
         let distance = outcomes.digest(&workspace.id).and_then(|digest| digest.distance.as_ref());
         let base = distance.map(|distance| short_ref(&distance.base).to_owned()).unwrap_or_default();
         let has_own = distance.is_some_and(|distance| distance.ahead > 0);
+        let is_base = tree.branch.as_ref().is_some_and(|branch| {
+            tree.upstream.as_ref() == Some(&base) && base.split_once('/').is_some_and(|(_, name)| name == branch)
+        });
         let has_new = distance.filter(|distance| distance.behind > 0 && !workspace.is_main && tree.operation.is_none());
         let review = distance.filter(|_| has_own).map(|distance| {
             let commits = if distance.ahead == 1 { "commit" } else { "commits" };
@@ -465,8 +468,8 @@ impl ChangesPanel {
                 let link = does(step("pull-request", label, hint)).text_color(tone_of(tone, &palette));
                 Some(link.on_click(move |_, _, cx| open_pull(&url, cx)))
             }
-            // A branch without a commit of its own has nothing to ask for.
-            Some(PullAnswer::None | PullAnswer::Unpublished) if has_own && !is_busy => {
+            // A branch without a commit of its own has nothing to ask for, nor has the base.
+            Some(PullAnswer::None | PullAnswer::Unpublished) if has_own && !is_busy && !is_base => {
                 let hint = "Asks for the title and the text first".to_owned();
                 let new = does(step("create-pull", "Create pull request\u{2026}".to_owned(), hint));
                 let id = workspace.id.clone();

@@ -4,11 +4,14 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex, mpsc};
+
 use gpui::MouseButton;
 use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
-use kw_core::pull_request::{Checks, PullAnswer, PullDraft, PullRequest, PullState};
+use kw_core::pull_request::{Checks, PullAnswer, PullDraft, PullPlan, PullRequest, PullState};
 use kw_core::session::Session;
 use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, WorkingTree};
 use kw_core::ui::{Side, StartsWith, Ui};
@@ -39,6 +42,40 @@ fn pull() -> PullRequest {
     PullRequest { number: 7, title, url, state, base, head, checks, has_conflicts: false, review: None }
 }
 
+fn possible(needs_push: bool) -> PullPlan {
+    PullPlan::Possible { into: "acme/shop".into(), from: "fix-login".into(), needs_push }
+}
+
+fn draft(plan: PullPlan) -> Reply {
+    let (title, body, base) = ("Fix the login".into(), "It went home.".into(), "main".into());
+    Reply::PullDraft(PullDraft { title, body, base, plan })
+}
+
+/// Everything as usual but this answer to the question for a draft.
+fn drafts(answer: Result<Reply, Failure>) -> impl Fn(&Request) -> Answer {
+    move |request| match request {
+        Request::Look { look: Look::PullDraft, .. } => Some(answer.clone()),
+        request => tells(request, &digest(), &PullAnswer::None),
+    }
+}
+
+/// Everything as usual, but such requests are answered only after something was sent.
+fn held(
+    answer: impl Fn(&Request) -> Answer + Send + Sync + 'static,
+    is_held: impl Fn(&Request) -> bool + Send + Sync + 'static,
+) -> (mpsc::Sender<()>, impl Fn(&Request) -> Answer + Send + Sync + 'static) {
+    let (sender, receiver) = mpsc::channel();
+    let receiver = Arc::new(Mutex::new(receiver));
+    let holds = move |request: &Request| {
+        if is_held(request) {
+            // The test is over when nobody can send any more.
+            let _ = receiver.lock().unwrap().recv();
+        }
+        answer(request)
+    };
+    (sender, holds)
+}
+
 /// The selected worktree has come this far. The others are as they were made.
 fn tells(request: &Request, digest: &Digest, pull: &PullAnswer) -> Answer {
     let Request::Look { workspace, look } = request else { return None };
@@ -49,10 +86,7 @@ fn tells(request: &Request, digest: &Digest, pull: &PullAnswer) -> Answer {
         Look::PullRequest if is_selected => Some(Ok(Reply::PullRequest(pull.clone()))),
         Look::PullRequest => Some(Ok(Reply::PullRequest(PullAnswer::Unpublished))),
         Look::Changes => Some(Ok(Reply::WorkingTree(Box::new(tree)))),
-        Look::PullDraft => {
-            let (title, body, base) = ("Fix the login".into(), "It went home.".into(), "main".into());
-            Some(Ok(Reply::PullDraft(PullDraft { title, body, base })))
-        }
+        Look::PullDraft => Some(Ok(draft(possible(false)))),
         _ => None,
     }
 }
@@ -83,6 +117,10 @@ fn is_pull(request: &Request, own: [&str; 3]) -> bool {
 fn is_new(request: &Request, own_name: &str, own_base: &str) -> bool {
     matches!(request, Request::CreateWorktree { name, base, .. }
         if name == own_name && base.as_deref() == Some(own_base))
+}
+
+fn is_called(request: &Request, own: &str) -> bool {
+    matches!(request, Request::CreateWorktree { name, .. } if name == own)
 }
 
 fn is_agent(request: &Request, own: AgentKind, place: &str, own_prompt: Option<&str>) -> bool {
@@ -198,18 +236,13 @@ fn given_branch_behind_its_base_when_clicking_on_merge_then_the_base_is_merged_a
 const MERGE: (f32, f32) = (1050.0, 639.0);
 const CREATE: (f32, f32) = (935.0, 671.0);
 
+/// The daemon pushes, once it knows that nothing else is in the way.
 #[rstest]
-#[case::never_pushed(None, 0, 1)]
-#[case::pushed(Some("origin/fix-login"), 0, 0)]
-#[case::pushed_before_the_last_commit(Some("origin/fix-login"), 1, 1)]
-fn given_branch_when_creating_a_pull_request_then_it_is_pushed_only_when_it_has_to_be(
-    #[case] upstream: Option<&'static str>,
-    #[case] ahead: u32,
-    #[case] pushes: usize,
-) {
+#[case::has_to_be_pushed(true)]
+#[case::is_pushed(false)]
+fn given_branch_when_creating_a_pull_request_then_the_daemon_may_push_only_what_has_to_be(#[case] needs_push: bool) {
     // Given
-    let digest = Digest { uncommitted: 0, upstream: upstream.map(str::to_owned), ahead, ..digest() };
-    let mut desk = desk_with(with_changes(), published(), move |request| tells(request, &digest, &PullAnswer::None));
+    let mut desk = desk_with(with_changes(), published(), drafts(Ok(draft(possible(needs_push)))));
     desk.opened("se_1");
     knows(&mut desk);
 
@@ -225,13 +258,21 @@ fn given_branch_when_creating_a_pull_request_then_it_is_pushed_only_when_it_has_
     // Then
     assert!(!early, "nobody has agreed yet");
     desk.asked("the pull request", |request| is_pull(request, ["Fix the login!", "It went home.", "main"]));
-    assert_eq!(desk.daemon.count(is_push), pushes);
+    let may_push = |request: &Request| matches!(request, Request::CreatePullRequest { push: true, .. });
+    assert_eq!(desk.daemon.asked(may_push), needs_push);
+    assert!(!desk.daemon.asked(is_push), "nobody but the daemon knows whether it may be pushed");
 }
 
-#[test]
-fn given_uncommitted_changes_when_creating_a_pull_request_then_the_dialog_says_why_there_is_none() {
+#[rstest]
+#[case::something_in_the_way("blocked", Ok(draft(PullPlan::Blocked { why: "commit the changes first".into() })))]
+#[case::into_itself("itself", Ok(draft(PullPlan::Possible { into: "acme/shop".into(), from: "main".into(), needs_push: true })))]
+#[case::no_answer("failed", Err(Failure::new(FailureKind::Unavailable, "git did not answer")))]
+fn given_pull_request_that_cannot_be_when_accepting_then_the_dialog_says_why_and_nothing_is_done(
+    #[case] name: &str,
+    #[case] answer: Result<Reply, Failure>,
+) {
     // Given
-    let mut desk = desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::None));
+    let mut desk = desk_with(with_changes(), published(), drafts(answer));
     desk.opened("se_1");
     knows(&mut desk);
 
@@ -239,11 +280,122 @@ fn given_uncommitted_changes_when_creating_a_pull_request_then_the_dialog_says_w
     desk.click(MouseButton::Left, CREATE.0, CREATE.1);
     desk.asked("a draft", |request| is_look(request, &Look::PullDraft, "ws_2"));
     desk.settle();
+    desk.write("!");
+    shot(&mut desk.cx, desk.window.into(), &format!("pull-request-{name}"));
     desk.press("enter", "enter");
     desk.settle();
 
     // Then
     assert!(!desk.daemon.asked(|request| matches!(request, Request::CreatePullRequest { .. } | Request::Edit { .. })));
+}
+
+/// The main branch, with commits that were not pushed.
+fn on_base(request: &Request) -> Answer {
+    match request {
+        Request::Look { look: Look::Changes, .. } => {
+            let (branch, upstream) = (Some("main".into()), Some("origin/main".into()));
+            let tree = WorkingTree { branch, upstream, ahead: 2, ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        request => tells(request, &digest(), &PullAnswer::None),
+    }
+}
+
+/// A folder that git cannot read.
+fn first_fails(request: &Request) -> Answer {
+    if is_look(request, &Look::Digest, "ws_1") {
+        return Some(Err(Failure::new(FailureKind::Unavailable, "git did not answer")));
+    }
+    tells(request, &digest(), &PullAnswer::None)
+}
+
+#[test]
+fn given_branch_that_follows_its_own_base_when_looking_then_no_pull_request_is_offered() {
+    // Given
+    let mut desk = desk_with(with_changes(), published(), on_base);
+    desk.opened("se_1");
+    knows(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, CREATE.0, CREATE.1);
+    desk.settle();
+
+    // Then
+    assert!(!desk.daemon.asked(|request| is_look(request, &Look::PullDraft, "ws_2")));
+}
+
+#[test]
+fn given_text_of_a_pull_request_when_closing_and_opening_the_dialog_then_it_is_still_there() {
+    // Given
+    let mut desk = desk_with(with_changes(), published(), drafts(Ok(draft(possible(true)))));
+    desk.opened("se_1");
+    knows(&mut desk);
+    desk.click(MouseButton::Left, CREATE.0, CREATE.1);
+    desk.asked("a draft", |request| is_look(request, &Look::PullDraft, "ws_2"));
+    desk.settle();
+    desk.write("!");
+
+    // When
+    desk.press("escape", "escape");
+    desk.click(MouseButton::Left, CREATE.0, CREATE.1);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the pull request", |request| is_pull(request, ["Fix the login!", "It went home.", "main"]));
+}
+
+#[test]
+fn given_worktree_that_cannot_be_read_when_time_goes_by_then_the_others_are_read_and_it_is_asked_rarely() {
+    // Given
+    let mut desk = desk_with(with_changes(), published(), first_fails);
+    desk.opened("se_1");
+    let looks = |desk: &Desk, id: &str| desk.daemon.count(|request| is_look(request, &Look::Digest, id));
+
+    // When
+    pass_seconds(&mut desk, 30);
+
+    // Then
+    assert_eq!(looks(&desk, "ws_1"), 1);
+    assert!(looks(&desk, "ws_2") > 1 && looks(&desk, "ws_3") > 1, "nobody looks at the others");
+}
+
+fn pass_seconds(desk: &mut Desk, seconds: u64) {
+    for _ in 0..seconds {
+        desk.pass(1_000);
+    }
+}
+
+#[test]
+fn given_question_under_way_when_selecting_another_worktree_then_it_is_not_asked_a_second_time() {
+    // Given
+    let (sender, answers) = held(
+        |request| tells(request, &digest(), &PullAnswer::None),
+        |request| matches!(request, Request::Look { look: Look::PullRequest, .. }),
+    );
+    let mut desk = desk_with(with_changes(), published(), answers);
+    let count =
+        |desk: &Desk| desk.daemon.count(|request| matches!(request, Request::Look { look: Look::PullRequest, .. }));
+    desk.opened("se_1");
+    desk.asked("GitHub", |request| matches!(request, Request::Look { look: Look::PullRequest, .. }));
+
+    // When
+    select(&mut desk, "ws_3");
+    desk.pass(3_000);
+    let meanwhile = count(&desk);
+    sender.send(()).unwrap();
+    desk.settle();
+    desk.pass(3_000);
+
+    // Then
+    assert_eq!((meanwhile, count(&desk)), (1, 2));
+    desk.asked("the new one", |request| is_look(request, &Look::PullRequest, "ws_3"));
+}
+
+fn select(desk: &mut Desk, id: &str) {
+    let id = WorkspaceId::new(id);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&id, cx));
+    desk.cx.run_until_parked();
 }
 
 /// Everything a new worktree with an agent needs.
@@ -337,6 +489,53 @@ fn given_agent_that_does_not_start_in_a_new_worktree_when_trying_again_then_it_g
 
     // Then
     assert_eq!(agents_asked_for(&desk), 2);
+}
+
+#[rstest]
+#[case::with_a_key(|desk: &mut Desk| desk.press("escape", "escape"))]
+#[case::with_a_click_beside_it(|desk: &mut Desk| desk.click(MouseButton::Left, 100.0, 650.0))]
+fn given_text_in_the_dialog_when_closing_and_opening_it_then_it_is_still_there(#[case] closes: fn(&mut Desk)) {
+    // Given
+    let mut desk = opens_form(Some(StartsWith::Agent(AgentKind::Codex)));
+    desk.write("tidy");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.write("one");
+
+    // When
+    closes(&mut desk);
+    desk.press("cmd-n", "ctrl-shift-n");
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the worktree", |request| is_called(request, "tidy"));
+    desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one")));
+}
+
+#[test]
+fn given_worktree_that_is_being_made_when_closing_the_dialog_then_its_agent_starts_and_the_window_stays() {
+    // Given
+    let mut desk = opens_form(Some(StartsWith::Agent(AgentKind::Codex)));
+    let (sender, answers) = held(makes, |request| matches!(request, Request::CreateWorktree { .. }));
+    desk.answers(answers);
+    desk.write("tidy");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.write("one");
+    desk.press("enter", "enter");
+    desk.asked("the worktree", |request| matches!(request, Request::CreateWorktree { .. }));
+
+    // When
+    desk.press("escape", "escape");
+    sender.send(()).unwrap();
+
+    // Then
+    desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one")));
+    desk.settle();
+    assert_eq!(desk.selected(), "ws_2");
 }
 
 #[test]

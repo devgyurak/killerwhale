@@ -214,20 +214,31 @@ pub trait SourceControl: Send + Sync {
     fn branches(&self, worktree: &CanonicalPath) -> Result<Vec<Branch>, GitError>;
     /// Merges what is new in `base` into the current branch. One of a remote is fetched before.
     fn merge(&self, worktree: &CanonicalPath, base: &str) -> Result<(), GitError>;
-    /// None when the current branch was never pushed.
-    fn published(&self, worktree: &CanonicalPath) -> Result<Option<Published>, GitError>;
+    /// Where a push of the current branch would go. Refused when that is not clear.
+    fn push_place(&self, worktree: &CanonicalPath) -> Result<PushPlace, GitError>;
+    /// The remote of a ref like `refs/remotes/origin/main`, and the name of the branch there. None for other refs.
+    fn followed(&self, worktree: &CanonicalPath, name: &str) -> Result<Option<(String, String)>, GitError>;
     /// Messages of the commits since the branch left `base`, the newest first.
     fn messages(&self, worktree: &CanonicalPath, base: &str) -> Result<Vec<String>, GitError>;
     /// What the project wants a pull request to begin with.
     fn pull_template(&self, worktree: &CanonicalPath) -> Option<String>;
 }
 
-/// The current branch as a remote has it.
+/// The current branch on its remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Published {
+pub struct PushPlace {
     pub remote: Remote,
     /// Its name there, without `refs/heads/`.
     pub branch: String,
+    /// None when it is not there, as far as is known here.
+    pub gap: Option<Gap>,
+}
+
+/// Commits that only one of two sides has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Gap {
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -258,11 +269,11 @@ pub struct NewPull {
 }
 
 pub trait PullRequests: Send + Sync {
-    /// The one of a branch in the repository of `owner`, whose last commit here is `head`.
+    /// The one for `forge` of a branch in the project `from`, whose last commit here is `head`.
     fn of_branch(
         &self,
         forge: &Forge,
-        owner: &str,
+        from: &Forge,
         branch: &str,
         head: Option<&str>,
     ) -> Result<Option<PullRequest>, PullError>;

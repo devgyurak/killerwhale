@@ -885,10 +885,10 @@ impl Engine {
                 result?;
                 Reply::Done
             }
-            Request::CreatePullRequest { workspace, base, title, body, draft } => {
+            Request::CreatePullRequest { workspace, base, title, body, draft, push } => {
                 let (workspace, project) = self.working_tree(&workspace)?;
                 let new = NewPull { owner: String::new(), branch: String::new(), base, title, body, is_draft: draft };
-                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), new)?)
+                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), new, push)?)
             }
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;

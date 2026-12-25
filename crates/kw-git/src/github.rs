@@ -10,14 +10,15 @@ use kw_app::ports::{GitError, NewPull, PullError, PullRequests};
 use kw_core::environment::is_for_git;
 use kw_core::forge::Forge;
 use kw_core::path::CanonicalPath;
-use kw_core::pull_request::{FIELDS, PullRequest, choose};
+use kw_core::pull_request::{FIELDS, From, PullRequest, choose};
 
 use crate::run::{Invocation, Output, run};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60);
-/// More with the name of one branch are not looked at.
-const MOST_LISTED: &str = "10";
+/// How many with the name of the branch are looked at. Those of other forks are among them, so when there is none of our
+/// own in a full list, a longer one is asked for.
+const LISTED: [usize; 2] = [10, 100];
 /// GitHub counts per hour. Asking on would only make it longer.
 const REST: Duration = Duration::from_secs(5 * 60);
 /// The user may install `gh`, or sign in with a variable, while the daemon runs.
@@ -153,15 +154,23 @@ impl PullRequests for GitHub {
     fn of_branch(
         &self,
         forge: &Forge,
-        owner: &str,
+        from: &Forge,
         branch: &str,
         head: Option<&str>,
     ) -> Result<Option<PullRequest>, PullError> {
         let (repo, head_name) = (repo(forge), format!("--head={branch}"));
-        let args = ["pr", "list", &repo, &head_name, "--state=all", "--limit", MOST_LISTED, "--json", FIELDS];
-        let output = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT)?;
-        choose(&output.stdout, owner, head)
-            .map_err(|e| PullError::Failed(format!("the answer of gh is unreadable: {e}")))
+        let from = if from.is_same(forge) { From::Project } else { From::Fork { owner: &from.owner } };
+        for most in LISTED {
+            let limit = format!("--limit={most}");
+            let args = ["pr", "list", &repo, &head_name, "--state=all", &limit, "--json", FIELDS];
+            let output = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT)?;
+            let chosen = choose(&output.stdout, from, head)
+                .map_err(|e| PullError::Failed(format!("the answer of gh is unreadable: {e}")))?;
+            if chosen.pull.is_some() || chosen.count < most {
+                return Ok(chosen.pull);
+            }
+        }
+        Err(PullError::Failed(format!("too many pull requests have a branch called {branch}")))
     }
 
     /// Never tried again: a second try could make a second one.

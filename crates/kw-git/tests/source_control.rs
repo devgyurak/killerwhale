@@ -6,7 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use kw_app::ports::{Git, SourceControl};
+use kw_app::ports::{Gap, Git, GitError, SourceControl};
 use kw_core::git::{ChangeKind, Side};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
@@ -959,8 +959,56 @@ fn given_nothing_to_merge_into_or_from_when_merging_then_it_is_refused(
     assert!(result.unwrap_err().to_string().contains(why));
 }
 
+/// One takes from `upstream` and pushes to `origin`, as the manual of git describes it.
 #[test]
-fn given_branch_before_and_after_pushing_when_asking_where_it_is_published_then_only_a_pushed_one_is() {
+fn given_branch_that_follows_another_remote_when_asking_where_it_goes_then_the_remote_it_is_pushed_to_counts() {
+    // Given
+    let repo = repo();
+    repo.remote();
+    let theirs = repo.world.path("theirs.git");
+    git(&repo.world.path(""), &["init", "-q", "--bare", "theirs.git"]);
+    repo.git(&["remote", "add", "upstream", theirs.to_str().unwrap()]);
+    repo.git(&["push", "-q", "upstream", "main"]);
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    repo.git(&["switch", "-qc", "fix", "--track", "upstream/main"]);
+    repo.git(&["commit", "-qm", "one", "--allow-empty"]);
+
+    // When
+    let before = repo.git.push_place(&repo.dir()).unwrap();
+    repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
+    let after = repo.git.push_place(&repo.dir()).unwrap();
+    repo.git(&["commit", "-qm", "two", "--allow-empty"]);
+    let more = repo.git.push_place(&repo.dir()).unwrap();
+
+    // Then
+    assert_eq!((before.remote.name.as_str(), before.branch.as_str(), before.gap), ("origin", "fix", None));
+    assert_eq!(after.gap, Some(Gap { ahead: 0, behind: 0 }));
+    assert_eq!(more.gap, Some(Gap { ahead: 1, behind: 0 }));
+}
+
+#[rstest]
+#[case::simple("refs/remotes/origin/fix/login", Some(("origin", "fix/login")))]
+#[case::remote_with_a_slash("refs/remotes/origin/fork/main", Some(("origin/fork", "main")))]
+#[case::gone("refs/remotes/gone/main", None)]
+#[case::own("refs/heads/origin/main", None)]
+fn given_ref_of_a_remote_when_splitting_it_then_the_name_there_is_known(
+    #[case] name: &str,
+    #[case] expected: Option<(&str, &str)>,
+) {
+    // Given
+    let repo = repo();
+    repo.remote();
+    repo.git(&["config", "remote.origin/fork.url", "/nowhere"]);
+
+    // When
+    let followed = repo.git.followed(&repo.dir(), name).unwrap();
+
+    // Then
+    assert_eq!(followed.as_ref().map(|(remote, name)| (remote.as_str(), name.as_str())), expected);
+}
+
+#[test]
+fn given_branch_before_and_after_pushing_when_asking_where_it_goes_then_only_a_pushed_one_is_there() {
     // Given
     let repo = repo();
     let remote = repo.remote();
@@ -968,14 +1016,16 @@ fn given_branch_before_and_after_pushing_when_asking_where_it_is_published_then_
     repo.git(&["switch", "-qc", "fix/login", "--track", "origin/main"]);
 
     // When
-    let before = repo.git.published(&repo.dir()).unwrap();
+    let before = repo.git.push_place(&repo.dir()).unwrap();
     repo.git.exchange(&repo.dir(), Exchange::Push).unwrap();
-    let after = repo.git.published(&repo.dir()).unwrap().unwrap();
+    let after = repo.git.push_place(&repo.dir()).unwrap();
     repo.git(&["switch", "-q", "--detach"]);
-    let detached = repo.git.published(&repo.dir()).unwrap();
+    let detached = repo.git.push_place(&repo.dir());
 
     // Then
-    assert_eq!((before, detached), (None, None));
+    assert!(matches!(detached, Err(GitError::Refused(_))), "{detached:?}");
+    assert_eq!((before.branch.as_str(), before.gap), ("fix/login", None));
+    assert_eq!(after.gap, Some(Gap::default()));
     assert_eq!((after.branch.as_str(), after.remote.url.as_str()), ("fix/login", remote.to_str().unwrap()));
 }
 
@@ -1000,9 +1050,13 @@ fn given_commits_and_a_merge_when_asking_for_messages_then_only_the_own_ones_com
 }
 
 #[test]
-fn given_templates_when_looking_for_one_then_that_of_the_project_is_read_and_no_file_from_elsewhere() {
+fn given_templates_when_looking_for_one_then_that_of_the_project_is_read_and_no_link_is_followed() {
     // Given
-    let (with, stolen, without) = (repo(), repo(), repo());
+    let (with, stolen, linked) = (repo(), repo(), repo());
+    linked.write("docs/pull_request_template.md", "the real one\n");
+    std::fs::create_dir_all(linked.root.join(".github")).unwrap();
+    let link = linked.root.join(".github/pull_request_template.md");
+    std::os::unix::fs::symlink("../docs/pull_request_template.md", link).unwrap();
     with.write(".github/Pull_Request_Template.md", "## Why\n");
     with.write("docs/pull_request_template.md", "another\n");
     let secret = stolen.world.path("secret.md");
@@ -1010,12 +1064,10 @@ fn given_templates_when_looking_for_one_then_that_of_the_project_is_read_and_no_
     std::os::unix::fs::symlink(&secret, stolen.root.join("pull_request_template.md")).unwrap();
 
     // When
-    let found = [&with, &stolen, &without].map(|repo| repo.git.pull_template(&repo.dir()));
+    let found = [&with, &stolen, &linked].map(|repo| repo.git.pull_template(&repo.dir()));
 
     // Then
-    assert_eq!(found[0].as_deref(), Some("## Why\n"));
-    assert!(!format!("{:?}", found[1]).contains("secret\n"), "{:?}", found[1]);
-    assert_eq!(found[2], None);
+    assert_eq!(found.each_ref().map(Option::as_deref), [Some("## Why\n"), None, Some("the real one\n")]);
 }
 
 #[rstest]
@@ -1025,6 +1077,8 @@ fn given_templates_when_looking_for_one_then_that_of_the_project_is_read_and_no_
 #[case::commit("HEAD~0", "HEAD~0")]
 #[case::option("--all", "--all")]
 #[case::gone("gone", "gone")]
+#[case::own_branch_with_the_name_of_one_of_a_remote("origin/next", "refs/remotes/origin/next")]
+#[case::tag_with_the_name_of_a_branch("next", "refs/heads/next")]
 fn given_name_the_user_wrote_when_completing_it_then_only_branches_get_their_whole_name(
     #[case] name: &str,
     #[case] expected: &str,
@@ -1032,7 +1086,10 @@ fn given_name_the_user_wrote_when_completing_it_then_only_branches_get_their_who
     // Given
     let repo = repo();
     repo.remote();
-    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["push", "-q", "origin", "main", "main:next"]);
+    repo.git(&["branch", "origin/next"]);
+    repo.git(&["branch", "next"]);
+    repo.git(&["tag", "next"]);
 
     // When
     let full = repo.git.full_name(&repo.dir(), name).unwrap();

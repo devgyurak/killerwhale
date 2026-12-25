@@ -39,6 +39,12 @@ impl Forge {
         is_known.then(|| Self { host, owner: owner.to_owned(), repo: repo.to_owned() })
     }
 
+    /// Names have no large and small letters there.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
+        same(&self.host, &other.host) && same(&self.owner, &other.owner) && same(&self.repo, &other.repo)
+    }
+
     /// GitHub, or a server of it that a company runs.
     pub fn is_github(&self) -> bool {
         self.host == "github.com" || self.host.starts_with("github.")

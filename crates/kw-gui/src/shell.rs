@@ -34,6 +34,7 @@ use crate::explorer::Explorer;
 use crate::faces::{Faces, owner_of, picture};
 use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
+use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
 use crate::motion;
@@ -367,8 +368,7 @@ pub struct Shell {
     /// Terminals that rang while they were behind others, until somebody looks.
     pub(crate) rang: HashSet<SessionId>,
     pub(crate) modal: Option<Modal>,
-    /// What an agent was to do that did not start.
-    pub(crate) unsent: Option<Briefing>,
+    pub(crate) kept: Kept,
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
     pub(crate) asked_at: Instant,
@@ -535,7 +535,7 @@ impl Shell {
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
-            unsent: None,
+            kept: Kept::default(),
             asked: 0,
             asked_at: Instant::now(),
             faces: HashMap::new(),
@@ -1077,11 +1077,11 @@ impl Shell {
         self.open_new(Request::CreateSession(new), edge, None, window, cx);
     }
 
-    pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_agent(briefing: &Briefing) -> Request {
         let said = (!briefing.notes.is_empty()).then(|| describe(&briefing.notes));
         let own = Some(briefing.prompt.clone()).filter(|text| !text.is_empty());
         let prompt = Some(own.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
-        let new = NewAgent {
+        Request::StartAgent(NewAgent {
             kind: briefing.kind,
             dir: None,
             workspace: Some(briefing.workspace.clone()),
@@ -1090,8 +1090,32 @@ impl Shell {
             resume: None,
             name: None,
             size: None,
-        };
-        self.open_new(Request::StartAgent(new), None, Some(briefing), window, cx);
+        })
+    }
+
+    pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new(Self::new_agent(&briefing), None, Some(briefing), window, cx);
+    }
+
+    /// The user has gone on to something else, and stays there.
+    pub(crate) fn start_quietly(&mut self, briefing: Briefing, cx: &mut Context<Self>) {
+        let (request, shell) = (Self::new_agent(&briefing), cx.weak_entity());
+        self.store.update(cx, |store, cx| {
+            store.ask_or(
+                request,
+                cx,
+                |_, _, _| {},
+                move |cx| {
+                    cx.defer(move |cx| {
+                        // Nothing is left to keep the text for when the window is gone.
+                        let _ = shell.update(cx, |shell, _| {
+                            let Briefing { kind, workspace, prompt, .. } = briefing;
+                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                        });
+                    });
+                },
+            );
+        });
     }
 
     /// The notes of `briefing` are forgotten once somebody has them. When nobody starts, its text comes back.

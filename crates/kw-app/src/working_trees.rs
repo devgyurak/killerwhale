@@ -8,11 +8,11 @@ use kw_core::classes::ClassQuery;
 use kw_core::forge::Forge;
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::pull_request::{PullAnswer, PullRequest, draft};
+use kw_core::pull_request::{PullAnswer, PullPlan, PullRequest, draft};
 use kw_core::source_control::{Exchange, Scope};
 
 use crate::api::{Edit, Failure, FailureKind, FileName, Look, Reply};
-use crate::ports::{ClassReader, GitError, NewPull, PullError, PullRequests, SourceControl};
+use crate::ports::{ClassReader, GitError, NewPull, PullError, PullRequests, PushPlace, SourceControl};
 
 /// More commits than anybody reads in a list.
 const MOST_COMMITS: u32 = 1000;
@@ -58,10 +58,34 @@ impl From<PullError> for Failure {
     }
 }
 
-/// A branch as its remote calls it. Empty for what is no branch, like a commit.
-fn name_there(base: &str) -> &str {
-    let of_remote = base.strip_prefix("refs/remotes/").and_then(|rest| rest.split_once('/'));
-    of_remote.map(|(_, name)| name).or_else(|| base.strip_prefix("refs/heads/")).unwrap_or_default()
+fn refusal(message: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::Conflict, message)
+}
+
+/// Where a pull request of the current branch would go, when nothing is in the way.
+struct Plan<'a> {
+    forge: &'a Forge,
+    place: PushPlace,
+    /// The project the branch is in, or will be.
+    from: Forge,
+    head: Option<String>,
+}
+
+impl Plan<'_> {
+    fn is_from_the_project(&self) -> bool {
+        self.from.is_same(self.forge)
+    }
+
+    fn needs_push(&self) -> bool {
+        self.place.gap.is_none_or(|gap| gap.ahead > 0)
+    }
+
+    fn describe(&self) -> PullPlan {
+        let branch = &self.place.branch;
+        let from = if self.is_from_the_project() { branch.clone() } else { format!("{}:{branch}", self.from.owner) };
+        let into = format!("{}/{}", self.forge.owner, self.forge.repo);
+        PullPlan::Possible { into, from, needs_push: self.needs_push() }
+    }
 }
 
 impl WorkingTrees {
@@ -105,12 +129,19 @@ impl WorkingTrees {
             Look::Branches => Reply::Branches(self.git.branches(worktree)?),
             Look::PullRequest => Reply::PullRequest(self.pull_request(worktree, forge)?),
             Look::PullDraft => {
-                let base = self.git.full_name(worktree, &base()?)?;
-                let messages = self.git.messages(worktree, &base)?;
-                let branch = self.git.published(worktree)?.map(|published| published.branch);
-                let branch = branch.or(self.git.working_tree(worktree)?.branch).unwrap_or_default();
+                // Without one the user has to name it.
+                let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).unwrap_or_default();
+                let messages = self.git.messages(worktree, &base).unwrap_or_default();
+                let own = self.git.working_tree(worktree)?.branch.unwrap_or_default();
                 let template = self.git.pull_template(worktree);
-                Reply::PullDraft(draft(&branch, &messages, template, name_there(&base).to_owned()))
+                let there = self.git.followed(worktree, &base)?.map(|(_, name)| name);
+                let there = there.or_else(|| base.strip_prefix("refs/heads/").map(str::to_owned)).unwrap_or_default();
+                let (branch, plan) = match self.plan(worktree, forge) {
+                    Ok(plan) => (plan.place.branch.clone(), plan.describe()),
+                    Err(why) if why.kind == FailureKind::Conflict => (own, PullPlan::Blocked { why: why.message }),
+                    Err(why) => return Err(why),
+                };
+                Reply::PullDraft(draft(&branch, &messages, template, there, plan))
             }
             Look::Classes { query } => {
                 let query = match query {
@@ -125,51 +156,73 @@ impl WorkingTrees {
 
     fn pull_request(&self, worktree: &CanonicalPath, forge: Option<&Forge>) -> Result<PullAnswer, Failure> {
         let Some(forge) = forge.filter(|forge| forge.is_github()) else { return Ok(PullAnswer::Elsewhere) };
-        let Some(published) = self.git.published(worktree)? else { return Ok(PullAnswer::Unpublished) };
-        let Some(from) = Forge::read(&published.remote.url) else { return Ok(PullAnswer::Elsewhere) };
+        let place = match self.git.push_place(worktree) {
+            Ok(place) if place.gap.is_some() => place,
+            Ok(_) | Err(GitError::Refused(_)) => return Ok(PullAnswer::Unpublished),
+            Err(e) => return Err(e.into()),
+        };
+        let from = Forge::read(&place.remote.url).filter(|from| from.host == forge.host);
+        let Some(from) = from else { return Ok(PullAnswer::Elsewhere) };
         let head = self.git.log(worktree, 1)?.pop().map(|commit| commit.id);
-        let found = self.pulls.of_branch(forge, &from.owner, &published.branch, head.as_deref())?;
+        let found = self.pulls.of_branch(forge, &from, &place.branch, head.as_deref())?;
         Ok(found.map_or(PullAnswer::None, PullAnswer::Found))
     }
 
-    /// Makes a pull request of what was pushed. In the order of Orca, the first thing that is in the way is told.
+    /// What is in the way is told as a conflict, the first thing in the order of Orca.
+    fn plan<'a>(&self, worktree: &CanonicalPath, forge: Option<&'a Forge>) -> Result<Plan<'a>, Failure> {
+        let forge = forge.filter(|forge| forge.is_github());
+        let forge = forge.ok_or_else(|| refusal("the project is not on GitHub"))?;
+        let tree = self.git.working_tree(worktree)?;
+        if tree.branch.is_none() {
+            return Err(refusal("no branch is checked out"));
+        }
+        if let Some(operation) = tree.operation {
+            return Err(refusal(format!("finish or abort the {} first", operation.label())));
+        }
+        if !tree.files.is_empty() {
+            return Err(refusal("commit or discard the changes first; they would not be in it"));
+        }
+        let place = self.git.push_place(worktree)?;
+        if place.gap.is_some_and(|gap| gap.behind > 0) {
+            return Err(refusal("the remote has commits that are not here; pull first"));
+        }
+        let from = Forge::read(&place.remote.url).filter(|from| from.host == forge.host);
+        let from = from.ok_or_else(|| {
+            refusal(format!("the branch is pushed to {}, which is not on {}", place.remote.name, forge.host))
+        })?;
+        Ok(Plan { forge, place, from, head: tree.head })
+    }
+
+    /// Makes a pull request. With `push`, what the remote does not have is pushed before, but not before everything was
+    /// checked that can be: what was pushed cannot be taken back.
     pub fn create_pull(
         &self,
         worktree: &CanonicalPath,
         forge: Option<&Forge>,
         mut new: NewPull,
+        push: bool,
     ) -> Result<String, Failure> {
-        let refuse = |message: &str| Err(Failure::new(FailureKind::Conflict, message));
-        let Some(forge) = forge.filter(|forge| forge.is_github()) else {
-            return refuse("the project is not on GitHub");
-        };
-        let tree = self.git.working_tree(worktree)?;
-        let Some(branch) = &tree.branch else { return refuse("no branch is checked out") };
-        if *branch == new.base {
-            return refuse("a branch cannot be merged into itself; make a worktree for the changes");
-        }
-        if tree.operation.is_some() || !tree.files.is_empty() {
-            return refuse("commit or discard the changes first");
-        }
-        let published = self.git.published(worktree)?;
-        let Some(published) = published.filter(|_| tree.upstream.is_some()) else {
-            return refuse("push the branch first");
-        };
-        match (tree.ahead, tree.behind) {
-            (_, 1..) => return refuse("the remote has commits that are not here; pull first"),
-            (1.., _) => return refuse("push the commits first"),
-            _ => {}
-        }
-        let Some(from) = Forge::read(&published.remote.url) else { return refuse("the branch is not on GitHub") };
-        let found = self.pulls.of_branch(forge, &from.owner, &published.branch, tree.head.as_deref())?;
-        if let Some(open) = found.filter(PullRequest::is_open) {
-            return refuse(&format!("there is one already: {}", open.url));
-        }
+        let plan = self.plan(worktree, forge)?;
         if new.title.trim().is_empty() {
-            return refuse("the title is empty");
+            return Err(refusal("the title is empty"));
         }
-        (new.owner, new.branch) = (from.owner, published.branch);
-        self.pulls.create(worktree, forge, &new).map_err(|e| match e {
+        if plan.is_from_the_project() && plan.place.branch == new.base {
+            return Err(refusal("a branch cannot be merged into itself; make a worktree for the changes"));
+        }
+        if plan.needs_push() && !push {
+            let what = if plan.place.gap.is_none() { "branch" } else { "commits" };
+            return Err(refusal(format!("push the {what} first")));
+        }
+        // This also tells whether `gh` is there and signed in.
+        let found = self.pulls.of_branch(plan.forge, &plan.from, &plan.place.branch, plan.head.as_deref())?;
+        if let Some(open) = found.filter(PullRequest::is_open) {
+            return Err(refusal(format!("there is one already: {}", open.url)));
+        }
+        if plan.needs_push() {
+            self.git.exchange(worktree, Exchange::Push)?;
+        }
+        (new.owner, new.branch) = (plan.from.owner, plan.place.branch);
+        self.pulls.create(worktree, plan.forge, &new).map_err(|e| match e {
             PullError::Offline => {
                 let message = "GitHub did not answer in time. It may have been made; look there before you try again";
                 Failure::new(FailureKind::Unavailable, message)

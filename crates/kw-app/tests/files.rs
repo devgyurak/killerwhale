@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::{FileAnswer, FileAsk};
 use kw_app::files::{Place, WorkFiles};
-use kw_app::ports::{FileError, FileRead, FileTree, GitError, Published, SourceControl, Written};
+use kw_app::ports::{FileError, FileRead, FileTree, GitError, PushPlace, SourceControl, Written};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
@@ -127,7 +127,10 @@ impl SourceControl for NoGit {
     fn merge(&self, _: &CanonicalPath, _: &str) -> Asked<()> {
         no_git()
     }
-    fn published(&self, _: &CanonicalPath) -> Asked<Option<Published>> {
+    fn push_place(&self, _: &CanonicalPath) -> Asked<PushPlace> {
+        no_git()
+    }
+    fn followed(&self, _: &CanonicalPath, _: &str) -> Asked<Option<(String, String)>> {
         no_git()
     }
     fn messages(&self, _: &CanonicalPath, _: &str) -> Asked<Vec<String>> {

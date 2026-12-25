@@ -400,34 +400,32 @@ impl Shell {
 
     pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
-        let unsent = self.unsent.take_if(|unsent| unsent.workspace == workspace);
-        self.brief(workspace, unsent, notes, window, cx);
+        let kept = self.kept.prompts.remove(&workspace);
+        self.brief(workspace, kept, notes, window, cx);
     }
 
     /// An agent has not started. What it was to do can be sent again, now or with the next one there.
     pub(crate) fn offer_again(&mut self, unsent: Briefing, window: &mut Window, cx: &mut Context<Self>) {
+        let Briefing { kind, workspace, prompt, notes } = unsent;
         if self.modal.is_some() {
-            self.unsent = Some(unsent);
+            self.kept.prompts.insert(workspace, (Some(kind), prompt));
             return;
         }
-        let (workspace, notes) = (unsent.workspace.clone(), unsent.notes.clone());
-        self.brief(workspace, Some(unsent), notes, window, cx);
+        self.brief(workspace, Some((Some(kind), prompt)), notes, window, cx);
     }
 
     fn brief(
         &mut self,
         workspace: WorkspaceId,
-        unsent: Option<Briefing>,
+        before: Option<(Option<AgentKind>, String)>,
         notes: Vec<Note>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let prompt = self.text("What should it do? (optional)", (3, 12), OnEnter::Accept, window, cx);
-        let (before, text) = unsent.map(|unsent| (unsent.kind, unsent.prompt)).unzip();
+        let (before, text) = before.unwrap_or_default();
         prompt.input.update(cx, |input, cx| {
-            if let Some(text) = text {
-                input.set_value(text, window, cx);
-            }
+            input.set_value(text, window, cx);
             input.focus(window, cx);
         });
         self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
@@ -737,7 +735,10 @@ impl Shell {
     fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.modal {
             Some(Modal::Welcome(_)) => self.leave_welcome(cx),
-            _ => self.dismiss(window, cx),
+            _ => {
+                self.keep_text(cx);
+                self.dismiss(window, cx);
+            }
         }
     }
 

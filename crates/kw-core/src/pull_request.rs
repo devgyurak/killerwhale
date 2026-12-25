@@ -83,6 +83,23 @@ pub struct PullDraft {
     pub body: String,
     /// Branch it would go into, as the remote calls it.
     pub base: String,
+    pub plan: PullPlan,
+}
+
+/// What would happen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "plan", rename_all = "snake_case")]
+pub enum PullPlan {
+    /// There can be none now.
+    Blocked { why: String },
+    Possible {
+        /// The project it is for, as `owner/name`.
+        into: String,
+        /// The branch, with the owner when it is in another project.
+        from: String,
+        /// Has the remote less than this computer?
+        needs_push: bool,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,22 +208,45 @@ impl Listed {
     }
 
     /// Somebody else can have a branch of the same name in their fork.
-    fn is_from(&self, owner: &str) -> bool {
-        match &self.head_repository_owner {
-            Some(from) => from.login.eq_ignore_ascii_case(owner),
-            None => !self.is_cross_repository,
+    fn is_from(&self, from: From<'_>) -> bool {
+        let owner = self.head_repository_owner.as_ref().map(|owner| owner.login.as_str());
+        match from {
+            // Its owner may have another name by now than in the address we know.
+            From::Project => !self.is_cross_repository,
+            From::Fork { owner: own } => {
+                self.is_cross_repository && owner.is_some_and(|owner| owner.eq_ignore_ascii_case(own))
+            }
         }
     }
 }
 
-/// The pull request to show for a branch of `owner` whose last commit is `head`. An error when the list cannot be read,
-/// which must never look like there is none.
-pub fn choose(json: &[u8], owner: &str, head: Option<&str>) -> Result<Option<PullRequest>, serde_json::Error> {
+/// Where the branch of a pull request is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From<'a> {
+    /// In the project it is for.
+    Project,
+    Fork {
+        owner: &'a str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    pub pull: Option<PullRequest>,
+    /// How many there were to choose from.
+    pub count: usize,
+}
+
+/// The pull request to show for a branch whose last commit is `head`. An error when the list cannot be read, which must
+/// never look like there is none.
+pub fn choose(json: &[u8], from: From<'_>, head: Option<&str>) -> Result<Chosen, serde_json::Error> {
     let listed: Vec<Listed> = serde_json::from_slice(json)?;
-    let mut own: Vec<_> = listed.into_iter().filter(|one| one.is_from(owner)).map(Listed::read).collect();
+    let count = listed.len();
+    let mut own: Vec<_> = listed.into_iter().filter(|one| one.is_from(from)).map(Listed::read).collect();
     own.sort_by_key(|one| (!one.is_open(), std::cmp::Reverse(one.number)));
     // One that is over says something about this branch only while nothing was added to it.
-    Ok(own.into_iter().find(|one| one.is_open() || Some(one.head.as_str()) == head))
+    let pull = own.into_iter().find(|one| one.is_open() || Some(one.head.as_str()) == head);
+    Ok(Chosen { pull, count })
 }
 
 /// `feature/fix-login` as somebody would write it.
@@ -218,7 +258,7 @@ fn readable(branch: &str) -> String {
 }
 
 /// `messages` are those of the commits, the newest first.
-pub fn draft(branch: &str, messages: &[String], template: Option<String>, base: String) -> PullDraft {
+pub fn draft(branch: &str, messages: &[String], template: Option<String>, base: String, plan: PullPlan) -> PullDraft {
     let split = |message: &str| {
         let (subject, body) = message.trim().split_once('\n').unwrap_or((message.trim(), ""));
         (subject.trim().to_owned(), body.trim().to_owned())
@@ -231,7 +271,7 @@ pub fn draft(branch: &str, messages: &[String], template: Option<String>, base: 
         }
     };
     let title = if title.is_empty() { readable(branch) } else { title };
-    PullDraft { title: title.chars().take(TITLE_CHARS).collect(), body: template.unwrap_or(body), base }
+    PullDraft { title: title.chars().take(TITLE_CHARS).collect(), body: template.unwrap_or(body), base, plan }
 }
 
 #[cfg(test)]
@@ -240,6 +280,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    const PLAN: fn() -> PullPlan = || PullPlan::Blocked { why: String::new() };
 
     fn listed(number: u64, more: Value) -> Value {
         let mut one = json!({
@@ -253,13 +295,33 @@ mod tests {
     }
 
     fn chosen(list: &[Value]) -> Option<PullRequest> {
-        choose(&serde_json::to_vec(list).unwrap(), "acme", Some("c1")).unwrap()
+        choose(&serde_json::to_vec(list).unwrap(), From::Project, Some("c1")).unwrap().pull
+    }
+
+    #[rstest]
+    #[case::own_fork(json!({"headRepositoryOwner": {"login": "Me"}, "isCrossRepository": true}), Some(1))]
+    #[case::other_fork(json!({"headRepositoryOwner": {"login": "you"}, "isCrossRepository": true}), None)]
+    #[case::fork_that_is_gone(json!({"headRepositoryOwner": null, "isCrossRepository": true}), None)]
+    #[case::branch_of_the_project(json!({}), None)]
+    fn given_branch_in_a_fork_when_choosing_then_only_one_from_that_fork_counts(
+        #[case] more: Value,
+        #[case] expected: Option<u64>,
+    ) {
+        // Given
+        let list = serde_json::to_vec(&[listed(1, more)]).unwrap();
+
+        // When
+        let chosen = choose(&list, From::Fork { owner: "me" }, Some("c1")).unwrap();
+
+        // Then
+        assert_eq!((chosen.pull.map(|one| one.number), chosen.count), (expected, 1));
     }
 
     #[rstest]
     #[case::open_before_a_newer_closed_one(json!({}), json!({"state": "CLOSED"}), Some(1))]
     #[case::merged_with_the_same_commit(json!({"state": "CLOSED", "headRefOid": "c0"}), json!({"state": "MERGED"}), Some(2))]
     #[case::merged_before_more_was_added(json!({"state": "MERGED", "headRefOid": "c0"}), json!({"state": "CLOSED", "headRefOid": "c0"}), None)]
+    #[case::project_whose_owner_has_a_new_name(json!({"headRepositoryOwner": {"login": "new"}}), json!({"state": "CLOSED"}), Some(1))]
     #[case::of_a_fork(json!({"headRepositoryOwner": {"login": "other"}, "isCrossRepository": true}), json!({"headRepositoryOwner": null, "isCrossRepository": true}), None)]
     fn given_pull_requests_with_the_name_of_the_branch_when_choosing_then_only_its_own_counts(
         #[case] first: Value,
@@ -326,7 +388,7 @@ mod tests {
         let answers: [&[u8]; 3] = [b"", b"{}", b"[{\"number\": 1}]"];
 
         // When
-        let results = answers.map(|answer| choose(answer, "acme", None));
+        let results = answers.map(|answer| choose(answer, From::Project, None));
 
         // Then
         assert!(results.iter().all(Result::is_err), "{results:?}");
@@ -347,7 +409,7 @@ mod tests {
         let messages: Vec<_> = messages.iter().map(|message| (*message).to_owned()).collect();
 
         // When
-        let draft = draft("feature/fix-login_page", &messages, template.map(str::to_owned), "main".into());
+        let draft = draft("feature/fix-login_page", &messages, template.map(str::to_owned), "main".into(), PLAN());
 
         // Then
         assert_eq!((draft.title.as_str(), draft.body.as_str()), (title, body));

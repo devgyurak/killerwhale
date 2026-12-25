@@ -9,7 +9,7 @@ use std::process::Command;
 use kw_app::api::{Edit, FileName, Look, Reply, Request};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::WorkspaceId;
-use kw_core::pull_request::{PullAnswer, PullDraft};
+use kw_core::pull_request::{PullAnswer, PullDraft, PullPlan};
 use kw_core::source_control::{Comparison, Content, Distance, Exchange, Versions};
 use support::{World, isolated};
 
@@ -195,8 +195,32 @@ fn create(world: &World, workspace: &WorkspaceId, base: &str) -> Result<Reply, S
 
 fn create_called(world: &World, workspace: &WorkspaceId, base: &str, title: &str) -> Result<Reply, String> {
     let (workspace, base, title) = (workspace.clone(), base.to_owned(), title.to_owned());
-    let request = Request::CreatePullRequest { workspace, base, title, body: String::new(), draft: false };
+    let request = Request::CreatePullRequest { workspace, base, title, body: String::new(), draft: false, push: false };
     world.client().request(&request).map_err(|e| e.to_string())
+}
+
+fn push_and_create(world: &World, workspace: &WorkspaceId, base: &str) -> Result<Reply, String> {
+    let (workspace, base, title) = (workspace.clone(), base.to_owned(), "Fix it".to_owned());
+    let request = Request::CreatePullRequest { workspace, base, title, body: String::new(), draft: false, push: true };
+    world.client().request(&request).map_err(|e| e.to_string())
+}
+
+/// The workspace of the project's own folder.
+fn main_of(world: &World) -> WorkspaceId {
+    let list: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "worktree", "list"])).unwrap();
+    let main = list.as_array().unwrap().iter().find(|workspace| workspace["is_main"] == true).unwrap();
+    WorkspaceId::new(main["id"].as_str().unwrap())
+}
+
+/// Everything the remote has.
+fn there(world: &World) -> String {
+    git(world, "remote.git", &["for-each-ref", "--format=%(refname) %(objectname)"])
+}
+
+fn commit(world: &World, dir: &str, name: &str) {
+    std::fs::write(world.path(dir).join(name), "new\n").unwrap();
+    git(world, dir, &["add", "."]);
+    git(world, dir, &["commit", "-qm", name]);
 }
 
 /// A worktree called `fix` from the main branch of the project one can push to.
@@ -238,7 +262,8 @@ fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_
     assert_eq!([unpublished, none], nothing);
     assert!(dirty.contains("commit or discard") && unpushed.contains("push the branch first"), "{dirty} {unpushed}");
     assert!(into_itself.contains("into itself"), "{into_itself}");
-    let text = PullDraft { title: "Add it".into(), body: "So that it is there.".into(), base: "main".into() };
+    let plan = PullPlan::Possible { into: "acme/shop".into(), from: "fix".into(), needs_push: false };
+    let text = PullDraft { title: "Add it".into(), body: "So that it is there.".into(), base: "main".into(), plan };
     assert_eq!(draft, Reply::PullDraft(text));
     assert_eq!(made, Reply::Text("https://github.com/acme/shop/pull/7".into()));
     assert!(again.contains("there is one already: https://github.com/acme/shop/pull/7"), "{again}");
@@ -253,21 +278,17 @@ fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_
 fn given_branch_that_is_not_what_the_remote_has_when_creating_a_pull_request_then_it_says_what_to_do_first() {
     // Given
     let (world, id, dir) = world_with_remote();
-    let commit = |name: &str| {
-        std::fs::write(std::path::Path::new(&dir).join(name), "new\n").unwrap();
-        git(&world, &dir, &["add", "."]);
-        git(&world, &dir, &["commit", "-qm", name]);
-    };
-    commit("one");
+    commit(&world, &dir, "one");
     edit(&world, &id, Edit::Exchange { exchange: Exchange::Push }).unwrap();
 
     // When
     let nameless = create_called(&world, &id, "main", " ").unwrap_err();
-    commit("two");
+    commit(&world, &dir, "two");
     let ahead = create(&world, &id, "main").unwrap_err();
     edit(&world, &id, Edit::Exchange { exchange: Exchange::Push }).unwrap();
     git(&world, &dir, &["checkout", "-q", "-B", "fix", "HEAD~1"]);
     let behind = create(&world, &id, "main").unwrap_err();
+    git(&world, &dir, &["branch", "-qm", "other"]);
     git(&world, &dir, &["branch", "--unset-upstream"]);
     let alone = create(&world, &id, "main").unwrap_err();
 
@@ -278,6 +299,87 @@ fn given_branch_that_is_not_what_the_remote_has_when_creating_a_pull_request_the
     assert!(alone.contains("push the branch first"), "{alone}");
     let args = std::fs::read_to_string(world.path("gh-args")).unwrap_or_default();
     assert!(!args.lines().any(|arg| arg == "create"), "{args}");
+}
+
+#[test]
+fn given_branch_that_was_not_pushed_when_pushing_and_creating_then_both_happen() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit(&world, &dir, "one");
+
+    // When
+    let draft = look(&world, &id, Look::PullDraft);
+    let made = push_and_create(&world, &id, "main");
+
+    // Then
+    let Reply::PullDraft(PullDraft { plan, .. }) = draft else { panic!("{draft:?}") };
+    assert_eq!(plan, PullPlan::Possible { into: "acme/shop".into(), from: "fix".into(), needs_push: true });
+    assert_eq!(made, Ok(Reply::Text("https://github.com/acme/shop/pull/7".into())));
+    let head = git(&world, &dir, &["rev-parse", "HEAD"]);
+    assert!(there(&world).contains(&format!("refs/heads/fix {head}")), "{}", there(&world));
+}
+
+/// What was pushed cannot be taken back, least of all from the main branch.
+#[test]
+fn given_something_in_the_way_when_pushing_and_creating_then_nothing_is_pushed() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit(&world, &dir, "one");
+    commit(&world, "app", "of an agent");
+    git(&world, "app", &["branch", "-q", "--set-upstream-to=origin/main"]);
+    let main = main_of(&world);
+    let before = there(&world);
+
+    // When
+    let into_itself = push_and_create(&world, &main, "main").unwrap_err();
+    std::fs::write(world.path("pull"), "").unwrap();
+    let twice = push_and_create(&world, &id, "main").unwrap_err();
+    world.tool("gh", "#!/bin/sh\necho 'please run:  gh auth login' >&2\nexit 4\n");
+    let signed_out = push_and_create(&world, &id, "main").unwrap_err();
+
+    // Then
+    assert!(into_itself.contains("into itself"), "{into_itself}");
+    assert!(twice.contains("there is one already"), "{twice}");
+    assert!(signed_out.contains("gh auth login"), "{signed_out}");
+    assert_eq!(there(&world), before);
+}
+
+/// The usual fork, whose changes go to the project it comes from.
+#[test]
+fn given_fork_when_drafting_and_creating_then_it_is_told_where_the_request_goes() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit(&world, &dir, "one");
+    git(&world, "app", &["remote", "set-url", "origin", "https://github.com/me/shop.git"]);
+    git(&world, "app", &["remote", "add", "upstream", "https://github.com/acme/shop.git"]);
+    world.kw("app", &["project", "refresh", &world.id("app", &["project", "list"])]);
+
+    // When
+    let draft = look(&world, &id, Look::PullDraft);
+    push_and_create(&world, &id, "main").unwrap();
+
+    // Then
+    let Reply::PullDraft(PullDraft { plan, .. }) = draft else { panic!("{draft:?}") };
+    assert_eq!(plan, PullPlan::Possible { into: "acme/shop".into(), from: "me:fix".into(), needs_push: true });
+    let args = std::fs::read_to_string(world.path("gh-args")).unwrap();
+    let created = args.split_once("create\n").unwrap().1;
+    assert!(created.contains("--repo=github.com/acme/shop\n") && created.contains("--head=me:fix\n"), "{args}");
+}
+
+#[test]
+fn given_branch_that_goes_to_another_host_when_creating_then_nobody_of_that_name_on_github_is_taken_for_its_owner() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit(&world, &dir, "one");
+    git(&world, "app", &["remote", "set-url", "origin", "https://gitlab.com/bob/shop.git"]);
+    git(&world, "app", &["remote", "add", "upstream", "https://github.com/acme/shop.git"]);
+    world.kw("app", &["project", "refresh", &world.id("app", &["project", "list"])]);
+
+    // When
+    let refusal = push_and_create(&world, &id, "main").unwrap_err();
+
+    // Then
+    assert!(refusal.contains("pushed to origin, which is not on github.com"), "{refusal}");
 }
 
 #[test]

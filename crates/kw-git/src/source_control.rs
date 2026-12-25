@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use kw_app::ports::{Git, GitError, Published, SourceControl};
+use kw_app::ports::{Gap, Git, GitError, PushPlace, SourceControl};
 use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
@@ -582,8 +582,18 @@ impl SourceControl for SystemGit {
         let args = ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", name];
         let output = self.call(Invocation::read(worktree.as_path(), &args))?;
         let full = text(&output.stdout);
-        let full = full.lines().find(|line| line.starts_with("refs/"));
-        Ok(full.unwrap_or(name).to_owned())
+        if let Some(full) = full.lines().find(|line| line.starts_with("refs/")) {
+            return Ok(full.to_owned());
+        }
+        // It says nothing when several refs have the name. Somebody who writes `origin/main` hardly means a local branch
+        // that is called so, and a branch is meant before a tag.
+        for folder in ["refs/remotes", "refs/heads"] {
+            let full = format!("{folder}/{name}");
+            if self.commit_of(worktree.as_path(), &full)?.is_some() {
+                return Ok(full);
+            }
+        }
+        Ok(name.to_owned())
     }
 
     fn branches(&self, worktree: &CanonicalPath) -> Result<Vec<Branch>, GitError> {
@@ -606,14 +616,8 @@ impl SourceControl for SystemGit {
         if self.symbolic_ref(dir, "HEAD")?.is_none() {
             return refused("no branch is checked out");
         }
-        if let Some(followed) = base.strip_prefix("refs/remotes/") {
-            let remotes = text(&self.ok(Invocation::read(dir, &["remote"]))?);
-            // Names of remotes can have slashes.
-            let remote =
-                remotes.lines().find(|remote| followed.strip_prefix(remote).is_some_and(|r| r.starts_with('/')));
-            if let Some(remote) = remote {
-                self.ok(Invocation::write(dir, &["fetch", "--quiet", "--end-of-options", remote]))?;
-            }
+        if let Some((remote, _)) = self.followed(worktree, base)? {
+            self.ok(Invocation::write(dir, &["fetch", "--quiet", "--end-of-options", &remote]))?;
         }
         self.existing_commit(worktree, base)?;
         let call = Invocation::write(dir, &["merge", "--quiet", "--no-edit", "--end-of-options", base]);
@@ -633,21 +637,27 @@ impl SourceControl for SystemGit {
         }
     }
 
-    fn published(&self, worktree: &CanonicalPath) -> Result<Option<Published>, GitError> {
+    fn push_place(&self, worktree: &CanonicalPath) -> Result<PushPlace, GitError> {
         let dir = worktree.as_path();
-        let Some(branch) = self.symbolic_ref(dir, "HEAD")? else { return Ok(None) };
+        let Some(branch) = self.symbolic_ref(dir, "HEAD")? else { return refused("no branch is checked out") };
         let short = |name: &str| name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
-        let (name, there, is_following) = match self.push_target(dir, &short(&branch)) {
-            Ok(target) => target,
-            Err(GitError::Refused(_)) => return Ok(None),
-            Err(e) => return Err(e),
-        };
+        let (name, there, _) = self.push_target(dir, &short(&branch))?;
         let branch = short(&there);
-        if !is_following && self.commit_of(dir, &format!("refs/remotes/{name}/{branch}"))?.is_none() {
-            return Ok(None);
-        }
-        let remote = self.remotes(worktree)?.into_iter().find(|remote| remote.name == name);
-        Ok(remote.map(|remote| Published { remote, branch }))
+        let Some(remote) = self.remotes(worktree)?.into_iter().find(|remote| remote.name == name) else {
+            return refused(format!("the remote {name} has no address"));
+        };
+        // Not compared with what the branch follows, which can be another one than where it is pushed to.
+        let known = format!("refs/remotes/{name}/{branch}");
+        let gap = if self.commit_of(dir, &known)?.is_some() { Some(self.gap(dir, &known)?) } else { None };
+        Ok(PushPlace { remote, branch, gap })
+    }
+
+    fn followed(&self, worktree: &CanonicalPath, name: &str) -> Result<Option<(String, String)>, GitError> {
+        let Some(name) = name.strip_prefix("refs/remotes/") else { return Ok(None) };
+        let remotes = text(&self.ok(Invocation::read(worktree.as_path(), &["remote"]))?);
+        // Names of remotes can have slashes, and one can begin like another.
+        let there = |remote: &str| Some((remote.to_owned(), name.strip_prefix(remote)?.strip_prefix('/')?.to_owned()));
+        Ok(remotes.lines().filter_map(there).max_by_key(|(remote, _)| remote.len()))
     }
 
     fn messages(&self, worktree: &CanonicalPath, base: &str) -> Result<Vec<String>, GitError> {
@@ -661,19 +671,22 @@ impl SourceControl for SystemGit {
     }
 
     fn pull_template(&self, worktree: &CanonicalPath) -> Option<String> {
-        let folders = [".github", "", "docs"].map(|folder| worktree.as_path().join(folder));
-        let file = folders.iter().find_map(|folder| {
-            let names = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
-            names.into_iter().find(|path| {
-                let name = path.file_name().unwrap_or_default().to_ascii_lowercase();
-                name == "pull_request_template.md" || name == "pull_request_template.txt"
-            })
-        })?;
-        let path = file.strip_prefix(worktree.as_path()).ok()?;
-        match self.on_disk(worktree, path) {
-            Ok(Content::Text(text)) => Some(text.chars().take(TEMPLATE_CHARS).collect()),
-            _ => None,
-        }
+        let read = |path: &Path| {
+            let name = path.file_name()?.to_ascii_lowercase();
+            // What a link leads to is not the project's to show, and git knows only its address.
+            let is_file = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+            if !is_file || (name != "pull_request_template.md" && name != "pull_request_template.txt") {
+                return None;
+            }
+            match self.on_disk(worktree, path.strip_prefix(worktree.as_path()).ok()?) {
+                Ok(Content::Text(text)) => Some(text.chars().take(TEMPLATE_CHARS).collect()),
+                _ => None,
+            }
+        };
+        [".github", "", "docs"].iter().find_map(|folder| {
+            let entries = std::fs::read_dir(worktree.as_path().join(folder)).ok()?.flatten();
+            entries.into_iter().find_map(|entry| read(&entry.path()))
+        })
     }
 
     fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError> {
@@ -689,6 +702,17 @@ impl SourceControl for SystemGit {
 }
 
 impl SystemGit {
+    /// What only the current commit has, and what only the other one.
+    fn gap(&self, dir: &Path, other: &str) -> Result<Gap, GitError> {
+        let sides = format!("{other}...HEAD");
+        let counts = text(&self.ok(Invocation::read(dir, &["rev-list", "--left-right", "--count", &sides, "--"]))?);
+        let count = |at: usize| counts.split_whitespace().nth(at).and_then(|count| count.parse().ok());
+        let (Some(behind), Some(ahead)) = (count(0), count(1)) else {
+            return Err(failed("rev-list", "its counts cannot be read"));
+        };
+        Ok(Gap { ahead, behind })
+    }
+
     /// None when both have no commit in common.
     fn distance(
         &self,
@@ -702,12 +726,7 @@ impl SystemGit {
             Err(GitError::Refused(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let sides = format!("{base}...HEAD");
-        let counts = text(&self.ok(Invocation::read(dir, &["rev-list", "--left-right", "--count", &sides, "--"]))?);
-        let count = |at: usize| counts.split_whitespace().nth(at).and_then(|count| count.parse().ok());
-        let (Some(behind), Some(ahead)) = (count(0), count(1)) else {
-            return Err(failed("rev-list", "its counts cannot be read"));
-        };
+        let Gap { ahead, behind } = self.gap(dir, base)?;
         let known = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
         let mut new: Vec<_> = new.iter().map(|change| new_file(change.path.clone())).collect();
         self.count_new_lines(worktree, &mut new);
