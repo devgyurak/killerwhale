@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use support::World;
 
 /// Works for as long as it runs, and shows what is typed.
@@ -100,6 +102,9 @@ fn given_agent_that_works_when_nobody_shall_be_told_then_the_conflict_is_only_sh
 
     // When
     let [terminal] = work_in(&world, ["one"]);
+    let since = Instant::now();
+    world.until("a clash would be told that lasts so long", || since.elapsed() > Duration::from_secs(4));
+    world.kw("app", &["conflicts", "--all"]);
 
     // Then
     let state = world.kw("", &["--json", "status"]);
@@ -126,4 +131,22 @@ fn given_worktree_that_shares_no_history_when_asking_then_only_that_one_is_unkno
     assert!(all.contains("one and two conflict in"), "{all}");
     assert!(all.contains("refusing to merge unrelated histories"), "{all}");
     assert!(order.contains("1. one") && order.contains("2. two") && order.contains("unrelated"), "{order}");
+}
+
+#[test]
+fn given_base_that_is_gone_when_looking_again_then_no_worktree_counts_as_compared() {
+    // Given
+    let world = world();
+    world.kw("app", &["conflicts", "--all"]);
+    world.git("app", &["checkout", "-q", "--detach"]);
+    world.git("app", &["branch", "-q", "-m", "main", "other"]);
+
+    // When
+    let refusal = world.refusal("app", &["conflicts", "--all"]);
+
+    // Then
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let found = &state["conflicts"][0];
+    assert!(refusal.contains("cannot tell which branch to start from"), "{refusal}");
+    assert_eq!((&found["clashes"], &found["looked_at"]), (&serde_json::json!([]), &serde_json::json!([])));
 }
