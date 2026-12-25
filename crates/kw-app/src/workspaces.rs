@@ -254,10 +254,9 @@ impl Workspaces {
         if let Some(known) = self.workspaces.iter().find(|w| w.present && w.path == root) {
             return Ok(known.project.clone());
         }
-        let name = root.as_path().file_name().map(|n| n.to_string_lossy().into_owned());
         let project = Project {
             id: ProjectId::new(format!("{}_{}", ProjectId::PREFIX, self.ports.ids.fresh())),
-            name: name.unwrap_or_else(|| root.to_string()),
+            name: root.name().unwrap_or_else(|| root.to_string()),
             kind,
             root,
             start_dir,

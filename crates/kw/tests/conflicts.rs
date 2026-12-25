@@ -170,3 +170,23 @@ fn given_file_that_cannot_be_read_when_its_name_looks_like_an_answer_then_there_
     );
     assert!(!shown.lines().any(|line| line.trim() == "nothing conflicts"), "{shown}");
 }
+
+#[test]
+fn given_worktree_whose_folder_looks_like_an_answer_when_asking_then_there_is_no_line_of_it() {
+    // Given
+    let world = world();
+    let one = deep(&world, "one");
+    let place = format!("{}/x\nnothing conflicts\ny", world.path("elsewhere").display());
+    world.git(&one, &["worktree", "add", "-q", "--detach", &place]);
+    std::fs::write(format!("{place}/packages/web/main.ts"), "other\n").unwrap();
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let shown = world.kw("app", &["conflicts", "--all"]);
+    let order = world.kw("app", &["merge-order"]);
+
+    // Then
+    let lines: Vec<_> = shown.lines().chain(order.lines()).collect();
+    assert!(lines.iter().filter(|line| line.contains("nothing conflicts")).count() >= 2, "{lines:?}");
+    assert!(!lines.iter().any(|line| line.trim() == "nothing conflicts"), "{lines:?}");
+}
