@@ -21,7 +21,6 @@ use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
 use kw_app::working_trees::WorkingTrees;
 use kw_app::workspaces::{Ports, Workspaces};
-use kw_core::agent::{Agent, AgentKind};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_git::SystemGit;
@@ -42,7 +41,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 /// How soon a resting agent hears about its mail.
 const MAIL_INTERVAL: Duration = Duration::from_secs(1);
-const LIMITS_INTERVAL: Duration = Duration::from_secs(300);
 /// A new daemon looks at all worktrees before it answers. One that fails is noticed at once.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
@@ -193,14 +191,8 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     let asking = engine.clone();
     std::thread::spawn(move || {
         loop {
-            // Claude Code tells by itself. Codex answers only when it is asked.
-            let codex = |agent: &Agent| agent.kind == AgentKind::Codex && agent.is_alive();
-            let due = asking.sessions().agents().all().iter().any(codex);
-            if due {
-                // Limits are shown with their age, so a failure only makes them older.
-                let _ = asking.refresh_limits(&[AgentKind::Codex]);
-            }
-            std::thread::sleep(if due { LIMITS_INTERVAL } else { LOOK_INTERVAL });
+            asking.follow_limits();
+            std::thread::sleep(LOOK_INTERVAL);
         }
     });
     let ending = engine.clone();

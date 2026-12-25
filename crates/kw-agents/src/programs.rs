@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::codex;
 use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
+use crate::usage;
 
 /// Startup files of a shell can be slow.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -94,11 +95,16 @@ impl AgentPrograms for Programs {
         }
     }
 
-    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Option<Limits>, String> {
+    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {
         match kind {
             AgentKind::Codex => codex::limits(&self.shell, now),
-            // Claude Code reports with its status line. The others do not tell.
-            _ => Ok(None),
+            AgentKind::Grok | AgentKind::Cursor => usage::grok(&self.shell, kind, now),
+            AgentKind::Opencode => usage::opencode(&self.shell, now),
+            AgentKind::Copilot => usage::copilot(&self.shell, now),
+            AgentKind::Claude => Err("it cannot be asked, and tells while it works".into()),
+            // Its terms do not allow other programs to ask the service behind it.
+            AgentKind::Gemini => Err("it does not tell other programs".into()),
+            AgentKind::Pi => Err("it has no plan of its own".into()),
         }
     }
 }

@@ -454,8 +454,8 @@ pub trait AgentPrograms: Send + Sync {
     fn in_shell(&self, command: &[String]) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
-    /// Asks a program how much of the plan is used. None when it cannot tell.
-    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Option<Limits>, String>;
+    /// Asks a program how much of the plan is used. The error says for the user why it is not known.
+    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

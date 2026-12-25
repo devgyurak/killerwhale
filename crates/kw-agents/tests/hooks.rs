@@ -43,6 +43,8 @@ fn setup() -> Setup {
         codex: home.join(".codex"),
         grok: home.join(".grok"),
         gemini: home.join(".gemini"),
+        copilot: home.join(".copilot"),
+        opencode: home.join(".config/opencode"),
         pi: home.join(".pi/agent"),
         cli: home.join("it's here/kw"),
         backups: home.join("kw/backups"),
@@ -107,7 +109,9 @@ fn given_settings_of_the_user_when_installing_and_removing_then_everything_else_
 #[case(AgentKind::Grok)]
 #[case(AgentKind::Pi)]
 #[case(AgentKind::Gemini)]
-fn given_agent_without_configuration_when_installing_twice_and_removing_then_nothing_is_left(#[case] kind: AgentKind) {
+#[case(AgentKind::Copilot)]
+#[case(AgentKind::Opencode)]
+fn given_agent_without_configuration_when_installing_twice_and_removing_then_no_file_is_left(#[case] kind: AgentKind) {
     // Given
     let s = setup();
 
@@ -186,6 +190,8 @@ fn given_two_folders_of_an_agent_when_removing_from_both_then_each_gets_its_own_
 #[rstest]
 #[case(AgentKind::Grok, "dotfiles/kw.json")]
 #[case(AgentKind::Pi, "dotfiles/kw.ts")]
+#[case(AgentKind::Copilot, "dotfiles/copilot.json")]
+#[case(AgentKind::Opencode, "dotfiles/tui.js")]
 fn given_own_file_behind_a_link_when_removing_then_the_link_stays_and_the_file_does_nothing(
     #[case] kind: AgentKind,
     #[case] place: &str,
@@ -199,7 +205,8 @@ fn given_own_file_behind_a_link_when_removing_then_the_link_stays_and_the_file_d
 
     // When
     s.hooks.set(kind, false).unwrap();
-    let removed = (s.hooks.state(kind).unwrap(), read(&real).contains("spawn") || read(&real).contains("hook"));
+    let removed =
+        (s.hooks.state(kind).unwrap(), read(&real).contains("spawn") || read(&real).contains("killerwhale-hook"));
     s.hooks.set(kind, true).unwrap();
 
     // Then
@@ -316,18 +323,132 @@ fn given_link_to_empty_settings_when_installing_and_removing_then_link_and_file_
     assert_eq!(read(&real), "{}\n");
 }
 
-#[test]
-fn given_extension_of_somebody_else_when_installing_and_removing_then_it_is_left_alone() {
+#[rstest]
+#[case(AgentKind::Pi, ".pi/agent/extensions/killerwhale.ts", "export default () => {};\n")]
+#[case(AgentKind::Opencode, ".config/opencode/plugins/killerwhale/tui.js", "export default {};\n")]
+fn given_file_of_somebody_else_when_installing_and_removing_then_it_is_left_alone(
+    #[case] kind: AgentKind,
+    #[case] place: &str,
+    #[case] content: &str,
+) {
     // Given
     let s = setup();
-    let path = s.write(".pi/agent/extensions/killerwhale.ts", "export default () => {};\n");
+    let path = s.write(place, content);
 
     // When
-    let installed = s.hooks.set(AgentKind::Pi, true);
-    let removed = s.hooks.set(AgentKind::Pi, false);
+    let installed = s.hooks.set(kind, true);
+    let removed = s.hooks.set(kind, false);
 
     // Then
     assert!(installed.is_err() && removed.is_ok());
-    assert_eq!(s.hooks.state(AgentKind::Pi).unwrap(), HookState::Missing);
-    assert_eq!(read(&path), "export default () => {};\n");
+    assert_eq!(s.hooks.state(kind).unwrap(), HookState::Missing);
+    assert_eq!(read(&path), content);
+}
+
+/// In its own file as well as in one of the user behind a link.
+#[rstest]
+#[case::own_file(false)]
+#[case::linked(true)]
+fn given_hook_of_the_user_beside_ours_in_the_file_of_copilot_when_changing_ours_then_it_stays(#[case] is_linked: bool) {
+    // Given
+    let mut s = setup();
+    let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let mut settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let mine = serde_json::json!({"type": "command", "bash": "say done"});
+    settings["hooks"]["Stop"].as_array_mut().unwrap().push(mine.clone());
+    std::fs::write(&path, settings.to_string()).unwrap();
+    is_linked.then(|| {
+        let real = s.write("dotfiles/copilot.json", &read(&path));
+        std::fs::remove_file(&path).unwrap();
+        symlink(real, &path).unwrap();
+    });
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let installed: Value = serde_json::from_str(&read(&path)).unwrap();
+    s.hooks.set(AgentKind::Copilot, false).unwrap();
+    let removed: Value = serde_json::from_str(&read(&path)).unwrap();
+
+    // Then
+    let stop = installed["hooks"]["Stop"].as_array().unwrap();
+    assert!(stop.len() == 2 && stop.contains(&mine) && !installed.to_string().contains("s here/kw"), "{installed}");
+    assert_eq!(removed, serde_json::json!({"version": 1, "hooks": {"Stop": [mine]}}));
+}
+
+/// Copilot takes a hook that fails for a refusal of the tool.
+#[rstest]
+#[case::fails("#!/bin/sh\nexit 1\n")]
+#[case::refuses("#!/bin/sh\necho no; echo no >&2; exit 2\n")]
+#[case::half_written("\u{7f}ELF")]
+#[case::killed("#!/bin/sh\nkill -9 $$\n")]
+fn given_killerwhale_that_cannot_run_when_copilot_runs_a_hook_then_it_gets_the_same_answer(#[case] program: &str) {
+    // Given
+    let s = setup();
+    let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let command = settings["hooks"]["PreToolUse"][0]["bash"].as_str().unwrap();
+    let cli = s.write("it's here/kw", program);
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // When
+    let answer = run(command);
+
+    // Then
+    assert_eq!(answer, (Some(0), "{}\n".into()));
+}
+
+#[test]
+fn given_copilot_when_it_runs_a_hook_then_it_gets_an_answer_and_the_event_is_named() {
+    // Given
+    let s = setup();
+    let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let command = settings["hooks"]["subagentStart"][0]["bash"].as_str().unwrap();
+
+    // When
+    let without = run(command);
+    let program = "#!/bin/sh\necho \"$@\" >\"$0.log\"\n/bin/cat >/dev/null\n";
+    let cli = s.write("it's here/kw", program);
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let with = run(command);
+
+    // Then
+    assert_eq!(settings["version"], 1);
+    assert_eq!([without, with], [(Some(0), "{}\n".into()), (Some(0), "{}\n".into())]);
+    // The agent is what has started the shell.
+    let agent = std::process::id();
+    assert_eq!(read(&s.path("it's here/kw.log")), format!("hook copilot subagentStart {agent}\n"));
+}
+
+#[rstest]
+#[case::only_ours(false)]
+#[case::with_a_file_of_the_user(true)]
+fn given_plugin_of_opencode_when_removing_then_its_folder_goes_unless_somebody_uses_it(#[case] is_used: bool) {
+    // Given
+    let s = setup();
+    let path = s.hooks.set(AgentKind::Opencode, true).unwrap();
+    let folder = path.parent().unwrap();
+    is_used.then(|| std::fs::write(folder.join("notes.md"), "mine").unwrap());
+
+    // When
+    s.hooks.set(AgentKind::Opencode, false).unwrap();
+
+    // Then
+    assert_eq!((path.exists(), folder.exists()), (false, is_used));
+}
+
+#[test]
+fn given_grok_when_installing_then_it_also_tells_about_subagents() {
+    // Given
+    let s = setup();
+
+    // When
+    let path = s.hooks.set(AgentKind::Grok, true).unwrap();
+
+    // Then
+    let value: Value = serde_json::from_str(&read(&path)).unwrap();
+    let command =
+        |event: &str| value["hooks"][event][0]["hooks"][0]["command"].as_str().map(|c| c.contains("hook grok"));
+    assert_eq!((command("SubagentStart"), command("SubagentStop")), (Some(true), Some(true)));
 }

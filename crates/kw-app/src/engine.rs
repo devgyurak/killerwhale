@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::limits::{Turns, leaves_a_service};
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
@@ -83,6 +84,8 @@ pub struct Engine {
     work_files: WorkFiles,
     programs: Arc<dyn AgentPrograms>,
     changes: Arc<Changes>,
+    /// When the agents are asked for their limits.
+    turns: Mutex<Turns>,
     ticks: AtomicU32,
     /// What the repositories of the projects looked like when their worktrees were listed last.
     stamps: Mutex<HashMap<ProjectId, u64>>,
@@ -149,6 +152,7 @@ impl Engine {
             work_files,
             programs,
             changes,
+            turns: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
@@ -263,6 +267,8 @@ impl Engine {
             sessions: self.sessions.all(),
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
+            untold_limits: self.sessions.agents().untold(),
+            limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
         }
@@ -683,25 +689,61 @@ impl Engine {
         self.teams.deliver(&self.sessions, &self.prompts);
     }
 
-    /// Asks the given agents for their limits. Fails with the first reason when none could tell.
-    pub fn refresh_limits(&self, kinds: &[AgentKind]) -> Result<(), Failure> {
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the user. Refused when they have just asked.
+    pub fn refresh_limits(&self) -> Result<(), Failure> {
         let agents = self.sessions.agents();
-        let mut failure = None;
-        let mut found = false;
-        for kind in kinds {
-            match self.programs.limits(*kind, agents.now()) {
-                Ok(Some(limits)) => {
-                    found = true;
-                    agents.limit(limits);
-                }
-                Ok(None) => {}
-                Err(e) => failure = failure.or(Some(format!("{}: {e}", kind.label()))),
+        let now = agents.now();
+        // In a line of its own, because the announcement reads it.
+        let turn = self.turns().by_user(now);
+        turn.map_err(|until| {
+            let left = until.saturating_sub(now).div_ceil(1000);
+            Failure::new(FailureKind::Conflict, format!("the agents were asked just now; ask again in {left} s"))
+        })?;
+        self.changes.announce();
+        let running = agents.running();
+        let (wanted, resting): (Vec<_>, Vec<_>) =
+            self.programs.installed().into_iter().partition(|kind| running.contains(kind) || !leaves_a_service(*kind));
+        for kind in resting {
+            agents.not_told(kind, "it is asked only while it runs".into());
+        }
+        self.ask_for_limits(wanted);
+        Ok(())
+    }
+
+    /// Asks the agents that run, when it is time to.
+    pub fn follow_limits(&self) {
+        let agents = self.sessions.agents();
+        let (running, now) = (agents.running(), agents.now());
+        let due = {
+            let turns = self.turns();
+            running.into_iter().filter(|kind| turns.is_due(*kind, now)).collect()
+        };
+        self.ask_for_limits(due);
+    }
+
+    /// All at once, because each may take its time. One that is still being asked is left out.
+    fn ask_for_limits(&self, mut kinds: Vec<AgentKind>) {
+        let agents = self.sessions.agents();
+        {
+            let (mut turns, now) = (self.turns(), agents.now());
+            kinds.retain(|kind| turns.begin(*kind, now));
+        }
+        std::thread::scope(|scope| {
+            for kind in kinds {
+                scope.spawn(move || {
+                    let answer = self.programs.limits(kind, agents.now());
+                    self.turns().ended(kind);
+                    match answer {
+                        Ok(limits) => agents.answered(limits),
+                        Err(why) => agents.not_told(kind, why),
+                    }
+                });
             }
-        }
-        match failure {
-            Some(message) if !found => Err(Failure::new(FailureKind::Unavailable, message)),
-            _ => Ok(()),
-        }
+        });
     }
 
     pub fn attach(
@@ -936,7 +978,7 @@ impl Engine {
                 Reply::Done
             }
             Request::RefreshLimits => {
-                self.refresh_limits(&self.programs.installed())?;
+                self.refresh_limits()?;
                 Reply::Done
             }
             Request::CreateRun { objective } => {

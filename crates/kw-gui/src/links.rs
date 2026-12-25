@@ -70,11 +70,11 @@ impl Target {
     }
 }
 
-/// The host in an address of the web, or who gets the mail.
+/// The host in an address of the web, or all of a mail, because `?bcc=` names somebody, too.
 fn whom(address: &str) -> Range<usize> {
     let is_mail = address.get(..MAIL.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(MAIL));
     let (begin, ends): (_, &[char]) =
-        if is_mail { (MAIL.len(), &['?']) } else { (address.find("://").map_or(0, |at| at + 3), &['/', '?', '#']) };
+        if is_mail { (MAIL.len(), &[]) } else { (address.find("://").map_or(0, |at| at + 3), &['/', '?', '#']) };
     begin..address[begin..].find(ends).map_or(address.len(), |end| begin + end)
 }
 
@@ -337,6 +337,10 @@ mod tests {
         assert_eq!((Target::read(&too_long), Target::read(&no_host)), (None, None));
         assert_eq!(Target::read(&mail).unwrap().describe(), mail);
         assert_eq!(Target::read(&mail.replace(',', &",c".repeat(50))), None);
+        assert_eq!(
+            Target::read(&format!("mailto:a@good.example?subject={}&bcc=b@evil.example", "a".repeat(300))),
+            None
+        );
     }
 
     #[rstest]

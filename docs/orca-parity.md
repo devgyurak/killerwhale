@@ -52,6 +52,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
+| A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
@@ -60,6 +62,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins. Calls are told apart by id, tool, and input | A prompt typed too early would answer it |
 | Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens |
+| Nobody asks for limits for 30 seconds after the user did | Orca has no pause. The user wants one, so that no provider limits us |
 | A report counts only from the terminal of the worker and names the worker; Orca asks for task, dispatch, and outcome | One id is in the brief as a complete command, so there is little to mix up |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
 | Workers cut off by a restart keep their task until somebody restarts or abandons them; Orca frees the task when the terminal is gone | The conversation can go on, and two agents would do the same work |
