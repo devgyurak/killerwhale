@@ -2065,3 +2065,34 @@ fn given_agent_when_it_gets_the_signal_together_with_the_daemon_then_it_was_cut_
     assert!(kill.success());
     world.until_shown(&terminal, "--resume talk-1");
 }
+
+/// Answers like `codex app-server`, and writes down that it was asked.
+const CODEX: &str = r#"#!/bin/sh
+echo asked >> "$HOME/questions"
+read -r hello; echo '{"id":1,"result":{}}'; read -r ready; read -r ask
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300}}}}'
+cat > /dev/null
+"#;
+
+#[test]
+fn given_user_who_has_just_asked_for_the_limits_when_asking_again_then_no_agent_is_asked() {
+    // Given
+    let world = World::new();
+    world.tool("codex", CODEX);
+    world.tool("opencode", "#!/bin/sh\necho \"$*\" >> \"$HOME/started\"\n");
+    std::fs::create_dir_all(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/auth.json"), "{}").unwrap();
+
+    // When
+    let first = world.kw("", &["limits", "--refresh"]);
+    let refusal = world.refusal("", &["limits", "--refresh"]);
+
+    // Then
+    assert!(
+        first.contains("Codex  5h 12%") && first.contains("OpenCode  not asked anew: it is asked only while"),
+        "{first}"
+    );
+    assert!(refusal.contains("asked just now; ask again in "), "{refusal}");
+    assert_eq!(std::fs::read_to_string(world.path("questions")).unwrap(), "asked\n");
+    assert!(!world.path("started").exists(), "a service was started for nothing");
+}

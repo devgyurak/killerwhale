@@ -113,6 +113,10 @@ impl FakeDaemon {
         self.requests.lock().unwrap().iter().any(wanted)
     }
 
+    pub fn count(&self, wanted: impl Fn(&Request) -> bool) -> usize {
+        self.requests.lock().unwrap().iter().filter(|request| wanted(request)).count()
+    }
+
     pub fn times_opened(&self, session: &str) -> usize {
         self.opened.lock().unwrap().get(&SessionId::new(session)).map_or(0, Vec::len)
     }

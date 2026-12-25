@@ -320,16 +320,18 @@ impl App {
         if refresh {
             self.ask(&Request::RefreshLimits)?;
         }
-        let limits = self.state()?.limits;
+        let state = self.state()?;
+        let (limits, untold) = (state.limits, state.untold_limits);
         self.show(&limits, || {
-            if limits.is_empty() {
+            if limits.is_empty() && untold.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }
             let line = |l: &kw_core::limits::Limits| {
                 let plan = l.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default();
                 format!("{}{plan}  {}  {} ago", l.kind.label(), windows(l), ago(l.updated))
             };
-            limits.iter().map(line).collect::<Vec<_>>().join("\n")
+            let why = |u: &kw_core::limits::Untold| format!("{}  not asked anew: {}", u.kind.label(), u.why);
+            limits.iter().map(line).chain(untold.iter().map(why)).collect::<Vec<_>>().join("\n")
         })
     }
 }

@@ -4,7 +4,7 @@
 //! workspace it is in from the folder it was started in. Neither comes from an environment variable or from a comparison
 //! with the root of a workspace, so an agent started in any subfolder, by any shell, is recognized.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +15,7 @@ use kw_core::agent::{
     recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
-use kw_core::limits::Limits;
+use kw_core::limits::{Limits, Untold};
 use kw_core::project::Millis;
 use kw_core::removal::Known;
 use kw_core::session::is_shell;
@@ -116,6 +116,8 @@ struct Table {
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
+    /// Why the last question about them had no answer.
+    untold: BTreeMap<AgentKind, String>,
     /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
     /// The daemon is ending, and the agents in its terminals with it. The next one can continue them.
@@ -1179,8 +1181,26 @@ impl Agents {
         self.table().limits.values().cloned().collect()
     }
 
+    /// The agents whose limits could not be read when they were asked last.
+    pub fn untold(&self) -> Vec<Untold> {
+        self.table().untold.iter().map(|(kind, why)| Untold { kind: *kind, why: why.clone() }).collect()
+    }
+
+    pub fn not_told(&self, kind: AgentKind, why: String) {
+        let before = self.table().untold.insert(kind, why.clone());
+        if before.as_ref() != Some(&why) {
+            self.changes.announce();
+        }
+    }
+
+    /// The kinds that run now.
+    pub fn running(&self) -> BTreeSet<AgentKind> {
+        self.table().alive().map(|agent| agent.kind).collect()
+    }
+
     pub fn limit(&self, new: Limits) {
         let mut table = self.table();
+        let was_untold = table.untold.remove(&new.kind).is_some();
         let changed = match table.limits.get_mut(&new.kind) {
             Some(known) => known.merge(new.clone()),
             None => table.limits.insert(new.kind, new.clone()).is_none(),
@@ -1188,7 +1208,7 @@ impl Agents {
         let update = table.limits.get(&new.kind).filter(|_| changed).and_then(|l| put(LIMITS, l.kind.id(), l));
         self.save(update);
         drop(table);
-        if changed {
+        if changed || was_untold {
             self.changes.announce();
         }
     }

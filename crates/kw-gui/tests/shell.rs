@@ -703,6 +703,70 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     assert_eq!((warns(&with), warns(&without)), (true, false));
 }
 
+/// How often the limits were asked for, once a later request has arrived.
+fn questions(desk: &mut Desk) -> usize {
+    desk.click(MouseButton::Left, 1130.0, 708.0);
+    desk.asked("the later one", |request| matches!(request, Request::StayAwake { .. }));
+    desk.daemon.count(|request| matches!(request, Request::RefreshLimits))
+}
+
+#[test]
+fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_asked_once() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let before = shot(&mut desk.cx, desk.window.into(), "refresh");
+
+    // When
+    desk.click(MouseButton::Left, 21.0, 708.0);
+    desk.click(MouseButton::Left, 21.0, 708.0);
+
+    // Then
+    desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
+    assert_eq!(questions(&mut desk), 1);
+    let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
+    assert_ne!(before.get_pixel(2 * 21, 2 * 705), after.get_pixel(2 * 21, 2 * 705), "it looks the same as before");
+}
+
+#[rstest]
+#[case::asked_by_another_window(20_000, 0)]
+#[case::long_ago(-1_000, 1)]
+#[case::clock_that_was_set_back(3_600_000, 1)]
+fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_after_that(
+    #[case] left: i64,
+    #[case] expected: usize,
+) {
+    // Given
+    let mut value = busy();
+    value["limits_held_until"] = json!(now().saturating_add_signed(left));
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+
+    // When
+    desk.click(MouseButton::Left, 21.0, 708.0);
+
+    // Then
+    assert_eq!(questions(&mut desk), expected);
+}
+
+#[test]
+fn given_agent_that_does_not_tell_when_looking_then_its_icon_stands_in_the_status_bar() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let without = shot(&mut desk.cx, desk.window.into(), "untold-none");
+    let mut value = busy();
+    value["untold_limits"] = json!([{"kind": "gemini", "why": "it does not tell other programs"}]);
+
+    // When
+    desk.learns(value);
+
+    // Then
+    let with = shot(&mut desk.cx, desk.window.into(), "untold");
+    let left = |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 0, 1396, 120, 40).to_image();
+    assert_ne!(left(with), left(without));
+}
+
 /// Nearly used up, until this time.
 fn used_until(resets_at: u64) -> Value {
     let mut value = busy();

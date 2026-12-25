@@ -181,7 +181,7 @@ fn given_codex_with_an_account_when_asking_for_limits_then_its_answer_is_read(
     home.program("codex", &script);
 
     // When
-    let limits = home.programs("/bin/sh").limits(AgentKind::Codex, 7).unwrap().unwrap();
+    let limits = home.programs("/bin/sh").limits(AgentKind::Codex, 7).unwrap();
 
     // Then
     assert_eq!((limits.windows[0].used_percent, limits.windows[0].minutes), (12, 300));
@@ -200,7 +200,99 @@ fn given_codex_that_ends_at_once_or_has_no_account_when_asking_for_limits_then_i
 
     // Then
     assert!(results[0].is_err());
-    assert_eq!(results[1], Ok(None));
+    assert_eq!(results[1], Err("nobody has signed in".to_owned()));
+}
+
+/// Tells its usage like Grok 2, and writes down how it was called.
+const GROK: &str = r#"echo "$*" >> "$HOME/calls"
+case "$*" in
+"usage --help") echo "Usage: grok usage [OPTIONS] [SESSION_ID]"; echo "  --json" ;;
+"usage --json") echo '{"status":"ok","plan":"Super","period":"weekly","usedPercent":68.31,"resetsAt":"2026-12-08T01:56:22Z"}' ;;
+esac
+"#;
+
+#[rstest]
+#[case("grok", AgentKind::Grok)]
+#[case::cli_of_cursor_that_became_grok("cursor-agent", AgentKind::Cursor)]
+fn given_grok_when_asking_for_limits_then_its_command_tells_them(#[case] program: &str, #[case] kind: AgentKind) {
+    // Given
+    let home = Home::new();
+    home.program(program, GROK);
+
+    // When
+    let limits = home.programs("/bin/sh").limits(kind, 7).unwrap();
+
+    // Then
+    assert_eq!((limits.kind, limits.plan.as_deref()), (kind, Some("Super")));
+    let window = (limits.windows[0].minutes, limits.windows[0].used_percent, limits.windows[0].resets_at);
+    assert_eq!(window, (10_080, 68, Some(1_796_694_982_000)));
+}
+
+#[test]
+fn given_program_that_would_take_usage_for_a_prompt_when_asking_for_limits_then_it_only_shows_its_help() {
+    // Given
+    let home = Home::new();
+    let script = "echo \"$*\" >> \"$HOME/calls\"\necho 'Usage: agent [options] [command] [prompt...]'; echo --json\n";
+    home.program("cursor-agent", script);
+
+    // When
+    let limits = home.programs("/bin/sh").limits(AgentKind::Cursor, 7);
+
+    // Then
+    assert_eq!(limits, Err("this version does not tell".to_owned()));
+    assert_eq!(std::fs::read_to_string(home.path("calls")).unwrap(), "usage --help\n");
+}
+
+fn opencode(version: &str) -> Home {
+    let home = Home::new();
+    let answer = json!({"data": {"go": {
+        "rolling": {"percent": 20, "limited": false, "resetsAt": 1_800_000_000_000_u64},
+        "monthly": {"percent": 55.6, "limited": false, "resetsAt": 1_801_000_000_000_u64},
+    }, "budgets": []}});
+    home.program("opencode", &format!("case \"$1\" in --version) echo {version} ;; api) echo '{answer}' ;; esac\n"));
+    home
+}
+
+#[test]
+fn given_opencode_with_its_own_plan_when_asking_for_limits_then_only_a_new_version_tells() {
+    // Given
+    let (old, new) = (opencode("2.0.25"), opencode("2.6.7"));
+
+    // When
+    let results = [&old, &new].map(|home| home.programs("/bin/sh").limits(AgentKind::Opencode, 7));
+
+    // Then
+    assert_eq!(results[0], Err("it tells since version 2.2".to_owned()));
+    let windows = &results[1].as_ref().unwrap().windows;
+    let windows: Vec<_> = windows.iter().map(|window| (window.label(), window.used_percent)).collect();
+    assert_eq!(windows, [("5h".to_owned(), 20), ("month".to_owned(), 56)]);
+}
+
+#[test]
+fn given_copilot_when_asking_for_limits_then_it_gets_whole_messages_and_the_right_answer_is_read() {
+    // Given
+    let home = Home::new();
+    let answer = json!({"jsonrpc": "2.0", "id": 2, "result": {"quotaSnapshots": {
+        "chat": {"isUnlimitedEntitlement": true, "remainingPercentage": 0},
+        "premium_interactions": {"isUnlimitedEntitlement": false, "remainingPercentage": 30.0, "resetDate": "2027-01-01"},
+    }}})
+    .to_string();
+    let refusal = r#"{"id":1,"error":{"message":"unknown"}}"#;
+    let script = format!(
+        "[ \"$*\" = '--headless --no-auto-update --stdio' ] || exit 1\n\
+         printf 'Content-Length: {}\\r\\n\\r\\n%s' '{refusal}'\nprintf 'Content-Length: {}\\r\\n\\r\\n%s' '{answer}'\n\
+         cat > \"$HOME/heard\"\n",
+        refusal.len(),
+        answer.len()
+    );
+    home.program("copilot", &script);
+
+    // When
+    let limits = home.programs("/bin/sh").limits(AgentKind::Copilot, 7).unwrap();
+
+    // Then
+    let windows: Vec<_> = limits.windows.iter().map(|window| (window.label(), window.used_percent)).collect();
+    assert_eq!(windows, [("month".to_owned(), 70)]);
 }
 
 #[test]

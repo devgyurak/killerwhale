@@ -60,6 +60,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | While a question is open, no other call of the same agent ends it either, also one that only begins, and several questions are kept; Orca keeps the last one and ends it with the next call that begins. Calls are told apart by id, tool, and input | A prompt typed too early would answer it |
 | Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens |
+| Nobody asks for limits for 30 seconds after the user did | Orca has no pause. The user wants one, so that no provider limits us |
 | A report counts only from the terminal of the worker and names the worker; Orca asks for task, dispatch, and outcome | One id is in the brief as a complete command, so there is little to mix up |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
 | Workers cut off by a restart keep their task until somebody restarts or abandons them; Orca frees the task when the terminal is gone | The conversation can go on, and two agents would do the same work |
