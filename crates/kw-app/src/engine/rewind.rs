@@ -2,13 +2,13 @@
 
 use kw_core::agent::Activity;
 use kw_core::checkpoint::{Glance, History};
-use kw_core::evidence::{Changed, Stage};
+use kw_core::evidence::Stage;
 use kw_core::id::WorkspaceId;
 use kw_core::project::{Millis, ProjectKind, Workspace};
 
 use super::Engine;
 use crate::api::{Caller, Failure, FailureKind};
-use crate::rewinds::Rewound;
+use crate::rewinds::{Changes, Rewound};
 
 impl Engine {
     /// Keeps the files of worktrees in which an agent has begun or ended a turn. `since` is when the daemon has started:
@@ -35,7 +35,7 @@ impl Engine {
             if !done.contains(&(&workspace.id, moment)) {
                 done.push((&workspace.id, moment));
                 let now = self.sessions.agents().now();
-                // Some worktrees cannot be kept, such as sparse ones, and going back says so.
+                // Some worktrees cannot be kept, such as sparse ones, and the list of checkpoints says so.
                 let _ = self.rewinds.save(&workspace.id, &workspace.path, moment, agent.map(|agent| agent.kind), now);
             }
         }
@@ -47,10 +47,10 @@ impl Engine {
     }
 
     pub(super) fn show_turns(&self, id: &WorkspaceId) -> Result<History, Failure> {
-        self.workspace(id).map(|workspace| self.rewinds.history(&workspace.id))
+        self.workspace(id).map(|workspace| self.rewinds.shown(&workspace.id))
     }
 
-    pub(super) fn preview_rewind(&self, id: &WorkspaceId, to: u32) -> Result<Vec<Changed>, Failure> {
+    pub(super) fn preview_rewind(&self, id: &WorkspaceId, to: u32) -> Result<Changes, Failure> {
         let workspace = self.workspace(id)?;
         self.rewinds.preview(id, &workspace.path, to)
     }

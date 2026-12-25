@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
-use kw_app::api::{Failure, FailureKind, Reply, Request, Successor};
+use kw_app::api::{Accepted, Failure, FailureKind, Reply, Request, Successor};
 use kw_core::agent::AgentKind;
 use kw_core::id::{AgentId, SessionId};
 
@@ -22,8 +22,8 @@ pub(crate) struct HandoverForm {
     chosen: usize,
     model: Field,
     more: Text,
-    /// The user has been told what is lost.
-    is_sure: bool,
+    /// What the user has been told would be lost. Asking again agrees to it.
+    losses: Vec<String>,
     is_busy: bool,
     error: Option<String>,
 }
@@ -51,14 +51,18 @@ impl HandoverForm {
     /// What is lost by ending the one that is there now does not depend on this.
     fn choose(&mut self, at: usize) {
         self.chosen = at;
-        if !self.is_sure {
+        if self.losses.is_empty() {
             self.error = None;
         }
     }
 
     pub(crate) fn fail(&mut self, failure: Failure) {
         self.is_busy = false;
-        self.is_sure = failure.kind == FailureKind::Blocked;
+        if failure.kind == FailureKind::Blocked {
+            self.losses.push(failure.message.clone());
+        } else {
+            self.losses.clear();
+        }
         self.error = Some(failure.message);
     }
 }
@@ -85,7 +89,7 @@ impl Shell {
             chosen: 0,
             model,
             more,
-            is_sure: false,
+            losses: Vec::new(),
             is_busy: false,
             error: None,
         };
@@ -127,7 +131,8 @@ impl Shell {
         let text = more.clone().unwrap_or_default();
         open.more.input.update(cx, |input, cx| input.set_value(text, window, cx));
         let to = Successor { kind, model, more };
-        let request = Request::HandOver { agent: open.agent.clone(), to, is_sure: open.is_sure };
+        let accepted = if open.losses.is_empty() { Accepted::Nothing } else { Accepted::To(open.losses.clone()) };
+        let request = Request::HandOver { agent: open.agent.clone(), to, accepted };
         self.run_modal(request, window, cx, |_, _, _, _, _| {});
         cx.notify();
     }
@@ -156,7 +161,7 @@ impl Shell {
             ),
             None => "Looking for agents\u{2026}".to_owned(),
         };
-        let action = match (open.is_busy, open.is_sure) {
+        let action = match (open.is_busy, !open.losses.is_empty()) {
             (true, _) => "Changing\u{2026}",
             (false, true) => "Continue anyway",
             (false, false) => "Continue",

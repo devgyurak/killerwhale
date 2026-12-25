@@ -124,6 +124,20 @@ fn given_agent_at_work_when_going_back_then_it_is_refused() {
 }
 
 #[test]
+fn given_worktree_that_cannot_be_kept_when_a_turn_ends_then_the_list_says_why() {
+    // Given
+    let desk = Desk::new();
+    desk.world.git("kw/worktrees/app/fix", &["config", "core.sparseCheckout", "true"]);
+
+    // When
+    desk.begin("theirs");
+
+    // Then
+    let why = "the last turn could not be kept: a sparse checkout has no checkpoints";
+    desk.world.until("the reason", || desk.list().contains(why));
+}
+
+#[test]
 fn given_agent_when_it_wants_to_go_back_then_only_the_user_can() {
     // Given
     let desk = Desk::new();

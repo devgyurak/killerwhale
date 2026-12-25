@@ -69,6 +69,17 @@ pub struct NewAgent {
     pub size: Option<GridSize>,
 }
 
+/// What the user has agreed to lose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accepted {
+    #[default]
+    Nothing,
+    /// What these refusals have said, and nothing else that has come up meanwhile.
+    To(Vec<String>),
+    Everything,
+}
+
 /// Who goes on for an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Successor {
@@ -411,9 +422,8 @@ pub enum Request {
     HandOver {
         agent: AgentId,
         to: Successor,
-        /// Also when something is lost by ending it now.
         #[serde(default)]
-        is_sure: bool,
+        accepted: Accepted,
     },
     /// Whether agents go on by themselves when a usage limit is over. Only for the user.
     TurnComebacks {
@@ -736,6 +746,9 @@ pub enum Reply {
     Rewound {
         undo: Option<u32>,
         files: Vec<FileName>,
+        /// Too large to be kept, so they stay as they are.
+        #[serde(default)]
+        staying: Vec<FileName>,
     },
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),

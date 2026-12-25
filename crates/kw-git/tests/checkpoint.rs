@@ -11,6 +11,7 @@ use kw_app::ports::{Checkpoints, GitError};
 use kw_core::checkpoint::Saved;
 use kw_core::evidence::Changed;
 use kw_core::path::CanonicalPath;
+use rstest::rstest;
 use support::{git, git_adapter, write};
 
 struct World {
@@ -143,6 +144,92 @@ fn given_ignored_file_where_one_has_to_come_back_when_going_back_then_nothing_is
     assert!(refused.starts_with("packages/web/notes.txt is there and is not in any checkpoint"), "{refused}");
     assert_eq!(world.text("packages/web/notes.txt").unwrap(), "only here\n");
     assert_eq!(world.text(".gitignore").unwrap(), "notes.txt\n");
+}
+
+/// What git ignores and no checkpoint has stands where the file `out/report.txt` has to come back.
+#[rstest]
+#[case::file(|world: &World| write(&world.web("out"), "precious\n"), "packages/web/out")]
+#[case::link(|world: &World| std::os::unix::fs::symlink("elsewhere", world.web("out")).unwrap(), "packages/web/out")]
+#[case::folder(|world: &World| write(&world.web("out/report.txt/deep/x.log"), "precious\n"), "packages/web/out/report.txt/deep/x.log")]
+fn given_ignored_thing_on_the_way_to_a_file_when_going_back_then_nothing_is_touched(
+    #[case] put: fn(&World),
+    #[case] named: &str,
+) {
+    // Given
+    let world = World::new();
+    write(&world.web("out/report.txt"), "mine\n");
+    let then = world.save(0);
+    std::fs::remove_dir_all(world.web("out")).unwrap();
+    write(&world.main.join(".git/info/exclude"), "out\n*.log\n");
+    put(&world);
+    let now = world.save(1);
+    let before = walk(&world.tree.join("packages"));
+
+    // When
+    let refused = world.back(&now, &then).unwrap_err().to_string();
+
+    // Then
+    assert_eq!(refused, format!("{named} is there and is not in any checkpoint; move it away first"));
+    assert_eq!(walk(&world.tree.join("packages")), before);
+}
+
+#[test]
+fn given_turn_that_made_a_folder_of_a_file_when_going_back_and_forth_then_both_come_back() {
+    // Given
+    let world = World::new();
+    let then = world.save(0);
+    std::fs::remove_file(world.web("a.txt")).unwrap();
+    write(&world.web("a.txt/new.txt"), "theirs\n");
+    let now = world.save(1);
+
+    // When
+    world.back(&now, &then).unwrap();
+    let first = world.text("packages/web/a.txt");
+    let stores = [world.stores[0].as_path(), world.stores[1].as_path()];
+    git_adapter().bring_back(&world.place(), stores, &then, &now).unwrap();
+
+    // Then
+    assert_eq!(first.as_deref(), Some("a\n"));
+    assert_eq!(world.text("packages/web/a.txt/new.txt").as_deref(), Some("theirs\n"));
+}
+
+#[test]
+fn given_files_that_were_too_large_before_the_turn_when_going_back_then_they_stay_as_they_are_now() {
+    // Given
+    let world = World::new();
+    let grow = |name: &str, size: u64| std::fs::File::create(world.web(name)).unwrap().set_len(size).unwrap();
+    grow("b.txt", (32 << 20) + 1);
+    grow("data.csv", (5 << 20) + 1);
+    let then = world.save(0);
+    write(&world.web("a.txt"), "theirs\n");
+    write(&world.web("b.txt"), "smaller\n");
+    write(&world.web("data.csv"), "smaller, too\n");
+    let now = world.save(1);
+
+    // When
+    let changed = world.back(&now, &then).unwrap();
+
+    // Then
+    let names: Vec<_> = changed.iter().map(|file| file.path.shown()).collect();
+    assert_eq!(names, ["packages/web/a.txt"]);
+    let texts = ["a.txt", "b.txt", "data.csv"].map(|name| world.text(&format!("packages/web/{name}")).unwrap());
+    assert_eq!(texts, ["a\n", "smaller\n", "smaller, too\n"]);
+}
+
+#[test]
+fn given_committed_file_that_is_closed_to_others_when_it_comes_back_then_it_is_closed() {
+    // Given
+    let world = World::new();
+    std::fs::set_permissions(world.web("a.txt"), PermissionsExt::from_mode(0o600)).unwrap();
+    let then = world.save(0);
+    std::fs::remove_file(world.web("a.txt")).unwrap();
+    let now = world.save(1);
+
+    // When
+    world.back(&now, &then).unwrap();
+
+    // Then
+    assert_eq!(world.web("a.txt").metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]

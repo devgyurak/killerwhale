@@ -8,7 +8,7 @@ use gpui::{
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::checkpoint::{Checkpoint, Moment};
 use kw_core::id::WorkspaceId;
-use kw_core::path::FileName;
+use kw_core::path::{FileName, one_line};
 
 use crate::dialogs::Modal;
 use crate::shell::Shell;
@@ -26,6 +26,10 @@ pub(crate) struct TurnsForm {
     chosen: Option<u32>,
     /// What would be different. None while the daemon looks.
     files: Option<Vec<FileName>>,
+    /// Too large to be kept, so they stay as they are.
+    staying: Vec<FileName>,
+    /// Why the last turn could not be kept.
+    trouble: Option<String>,
     /// The user has been told that nobody knows what an agent there does.
     is_sure: bool,
     is_busy: bool,
@@ -66,6 +70,8 @@ impl Shell {
             scroll: ScrollHandle::new(),
             chosen: None,
             files: None,
+            staying: Vec::new(),
+            trouble: None,
             is_sure: false,
             is_busy: false,
             error: None,
@@ -84,6 +90,7 @@ impl Shell {
                     Ok(_) => return,
                     Err(failure) => return open.fail(failure),
                 };
+                open.trouble = history.trouble;
                 let newest: Vec<_> = history.checkpoints.into_iter().rev().collect();
                 // Mostly the last turn is what somebody wants to undo.
                 let usual = newest.iter().find(|one| one.moment == Moment::Before).or(newest.first());
@@ -116,7 +123,7 @@ impl Shell {
                     return;
                 }
                 match preview {
-                    Ok(Reply::Rewound { files, .. }) => open.files = Some(files),
+                    Ok(Reply::Rewound { files, staying, .. }) => (open.files, open.staying) = (Some(files), staying),
                     Ok(_) => {}
                     Err(failure) => open.fail(failure),
                 }
@@ -180,7 +187,13 @@ impl Shell {
             (None, Some(_)) if open.error.is_none() => vec!["Comparing\u{2026}".to_owned()],
             (None, _) => Vec::new(),
         };
-        let result = result.into_iter().map(|line| plain(line).truncate());
+        let staying = open.files.as_ref().and(open.staying.first()).map(|first| {
+            let more = open.staying.len() - 1;
+            let more = if more > 0 { format!(" and {} more", count(more)) } else { String::new() };
+            format!("Too large to be kept, so unchanged: {}{more}", first.shown())
+        });
+        let trouble = open.trouble.as_ref().map(|why| format!("The last turn could not be kept: {}", one_line(why)));
+        let result = result.into_iter().chain(staying).map(|line| plain(line).truncate());
         let about = "Only files go back. Commits and what the agent remembers stay. \
                      The files as they are now are kept, so you can return to them.";
         let action = match (open.is_busy, open.is_sure) {
@@ -192,6 +205,7 @@ impl Shell {
             .when(open.checkpoints.is_none() && open.error.is_none(), |sheet| {
                 sheet.child(plain("Looking\u{2026}".into()))
             })
+            .children(trouble.map(plain))
             .when(is_empty, |sheet| sheet.child(plain("No turn of an agent has been kept here yet.".into())))
             .when(!is_empty, |sheet| {
                 sheet

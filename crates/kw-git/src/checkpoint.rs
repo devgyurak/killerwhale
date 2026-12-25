@@ -1,12 +1,13 @@
 //! Keeps the files of a worktree in a folder outside of the repository, and brings them back.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kw_app::ports::{Checkpoints, GitError};
-use kw_core::checkpoint::Saved;
+use kw_core::checkpoint::{MOST_CLOSED, Saved};
 use kw_core::evidence::Changed;
 use kw_core::path::{CanonicalPath, FileName};
 
@@ -33,7 +34,7 @@ const TAKING: &[&str] = &[
 
 /// An index of ours with all files as they are now.
 struct Capture {
-    _scratch: tempfile::TempDir,
+    scratch: tempfile::TempDir,
     index: PathBuf,
     saved: Saved,
     /// A file is not older than the index, by the seconds that git goes by. Git would compare it by its content, for which it
@@ -111,20 +112,89 @@ impl Aside<'_> {
         let add = ["add", "--all", "--pathspec-file-nul", "--pathspec-from-file"];
         self.git.ok(self.call(&index, TAKING, &add).arg(&list))?;
         let tree = text(&self.git.ok(self.call(&index, TAKING, &["write-tree"]))?);
-        let closed = records(&new).chain(records(&changed)).map(record_path);
-        let closed = closed.filter_map(|path| {
+        // Also of files that are committed: git would bring them back open to everybody.
+        let all = self.git.ok(self.call(&index, &[], &["ls-files", "-z"]))?;
+        let closed = records(&all).map(record_path).filter_map(|path| {
             let mode = mode_at(&self.worktree.join(&path)).filter(|mode| is_closed(*mode))?;
             Some((FileName(path), mode))
         });
-        let closed = closed.collect();
+        let mut closed: Vec<_> = closed.take(MOST_CLOSED + 1).collect();
+        let is_closed = closed.len() > MOST_CLOSED;
+        if is_closed {
+            closed.clear();
+        }
         // Folders in the list are other repositories, which nobody expects to go back.
         let omitted = omitted.into_iter().filter(|path| !path.as_os_str().as_bytes().ends_with(b"/"));
-        let saved = Saved { head, tree, omitted: omitted.map(FileName).collect(), closed };
+        let saved = Saved { head, tree, omitted: omitted.map(FileName).collect(), closed, is_closed };
         let taken = seconds_of(&index).unwrap_or_default();
         let mut own = records(&new).chain(records(&changed)).map(record_path);
         let is_fresh = own.any(|path| seconds_of(&self.worktree.join(path)).is_some_and(|time| time >= taken));
-        Ok(Capture { _scratch: scratch, index, saved, is_fresh })
+        Ok(Capture { scratch, index, saved, is_fresh })
     }
+
+    /// The tree of a checkpoint, with `staying` as they are now.
+    fn goal(
+        &self,
+        capture: &Capture,
+        other: &Path,
+        tree: &str,
+        staying: &BTreeSet<FileName>,
+    ) -> Result<String, GitError> {
+        if staying.is_empty() {
+            return Ok(tree.to_owned());
+        }
+        let index = capture.scratch.path().join("goal");
+        let call = |command: &[&str]| {
+            self.call(&index, &[], command).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", other.join("objects"))
+        };
+        self.git.ok(call(&["read-tree", tree]))?;
+        let own = self.git.ok(self.call(&capture.index, &[], &["ls-files", "--stage", "-z"]))?;
+        let mut left: BTreeSet<_> = staying.iter().map(|name| name.0.clone()).collect();
+        let mut wanted = Vec::new();
+        for entry in records(&own) {
+            let Some(at) = entry.iter().position(|byte| *byte == b'\t') else { continue };
+            if left.remove(&record_path(&entry[at + 1..])) {
+                wanted.extend([entry, b"\0"].concat());
+            }
+        }
+        for path in left {
+            // Without a mode it is taken out, whatever object is named.
+            wanted.extend([format!("0 {tree}\t").as_bytes(), path.as_os_str().as_bytes(), b"\0"].concat());
+        }
+        let mut change = call(&["update-index", "-z", "--index-info"]);
+        change.input = Some(wanted);
+        self.git.ok(change)?;
+        self.git.ok(call(&["write-tree"])).map(|tree| text(&tree))
+    }
+}
+
+/// The first thing at a place where a file has to go, or on the way to it, that is not in `kept`. Git would delete what it
+/// ignores there.
+fn in_the_way(root: &Path, path: &Path, kept: &HashSet<PathBuf>) -> Result<Option<PathBuf>, GitError> {
+    let parents: Vec<_> = path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()).collect();
+    for parent in parents.into_iter().rev() {
+        match root.join(parent).symlink_metadata() {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return Ok((!kept.contains(parent)).then(|| parent.to_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed("look at a file")(e)),
+        }
+    }
+    let mut open = vec![path.to_owned()];
+    while let Some(path) = open.pop() {
+        match root.join(&path).symlink_metadata() {
+            Ok(found) if found.is_dir() => {
+                for entry in std::fs::read_dir(root.join(&path)).map_err(failed("look at a folder"))? {
+                    open.push(path.join(entry.map_err(failed("look at a folder"))?.file_name()));
+                }
+            }
+            Ok(_) if !kept.contains(&path) => return Ok(Some(path)),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed("look at a file")(e)),
+        }
+    }
+    Ok(None)
 }
 
 impl Checkpoints for SystemGit {
@@ -162,7 +232,6 @@ impl Checkpoints for SystemGit {
         then: &Saved,
     ) -> Result<Vec<Changed>, GitError> {
         let place = worktree.as_path();
-        let changes = self.between(worktree, [stores[1], stores[0]], &now.tree, &then.tree)?;
         let aside = Aside { git: self, worktree: place, store: stores[0] };
         let mut capture = aside.capture()?;
         if capture.is_fresh {
@@ -172,33 +241,35 @@ impl Checkpoints for SystemGit {
         if capture.saved.tree != now.tree {
             return Err(GitError::Refused("somebody is changing files there; try again".into()));
         }
+        let goal = aside.goal(&capture, stores[1], &then.tree, &then.staying(now))?;
+        let changes = self.between(worktree, [stores[1], stores[0]], &now.tree, &goal)?;
         let kept = self.ok(aside.call(&capture.index, &[], &["ls-files", "-z"]))?;
-        let kept: std::collections::HashSet<_> = records(&kept).map(record_path).collect();
-        for file in changes.iter().filter(|file| !file.is_gone && !kept.contains(&file.path.0)) {
-            // Git would write over files that it ignores.
-            if place.join(&file.path.0).symlink_metadata().is_ok() {
-                let name = file.path.shown();
+        let kept: HashSet<_> = records(&kept).map(record_path).collect();
+        for file in changes.iter().filter(|file| !file.is_gone) {
+            if let Some(path) = in_the_way(place, &file.path.0, &kept)? {
+                let name = FileName(path).shown();
                 let message = format!("{name} is there and is not in any checkpoint; move it away first");
                 return Err(GitError::Refused(message));
             }
         }
+        let closed: HashMap<_, _> = then.closed.iter().map(|(name, mode)| (name, *mode)).collect();
         let modes: Vec<_> = changes
             .iter()
             .filter(|file| !file.is_gone)
             .map(|file| {
                 let path = place.join(&file.path.0);
-                let known = then.closed.iter().find(|(closed, _)| *closed == file.path).map(|(_, mode)| *mode);
+                let known = closed.get(&file.path).copied().or(then.is_closed.then_some(0o600));
                 (known.or_else(|| mode_at(&path).filter(|mode| is_closed(*mode))), path)
             })
             .collect();
         // Reads all that is going to be written. Git deletes the old files first, and only then notices that the repository has
         // cleaned up what a checkpoint had in common with it.
         let read = ["diff-tree", "-r", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", "-z"];
-        let read = aside.call(&capture.index, &[], &read).args(&[&now.tree, &then.tree, "--"]);
+        let read = aside.call(&capture.index, &[], &read).args(&[&now.tree, &goal, "--"]);
         let read = self.ok(read.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[1].join("objects")));
         read.map_err(|_| GitError::Refused("git has cleaned up files of this checkpoint".into()))?;
         // Git checks each file again before it writes, and changes none when one is not as in the index.
-        let read = aside.call(&capture.index, &[], &["read-tree", "-m", "-u", &now.tree, &then.tree]);
+        let read = aside.call(&capture.index, &[], &["read-tree", "-m", "-u", &now.tree, &goal]);
         self.ok(read.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[1].join("objects")))?;
         for (mode, path) in modes {
             if let Some((mode, now)) = mode.zip(mode_at(&path)) {

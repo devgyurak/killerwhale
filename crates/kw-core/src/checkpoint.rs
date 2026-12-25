@@ -1,5 +1,7 @@
 //! How the files of a worktree were before and after the turns of its agents.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Activity, AgentKind};
@@ -11,6 +13,8 @@ use crate::project::Millis;
 pub const BATCH: u32 = 25;
 /// So between 50 and 75 are kept.
 const BATCHES: u32 = 3;
+/// Files closed to others whose modes are noted one by one.
+pub const MOST_CLOSED: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +38,16 @@ pub struct Saved {
     /// Files that others may not read, with their mode. Git does not keep that.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<(FileName, u32)>,
+    /// More than `MOST_CLOSED` are closed, so all that come back are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_closed: bool,
+}
+
+impl Saved {
+    /// Files that nobody touches when going back from `now` to this: one of the two does not have them.
+    pub fn staying(&self, now: &Self) -> BTreeSet<FileName> {
+        self.omitted.iter().chain(&now.omitted).cloned().collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,12 +84,15 @@ pub struct History {
     pub workspace: WorkspaceId,
     pub next: u32,
     pub checkpoints: Vec<Checkpoint>,
+    /// Why the files were not kept at the last turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
 }
 
 impl History {
     pub fn new(workspace: WorkspaceId) -> Self {
         // One for "none" is left.
-        Self { workspace, next: 1, checkpoints: Vec::new() }
+        Self { workspace, next: 1, checkpoints: Vec::new(), trouble: None }
     }
 
     pub fn get(&self, number: u32) -> Option<&Checkpoint> {

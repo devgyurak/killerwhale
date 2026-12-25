@@ -961,7 +961,7 @@ impl Engine {
                 Reply::Done
             }
             Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
-            Request::HandOver { agent, to, is_sure } => Reply::Session(self.hand_over(caller, &agent, to, is_sure)?),
+            Request::HandOver { agent, to, accepted } => Reply::Session(self.hand_over(caller, &agent, to, &accepted)?),
             Request::TurnComebacks { is_on } => {
                 self.turn_comebacks(caller, is_on)?;
                 Reply::Done
@@ -972,13 +972,14 @@ impl Engine {
             }
             Request::ShowTurns { workspace } => Reply::Turns(self.show_turns(&workspace)?),
             Request::PreviewRewind { workspace, to } => {
-                let files = self.preview_rewind(&workspace, to)?;
-                Reply::Rewound { undo: None, files: files.into_iter().map(|file| file.path).collect() }
+                let changes = self.preview_rewind(&workspace, to)?;
+                let files = changes.files.into_iter().map(|file| file.path).collect();
+                Reply::Rewound { undo: None, files, staying: changes.staying }
             }
             Request::Rewind { workspace, to, is_sure } => {
                 let done = self.rewind(caller, &workspace, to, is_sure)?;
-                let files = done.files.into_iter().map(|file| file.path).collect();
-                Reply::Rewound { undo: Some(done.undo), files }
+                let files = done.changes.files.into_iter().map(|file| file.path).collect();
+                Reply::Rewound { undo: Some(done.undo), files, staying: done.changes.staying }
             }
             Request::ShowCheck { workspace } => Reply::Check(Box::new(self.show_check(&workspace)?)),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
