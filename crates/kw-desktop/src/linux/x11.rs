@@ -9,10 +9,11 @@ use kw_app::computer::Gesture;
 use kw_core::computer::keys::{Chord, Key, Modifier};
 use kw_core::computer::{Button, Code, Direction, Point, Rect, Refusal};
 use x11rb::connection::Connection as _;
+use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _,
-    EventMask, GrabMode, GrabStatus, ImageFormat, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask,
-    MOTION_NOTIFY_EVENT, MapState, StackMode, Window,
+    CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    KeyButMask, MOTION_NOTIFY_EVENT, MapState, PropMode, StackMode, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -32,6 +33,8 @@ const LAST_KEY: Duration = Duration::from_secs(40);
 /// Turns of the wheel for one page.
 const TURNS: f64 = 5.0;
 const DEEPEST: usize = 6;
+/// In milliseconds. Long enough that it does not come while the server is slow.
+const NOT_YET: u32 = 10 * 60 * 1000;
 
 pub(super) struct X11 {
     server: RustConnection,
@@ -294,19 +297,42 @@ impl X11 {
 
     /// A menu, a locked screen, or a question for a password takes all keys, whichever window is in front.
     fn check_keyboard(&self) -> Result<(), Refusal> {
-        let now = x11rb::CURRENT_TIME;
-        // Taking the keyboard for another window would tell this one that it has lost the focus, and some fields end
-        // when they do.
-        let focus = self.server.get_input_focus().map_err(failed)?.reply().map_err(failed)?.focus;
-        let window = if focus <= u32::from(InputFocus::POINTER_ROOT) { self.root } else { focus };
-        let grab = self.server.grab_keyboard(false, window, now, GrabMode::ASYNC, GrabMode::ASYNC);
-        let status = grab.map_err(failed)?.reply().map_err(failed)?.status;
-        if status != GrabStatus::SUCCESS {
-            let message = "another program has taken the keyboard, such as a menu or a question for a password";
-            return Err(Refusal::new(Code::WindowNotFocused, message));
+        // Taking it, even for a moment, would tell the window that it has lost the focus, and some fields end when they
+        // do. The server refuses a time that has not come yet, but says first when somebody else has the keyboard.
+        let later = self.time()?.wrapping_add(NOT_YET).max(1);
+        let grab = self.server.grab_keyboard(false, self.root, later, GrabMode::ASYNC, GrabMode::ASYNC);
+        match grab.map_err(failed)?.reply().map_err(failed)?.status {
+            GrabStatus::INVALID_TIME => Ok(()),
+            // Not by the servers we know.
+            GrabStatus::SUCCESS => {
+                self.server.ungrab_keyboard(x11rb::CURRENT_TIME).map_err(failed)?;
+                self.sync()
+            }
+            _ => {
+                let message = "another program has taken the keyboard, such as a menu or a question for a password";
+                Err(Refusal::new(Code::WindowNotFocused, message))
+            }
         }
-        self.server.ungrab_keyboard(now).map_err(failed)?;
-        self.sync()
+    }
+
+    /// Of the server, which it tells only with an event. So a window that nobody sees gets a new property.
+    fn time(&self) -> Result<u32, Refusal> {
+        let window = self.server.generate_id().map_err(failed)?;
+        let hears = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        let kind = WindowClass::INPUT_ONLY;
+        self.server.create_window(0, window, self.root, -1, -1, 1, 1, 0, kind, 0, &hears).map_err(failed)?;
+        let (name, text) = (AtomEnum::WM_NAME, AtomEnum::STRING);
+        self.server.change_property(PropMode::REPLACE, window, name, text, 8, 0, &[]).map_err(failed)?;
+        self.server.destroy_window(window).map_err(failed)?;
+        self.sync()?;
+        while let Some(event) = self.server.poll_for_event().map_err(failed)? {
+            if let Event::PropertyNotify(told) = event
+                && told.window == window
+            {
+                return Ok(told.time);
+            }
+        }
+        Err(failed("it does not tell the time"))
     }
 
     /// Whether anybody has copied something.

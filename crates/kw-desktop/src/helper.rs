@@ -150,7 +150,7 @@ fn is_picture(name: &OsStr) -> bool {
 }
 
 /// Makes the folder for pictures, readable for the user only, and removes old ones. Files of others in it stay, and so
-/// does who can read them. Each picture is readable for the user only in any case.
+/// does who can read them, unless all are hidden. Each picture is readable for the user only in any case.
 fn prepare(folder: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     if !fs::symlink_metadata(folder)?.is_dir() {
@@ -177,10 +177,13 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
 /// Answers questions until nobody asks any more. Must run on the main thread, which macOS tells about applications.
 pub fn serve<D: Desktop>(desktop: D, clock: Arc<dyn Clock>, ids: Arc<dyn Ids>, folder: &Path) -> std::io::Result<()> {
     // The daemon does not see what goes wrong here, except in an answer.
-    let unusable = prepare(folder).err().map(|why| {
-        let message = format!("computer use cannot keep its pictures in {}: {why}", folder.display());
-        Refusal::new(Code::UnsupportedCapability, message)
-    });
+    let unusable = || {
+        prepare(folder).err().map(|why| {
+            let message = format!("computer use cannot keep its pictures in {}: {why}", folder.display());
+            Refusal::new(Code::NotReady, message)
+        })
+    };
+    let mut trouble = unusable();
     let mut computer = Computer::new(desktop, clock, ids, folder.to_owned());
     let (asked, questions) = channel();
     std::thread::spawn(move || {
@@ -195,10 +198,16 @@ pub fn serve<D: Desktop>(desktop: D, clock: Arc<dyn Clock>, ids: Arc<dyn Ids>, f
     let mut output = std::io::stdout().lock();
     while let Ok(line) = questions.recv_timeout(IDLE) {
         let answer = match serde_json::from_slice::<Question<Ask>>(&line) {
-            Ok(question) => match &unusable {
-                Some(why) => Err(why.clone()),
-                None => computer.answer(&question.scope, question.ask),
-            },
+            Ok(question) => {
+                if trouble.is_some() {
+                    // The user may have dealt with it meanwhile.
+                    trouble = unusable();
+                }
+                match &trouble {
+                    Some(why) => Err(why.clone()),
+                    None => computer.answer(&question.scope, question.ask),
+                }
+            }
             Err(e) => Err(Refusal::new(Code::InvalidArgument, format!("not a question: {e}"))),
         };
         let mut answer = serde_json::to_vec(&answer)?;

@@ -11,12 +11,17 @@ use kw_core::computer::{
 };
 
 use super::{Aim, Aimed, Computer, Desktop, FieldText, Gesture, LIMITS, Snapshot, name_of, not_in_snapshot};
+use kw_core::project::Millis;
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// How often to look whether something has happened: for a value, for an effect anywhere, and for typed text.
 const VALUE_POLLS: u32 = 5;
 const EFFECT_POLLS: u32 = 10;
 const TEXT_POLLS: u32 = 20;
+/// In milliseconds. An application can take many seconds for one answer, and the whole action has a minute.
+const LONGEST_POLLING: Millis = 5_000;
+/// Reading a window that takes longer than this is not done again and again.
+const SLOW: Millis = 2_000;
 const MOST_CLICKS: u8 = 3;
 const MOST_PAGES: f64 = 100.0;
 /// Of text for one action.
@@ -171,11 +176,19 @@ impl<D: Desktop> Doing<'_, D> {
         Aim { pid: self.aimed.app.pid, window: &self.aimed.window, is_in_front: self.aimed.was_restored }
     }
 
+    fn now(&self) -> Millis {
+        self.computer.clock.now()
+    }
+
     /// Asks again and again until there is an answer.
     fn poll<T>(&self, times: u32, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
+        let started = self.now();
         for _ in 0..times {
             if let Some(answer) = ask() {
                 return Some(answer);
+            }
+            if self.now().saturating_sub(started) > LONGEST_POLLING {
+                return None;
             }
             self.computer.clock.wait(POLL);
         }
@@ -270,7 +283,8 @@ impl<D: Desktop> Doing<'_, D> {
         if !node.can_press {
             return Ok(None);
         }
-        let before = self.look_of_app();
+        let started = self.now();
+        let before = self.look_of_app().filter(|_| self.now().saturating_sub(started) <= SLOW);
         self.desktop().press(node.element)?;
         if node.kind.is_toggle() {
             let state = |node: &Node| (node.value.clone(), node.is_selected, node.is_expanded);
@@ -296,8 +310,10 @@ impl<D: Desktop> Doing<'_, D> {
         let Some(before) = before else { return doubt(Doubt::AccessibilityActionUnasserted) };
         // A window that cannot be read any more was closed, which is an effect as well.
         let has_changed = || (self.look_of_app().as_ref() != Some(before)).then_some(());
+        let started = self.now();
         let is_seen = self.poll(EFFECT_POLLS, has_changed).is_some();
-        doubt(if is_seen { Doubt::AccessibilityActionUnasserted } else { Doubt::SuspectedNoop })
+        let is_cut_short = self.now().saturating_sub(started) > LONGEST_POLLING;
+        doubt(if is_seen || is_cut_short { Doubt::AccessibilityActionUnasserted } else { Doubt::SuspectedNoop })
     }
 
     fn on_screen(&self, point: Point) -> Result<Point, Refusal> {

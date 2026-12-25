@@ -27,6 +27,8 @@ pub enum Code {
     ScreenshotFailed,
     AccessibilityError,
     WaitTimeout,
+    /// Something of killerwhale itself is in the way.
+    NotReady,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -131,6 +133,7 @@ impl Refusal {
                 "Run `kw computer capabilities --json` to see whether this desktop can be used.",
                 "Do not repeat the same action while nothing has changed.",
             ],
+            Code::NotReady => &["Tell the user what the message says. It works again once that is done."],
             Code::WaitTimeout => &[
                 "Run `kw computer get-app-state --app <app> --json` to see what the app shows now.",
                 "Wait again only if it is still working. Otherwise wait for text that the tree really shows.",

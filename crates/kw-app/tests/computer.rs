@@ -6,7 +6,7 @@ mod support;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,6 +64,9 @@ struct World {
     has_pictures: bool,
     kept: HashSet<u64>,
     log: Vec<String>,
+    /// What happens each time a window is read, and why it cannot be.
+    reading: Option<Box<dyn Fn() + Send>>,
+    unreadable: Option<Refusal>,
 }
 
 const EDITOR: u32 = 10;
@@ -128,6 +131,8 @@ impl Default for World {
             has_pictures: true,
             kept: HashSet::new(),
             log: Vec::new(),
+            reading: None,
+            unreadable: None,
         }
     }
 }
@@ -232,6 +237,8 @@ impl Desktop for Fake {
 
     fn read(&self, _: u32, window: &Window, root: Option<u64>, _: Limits) -> Result<Reading, Refusal> {
         let world = self.0.lock().unwrap();
+        world.reading.iter().for_each(|happens| happens());
+        world.unreadable.clone().map_or(Ok(()), Err)?;
         let is_second = window.id == Some(2) && !world.others.is_empty();
         let mut nodes = if is_second { world.others.clone() } else { world.nodes.clone() };
         nodes[0].title = Some(window.title.clone());
@@ -559,8 +566,13 @@ fn given_names_with_control_characters_when_something_is_refused_then_the_refusa
     assert_eq!(unknown.message, "element 1 has no action `hide`; it has: show all");
 }
 
-#[test]
-fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_still_the_last() {
+#[rstest]
+#[case::unknown_element(Some(99), None)]
+#[case::it_does_not_answer(None, Some(Refusal::new(Code::ActionTimeout, "it does not answer")))]
+fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_still_the_last(
+    #[case] element: Option<usize>,
+    #[case] unreadable: Option<Refusal>,
+) {
     // Given
     let mut bench = Bench::new();
     let look = |id, element| Ask::State {
@@ -569,7 +581,9 @@ fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_s
     };
     bench.computer.answer("agent", look(1, None)).unwrap();
     bench.computer.answer("agent", look(2, None)).unwrap();
-    bench.computer.answer("agent", look(1, Some(99))).unwrap_err();
+    bench.world.lock().unwrap().unreadable = unreadable;
+    bench.computer.answer("agent", look(1, element)).unwrap_err();
+    bench.world.lock().unwrap().unreadable = None;
 
     // When
     let refusal = bench.act_in_front(click(1)).unwrap_err();
@@ -577,6 +591,22 @@ fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_s
     // Then
     assert_eq!(refusal.code, Code::WindowStale);
     assert!(refusal.message.contains("--window-id"), "{refusal}");
+}
+
+#[test]
+fn given_window_that_cannot_be_read_for_a_moment_when_acting_then_the_indexes_are_still_known() {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().unreadable = Some(Refusal::new(Code::ActionTimeout, "it does not answer"));
+    bench.look(Look::default()).unwrap_err();
+    bench.world.lock().unwrap().unreadable = None;
+
+    // When
+    let state = bench.act(click(1));
+
+    // Then
+    assert!(state.is_ok(), "{state:?}");
+    assert_eq!(bench.log(), ["press 2"]);
 }
 
 #[test]
@@ -745,6 +775,38 @@ fn given_button_when_clicked_then_it_is_pressed_without_the_pointer(
         (Way::Accessibility, Delivery::Background, DOUBT(doubt))
     );
     assert_eq!(bench.log(), ["press 2"]);
+}
+
+/// Each reading takes this long, except the first ones.
+fn slow(clock: Arc<Waits>, takes: u64, quick: u32) -> Box<dyn Fn() + Send> {
+    let done = AtomicU32::new(0);
+    Box::new(move || {
+        if done.fetch_add(1, Ordering::SeqCst) >= quick {
+            clock.0.fetch_add(takes, Ordering::SeqCst);
+        }
+    })
+}
+
+/// The daemon ends everything after a minute, and then nobody knows what has happened.
+#[rstest]
+#[case::always(15_000, 0, 30_000)]
+#[case::since_it_was_clicked(3_000, 1, 11_000)]
+fn given_application_that_answers_slowly_when_clicked_then_it_is_not_asked_again_and_again(
+    #[case] takes: u64,
+    #[case] quick: u32,
+    #[case] longest: u64,
+) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().reading = Some(slow(bench.clock.clone(), takes, quick));
+    let before = bench.clock.now();
+
+    // When
+    let (_, verification) = told(bench.act(click(1)));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
+    assert!(bench.clock.now() - before <= longest, "it took {} ms", bench.clock.now() - before);
 }
 
 #[test]

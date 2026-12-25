@@ -67,7 +67,7 @@ fn given_key_that_ends_an_app_when_pressing_it_then_it_is_refused_with_next_step
 
 /// The process has no other way to tell what is wrong than in an answer.
 #[test]
-fn given_link_in_the_place_of_the_pictures_when_asking_then_the_answer_says_what_is_wrong() {
+fn given_link_in_the_place_of_the_pictures_when_asking_then_the_answer_says_so_until_it_is_gone() {
     // Given
     let world = World::new();
     std::fs::create_dir_all(world.path("elsewhere")).unwrap();
@@ -76,10 +76,13 @@ fn given_link_in_the_place_of_the_pictures_when_asking_then_the_answer_says_what
 
     // When
     let output = world.run("app", &["--json", "computer", "capabilities"]);
+    std::fs::remove_file(world.path("kw/computer")).unwrap();
+    let after = world.run("app", &["--json", "computer", "capabilities"]);
 
     // Then
+    assert!(after.status.success(), "{after:?}");
     let refusal: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!((&refusal["code"], &refusal["may_have_happened"]), (&"unsupported_capability".into(), &false.into()));
+    assert_eq!((&refusal["code"], &refusal["may_have_happened"]), (&"not_ready".into(), &false.into()));
     assert!(refusal["message"].as_str().unwrap().contains("it is a link"), "{refusal}");
 }
 

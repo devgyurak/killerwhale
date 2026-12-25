@@ -55,16 +55,24 @@ struct Bench {
 }
 
 fn start(program: &str, title: &str) -> Sample {
+    start_with(program, title, &[])
+}
+
+fn start_with(program: &str, title: &str, environment: &[(&str, &str)]) -> Sample {
     let file = format!("{}/tests/samples/{program}.py", env!("CARGO_MANIFEST_DIR"));
     let mut command = Command::new("python3");
-    Sample(command.arg(file).arg(title).stdout(Stdio::null()).spawn().unwrap())
+    Sample(command.arg(file).arg(title).envs(environment.iter().copied()).stdout(Stdio::null()).spawn().unwrap())
 }
 
 fn bench(program: &str) -> Bench {
+    bench_of(start(program, "Sample"))
+}
+
+fn bench_of(sample: Sample) -> Bench {
     let folder = tempfile::tempdir().unwrap();
     let ids = Arc::new(Numbers(AtomicU32::new(0)));
     let computer = Computer::new(System::default(), Arc::new(Real), ids, folder.path().to_owned());
-    let mut bench = Bench { computer, _folder: folder, sample: start(program, "Sample") };
+    let mut bench = Bench { computer, _folder: folder, sample };
     let pid = bench.sample.0.id();
     bench.until(|bench| bench.window_of(pid).is_some_and(|window| window.is_main));
     bench
@@ -218,10 +226,15 @@ fn given_canvas_that_only_hears_keys_when_typing_then_every_character_arrives_an
     assert!(keyboard() == before, "the keys mean something else now");
 }
 
-#[test]
-fn given_cell_that_is_edited_until_it_loses_the_focus_when_typing_then_the_editing_goes_on() {
+/// Programs of GTK 2 and older hear of the focus in another way than newer ones.
+#[rstest]
+#[case::new_events(&[])]
+#[case::events_of_old_programs(&[("GDK_CORE_DEVICE_EVENTS", "1")])]
+fn given_cell_that_is_edited_until_it_loses_the_focus_when_typing_then_the_editing_goes_on(
+    #[case] environment: &[(&str, &str)],
+) {
     // Given
-    let mut bench = bench("cells");
+    let mut bench = bench_of(start_with("cells", "Sample", environment));
     bench.until(|bench| bench.look(Look::default()).tree.contains("label editing"));
 
     // When
@@ -231,6 +244,28 @@ fn given_cell_that_is_edited_until_it_loses_the_focus_when_typing_then_the_editi
     // Then
     assert!(typed.tree.contains("label editing"), "{}", typed.tree);
     assert!(ended.tree.contains("label wrote Ada"), "{}", ended.tree);
+}
+
+/// What is on the clipboard. Empty when nothing is.
+fn copied() -> String {
+    let read = Command::new("xclip").args(["-selection", "clipboard", "-o"]).output().unwrap();
+    String::from_utf8(read.stdout).unwrap()
+}
+
+#[test]
+fn given_text_on_the_clipboard_when_pasting_another_one_then_the_first_is_there_again() {
+    // Given
+    let mut bench = bench("gtk3");
+    let copy = "printf 'of the user' | xclip -selection clipboard -i >/dev/null 2>&1";
+    assert!(Command::new("sh").args(["-c", copy]).status().unwrap().success());
+    let before = copied();
+
+    // When
+    let state = bench.try_to(Act::Paste { text: "Ada".to_owned() }, true).unwrap();
+
+    // Then
+    assert!(state.tree.contains("Ada"), "{}", state.tree);
+    assert_eq!((before.as_str(), copied().as_str()), ("of the user", "of the user"));
 }
 
 #[test]

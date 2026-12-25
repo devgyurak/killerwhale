@@ -29,8 +29,10 @@ const ABOUT: &[&str] = &[
     "INSERT_SELECTION",
     "INSERT_PROPERTY",
     "LENGTH",
+    "LIST_LENGTH",
     "HOSTNAME",
     "HOST_NAME",
+    "IP_ADDRESS",
     "USER",
     "CLASS",
     "NAME",
@@ -146,8 +148,9 @@ mod tests {
     #[rstest]
     #[case::text("TARGETS\nTIMESTAMP\nUTF8_STRING\nSTRING\n", true)]
     #[case::text_of_gtk("TIMESTAMP\nTARGETS\nMULTIPLE\nSAVE_TARGETS\nUTF8_STRING\nGTK_TEXT_BUFFER_CONTENTS\n", true)]
+    // What xterm offers: button.c of xterm and CvtStdSel.c of libXmu.
     #[case::text_of_an_old_program(
-        "TARGETS\nTIMESTAMP\nLENGTH\nDELETE\nHOSTNAME\nUSER\nCLASS\nNAME\nCLIENT_WINDOW\nSTRING\n",
+        "UTF8_STRING\nTEXT\nCOMPOUND_TEXT\nSTRING\nLENGTH\nLIST_LENGTH\nTIMESTAMP\nHOSTNAME\nIP_ADDRESS\nUSER\nCLASS\nNAME\nCLIENT_WINDOW\nOWNER_OS\nTARGETS\n",
         true
     )]
     #[case::picture("TARGETS\nimage/png\n", false)]

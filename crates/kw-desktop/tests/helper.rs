@@ -20,22 +20,19 @@ struct Setup {
 
 /// A shell script takes the part of the process.
 fn setup(script: &str) -> Setup {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("fake");
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&program).unwrap();
-    std::io::Write::write_all(
-        &mut &file,
-        format!("#!/bin/sh\necho started >> '{}/log'\n{script}\n", folder.path().display()).as_bytes(),
-    )
-    .unwrap();
-    drop(file);
+    let text = format!("#!/bin/sh\necho started >> '{}/log'\n{script}\n", folder.path().display());
+    // Another program writes it. Linux runs no file that is open for writing, and a process that another test starts
+    // right now would have ours open for a moment.
+    let write = r#"printf %s "$1" > "$2" && chmod 700 "$2""#;
+    let written = Command::new("/bin/sh").args(["-c", write, "sh", &text]).arg(&program).status().unwrap();
+    assert!(written.success());
     Setup { folder, program }
 }
 
 impl Setup {
     fn helper(&self, patience: Duration) -> Helper {
-        // Through a shell, so that nobody runs a file that another thread may still have open for writing.
         Helper::with_patience(self.program.clone(), self.folder.path().join("pictures"), patience)
     }
 
