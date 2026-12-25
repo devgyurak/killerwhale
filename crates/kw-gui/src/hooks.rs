@@ -1,0 +1,252 @@
+//! Lets agents report what they do, which most of them only do with hooks in their settings.
+//!
+//! Those settings are the user's, so nothing is changed without a click or Enter on a button that names the file.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div,
+};
+use kw_app::api::{Reply, Request};
+use kw_core::agent::{AgentHooks, AgentKind, HookState};
+
+use crate::assets::{icon, icon_of};
+use crate::dialogs::Modal;
+use crate::shell::Shell;
+use crate::theme::{self, Palette, dp};
+
+/// What is known about the hooks of the agents.
+#[derive(Default)]
+pub(crate) struct Reports {
+    /// None until the daemon has told. Empty when it could not.
+    known: Option<Vec<AgentHooks>>,
+    last: Change,
+}
+
+#[derive(Default)]
+enum Change {
+    #[default]
+    Nothing,
+    Running,
+    Installed(AgentKind),
+    Failed(AgentKind, String),
+}
+
+impl Reports {
+    pub(crate) fn are_known(&self) -> bool {
+        self.known.is_some()
+    }
+
+    pub(crate) fn is_changing(&self) -> bool {
+        matches!(self.last, Change::Running)
+    }
+
+    fn of(&self, kind: AgentKind) -> Option<&AgentHooks> {
+        self.known.iter().flatten().find(|hooks| hooks.kind == kind)
+    }
+
+    /// Of an agent that only reports with hooks, and has none yet.
+    pub(crate) fn missing(&self, kind: AgentKind) -> Option<&AgentHooks> {
+        self.of(kind).filter(|hooks| !kind.reports_by_itself() && hooks.state != Ok(HookState::Installed))
+    }
+
+    fn problem(&self, kind: AgentKind) -> Option<&str> {
+        match &self.last {
+            Change::Failed(failed, why) if *failed == kind => Some(why),
+            _ => self.of(kind)?.state.as_ref().err().map(String::as_str),
+        }
+    }
+
+    /// What the user has to do before hooks that were just installed work.
+    pub(crate) fn rest(&self, kind: AgentKind) -> Option<&'static str> {
+        let is_new = matches!(self.last, Change::Installed(installed) if installed == kind);
+        (is_new && kind == AgentKind::Codex)
+            .then_some("Installed. Codex runs them once you trust them: type /hooks in Codex.")
+    }
+}
+
+impl Shell {
+    pub(crate) fn show_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_plain(Modal::Hooks { chosen: 0 }, window, cx);
+        self.look_at_hooks(window, cx);
+    }
+
+    pub(crate) fn look_at_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.reports.is_changing() {
+            self.reports.last = Change::Nothing;
+        }
+        let hooks = self.store.read(cx).request(Request::Hooks, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let hooks = hooks.await;
+            // The window may be gone.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                match hooks {
+                    Ok(Reply::Hooks(known)) => shell.reports.known = Some(known),
+                    // Nothing is offered that nobody knows anything about.
+                    _ => drop(shell.reports.known.get_or_insert_default()),
+                }
+                shell.hooks_are_known(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn set_hooks(&mut self, kind: AgentKind, installed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reports.is_changing() {
+            return;
+        }
+        self.reports.last = Change::Running;
+        cx.notify();
+        let reply = self.store.read(cx).request(Request::SetHooks { kind, installed }, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let reply = reply.await;
+            // The window may be gone.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.reports.last = match reply {
+                    Ok(Reply::Hooks(changed)) => {
+                        let is_there = changed.iter().any(|hooks| hooks.state == Ok(HookState::Installed));
+                        let known = shell.reports.known.get_or_insert_default();
+                        for hooks in changed {
+                            match known.iter_mut().find(|known| known.kind == hooks.kind) {
+                                Some(known) => *known = hooks,
+                                None => known.push(hooks),
+                            }
+                        }
+                        if is_there { Change::Installed(kind) } else { Change::Nothing }
+                    }
+                    Ok(_) => Change::Failed(kind, "the daemon gave no answer".into()),
+                    Err(failure) => Change::Failed(kind, failure.message),
+                };
+                shell.hooks_were_set(kind, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Enter only installs. What takes something away wants a click.
+    pub(crate) fn accept_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::Hooks { chosen }) = self.modal else { return };
+        let hooks = self.reports.known.as_ref().and_then(|known| known.get(chosen));
+        if let Some(kind) = hooks.filter(|hooks| hooks.state != Ok(HookState::Installed)).map(|hooks| hooks.kind) {
+            self.set_hooks(kind, true, window, cx);
+        }
+    }
+
+    pub(crate) fn count_hooks(&self) -> usize {
+        self.reports.known.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Why it is worth it, and what is changed.
+    pub(crate) fn hooks_offer(&self, kind: AgentKind, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let name = kind.label();
+        let why = format!(
+            "Without hooks, {name} does not tell killerwhale when it works, needs you, or is done, so what you see here is only a guess."
+        );
+        let what = self.reports.of(kind).map(|hooks| {
+            format!("This adds entries to {}. Everything else in it stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out again.", hooks.file)
+        });
+        let column = div().flex().flex_col().gap(dp(10.0));
+        match self.reports.rest(kind) {
+            Some(rest) => column.child(rest),
+            None => column
+                .child(why)
+                .children(what.map(|what| div().text_color(palette.dim).child(what)))
+                .children(Self::problem(self.reports.problem(kind), palette)),
+        }
+    }
+
+    /// For whoever starts an agent that cannot report yet.
+    pub(crate) fn hooks_remark(&self, kind: AgentKind, cx: &Context<Self>) -> Option<Div> {
+        let palette = Palette::get(cx);
+        let row = div().flex().items_center().gap(dp(10.0)).text_color(palette.dim);
+        if let Some(rest) = self.reports.rest(kind) {
+            return Some(row.child(rest));
+        }
+        let missing = self.reports.missing(kind)?;
+        let text = format!(
+            "{} does not report what it does yet. Hooks in {} change that; everything else there stays.",
+            kind.label(),
+            missing.file
+        );
+        let label = if self.reports.is_changing() { "Installing\u{2026}" } else { "Install hooks" };
+        let button = self.button("install-hooks", label, false, cx);
+        let button = button.on_click(cx.listener(move |shell, _, window, cx| shell.set_hooks(kind, true, window, cx)));
+        let row = row.child(div().flex_1().min_w_0().text_size(theme::SMALL).child(text)).child(button);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(dp(6.0))
+                .child(row)
+                .children(Self::problem(self.reports.problem(kind), palette)),
+        )
+    }
+
+    pub(crate) fn hooks_sheet(&self, chosen: usize, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let rows = self.reports.known.iter().flatten().enumerate().map(|(at, hooks)| {
+            let kind = hooks.kind;
+            let is_there = hooks.state == Ok(HookState::Installed);
+            let state = match &hooks.state {
+                Ok(HookState::Installed) => "Reports what it does",
+                Ok(HookState::Outdated) => "From another version of killerwhale",
+                Ok(HookState::Missing) if kind.reports_by_itself() => "Reports when it was started here",
+                Ok(HookState::Missing) => "Does not report yet",
+                Err(_) => "Cannot be read",
+            };
+            let label = match hooks.state {
+                Ok(HookState::Installed) => "Remove",
+                Ok(HookState::Outdated) => "Update",
+                _ => "Install",
+            };
+            let is_busy = self.reports.is_changing();
+            let button = self.button("change", label, at == chosen && !is_there, cx);
+            let button = button.when(is_busy, |button| button.opacity(0.4)).on_click(cx.listener(
+                move |shell, _, window, cx| {
+                    if let Some(Modal::Hooks { chosen }) = &mut shell.modal {
+                        *chosen = at;
+                    }
+                    shell.set_hooks(kind, !is_there, window, cx);
+                },
+            ));
+            let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).truncate().child(text);
+            let about = div()
+                .flex_1()
+                .min_w_0()
+                .child(div().flex().gap(dp(8.0)).child(kind.label()).child(div().text_color(palette.dim).child(state)))
+                .child(small(hooks.file.clone()))
+                .children(self.reports.rest(kind).map(|rest| div().text_size(theme::SMALL).child(rest)))
+                .children(Self::problem(self.reports.problem(kind), palette));
+            div()
+                .id(("hooks", at))
+                .flex()
+                .items_center()
+                .gap(dp(10.0))
+                .px(dp(8.0))
+                .py(dp(6.0))
+                .rounded(theme::ROUND)
+                .when(at == chosen, |row| row.bg(palette.selected))
+                .child(icon(icon_of(kind), dp(16.0), palette.text))
+                .child(about)
+                .child(button)
+        });
+        let remark = match &self.reports.known {
+            None => Some("Looking at the settings of your agents\u{2026}"),
+            Some(known) if known.is_empty() => Some("The daemon could not tell. Is it from another version?"),
+            Some(_) => None,
+        };
+        let close = self.button("close", "Close", false, cx);
+        let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
+        Self::sheet("Hooks of agents")
+            .child(div().text_color(palette.dim).child(
+                "Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays.",
+            ))
+            .children(remark.map(|text| div().text_color(palette.faint).child(text)))
+            .child(div().id("hooks-list").flex().flex_col().max_h(dp(420.0)).overflow_y_scroll().children(rows))
+            .child(div().flex().justify_end().pt(dp(6.0)).child(close))
+            .into_any_element()
+    }
+}

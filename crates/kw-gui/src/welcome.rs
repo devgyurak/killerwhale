@@ -15,7 +15,7 @@ use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::ui::{FirstSteps, StartsWith};
 
 use crate::assets::{icon, icon_of};
-use crate::dialogs::{Briefing, Modal};
+use crate::dialogs::{Briefing, Modal, NOTICED};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::{Shell, no_dialog};
@@ -53,8 +53,19 @@ impl Step {
     }
 }
 
+/// Between the choice of an agent that only reports with hooks and the next question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// Nobody knows yet whether it has them.
+    Looking,
+    Asked,
+    /// Something is left for the user to do.
+    Installed,
+}
+
 pub(crate) struct Welcome {
     at: usize,
+    offer: Option<Offer>,
     /// Installed agents. None while the daemon looks for them.
     installed: Option<Vec<AgentKind>>,
     /// None until the user has chosen or the agents are known.
@@ -81,6 +92,14 @@ impl Welcome {
         STEPS.get(self.at).copied().unwrap_or(Step::Project)
     }
 
+    /// The agent whose hooks are the question now.
+    fn offered(&self) -> Option<AgentKind> {
+        match (self.offer, self.chosen) {
+            (Some(Offer::Asked | Offer::Installed), Some(StartsWith::Agent(kind))) => Some(kind),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_ready(&self) -> bool {
         self.installed.is_some() && !self.is_busy
     }
@@ -105,6 +124,7 @@ impl Shell {
         let look = self.look_form(window, cx);
         let welcome = Welcome {
             at: at.min(STEPS.len() - 1),
+            offer: None,
             installed: None,
             chosen: self.store.read(cx).ui.starts_with,
             look,
@@ -114,6 +134,7 @@ impl Shell {
             is_leaving: false,
         };
         let asked = self.ask_plain(Modal::Welcome(Box::new(welcome)), window, cx);
+        self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
         cx.spawn(async move |shell, cx| {
@@ -176,18 +197,69 @@ impl Shell {
                     store.ui.starts_with = Some(chosen);
                     store.save(cx);
                 });
+                if let StartsWith::Agent(kind) = chosen
+                    && self.offer_hooks(kind, window, cx)
+                {
+                    return;
+                }
             }
             Step::Look => {}
             Step::Project if has_projects => return self.end_welcome(window, cx),
             Step::Project => return self.choose_first(window, cx),
         }
+        self.ask_next(at, window, cx);
+    }
+
+    /// Returns whether there is something to wait for before the next question.
+    fn offer_hooks(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Modal::Welcome(open)) = &mut self.modal else { return false };
+        let now = cx.background_executor().now();
+        match open.offer {
+            _ if kind.reports_by_itself() => return false,
+            Some(Offer::Installed) => return false,
+            // An Enter for the choice, held a little too long, is no consent.
+            Some(Offer::Asked) if now.saturating_duration_since(self.asked_at) < NOTICED => {}
+            Some(Offer::Asked) => self.set_hooks(kind, true, window, cx),
+            None | Some(Offer::Looking) if !self.reports.are_known() => open.offer = Some(Offer::Looking),
+            None | Some(Offer::Looking) if self.reports.missing(kind).is_some() => {
+                (open.offer, self.asked_at) = (Some(Offer::Asked), now);
+            }
+            None | Some(Offer::Looking) => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn hooks_are_known(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.modal, Some(Modal::Welcome(open)) if open.offer == Some(Offer::Looking) && !open.is_leaving) {
+            self.accept_welcome(window, cx);
+        }
+    }
+
+    pub(crate) fn hooks_were_set(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+        let has_rest = self.reports.rest(kind).is_some();
+        let is_missing = self.reports.missing(kind).is_some();
+        let Some(Modal::Welcome(open)) = &mut self.modal else { return };
+        if open.offer != Some(Offer::Asked) || open.chosen != Some(StartsWith::Agent(kind)) || is_missing {
+            return;
+        }
+        if has_rest {
+            open.offer = Some(Offer::Installed);
+        } else {
+            let at = open.at;
+            self.ask_next(at, window, cx);
+        }
+    }
+
+    fn ask_next(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let has_projects = !self.store.read(cx).state.projects.is_empty();
         let is_last = at + 1 == STEPS.len() - 1 && has_projects;
         if is_last {
             return self.end_welcome(window, cx);
         }
         let over = self.store.read(cx).ui.first_steps.are_over;
         self.remember_steps(FirstSteps { done: at + 1, are_over: over }, cx);
-        self.change_welcome(cx, |open| open.at = at + 1);
+        self.change_welcome(cx, |open| (open.at, open.offer) = (at + 1, None));
     }
 
     fn choose_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,12 +353,19 @@ impl Shell {
             mark.child(div().h(dp(2.0)).w_full().rounded_full().bg(color))
                 .child(div().text_size(theme::SMALL).text_color(dim).child(format!("{} {name}", at + 1)))
                 .when(is_past, |mark| {
-                    mark.cursor_pointer()
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.change_welcome(cx, |open| open.at = at)))
+                    mark.cursor_pointer().on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.change_welcome(cx, |open| (open.at, open.offer) = (at, None));
+                    }))
                 })
         });
+        let title = open.offered().map_or(SharedString::from(step.title()), |kind| {
+            format!("Let {} report what it does", kind.label()).into()
+        });
         let content = match step {
-            Step::Agent => self.agent_choices(open, cx),
+            Step::Agent => match open.offered() {
+                Some(kind) => self.hooks_offer(kind, cx),
+                None => self.agent_choices(open, cx),
+            },
             Step::Look => self.look_choices(&open.look, cx),
             Step::Project => self.first_project(open, cx),
         };
@@ -305,8 +384,8 @@ impl Shell {
                             div().text_size(theme::SMALL).text_color(palette.dim).child("Welcome to killerwhale")
                         }),
                     )
-                    .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(step.title()))
-                    .child(div().text_color(palette.dim).child(step.about())),
+                    .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .children(open.offered().is_none().then(|| div().text_color(palette.dim).child(step.about()))),
             )
             .child(div().id("welcome-content").min_h(dp(210.0)).max_h(dp(380.0)).overflow_y_scroll().child(content))
             .child(self.welcome_buttons(open, cx))
@@ -332,21 +411,36 @@ impl Shell {
                 .child(next("Keep going"));
         }
         let has_projects = !self.store.read(cx).state.projects.is_empty();
+        let is_changing = self.reports.is_changing();
         let label = match open.step() {
+            Step::Agent if open.offer == Some(Offer::Asked) && is_changing => "Installing\u{2026}",
+            Step::Agent if open.offer == Some(Offer::Asked) => "Install hooks",
             Step::Look if has_projects => "Done",
             Step::Agent | Step::Look => "Continue",
             Step::Project if open.is_busy => "Adding\u{2026}",
             Step::Project if has_projects => "Done",
             Step::Project => "Choose a folder\u{2026}",
         };
-        let back = (open.at > 0).then(|| {
-            self.button("back", "Back", false, cx)
-                .on_click(cx.listener(|shell, _, _, cx| shell.change_welcome(cx, |open| open.at -= 1)))
+        let has_offer = open.offered().is_some();
+        let back = (open.at > 0 || has_offer).then(|| {
+            self.button("back", "Back", false, cx).on_click(cx.listener(|shell, _, _, cx| {
+                shell.change_welcome(cx, |open| match open.offer.take() {
+                    Some(_) => {}
+                    None => open.at = open.at.saturating_sub(1),
+                });
+            }))
         });
-        let is_waiting = open.is_busy || open.step() == Step::Agent && open.chosen.is_none();
+        let at = open.at;
+        let without = (open.offer == Some(Offer::Asked)).then(|| {
+            self.button("without", "Not now", false, cx)
+                .on_click(cx.listener(move |shell, _, window, cx| shell.ask_next(at, window, cx)))
+        });
+        let is_looking = open.chosen.is_none() || open.offer == Some(Offer::Looking) || is_changing;
+        let is_waiting = open.is_busy || open.step() == Step::Agent && is_looking;
         row.child(later("later", "Set up later"))
             .child(div().flex_1())
             .children(back)
+            .children(without)
             .child(next(label).when(is_waiting, |button| button.opacity(0.4)))
     }
 

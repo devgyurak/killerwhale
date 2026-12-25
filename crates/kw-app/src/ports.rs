@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, SystemTime};
 
-use kw_core::agent::{AgentKind, Signal};
+use kw_core::agent::{AgentHooks, AgentKind, Signal};
 use kw_core::archive::Snapshot;
 use kw_core::checkpoint::Saved;
 use kw_core::classes::{ClassAnswer, ClassQuery};
@@ -629,6 +629,11 @@ pub trait AgentPrograms: Send + Sync {
     fn line(&self, line: &str) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// Whether our entries are in the settings of the agents that can have them.
+    fn hooks(&self) -> Vec<AgentHooks>;
+    /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have
+    /// none.
+    fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks>;
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
     /// before. What was written down before the program `began` is about another one with the same number.
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;

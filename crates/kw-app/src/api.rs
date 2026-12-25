@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use kw_core::agent::{Agent, AgentKind};
+use kw_core::agent::{Agent, AgentHooks, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
 use kw_core::checkpoint::History;
@@ -538,6 +538,13 @@ pub enum Request {
     FindAgents,
     /// Which agents are installed.
     InstalledAgents,
+    /// Whether our entries are in the settings of the agents.
+    Hooks,
+    /// Adds them to one of these, or takes them out. Only for the user.
+    SetHooks {
+        kind: AgentKind,
+        installed: bool,
+    },
     /// An event from a hook, sent by the program the hook runs.
     ReportEvent {
         kind: AgentKind,
@@ -715,6 +722,7 @@ pub enum Reply {
     Workspace(Workspace),
     Session(Session),
     Installed(Vec<AgentKind>),
+    Hooks(Vec<AgentHooks>),
     Ledger(Report),
     Plan {
         facts: Box<RemovalFacts>,

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
-pub use hook::{HookReport, Origin, read_hook, shorten};
+pub use hook::{AgentHooks, HookReport, HookState, Origin, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
 pub use title::{read_title, title_shows_questions, title_shows_rest};
 

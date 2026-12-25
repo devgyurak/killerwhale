@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use kw_agents::{LoginShell, Programs, user_status_line};
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::AgentKind;
+use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
 use serde_json::json;
 
@@ -56,6 +56,47 @@ impl Home {
 /// Not every system has every shell.
 fn installed(shell: &str) -> &str {
     if Path::new(shell).exists() || shell == UNKNOWN { shell } else { "/bin/sh" }
+}
+
+#[test]
+fn given_folder_of_an_agent_set_in_the_profile_when_installing_hooks_then_they_go_there_and_out_again() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\n");
+    home.write("mine/hooks.json", "{\"kept\": 1}");
+    let programs = home.programs("/bin/sh");
+
+    // When
+    let installed = programs.set_hooks(AgentKind::Codex, true).unwrap();
+    let with = home.read("mine/hooks.json");
+    let removed = programs.set_hooks(AgentKind::Codex, false).unwrap();
+
+    // Then
+    assert!(installed.file.ends_with("/mine/hooks.json"), "{}", installed.file);
+    assert_eq!(installed.state, Ok(HookState::Installed));
+    assert!(with.contains("kw") && with.contains("\"kept\": 1"), "{with}");
+    assert_eq!((removed.state, home.read("mine/hooks.json").as_str()), (Ok(HookState::Missing), "{\"kept\": 1}"));
+    assert!(!home.path(".codex").exists());
+}
+
+#[rstest]
+#[case::unreadable(AgentKind::Codex, Some(false))]
+#[case::has_none(AgentKind::Cursor, None)]
+fn given_settings_that_cannot_take_hooks_when_installing_then_the_reason_is_told_and_nothing_changes(
+    #[case] kind: AgentKind,
+    #[case] expected: Option<bool>,
+) {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\n");
+    home.write("mine/hooks.json", "not json");
+
+    // When
+    let told = home.programs("/bin/sh").set_hooks(kind, true);
+
+    // Then
+    assert_eq!(told.map(|told| told.state.is_ok()), expected);
+    assert_eq!(home.read("mine/hooks.json"), "not json");
 }
 
 #[rstest]

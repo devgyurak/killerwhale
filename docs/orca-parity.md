@@ -64,7 +64,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
-| Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Hooks are given per run where the agent allows it, and installed for all runs only on request. The window offers them where an agent needs them | The user's settings stay as they are |
 | Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
 | A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool, and an error Copilot gets over counts as work there and as nothing here | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |

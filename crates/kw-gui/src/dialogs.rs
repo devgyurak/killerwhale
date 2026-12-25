@@ -47,7 +47,7 @@ const MOST_FOUND: usize = 12;
 /// Height of a line of the palette.
 const ENTRY: f32 = 30.0;
 /// So long it takes to see that a dialog has appeared.
-const NOTICED: Duration = Duration::from_millis(500);
+pub(crate) const NOTICED: Duration = Duration::from_millis(500);
 
 /// A line of text, and what happens when something is typed into it.
 pub(crate) struct Field {
@@ -111,6 +111,10 @@ pub(crate) enum Modal {
     /// What somebody new is asked.
     Welcome(Box<Welcome>),
     Computer(Allowed),
+    /// Whether agents report through their settings.
+    Hooks {
+        chosen: usize,
+    },
     Decision(Question),
     /// Takes a project out of the list.
     Forget(ProjectId),
@@ -207,7 +211,7 @@ impl Modal {
             Self::Unsaved { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
-            Self::Palette { .. } | Self::Archives | Self::Costs(_) | Self::Look { .. } => true,
+            Self::Hooks { .. } | Self::Palette { .. } | Self::Archives | Self::Costs(_) | Self::Look { .. } => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -443,6 +447,7 @@ impl Shell {
         });
         self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
+        self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
         let installed = off_thread(move || backend.request(Request::InstalledAgents));
         cx.spawn(async move |shell, cx| {
@@ -744,6 +749,7 @@ impl Shell {
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
+            Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
             Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
@@ -922,7 +928,9 @@ impl Shell {
             }
             return true;
         }
+        let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
+            Some(Modal::Hooks { chosen }) => (chosen, hooks),
             Some(Modal::Palette { at, found, .. }) => (at, found.len()),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
@@ -983,6 +991,7 @@ impl Shell {
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Computer(open) => self.permissions_sheet(open, cx),
+            Modal::Hooks { chosen } => self.hooks_sheet(*chosen, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1314,6 +1323,7 @@ impl Shell {
                 let notes = if notes == 1 { "your note".to_owned() } else { format!("your {notes} notes") };
                 div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
             }))
+            .children(kinds.get(chosen).and_then(|kind| self.hooks_remark(*kind, cx)))
             .child(self.buttons("Start", !kinds.is_empty(), cx))
             .into_any_element()
     }

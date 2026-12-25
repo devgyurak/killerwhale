@@ -198,7 +198,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let projects = &self.store.read(cx).state.projects;
         let name = projects.iter().find(|project| project.id == open.project).map(|project| project.name.clone());
-        let title = format!("How to check {}", name.unwrap_or_default());
+        let title = format!("Test command of {}", name.unwrap_or_default());
         let about = "Runs in your account at the top of the worktree, with the code that agents wrote there.";
         let about = div().text_size(theme::SMALL).text_color(palette.dim).child(about);
         let auto = "Check when an agent has finished";

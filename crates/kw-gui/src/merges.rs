@@ -179,7 +179,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let now = self.store.read(cx).state.radar;
         let choices = [
-            (RadarMode::Off, "Off", "Worktrees are not compared unless you look here."),
+            (RadarMode::Off, "Off", "Worktrees are only compared while you look here."),
             (RadarMode::Show, "Show", "Worktrees that would conflict are marked in the sidebar."),
             (RadarMode::Tell, "Tell agents", "They are marked, and agents that work in them get one line about it."),
         ];
@@ -197,7 +197,8 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::WatchConflicts { mode }, cx)))
                 .child(label)
         });
-        div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL).children(choices)
+        let label = div().pr(dp(4.0)).text_color(palette.dim).child("Conflict watch");
+        div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL).child(label).children(choices)
     }
 
     fn unseen(&self, blind: &Blind, cx: &Context<Self>) -> AnyElement {

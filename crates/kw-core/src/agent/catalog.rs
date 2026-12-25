@@ -255,6 +255,11 @@ impl AgentKind {
         self.facts().program
     }
 
+    /// Does it report without anything in its settings when it was started from here?
+    pub fn reports_by_itself(self) -> bool {
+        matches!(self, Self::Claude | Self::Pi)
+    }
+
     /// Does it take a prompt while it works, and get to it by itself? The others are not known to.
     pub fn keeps_prompts(self) -> bool {
         matches!(self, Self::Claude | Self::Codex | Self::Gemini | Self::Opencode | Self::Pi)

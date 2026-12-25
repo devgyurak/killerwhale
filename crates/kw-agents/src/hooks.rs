@@ -1,6 +1,7 @@
 //! Our entries in the user's own agent configuration. Changed only when the user runs `kw hooks install` or `remove`.
 //! Everything else in those files stays as it is.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use indexmap::IndexMap;
-use kw_core::agent::AgentKind;
+use kw_core::agent::{AgentHooks, AgentKind, HookState};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
@@ -93,14 +94,6 @@ pub enum HookError {
     Changed(PathBuf),
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookState {
-    Installed,
-    /// From another version, or for a `kw` that is somewhere else now.
-    Outdated,
-    Missing,
 }
 
 /// Where the agents keep their configuration.
@@ -321,6 +314,26 @@ impl Hooks {
         AgentKind::Opencode,
     ];
 
+    /// For the folders the user has set, or the usual ones. `data` is the folder of killerwhale.
+    pub fn of(variable: impl Fn(&str) -> Option<OsString>, home: &Path, cli: &Path, data: &Path) -> Self {
+        let own = |name: &str, usual: PathBuf| {
+            variable(name).filter(|folder| !folder.is_empty()).map_or(usual, PathBuf::from)
+        };
+        let pi = own("PI_CODING_AGENT_DIR", home.join(".pi/agent"));
+        Self {
+            claude: own("CLAUDE_CONFIG_DIR", home.join(".claude")),
+            codex: own("CODEX_HOME", home.join(".codex")),
+            grok: own("GROK_HOME", home.join(".grok")),
+            gemini: home.join(".gemini"),
+            copilot: own("COPILOT_HOME", home.join(".copilot")),
+            opencode: own("OPENCODE_CONFIG_DIR", own("XDG_CONFIG_HOME", home.join(".config")).join("opencode")),
+            // Pi resolves this itself, for a variable no shell has looked at. The others do not.
+            pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
+            cli: cli.to_path_buf(),
+            backups: data.join("backups"),
+        }
+    }
+
     pub fn file(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
         Ok(match kind {
             AgentKind::Claude => self.claude.join("settings.json"),
@@ -411,6 +424,12 @@ impl Hooks {
             return Ok(HookState::Missing);
         }
         Ok(if is_same(true)? { HookState::Installed } else { HookState::Outdated })
+    }
+
+    /// The same for somebody who has to decide about it. None when the agent has no hooks we can use.
+    pub fn told(&self, kind: AgentKind) -> Option<AgentHooks> {
+        let file = self.file(kind).ok()?.display().to_string();
+        Some(AgentHooks { kind, file, state: self.state(kind).map_err(|e| e.to_string()) })
     }
 
     /// What the file was before we first changed it. An agent can have several folders, as with `CLAUDE_CONFIG_DIR`.

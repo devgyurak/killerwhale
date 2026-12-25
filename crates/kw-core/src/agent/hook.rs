@@ -5,11 +5,32 @@ use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AgentKind, Call, Crew, CrewEvent, Listed, Need, Outcome, Parent, Signal};
 
 const TASK_CHARS: usize = 200;
+
+/// Whether our entries are in the settings of an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookState {
+    Installed,
+    /// From another version, or for a `kw` that is somewhere else now.
+    Outdated,
+    Missing,
+}
+
+/// What an agent has in its settings, for the user to decide about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHooks {
+    pub kind: AgentKind,
+    /// The file our entries are in, or would be.
+    pub file: String,
+    /// The error says for the user why it cannot be told or changed.
+    pub state: Result<HookState, String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookReport {

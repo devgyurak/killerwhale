@@ -22,6 +22,7 @@ pub mod ghostty;
 pub mod graph;
 mod handover;
 mod hangul;
+mod hooks;
 pub mod keys;
 pub mod languages;
 pub mod link;

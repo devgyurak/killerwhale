@@ -34,6 +34,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
+use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
 use crate::merges::Merges;
@@ -104,6 +105,7 @@ actions!(
         ChangeLook,
         SetUp,
         ShowPermissions,
+        ShowHooks,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -396,6 +398,7 @@ pub struct Shell {
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
     pub(crate) asked_at: Instant,
+    pub(crate) reports: Reports,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
@@ -569,6 +572,7 @@ impl Shell {
             kept: Kept::default(),
             asked: 0,
             asked_at: Instant::now(),
+            reports: Reports::default(),
             faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
@@ -1676,6 +1680,7 @@ impl Render for Shell {
                 shell.resize_text(|ui| Some(ui.next_text_size(false)), cx);
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)
             }))

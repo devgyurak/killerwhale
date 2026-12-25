@@ -9,10 +9,10 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
-use kw_agents::{HookState, Hooks, LoginShell, Programs};
+use kw_agents::{Hooks, LoginShell, Programs};
 use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
+use kw_core::agent::{Activity, Agent, AgentKind, HookState, Need, Outcome};
 use kw_core::comeback::Comeback;
 use kw_core::project::Millis;
 use kw_core::session::Session;
@@ -389,28 +389,11 @@ impl App {
     }
 }
 
-fn folder(variable: Option<&str>, home: &Path, default: &str) -> PathBuf {
-    let set = variable.and_then(std::env::var_os).filter(|dir| !dir.is_empty());
-    set.map_or_else(|| home.join(default), PathBuf::from)
-}
-
 /// Runs without the daemon: the settings belong to the user who types this.
 pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let home = std::env::home_dir().ok_or("cannot find the home folder")?;
     let cli = std::env::current_exe()?;
-    let pi = folder(Some("PI_CODING_AGENT_DIR"), &home, ".pi/agent");
-    let hooks = Hooks {
-        claude: folder(Some("CLAUDE_CONFIG_DIR"), &home, ".claude"),
-        codex: folder(Some("CODEX_HOME"), &home, ".codex"),
-        grok: folder(Some("GROK_HOME"), &home, ".grok"),
-        gemini: folder(None, &home, ".gemini"),
-        copilot: folder(Some("COPILOT_HOME"), &home, ".copilot"),
-        opencode: folder(Some("OPENCODE_CONFIG_DIR"), &folder(Some("XDG_CONFIG_HOME"), &home, ".config"), "opencode"),
-        // Pi resolves this itself, for a variable no shell has looked at. The others do not.
-        pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
-        cli: cli.clone(),
-        backups: data.join("backups"),
-    };
+    let hooks = Hooks::of(|name| std::env::var_os(name), &home, &cli, data);
     let (wanted, change) = match command {
         HooksCommand::Status { agent } => (agent, None),
         HooksCommand::Install { agent } => (agent, Some(true)),

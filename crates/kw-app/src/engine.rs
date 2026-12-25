@@ -1095,6 +1095,11 @@ impl Engine {
                 Reply::Done
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::Hooks => Reply::Hooks(self.programs.hooks()),
+            Request::SetHooks { kind, installed } => {
+                self.check_user(caller, "change the settings of agents")?;
+                Reply::Hooks(self.programs.set_hooks(kind, installed).into_iter().collect())
+            }
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();
                 self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));

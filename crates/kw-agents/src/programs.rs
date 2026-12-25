@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::AgentKind;
+use kw_core::agent::{AgentHooks, AgentKind};
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
 
-use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
+use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::transcripts::{self, Folders};
 use crate::usage;
@@ -38,6 +38,12 @@ pub struct Programs {
 }
 
 impl Programs {
+    /// Where agents that were started from here look for their settings.
+    fn hooks_of_the_user(&self) -> Hooks {
+        let theirs = self.theirs();
+        Hooks::of(|name| theirs(name).or_else(|| std::env::var_os(name)), self.shell.home(), &self.cli, &self.home)
+    }
+
     /// An application does not get what the user has set for their terminals. To ask starts a shell, so it is done once.
     fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + '_ {
         let theirs = self.theirs.get_or_init(|| self.shell.variables().unwrap_or_default().into_iter().collect());
@@ -69,6 +75,21 @@ impl AgentPrograms for Programs {
             if is_complete { found.contains(&kind.program()) } else { self.is_in_a_usual_folder(kind.program()) }
         };
         AgentKind::ALL.into_iter().filter(is_there).collect()
+    }
+
+    fn hooks(&self) -> Vec<AgentHooks> {
+        let hooks = self.hooks_of_the_user();
+        Hooks::SUPPORTED.into_iter().filter_map(|kind| hooks.told(kind)).collect()
+    }
+
+    fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks> {
+        let hooks = self.hooks_of_the_user();
+        let result = hooks.set(kind, installed);
+        let told = hooks.told(kind)?;
+        Some(match result {
+            Ok(_) => told,
+            Err(e) => AgentHooks { state: Err(e.to_string()), ..told },
+        })
     }
 
     fn in_shell(&self, command: &[String]) -> Vec<String> {
