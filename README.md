@@ -206,6 +206,8 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
 
+"Keyboard shortcuts" in the command palette lists all of them and changes them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
+
 ## Your data
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.

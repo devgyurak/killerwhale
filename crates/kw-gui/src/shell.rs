@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
-use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Activity, Agent, Need};
 use kw_core::awake::AwakeMode;
@@ -44,8 +43,9 @@ use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
-use crate::review::{self, Review, ReviewSignal};
+use crate::review::{Review, ReviewSignal};
 use crate::sheet::Key;
+use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
@@ -107,6 +107,8 @@ actions!(
         SetUp,
         ShowPermissions,
         ShowHooks,
+        ShowKeys,
+        OpenSettings,
         ToggleChanges,
         ReviewChanges,
         ReviewBranch,
@@ -137,113 +139,6 @@ pub struct SelectWorkspace(pub usize);
 pub struct SelectTab(pub usize);
 
 const MINUTE: Duration = Duration::from_secs(60);
-
-const NUMBERS: [[&str; 3]; 9] = [
-    ["cmd-1", "ctrl-1", "alt-1"],
-    ["cmd-2", "ctrl-2", "alt-2"],
-    ["cmd-3", "ctrl-3", "alt-3"],
-    ["cmd-4", "ctrl-4", "alt-4"],
-    ["cmd-5", "ctrl-5", "alt-5"],
-    ["cmd-6", "ctrl-6", "alt-6"],
-    ["cmd-7", "ctrl-7", "alt-7"],
-    ["cmd-8", "ctrl-8", "alt-8"],
-    ["cmd-9", "ctrl-9", "alt-9"],
-];
-
-/// The keys of Orca where it has some. On Linux, Ctrl with a letter belongs to the programs in the terminal.
-pub fn bindings() -> Vec<KeyBinding> {
-    fn bind(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, None)
-    }
-    fn in_terminal(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::CONTEXT))
-    }
-    fn finding(mac: &'static str, other: &'static str, action: impl Action) -> KeyBinding {
-        KeyBinding::new(if cfg!(target_os = "macos") { mac } else { other }, action, Some(terminal::FINDING))
-    }
-    let mut all = vec![
-        bind("cmd-n", "ctrl-shift-n", NewWorktree),
-        bind("cmd-shift-backspace", "ctrl-shift-backspace", RemoveWorktree),
-        bind("cmd-t", "ctrl-shift-t", NewTerminal),
-        bind("cmd-alt-t", "ctrl-alt-t", StartAgent),
-        bind("cmd-w", "ctrl-shift-w", CloseTab),
-        bind("cmd-d", "ctrl-shift-d", SplitRight),
-        bind("cmd-shift-d", "ctrl-alt-d", SplitDown),
-        bind("cmd-]", "ctrl-shift-]", NextPane),
-        bind("cmd-[", "ctrl-shift-[", PreviousPane),
-        bind("ctrl-tab", "ctrl-tab", NextTab),
-        bind("ctrl-shift-tab", "ctrl-shift-tab", PreviousTab),
-        bind("cmd-shift-enter", "ctrl-shift-enter", Zoom),
-        bind("cmd-b", "ctrl-shift-b", ToggleSidebar),
-        bind("cmd-l", "ctrl-shift-l", TogglePanel),
-        bind("cmd-k", "ctrl-shift-k", OpenPalette),
-        bind("cmd-j", "ctrl-shift-j", OpenPalette),
-        bind("cmd-shift-u", "ctrl-shift-u", NextWaiting),
-        bind("cmd-alt-u", "ctrl-alt-u", GoBack),
-        bind("cmd-shift-down", "ctrl-shift-down", NextWorkspace),
-        bind("cmd-shift-up", "ctrl-shift-up", PreviousWorkspace),
-        bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
-        bind("cmd-shift-m", "ctrl-shift-m", ShowMerges),
-        bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
-        bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
-        bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
-        bind("cmd-shift-e", "ctrl-shift-e", ShowFiles),
-        bind("cmd-shift-f", "ctrl-shift-f", SearchFiles),
-        // On Linux the other one looks through the output while a terminal has the keyboard, as in Ghostty.
-        bind("cmd-shift-f", "ctrl-alt-f", SearchFiles),
-        bind("cmd-p", "ctrl-shift-p", OpenFileByName),
-        bind("cmd-alt-s", "ctrl-alt-s", SaveAll),
-        bind("cmd-q", "ctrl-shift-q", Quit),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
-            editor::Save,
-            Some(editor::CONTEXT),
-        ),
-        KeyBinding::new("alt-z", editor::ToggleFileWrap, Some(editor::CONTEXT)),
-        KeyBinding::new("f8", editor::NextProblem, Some(editor::CONTEXT)),
-        KeyBinding::new("shift-f8", editor::PreviousProblem, Some(editor::CONTEXT)),
-        KeyBinding::new("shift-alt-f", editor::FormatFile, Some(editor::CONTEXT)),
-        KeyBinding::new("f12", GoToDefinition, Some(editor::CONTEXT)),
-        KeyBinding::new("ctrl-space", ShowCompletions, Some(editor::CONTEXT)),
-        KeyBinding::new("f7", review::NextChange, Some(review::CONTEXT)),
-        KeyBinding::new("shift-f7", review::PreviousChange, Some(review::CONTEXT)),
-        KeyBinding::new("alt-z", review::ToggleWrap, Some(review::CONTEXT)),
-        KeyBinding::new("alt-c", review::ToggleClasses, Some(review::CONTEXT)),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-alt-a" },
-            review::AddNote,
-            Some(review::CONTEXT),
-        ),
-        KeyBinding::new("tab", NextChoice, Some("Dialog")),
-        KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog")),
-        // Before a text of several lines takes them to indent.
-        KeyBinding::new("tab", NextChoice, Some("Dialog > Input")),
-        KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog > Input")),
-        KeyBinding::new("down", NextRow, Some("Dialog > Input")),
-        KeyBinding::new("up", PreviousRow, Some("Dialog > Input")),
-        in_terminal("cmd-c", "ctrl-shift-c", terminal::Copy),
-        in_terminal("cmd-v", "ctrl-shift-v", terminal::Paste),
-        in_terminal("cmd-a", "ctrl-shift-a", terminal::SelectAll),
-        in_terminal("cmd-f", "ctrl-shift-f", terminal::Find),
-        finding("cmd-f", "ctrl-shift-f", terminal::Find),
-        finding("cmd-g", "f3", terminal::FindOlder),
-        finding("cmd-shift-g", "shift-f3", terminal::FindNewer),
-        // Where no terminal has the keyboard, the same keys are for the window.
-        bind("cmd-=", "ctrl-=", LargerText),
-        bind("cmd-+", "ctrl-+", LargerText),
-        bind("cmd--", "ctrl--", SmallerText),
-        bind("cmd-0", "ctrl-0", UsualText),
-        in_terminal("cmd-=", "ctrl-=", terminal::Larger),
-        in_terminal("cmd-+", "ctrl-+", terminal::Larger),
-        in_terminal("cmd--", "ctrl--", terminal::Smaller),
-        in_terminal("cmd-0", "ctrl-0", terminal::UsualSize),
-    ];
-    for (nth, [cmd, ctrl, alt]) in NUMBERS.into_iter().enumerate() {
-        all.push(bind(cmd, ctrl, SelectWorkspace(nth)));
-        all.push(bind(ctrl, alt, SelectTab(nth)));
-    }
-    all
-}
 
 /// What a terminal needs to be of use. The usual sidebar still fits beside it in the smallest window.
 const LEAST_CONTENT: f32 = 354.0;
@@ -409,6 +304,7 @@ pub struct Shell {
     pub(crate) asked_at: Instant,
     pub(crate) reports: Reports,
     followed: Followed,
+    pub(crate) keys: Keys,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
@@ -584,6 +480,7 @@ impl Shell {
             asked_at: Instant::now(),
             reports: Reports::default(),
             followed: Followed::default(),
+            keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
@@ -680,12 +577,13 @@ impl Shell {
 
     /// Somebody may have changed them in the file, too.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_keys(cx);
         let store = self.store.read(cx);
         let settings = &store.settings;
         let now = Followed {
             wraps: settings.edit.wraps,
             review: settings.review,
-            problems: store.state.settings.problems.clone(),
+            problems: store.state.settings.problems.iter().chain(&self.keys.problems).cloned().collect(),
         };
         if now == self.followed {
             return;
@@ -1711,6 +1609,8 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| shell.show_keys(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)
             }))

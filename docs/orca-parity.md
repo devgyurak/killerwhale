@@ -37,6 +37,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | --- | --- |
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
+| Shortcuts are in `[keys]` of `settings.toml`, which counts as soon as it is saved; Orca has `keybindings.json` with a part for each system, which it reads at the start. No key pressed twice, no `Mod`, and no choice whether the terminal comes first | One file for everything the user chooses, and it belongs to one computer |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |
 | Computer use on macOS needs the window in front for the pointer; Orca also sends clicks, scrolls, and drags to windows in the background | Orca uses private functions of SkyLight for it, which any update of macOS may break |
 | Keys for an application in the background go to the window that has its focus, and are refused for any other one | The same: only the public call is used, and it cannot name a window |

@@ -42,6 +42,7 @@ mod questions;
 pub mod review;
 pub mod sheet;
 pub mod shell;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod store;
 pub mod syntax;

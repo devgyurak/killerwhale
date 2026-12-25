@@ -10,7 +10,8 @@ use crate::ghostty::{Places, Settings};
 use crate::languages::Installed;
 use crate::link::{Backend, Daemon};
 use crate::motion;
-use crate::shell::{Quit, Shell, bindings};
+use crate::shell::{Quit, Shell};
+use crate::shortcuts;
 use crate::store::Store;
 use crate::theme::Palette;
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, point, px, size};
@@ -81,7 +82,7 @@ fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
 fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
     cx.set_app_identity("dev.killerwhale", "killerwhale");
-    cx.bind_keys(bindings());
+    shortcuts::install(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     cx.set_global(from_github(daemon.endpoint.home().join("avatars")));

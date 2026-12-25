@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -26,7 +26,7 @@ use kw_core::ui::{StartsWith, TerminalLook};
 use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::checks::CheckForm;
-use crate::commands::{COMMANDS, Switches};
+use crate::commands::{COMMANDS, Command, Switches};
 use crate::costs::Costs;
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
@@ -38,6 +38,7 @@ use crate::palette::search;
 use crate::permissions::Allowed;
 use crate::questions::Question;
 use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
+use crate::shortcuts::KeysForm;
 use crate::store::state_of;
 use crate::theme::{self, Palette, doing, dp};
 use crate::turns::TurnsForm;
@@ -67,6 +68,7 @@ pub(crate) enum Modal {
     Check(Box<CheckForm>),
     Turns(Box<TurnsForm>),
     Handover(Box<HandoverForm>),
+    Keys(Box<KeysForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -211,7 +213,8 @@ impl Modal {
             Self::Unsaved { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
-            Self::Hooks { .. } | Self::Palette { .. } | Self::Archives | Self::Costs(_) | Self::Look { .. } => true,
+            Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
+            Self::Costs(_) | Self::Look { .. } => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -258,7 +261,7 @@ impl Entry {
 enum Does {
     Workspace(WorkspaceId),
     Agent(AgentId),
-    Command(fn() -> Box<dyn Action>),
+    Command(&'static Command),
 }
 
 /// `one` is what it is called when there is one of it.
@@ -558,8 +561,8 @@ impl Shell {
             text: command.name.into(),
             detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
             state: None,
-            keys: Kbd::binding_for_action((command.does)().as_ref(), None, window),
-            does: Does::Command(command.does),
+            keys: Kbd::binding_for_action(command.action().as_ref(), None, window),
+            does: Does::Command(command),
         });
         let entries: Vec<_> = agents.chain(workspaces).chain(commands).collect();
         let hint = "Go to an agent or a worktree, or run a command. Only commands: >";
@@ -706,7 +709,7 @@ impl Shell {
                         self.focus_tab(window, cx);
                     }
                     Does::Agent(id) => self.show_agent(&id, window, cx),
-                    Does::Command(action) => window.dispatch_action(action(), cx),
+                    Does::Command(command) => window.dispatch_action(command.action(), cx),
                 }
             }
             Some(Modal::Forget(project)) => {
@@ -750,6 +753,7 @@ impl Shell {
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
+            Some(Modal::Keys(_)) => self.accept_keys(window, cx),
             Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
@@ -928,6 +932,13 @@ impl Shell {
             }
             return true;
         }
+        let keys = self.count_keys(cx);
+        if let Some(Modal::Keys(form)) = &mut self.modal {
+            form.step(step, keys);
+            self.reveal_keys(cx);
+            cx.notify();
+            return true;
+        }
         let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
             Some(Modal::Hooks { chosen }) => (chosen, hooks),
@@ -992,6 +1003,7 @@ impl Shell {
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Hooks { chosen } => self.hooks_sheet(*chosen, cx),
+            Modal::Keys(form) => self.keys_sheet(form, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1053,7 +1065,11 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &PreviousChoice, window, cx| shell.step_with_tab(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &NextRow, window, cx| shell.step_row(1, window, cx)))
             .on_action(cx.listener(|shell, _: &PreviousRow, window, cx| shell.step_row(-1, window, cx)))
-            .w(dp(if is_welcome { 700.0 } else { 520.0 }))
+            .w(dp(match modal {
+                Modal::Welcome(_) => 700.0,
+                Modal::Keys(_) => 640.0,
+                _ => 520.0,
+            }))
             .max_h(window.viewport_size().height - above - theme::pixels(24.0, cx))
             .flex()
             .flex_col()

@@ -20,7 +20,8 @@ use kw_core::ui::Ui;
 use kw_gui::ghostty::{Color, Settings as TerminalSettings};
 use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::pane::Link;
-use kw_gui::shell::{Shell, bindings};
+use kw_gui::shell::Shell;
+use kw_gui::shortcuts;
 use kw_gui::store::{Store, now};
 use kw_lsp::Client;
 use serde_json::{Value, json};
@@ -190,7 +191,7 @@ fn open_with(
     let settings = TerminalSettings { background: Some(Color(23, 22, 20)), ..TerminalSettings::default() };
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         gpui_component::init(cx);
-        cx.bind_keys(bindings());
+        shortcuts::install(cx);
         let own = cx.new(|cx| Store::new(backend, cx));
         store = Some(own.clone());
         let shell = cx.new(|cx| Shell::new(own, settings, starter, window, cx));

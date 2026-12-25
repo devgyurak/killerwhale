@@ -1,6 +1,7 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -487,6 +488,26 @@ impl Store {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the file with the settings where the user edits such files. The daemon makes it when there is none.
+    pub fn open_settings(&self, cx: &mut Context<Self>) {
+        let same = self.settled.clone();
+        let reply = self.request(Request::ChangeSettings { from: same.clone().into(), to: same.into() }, cx);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            // An error means that the window is gone.
+            let _ = store.update(cx, |store, cx| match reply {
+                Ok(Reply::Settings(view)) => cx.open_with_system(Path::new(&view.file)),
+                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon gave no answer"))),
+                // One that cannot be read is what the user wants to repair.
+                Err(_) if Path::new(&store.state.settings.file).exists() => {
+                    cx.open_with_system(Path::new(&store.state.settings.file));
+                }
+                Err(failure) => cx.emit(Trouble(failure)),
             });
         })
         .detach();

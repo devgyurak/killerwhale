@@ -142,7 +142,12 @@ pub enum Scope {
 
 impl Scope {
     fn overlaps(self, other: Self) -> bool {
-        self == other || self == Self::Everywhere || other == Self::Everywhere
+        let looks_through = |scope| matches!(scope, Self::Terminal | Self::Finding);
+        // The field that looks through a terminal is a part of it.
+        self == other
+            || self == Self::Everywhere
+            || other == Self::Everywhere
+            || looks_through(self) && looks_through(other)
     }
 }
 
