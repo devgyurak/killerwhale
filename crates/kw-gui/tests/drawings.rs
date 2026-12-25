@@ -2,9 +2,11 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use kw_gui::drawings::draw;
+use kw_gui::drawings::{draw, draw_within};
 use rstest::rstest;
 
 fn svg(about: &str, content: &str) -> String {
@@ -78,16 +80,20 @@ fn given_drawing_that_needs_too_much_when_drawing_it_then_there_is_none(#[case] 
     let drawing = text;
 
     // When
+    let start = Instant::now();
     let size = size_of(&drawing);
 
     // Then
     assert_eq!(size, None);
+    // It would take 30 seconds without the limit for work.
+    assert!(start.elapsed() < Duration::from_secs(25));
 }
 
 #[rstest]
 #[case::missing("/nowhere/killerwhale")]
 #[case::says_nothing("/usr/bin/true")]
 #[case::says_something_else("/bin/echo")]
+#[case::never_ends_to_say_something("/usr/bin/yes")]
 fn given_program_that_does_not_draw_when_drawing_then_there_is_no_picture(#[case] painter: &str) {
     // Given
     let drawing = small("");
@@ -97,4 +103,34 @@ fn given_program_that_does_not_draw_when_drawing_then_there_is_no_picture(#[case
 
     // Then
     assert!(image.is_none());
+}
+
+#[test]
+fn given_program_that_does_nothing_when_drawing_then_nobody_waits_for_it_forever() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let painter = dir.path().join("painter");
+    std::fs::write(&painter, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+    std::fs::set_permissions(&painter, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // When
+    let start = Instant::now();
+    let image = draw_within(small("").as_bytes(), &painter, Duration::from_secs(1));
+
+    // Then
+    assert!(image.is_none());
+    assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+/// On Linux a process begins with the largest size of the one that has started it.
+#[test]
+fn given_window_that_has_much_memory_when_drawing_then_only_the_drawing_counts() {
+    // Given
+    let pictures = vec![1_u8; 600 * 1024 * 1024];
+
+    // When
+    let size = size_of(&small(""));
+
+    // Then
+    assert_eq!((size, pictures.last()), (Some((180, 40)), Some(&1)));
 }

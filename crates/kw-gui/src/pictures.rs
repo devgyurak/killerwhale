@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use data_url::DataUrl;
 use gpui::prelude::*;
@@ -31,6 +31,8 @@ const MOST_KEPT: u64 = 64_000_000;
 const WIDEST: u32 = 3000;
 /// Graphics cards take no more than twice of this.
 const HIGHEST: u32 = 8192;
+/// For all files of a text that turn out to be no picture. A text could name many drawings that need too much.
+const MOST_WASTED: Duration = Duration::from_secs(20);
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -61,6 +63,7 @@ struct Pictures {
     fresh: VecDeque<SharedUri>,
     again: VecDeque<SharedUri>,
     frame: u64,
+    wasted: Duration,
     views: HashSet<EntityId>,
     is_waiting: bool,
     reading: Option<Task<()>>,
@@ -77,6 +80,7 @@ impl Pictures {
             fresh: VecDeque::new(),
             again: VecDeque::new(),
             frame: 0,
+            wasted: Duration::ZERO,
             views: HashSet::new(),
             is_waiting: true,
             reading: None,
@@ -114,7 +118,8 @@ impl Pictures {
                 };
                 let work = pictures.update(cx, |pictures, cx| {
                     let (folder, root) = (pictures.folder.clone(), pictures.root.clone());
-                    let (address, painter) = (address.clone(), painter(cx));
+                    let painter = painter(cx).filter(|_| pictures.wasted < MOST_WASTED);
+                    let address = address.clone();
                     cx.background_executor().spawn(async move {
                         let found = stamp_of(&address, &folder, &root);
                         if stamp.is_some_and(|stamp| stamp == found) {
@@ -130,8 +135,14 @@ impl Pictures {
                     })
                 });
                 let Ok(work) = work else { return };
+                let start = Instant::now();
                 let Some((stamp, image)) = work.await else { continue };
-                if pictures.update(cx, |pictures, cx| pictures.keep(&address, stamp, image, cx)).is_err() {
+                let wasted = if image.is_none() { start.elapsed() } else { Duration::ZERO };
+                let keep = |pictures: &mut Self, cx: &mut Context<Self>| {
+                    pictures.wasted += wasted;
+                    pictures.keep(&address, stamp, image, cx);
+                };
+                if pictures.update(cx, keep).is_err() {
                     return;
                 }
             }
