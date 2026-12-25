@@ -212,13 +212,15 @@ impl Known {
         ask: impl FnOnce(&[u32]) -> Vec<(u32, Vec<String>)>,
     ) {
         self.1 += 1;
-        if self.1 > TRUSTED_LOOKS {
-            *self = Self::default();
+        let is_old = self.1 > TRUSTED_LOOKS;
+        if is_old {
+            self.1 = 1;
         }
         let now: HashSet<_> = now.collect();
         self.0.retain(|foreign, _| now.contains(foreign));
+        // What was known stays until there is another answer.
         let new: HashMap<_, _> =
-            now.iter().filter(|one| !self.0.contains_key(**one)).map(|one| (one.pid, *one)).collect();
+            now.iter().filter(|one| is_old || !self.0.contains_key(**one)).map(|one| (one.pid, *one)).collect();
         if new.is_empty() {
             return;
         }
@@ -545,9 +547,12 @@ mod tests {
 
         // When
         let looks = [(); 32].map(|()| asked(&mut known, &login).len());
+        // `ps` gives no answer this time.
+        let silent = [(); 30].map(|()| known.follow(login.iter(), |_| Vec::new())).len();
 
         // Then
-        assert_eq!((looks[0], looks[30], looks.iter().sum::<usize>()), (1, 1, 2));
+        assert_eq!((looks[0], looks[30], looks.iter().sum::<usize>(), silent), (1, 1, 2, 30));
+        assert_eq!(known.0.into_values().collect::<Vec<_>>(), [["arguments of 7"]]);
     }
 
     fn child_of(parent: u32) -> Option<Process> {

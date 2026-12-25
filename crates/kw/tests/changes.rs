@@ -254,6 +254,75 @@ fn world_with_remote() -> (World, WorkspaceId, String) {
     (world, id, dir)
 }
 
+/// `gh` that finds nothing, and only once the file `go` is there.
+fn slow_to_find(world: &World) {
+    let home = world.path("").display().to_string();
+    let script = format!(
+        "#!/bin/sh\ncd '{home}'\n[ \"$2\" = create ] && echo x >> created && echo https://github.com/acme/shop/pull/7 && exit\ntouch asked\nuntil [ -e go ]; do sleep 0.05; done\necho '[]'\n"
+    );
+    world.tool("gh", &script);
+}
+
+fn commit_and_push(world: &World, dir: &str) {
+    git(world, dir, &["commit", "-q", "--allow-empty", "-m", "of an agent"]);
+    git(world, dir, &["push", "-q", "origin", "fix"]);
+}
+
+fn write_a_file(world: &World, dir: &str) {
+    std::fs::write(world.path(dir).join("new.ts"), "new\n").unwrap();
+}
+
+#[rstest]
+#[case::another_commit(commit_and_push, "the branch has changed since this was asked")]
+#[case::file_that_is_not_committed(write_a_file, "commit or discard the changes first")]
+fn given_pushed_branch_when_an_agent_goes_on_while_github_is_asked_then_no_pull_request_is_made(
+    #[case] go_on: fn(&World, &str),
+    #[case] expected: &str,
+) {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit_and_push(&world, &dir);
+    slow_to_find(&world);
+
+    // When
+    let refusal = std::thread::scope(|scope| {
+        let made = scope.spawn(|| create(&world, &id, "main"));
+        world.until("GitHub is asked", || world.path("asked").exists());
+        go_on(&world, &dir);
+        std::fs::write(world.path("go"), "").unwrap();
+        made.join().unwrap().unwrap_err()
+    });
+
+    // Then
+    assert!(refusal.contains(expected), "{refusal}");
+    assert!(!world.path("created").exists());
+}
+
+#[test]
+fn given_pull_request_that_is_being_made_when_asking_for_another_or_a_removal_then_both_are_refused() {
+    // Given
+    let (world, id, dir) = world_with_remote();
+    commit_and_push(&world, &dir);
+    slow_to_find(&world);
+
+    // When
+    let (made, second, removal) = std::thread::scope(|scope| {
+        let made = scope.spawn(|| create(&world, &id, "main"));
+        world.until("GitHub is asked", || world.path("asked").exists());
+        let second = create(&world, &id, "main").unwrap_err();
+        let removal = world.refusal("", &["worktree", "rm", id.as_str()]);
+        std::fs::write(world.path("go"), "").unwrap();
+        (made.join().unwrap(), second, removal)
+    });
+
+    // Then
+    assert_eq!(made, Ok(Reply::Text("https://github.com/acme/shop/pull/7".into())));
+    assert!(second.contains("a pull request is being made"), "{second}");
+    assert!(removal.contains("a pull request is being made"), "{removal}");
+    assert_eq!(std::fs::read_to_string(world.path("created")).unwrap(), "x\n");
+    assert!(std::path::Path::new(&dir).exists());
+}
+
 #[test]
 fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_a_second_one() {
     // Given

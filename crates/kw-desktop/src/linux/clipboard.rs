@@ -26,6 +26,9 @@ const ABOUT: &[&str] = &[
     "TIMESTAMP",
     "MULTIPLE",
     "SAVE_TARGETS",
+    "text/x-xdnd-username",
+    "XmTRANSFER_SUCCESS",
+    "XmTRANSFER_FAILURE",
     "DELETE",
     "INSERT_SELECTION",
     "INSERT_PROPERTY",
@@ -163,7 +166,7 @@ mod tests {
     )]
     // `selection-converter-alist` of Emacs, in select.el.
     #[case::text_of_emacs(
-        "TIMESTAMP\nTEXT\nCOMPOUND_TEXT\nSTRING\nUTF8_STRING\ntext/plain\ntext/plain;charset=utf-8\nTARGETS\nMULTIPLE\nDELETE\nLENGTH\nFILE_NAME\nCHARACTER_POSITION\nLINE_NUMBER\nCOLUMN_NUMBER\nOWNER_OS\nHOST_NAME\nUSER\nCLASS\nNAME\nATOM\nINTEGER\nSAVE_TARGETS\n_EMACS_INTERNAL\n",
+        "TIMESTAMP\nTEXT\nCOMPOUND_TEXT\nSTRING\nUTF8_STRING\ntext/plain\ntext/plain;charset=utf-8\nTARGETS\nMULTIPLE\nDELETE\nLENGTH\nFILE_NAME\nCHARACTER_POSITION\nLINE_NUMBER\nCOLUMN_NUMBER\nOWNER_OS\nHOST_NAME\nUSER\nCLASS\nNAME\nATOM\nINTEGER\nSAVE_TARGETS\n_EMACS_INTERNAL\ntext/x-xdnd-username\nXmTRANSFER_SUCCESS\nXmTRANSFER_FAILURE\n",
         true
     )]
     #[case::picture("TARGETS\nimage/png\n", false)]

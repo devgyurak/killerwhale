@@ -117,8 +117,8 @@ def texts_of(package: dict) -> list[str]:
         if files:
             return [file.read_text(errors="replace").strip() for file in files]
     names = re.split(r"[\s/()]+", package["license"] or "")
-    if "MIT" not in names:
-        if "Apache-2.0" in names:
+    if "MIT" not in names or "AND" in names:
+        if names == ["Apache-2.0"]:
             return [(MORE_LICENSES / "standard/Apache-2.0.txt").read_text().strip()]
         sys.exit(f"{package['name']} has no text of its license, {package['license']}. Look for it and add it here.")
     people = [re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"]]

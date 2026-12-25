@@ -331,6 +331,26 @@ fn given_branch_that_follows_its_own_base_when_looking_then_no_pull_request_is_o
     assert!(!desk.daemon.asked(|request| is_look(request, &Look::PullDraft, "ws_2")));
 }
 
+/// Nobody can tell what it was made from.
+fn without_a_base(request: &Request) -> Answer {
+    tells(request, &Digest { distance: None, ..digest() }, &PullAnswer::None)
+}
+
+#[test]
+fn given_branch_whose_base_is_not_known_when_creating_a_pull_request_then_the_dialog_can_be_opened_to_name_it() {
+    // Given
+    let mut desk = desk_with(with_changes(), published(), without_a_base);
+    desk.opened("se_1");
+    knows(&mut desk);
+    shot(&mut desk.cx, desk.window.into(), "pull-request-no-base");
+
+    // When
+    desk.click(MouseButton::Left, CREATE.0, CREATE.1);
+
+    // Then
+    desk.asked("a draft", |request| is_look(request, &Look::PullDraft, "ws_2"));
+}
+
 #[test]
 fn given_text_of_a_pull_request_when_closing_and_opening_the_dialog_then_it_is_still_there() {
     // Given

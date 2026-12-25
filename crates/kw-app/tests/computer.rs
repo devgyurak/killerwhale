@@ -833,14 +833,43 @@ fn given_click_without_effect_when_each_look_takes_its_time_then_the_agent_hears
     assert!(bench.clock.now() - before <= 15_000, "it took {} ms", bench.clock.now() - before);
 }
 
-/// It comes a moment after the first look has shown nothing.
 #[test]
-fn given_effect_that_comes_late_when_clicked_then_it_is_seen() {
+fn given_slow_window_when_a_click_does_something_then_that_is_not_called_nothing() {
     // Given
     let mut bench = Bench::seen(|_| {});
-    let world = bench.world.clone();
-    let saves = move || world.lock().unwrap().node(2).title = Some("Saved".to_owned());
-    *bench.clock.1.lock().unwrap() = Some(Box::new(saves));
+    let reading = slow(bench.clock.clone(), 3_000, 0);
+    {
+        let mut world = bench.world.lock().unwrap();
+        world.reading = Some(reading);
+        world.effect = changing(|world| world.node(2).title = Some("Saved".to_owned()));
+    }
+
+    // When
+    let (_, verification) = told(bench.act(click(1)));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
+}
+
+/// Changes the window once this time has passed.
+fn saves_after(bench: &Bench, time: u64) -> Box<dyn Fn() + Send> {
+    let (world, clock) = (bench.world.clone(), bench.clock.clone());
+    let due = clock.now() + time;
+    Box::new(move || {
+        if clock.now() >= due {
+            world.lock().unwrap().node(2).title = Some("Saved".to_owned());
+        }
+    })
+}
+
+/// It comes after the first look has shown nothing.
+#[rstest]
+#[case::a_moment(100)]
+#[case::almost_a_second(950)]
+fn given_effect_that_comes_late_when_clicked_then_it_is_seen(#[case] time: u64) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    *bench.clock.1.lock().unwrap() = Some(saves_after(&bench, time));
 
     // When
     let (_, verification) = told(bench.act(click(1)));

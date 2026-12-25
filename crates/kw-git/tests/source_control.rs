@@ -821,6 +821,24 @@ fn given_branch_with_work_of_every_kind_when_digesting_then_its_numbers_tell_how
 }
 
 #[test]
+fn given_changes_in_a_submodule_that_git_ignores_when_digesting_then_they_count_as_in_the_list_of_changes() {
+    // Given
+    let repo = repo();
+    let own = repo.dir().as_path().to_str().unwrap().to_owned();
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &own, "inner"]);
+    repo.git(&["config", "-f", ".gitmodules", "submodule.inner.ignore", "all"]);
+    repo.commit_all("inner");
+    repo.write("inner/new.txt", "n\n");
+
+    // When
+    let digest = repo.git.digest(&repo.dir(), None).unwrap();
+    let tree = repo.git.working_tree(&repo.dir()).unwrap();
+
+    // Then
+    assert_eq!((digest.uncommitted, tree.files.len()), (1, 1));
+}
+
+#[test]
 fn given_merge_with_a_conflict_when_digesting_then_it_is_told() {
     // Given
     let repo = repo();

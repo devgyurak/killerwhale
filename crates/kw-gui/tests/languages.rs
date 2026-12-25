@@ -556,8 +556,8 @@ fn given_language_server_when_its_worktree_is_removed_then_it_has_to_end_first()
     desk.is_asked();
     desk.settle();
     desk.press("enter", "enter");
-    wait_for(&mut desk.cx, "its end", |_| servers.ended() == ["rust-analyzer"]);
+    desk.asked("the removal", |request| matches!(request, Request::RemoveWorktree { .. }));
 
     // Then
-    assert!(desk.daemon.asked(|request| matches!(request, Request::RemoveWorktree { .. })));
+    assert_eq!(servers.ended(), ["rust-analyzer"]);
 }

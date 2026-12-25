@@ -26,4 +26,6 @@ def hold():
 
 window.show_all()
 GLib.timeout_add(50, hold)
+# Whoever has started it may be gone, and nobody could type any more.
+GLib.timeout_add_seconds(30, Gtk.main_quit)
 Gtk.main()

@@ -434,9 +434,11 @@ impl ChangesPanel {
             step.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
         };
         let does = |step: Stateful<Div>| step.cursor_pointer().hover(|style| style.bg(palette.hover));
-        let distance = outcomes.digest(&workspace.id).and_then(|digest| digest.distance.as_ref());
+        let digest = outcomes.digest(&workspace.id);
+        let distance = digest.and_then(|digest| digest.distance.as_ref());
         let base = distance.map(|distance| short_ref(&distance.base).to_owned()).unwrap_or_default();
         let has_own = distance.is_some_and(|distance| distance.ahead > 0);
+        let may_have_own = has_own || digest.is_some_and(|digest| digest.distance.is_none() && digest.branch.is_some());
         let is_base = tree.branch.as_ref().is_some_and(|branch| {
             tree.upstream.as_ref() == Some(&base) && base.split_once('/').is_some_and(|(_, name)| name == branch)
         });
@@ -468,8 +470,9 @@ impl ChangesPanel {
                 let link = does(step("pull-request", label, hint)).text_color(tone_of(tone, &palette));
                 Some(link.on_click(move |_, _, cx| open_pull(&url, cx)))
             }
-            // A branch without a commit of its own has nothing to ask for, nor has the base.
-            Some(PullAnswer::None | PullAnswer::Unpublished) if has_own && !is_busy && !is_base => {
+            // A branch without a commit of its own has nothing to ask for, nor has the base. When nobody knows the base,
+            // the dialog asks for it.
+            Some(PullAnswer::None | PullAnswer::Unpublished) if may_have_own && !is_busy && !is_base => {
                 let hint = "Asks for the title and the text first".to_owned();
                 let new = does(step("create-pull", "Create pull request\u{2026}".to_owned(), hint));
                 let id = workspace.id.clone();

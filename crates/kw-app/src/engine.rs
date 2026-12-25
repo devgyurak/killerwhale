@@ -899,9 +899,9 @@ impl Engine {
                 Reply::Done
             }
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
-                let (workspace, project) = self.working_tree(&workspace)?;
+                let place = || self.working_tree(&workspace).map(|(tree, project)| (tree.path, project.forge));
                 let wish = PullWish { base, title, body, is_draft: draft, push, agreed };
-                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), wish)?)
+                Reply::Text(self.working_trees.create_pull(&workspace, place, wish)?)
             }
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;

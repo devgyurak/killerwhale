@@ -65,7 +65,7 @@ pub fn wait(
     longest: Duration,
     mut ask: impl FnMut(Ask) -> Result<Answer, Refusal>,
 ) -> Result<Answer, Refusal> {
-    let started = clock.now();
+    let started = clock.ticks();
     let longest = Millis::try_from(longest.as_millis()).unwrap_or(Millis::MAX);
     loop {
         let last = match ask(condition.ask(target)) {
@@ -76,7 +76,7 @@ pub fn wait(
             Err(why) if matches!(why.code, Code::AppNotFound | Code::WindowNotFound | Code::WindowStale) => why.message,
             Err(why) => return Err(why),
         };
-        if clock.now().saturating_sub(started) >= longest {
+        if clock.ticks().saturating_sub(started) >= longest {
             let message = format!("nothing of the kind after {longest} ms: {last}");
             return Err(Refusal::new(Code::WaitTimeout, message));
         }
