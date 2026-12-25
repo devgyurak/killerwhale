@@ -902,6 +902,8 @@ impl FileView {
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         let Shown::Text(open) = &self.shown else { return };
         if self.reading(cx) == Reading::Source {
+            // The setting may bring the preview back.
+            self.is_outdated = true;
             return;
         }
         if self.checking.is_some() {
@@ -909,6 +911,7 @@ impl FileView {
             self.is_outdated = true;
             return;
         }
+        self.is_outdated = false;
         let checked = preview::check(open.editor.read(cx).text().to_string());
         self.checking = Some(cx.spawn(async move |view, cx| {
             let checked = checked.await;
@@ -929,7 +932,7 @@ impl FileView {
             }
             Err(obstacle) => (self.preview, self.obstacle) = (None, Some(obstacle)),
         }
-        if std::mem::take(&mut self.is_outdated) {
+        if self.is_outdated {
             self.refresh_preview(cx);
         } else if let Some(name) = self.wanted.take()
             && let Some(preview) = &mut self.preview
@@ -1001,7 +1004,8 @@ impl FileView {
 
     fn draw_preview(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The setting may have been changed since the text came.
-        if self.preview.is_none() && self.obstacle.is_none() && self.checking.is_none() {
+        let is_ready = self.preview.is_some() || self.obstacle.is_some();
+        if (self.is_outdated || !is_ready) && self.checking.is_none() {
             self.refresh_preview(cx);
         }
         if let Some(obstacle) = &self.obstacle {

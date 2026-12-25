@@ -111,6 +111,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are not loaded in a preview | The address could carry away what an agent has read |
+| Animated pictures stand still in a preview, and a drawing with a picture in it is not shown | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
 | A preview has no search, table of contents, formulas, Mermaid diagrams, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |

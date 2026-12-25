@@ -3675,6 +3675,7 @@ dependencies = [
  "imara-diff",
  "markdown",
  "markup5ever_rcdom",
+ "roxmltree",
  "rstest",
  "serde",
  "serde_json",
@@ -3726,6 +3727,7 @@ name = "kw-gui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "data-url",
  "gpui",
  "gpui-component",
  "gpui_platform",

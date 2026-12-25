@@ -12,10 +12,11 @@ layer = "core"
 workspace = true
 
 [dependencies]
-imara-diff.workspace = true
 html5ever.workspace = true
+imara-diff.workspace = true
 markdown.workspace = true
 markup5ever_rcdom.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

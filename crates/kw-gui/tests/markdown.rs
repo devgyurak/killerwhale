@@ -380,7 +380,10 @@ fn given_open_preview_when_the_file_gets_another_extension_then_it_is_text() {
 #[rstest]
 #[case::quotes(format!("{}a", "> ".repeat(3_000)), "Its parts lie too deep in each other")]
 #[case::html(format!("{}a", "<div>".repeat(5_000)), "Its parts lie too deep in each other")]
-#[case::one_paragraph("word ".repeat(100_000), "A part without an empty line is longer than 128 KiB, or has too many marks")]
+#[case::fence_in_a_formula(format!("$$\n~~~\n$$\n{}a", ">".repeat(200)), "Its parts lie too deep in each other")]
+#[case::code_in_a_formula(format!("$`$ {}a{} `", "*a ".repeat(3_000), "*".repeat(3_000)), "Its parts lie too deep in each other")]
+#[case::formula_that_is_none(format!("$ {}a{} $", "*a ".repeat(3_000), "*".repeat(3_000)), "Its parts lie too deep in each other")]
+#[case::one_paragraph("word ".repeat(100_000), "One of its parts is too long, or has too much in it")]
 fn given_file_that_would_end_or_stop_the_window_when_opening_it_then_it_says_why_there_is_no_preview(
     #[case] text: String,
     #[case] expected: &str,
@@ -415,4 +418,119 @@ fn given_file_without_a_preview_when_it_is_repaired_then_the_preview_is_back() {
 
     // Then
     shop.wait_until_seen(&view, "Short");
+}
+
+const GREEN: [u8; 3] = [0, 200, 0];
+
+fn paint(path: PathBuf, color: [u8; 3]) {
+    image::RgbImage::from_pixel(60, 40, image::Rgb(color)).save(path).unwrap();
+}
+
+impl Shop {
+    /// Waits for a picture in this color, and counts the pixels in another one.
+    fn wait_for_color(&mut self, wanted: [u8; 3], other: [u8; 3]) -> usize {
+        let window = self.desk.window.into();
+        let count =
+            |picture: &image::RgbaImage, color: [u8; 3]| picture.pixels().filter(|pixel| pixel.0[..3] == color).count();
+        let mut others = 0;
+        wait_for(&mut self.desk.cx, "the color", |cx| {
+            let picture = shot(cx, window, "markdown-pictures");
+            others = count(&picture, other);
+            count(&picture, wanted) > 0
+        });
+        others
+    }
+}
+
+/// Pictures are read one after the other, so the first one has been read when the second one is there.
+#[rstest]
+#[case::whole_path("![a](SECRET)")]
+#[case::drawing_that_names_it("![a](docs/a.svg)")]
+#[case::drawing_in_the_text(
+    "![a](data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='40'%3E%3Cimage%20width='60'%20height='40'%20href='SECRET'/%3E%3C/svg%3E)"
+)]
+#[case::html("<img src='SECRET'>")]
+fn given_text_that_names_a_picture_outside_of_the_workspace_when_opening_it_then_it_is_not_shown(#[case] text: &str) {
+    // Given
+    let outside = TempDir::new().unwrap();
+    let secret = outside.path().canonicalize().unwrap().join("secret.png");
+    paint(secret.clone(), [250, 0, 0]);
+    let text = text.replace("SECRET", secret.to_str().unwrap());
+    let drawing = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='40'><image width='60' height='40' href='{}'/></svg>",
+        secret.display()
+    );
+    let mut shop = Shop::new(&[("README.md", &format!("{text}\n\n![b](b.png)\n")), ("docs/a.svg", &drawing)]);
+    paint(shop.dir.path().join("b.png"), GREEN);
+
+    // When
+    shop.open("README.md", None);
+    let reds = shop.wait_for_color(GREEN, [250, 0, 0]);
+
+    // Then
+    assert_eq!(reds, 0);
+}
+
+#[test]
+fn given_text_with_a_picture_that_is_missing_when_an_agent_makes_and_changes_it_then_it_is_shown_each_time() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", "![a](a.png)\n")]);
+    shop.open("README.md", None);
+
+    // When
+    paint(shop.dir.path().join("a.png"), GREEN);
+    shop.desk.pass(2_100);
+    let blues = shop.wait_for_color(GREEN, [0, 0, 250]);
+    image::RgbImage::from_pixel(61, 41, image::Rgb([0, 0, 250])).save(shop.dir.path().join("a.png")).unwrap();
+    shop.desk.pass(2_100);
+    let greens = shop.wait_for_color([0, 0, 250], GREEN);
+
+    // Then
+    assert_eq!((blues, greens), (0, 0));
+}
+
+#[test]
+fn given_preview_that_is_switched_off_in_the_settings_when_it_comes_back_then_it_shows_what_was_typed() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", "# Shop\n")]);
+    let view = shop.open("README.md", None);
+
+    // When
+    shop.desk.chooses(|settings| settings.edit.previews = false);
+    shop.desk.settle();
+    let editor = view.read_with(&shop.desk.cx, |view, _| view.editor().unwrap().clone());
+    let window = shop.desk.window.into();
+    let focus =
+        |window: &mut gpui::Window, cx: &mut gpui::App| editor.update(cx, |editor, cx| editor.focus(window, cx));
+    shop.desk.cx.update_window(window, |_, window, cx| focus(window, cx)).unwrap();
+    shop.desk.write("Typed ");
+    shop.desk.pass(200);
+    shop.desk.chooses(|settings| settings.edit.previews = true);
+    shop.desk.settle();
+    shot(&mut shop.desk.cx, window, "markdown-again");
+
+    // Then
+    shop.wait_until_seen(&view, "Typed");
+}
+
+/// It would draw one frame after the other without an end.
+#[test]
+fn given_file_with_nothing_but_blank_lines_when_moving_in_its_source_then_the_preview_does_not_wait_forever() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", "\n\n\n")]);
+    let view = shop.open("README.md", None);
+    shop.read_as(&view, Reading::Both);
+
+    // When
+    shop.desk.press("down", "down");
+    let was_on_its_way = view.read_with(&shop.desk.cx, |view, _| view.preview().unwrap().is_on_its_way());
+
+    // Then
+    let window = shop.desk.window.into();
+    assert!(was_on_its_way);
+    wait_for(&mut shop.desk.cx, "the end of the frames", |cx| {
+        cx.update(|cx| view.update(cx, |_, cx| cx.notify()));
+        shot(cx, window, "markdown-blank");
+        view.read_with(cx, |view, _| !view.preview().unwrap().is_on_its_way())
+    });
 }

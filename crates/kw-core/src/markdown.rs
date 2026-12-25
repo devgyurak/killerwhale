@@ -154,6 +154,7 @@ fn write_text(node: &Node, text: &mut String) {
     match node {
         Node::Text(own) => text.push_str(&own.value),
         Node::InlineCode(own) => text.push_str(&own.value),
+        Node::InlineMath(own) => text.push_str(&own.value),
         _ => node.children().into_iter().flatten().for_each(|child| write_text(child, text)),
     }
 }
@@ -210,7 +211,7 @@ impl Places {
 pub enum Obstacle {
     #[error("The file is larger than 1 MiB or has more than 20,000 lines")]
     Large,
-    #[error("A part without an empty line is longer than 128 KiB, or has too many marks")]
+    #[error("One of its parts is too long, or has too much in it")]
     Long,
     #[error("Its parts lie too deep in each other")]
     Deep,
@@ -223,6 +224,8 @@ const MOST_LINES: usize = 20_000;
 const LONGEST: usize = 128 * 1024;
 /// A thread of macOS with 512 KiB reads about 100 levels. A list has two for each.
 const DEEPEST: usize = 64;
+/// Everything in one part, such as the cells of a table and the items of a list.
+const MOST_PIECES: usize = 20_000;
 /// More than this take the parser itself too long.
 const MOST_MARKS: usize = 10_000;
 const DEEPEST_LINE: usize = 200;
@@ -321,8 +324,19 @@ fn check(node: &Node, depth: usize) -> Result<(), Obstacle> {
     if depth > DEEPEST {
         return Err(Obstacle::Deep);
     }
-    let length = node.position().map_or(0, |position| position.end.offset - position.start.offset);
-    if matches!(node, Node::Paragraph(_) | Node::Heading(_) | Node::Table(_) | Node::Html(_)) && length > LONGEST {
+    let is_long = match node {
+        Node::Paragraph(_) | Node::Heading(_) | Node::Table(_) => {
+            let mut text = String::new();
+            write_text(node, &mut text);
+            text.len() > LONGEST
+        }
+        Node::Html(html) => html.value.len() > LONGEST,
+        // Lines of code are laid out one by one.
+        Node::Code(code) => code.value.lines().any(|line| line.len() > LONGEST),
+        Node::Math(math) => math.value.len() > LONGEST,
+        _ => false,
+    };
+    if is_long {
         return Err(Obstacle::Long);
     }
     if let Node::Html(html) = node
@@ -332,6 +346,54 @@ fn check(node: &Node, depth: usize) -> Result<(), Obstacle> {
     }
     let children = node.children().map_or(&[][..], Vec::as_slice);
     children.iter().zip(pairs_around(children)).try_for_each(|(child, pairs)| check(child, depth + 1 + pairs))
+}
+
+fn count(node: &Node) -> usize {
+    1 + node.children().into_iter().flatten().map(count).sum::<usize>()
+}
+
+/// The whole text as gpui-component reads it. With other options the check would see another text than the window.
+fn tree(text: &str) -> Option<Node> {
+    let constructs = Constructs { frontmatter: true, math_text: true, math_flow: true, ..Constructs::gfm() };
+    let options = ParseOptions { constructs, ..ParseOptions::gfm() };
+    // Only MDX can be wrong, and it is not read as such.
+    let mut root = to_mdast(text, &options).ok()?;
+    let constructs = Constructs { math_text: false, math_flow: false, ..options.constructs };
+    read_prose(&mut root, text, &ParseOptions { constructs, ..options });
+    Some(root)
+}
+
+/// What is between two dollar signs is read once more, as nobody draws formulas: "$5 and *$10*".
+fn read_prose(node: &mut Node, text: &str, options: &ParseOptions) {
+    let Some(children) = node.children_mut() else { return };
+    for mut child in std::mem::take(children) {
+        if let Some(prose) = prose(&child, text, options) {
+            children.extend(prose);
+        } else {
+            read_prose(&mut child, text, options);
+            children.push(child);
+        }
+    }
+}
+
+fn prose(node: &Node, text: &str, options: &ParseOptions) -> Option<Vec<Node>> {
+    let Node::InlineMath(math) = node else { return None };
+    let position = math.position.as_ref()?;
+    let start = position.start.offset;
+    let Node::Root(root) = to_mdast(text.get(start..position.end.offset)?, options).ok()? else { return None };
+    let [part]: [Node; 1] = root.children.try_into().ok()?;
+    let Node::Paragraph(paragraph) = part else { return None };
+    let mut children = paragraph.children;
+    children.iter_mut().for_each(|child| shift(child, start));
+    Some(children)
+}
+
+fn shift(node: &mut Node, by: usize) {
+    if let Some(position) = node.position_mut() {
+        position.start.offset += by;
+        position.end.offset += by;
+    }
+    node.children_mut().into_iter().flatten().for_each(|child| shift(child, by));
 }
 
 /// Reads a text that is to be shown, and says where its places are. Needs a thread with a stack of `STACK`.
@@ -346,11 +408,12 @@ pub fn read(text: &str) -> Result<Places, Obstacle> {
     if is_crowded(text) {
         return Err(Obstacle::Long);
     }
-    let constructs = Constructs { frontmatter: true, ..Constructs::gfm() };
     let mut places = Places::default();
-    // Only MDX can be wrong, and it is not read as such.
-    let Ok(root) = to_mdast(text, &ParseOptions { constructs, ..ParseOptions::gfm() }) else { return Ok(places) };
+    let Some(root) = tree(text) else { return Ok(places) };
     check(&root, 0)?;
+    if root.children().into_iter().flatten().any(|part| count(part) > MOST_PIECES) {
+        return Err(Obstacle::Long);
+    }
     places.walk(&root);
     Ok(places)
 }
@@ -385,6 +448,10 @@ mod tests {
     #[case::html_that_ends_other_tags(format!("{}a", "<div><b></i></b>".repeat(100)))]
     #[case::html_with_blank_lines(format!("<pre>\n\n{}", "<b><i>\n\n".repeat(100)))]
     #[case::html_in_a_line(format!("x {}a{}", "<b>".repeat(100), "</b>".repeat(100)))]
+    #[case::behind_a_fence_in_a_formula(format!("$$\n~~~\n$$\n{}a", ">".repeat(200)))]
+    #[case::items_behind_a_fence_in_a_formula(format!("$$\n~~~\n$$\n{}", (0..200).map(|depth| format!("{}- a\n", "  ".repeat(depth))).collect::<String>()))]
+    #[case::behind_code_that_a_formula_begins_in(format!("$`$ {}a{} `", "*a ".repeat(200), "*".repeat(200)))]
+    #[case::in_a_formula_that_is_none(format!("$ {}a{} $", "*a ".repeat(200), "*".repeat(200)))]
     #[case::behind_a_fence_that_ended_with_its_quote(format!("> ```\n\n{}a", "> ".repeat(100)))]
     fn given_text_with_parts_deep_in_each_other_when_reading_it_then_it_is_not_shown(#[case] text: String) {
         // Given
@@ -403,6 +470,8 @@ mod tests {
     #[case::many_lines("a\n\n".repeat(20_001), Obstacle::Large)]
     #[case::long_paragraph("word ".repeat(30_000), Obstacle::Long)]
     #[case::long_table(format!("|a|\n|-|\n{}", format!("|{}|\n", "word ".repeat(30)).repeat(1_000)), Obstacle::Long)]
+    #[case::long_list("- a\n".repeat(8_000), Obstacle::Long)]
+    #[case::line_of_code(format!("```\n{}\n```", "a".repeat(140_000)), Obstacle::Long)]
     #[case::brackets("[".repeat(20_000), Obstacle::Long)]
     fn given_text_that_takes_too_long_when_reading_it_then_it_is_not_shown(
         #[case] text: String,
@@ -424,6 +493,8 @@ mod tests {
     #[case::patterns_in_a_table(format!("|a|\n|-|\n{}", "|`src/**/*.rs` and **b**|\n".repeat(300)))]
     #[case::tags_that_never_end(format!("a {}", "b<br>".repeat(300)))]
     #[case::pictures_of_people(format!("<table>\n{}</table>", "<tr><td><a href=\"a\"><b>b</b></a></td></tr>\n".repeat(300)))]
+    #[case::prices("It costs $5, *not* $10 or $`a`$. ".repeat(100))]
+    #[case::picture_in_the_text(format!("a ![b](data:image/png;base64,{}) c", "A".repeat(300_000)))]
     #[case::keys("Press <kbd>a</kbd>. ".repeat(300))]
     #[case::rules_and_stars(format!("{}\n\n{}", "* ".repeat(60), "-".repeat(150)))]
     #[case::code_far_to_the_right(format!("{}a", " ".repeat(300)))]
@@ -489,7 +560,8 @@ mod tests {
     }
 
     const TEXT: &str = "---\ntitle: x\n---\n# Read `me` first!\n\n## Install\n\n```sh\n# Not a heading\n```\n\n\
-        <a id=\"by-hand\"></a>\n\nInstall\n-------\n\n### \u{c124}\u{ce58} \u{bc29}\u{bc95}\n\n## Snake_case & more\n";
+        <a id=\"by-hand\"></a>\n\nInstall\n-------\n\n### \u{c124}\u{ce58} \u{bc29}\u{bc95}\n\n## Snake_case & more\n\n\
+        ## $5 *and* $10\n\n$5 <b id=\"price\">a</b> $10\n";
 
     #[rstest]
     #[case::code_in_heading("read-me-first", Some("# Read"))]
@@ -504,6 +576,8 @@ mod tests {
     #[case::top("TOP", Some("---\ntitle"))]
     #[case::comment_in_code("not-a-heading", None)]
     #[case::unknown("usage", None)]
+    #[case::between_dollar_signs("5-and-10", Some("## $5"))]
+    #[case::anchor_between_dollar_signs("price", Some("<b id"))]
     fn given_text_when_looking_for_a_place_then_it_is_where_a_browser_would_go(
         #[case] name: &str,
         #[case] expected: Option<&str>,

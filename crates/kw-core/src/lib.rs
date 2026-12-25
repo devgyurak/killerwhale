@@ -36,6 +36,7 @@ pub mod removal;
 pub mod session;
 pub mod settings;
 pub mod source_control;
+pub mod svg;
 pub mod text;
 pub mod transcript;
 pub mod ui;
