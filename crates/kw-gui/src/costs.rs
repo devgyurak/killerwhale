@@ -1,14 +1,14 @@
 //! What the agents of a project have cost, and how their work went.
 
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, Window, div};
 use kw_app::api::{Reply, Request};
 use kw_core::ledger::{FEW, Report, Score, WorktreeCost};
 use kw_core::prices::AS_OF;
 
 use crate::dialogs::Modal;
 use crate::shell::Shell;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// Rows of a part that are shown. The dearest are first, and `kw cost` has them all.
 const SHOWN: usize = 12;
@@ -20,15 +20,15 @@ pub(crate) struct Costs {
 }
 
 fn heading(text: &'static str) -> Div {
-    div().pt(px(4.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(text)
+    div().pt(dp(4.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(text)
 }
 
 /// Something, more about it, and a value at the end.
 fn row(name: String, detail: String, value: String, palette: Palette) -> Div {
     div()
         .flex()
-        .gap(px(10.0))
-        .child(div().max_w(px(220.0)).flex_none().truncate().child(name))
+        .gap(dp(10.0))
+        .child(div().max_w(dp(220.0)).flex_none().truncate().child(name))
         .child(div().flex_1().min_w_0().truncate().text_color(palette.dim).child(detail))
         .child(div().flex_none().child(value))
 }
@@ -86,7 +86,7 @@ impl Shell {
             let detail = if is_there { agents } else { format!("removed \u{b7} {agents}") };
             row(cost.name.clone(), detail, cost.bill.label(), palette)
         };
-        let worktrees = div().flex().flex_col().gap(px(4.0)).child(heading("Worktrees"));
+        let worktrees = div().flex().flex_col().gap(dp(4.0)).child(heading("Worktrees"));
         let worktrees = if report.worktrees.is_empty() {
             worktrees.child(plain("Nothing is known about what agents have used here.".into()))
         } else {
@@ -107,7 +107,7 @@ impl Shell {
             let first = row(score.kind.label().to_owned(), works, score.check_label(), palette);
             div().flex().flex_col().child(first).child(plain(score.review_label()).text_size(theme::SMALL))
         };
-        let scores = div().flex().flex_col().gap(px(4.0)).child(heading("First checks and reviews"));
+        let scores = div().flex().flex_col().gap(dp(4.0)).child(heading("First checks and reviews"));
         let scores = if report.scores.is_empty() {
             scores.child(plain("No agent has finished a turn with changes here yet.".into()))
         } else {
@@ -122,7 +122,7 @@ impl Shell {
             .child(worktrees)
             .when(!tasks.is_empty(), |sheet| {
                 let count = tasks.len();
-                let part = div().flex().flex_col().gap(px(4.0)).child(heading("Tasks of runs"));
+                let part = div().flex().flex_col().gap(dp(4.0)).child(heading("Tasks of runs"));
                 sheet.child(part.children(tasks.into_iter().take(SHOWN)).children(more(count, palette)))
             })
             .child(scores)

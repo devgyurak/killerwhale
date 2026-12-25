@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, div,
 };
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{Reply, Request};
@@ -16,7 +16,7 @@ use kw_core::source_control::short_ref;
 
 use crate::shell::Shell;
 use crate::store::{Connection, Store};
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// What the order depends on, as far as the window knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl Merges {
 }
 
 /// With whom a worktree would conflict, for its line in the sidebar and in words.
-pub fn clashes(
+pub fn conflicts(
     findings: &Findings,
     own: &WorkspaceId,
     name: impl Fn(&WorkspaceId) -> String,
@@ -122,8 +122,8 @@ pub fn clashes(
     });
     let short = match others.as_slice() {
         [] => return None,
-        [(other, _)] => format!("clashes with {}", called(*other)),
-        several => format!("clashes with {}", several.len()),
+        [(other, _)] => format!("conflicts with {}", called(*other)),
+        several => format!("conflicts with {}", several.len()),
     };
     Some((short, in_words.collect()))
 }
@@ -154,23 +154,23 @@ impl Shell {
         };
         let base = merges.answer(&project).and_then(|answer| answer.as_ref().ok()).map(|order| short_ref(&order.base));
         let title = base.map_or_else(|| "Merge order".to_owned(), |base| format!("Merge order into {base}"));
-        let refresh = self.button("renew-merges", "Try again", false, cx);
+        let refresh = self.button("renew-merges", "Refresh", false, cx);
         let refresh = refresh.when(merges.asking.is_some(), |button| button.opacity(0.4));
         let head = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w(px(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .gap(dp(8.0))
+            .child(div().flex_1().min_w(dp(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(self.radar_choice(cx))
             .child(
-                self.button("set-check", "Check with\u{2026}", false, cx)
+                self.button("set-check", "Set test command\u{2026}", false, cx)
                     .on_click(cx.listener(|shell, _, window, cx| shell.set_check(window, cx))),
             )
             .child(refresh.on_click(cx.listener(|shell, _, _, cx| shell.merges.update(cx, Merges::renew))));
         let about = "Tried out with what is not committed. Nothing is merged: that stays with you.";
         let about = div().text_size(theme::SMALL).text_color(palette.faint).child(about);
-        let sheet = div().flex().flex_col().gap(px(10.0)).max_w(px(760.0)).p(px(20.0)).child(head).child(about);
+        let sheet = div().flex().flex_col().gap(dp(10.0)).max_w(dp(760.0)).p(dp(20.0)).child(head).child(about);
         div().id("merges").size_full().overflow_y_scroll().child(sheet.children(content)).into_any_element()
     }
 
@@ -186,8 +186,8 @@ impl Shell {
         let choices = choices.into_iter().map(|(mode, label, about)| {
             div()
                 .id(label)
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(dp(8.0))
+                .py(dp(3.0))
                 .cursor_pointer()
                 .rounded(theme::ROUND)
                 .text_color(if mode == now { palette.text } else { palette.dim })
@@ -197,7 +197,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::WatchConflicts { mode }, cx)))
                 .child(label)
         });
-        div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL).children(choices)
+        div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL).children(choices)
     }
 
     fn unseen(&self, blind: &Blind, cx: &Context<Self>) -> AnyElement {
@@ -231,8 +231,8 @@ impl Shell {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_none().w(px(20.0)).text_color(palette.faint).child((at + 1).to_string()))
+            .gap(dp(8.0))
+            .child(div().flex_none().w(dp(20.0)).text_color(palette.faint).child((at + 1).to_string()))
             .child(name)
             .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(about));
         let conflict = step
@@ -242,8 +242,8 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
+            .gap(dp(6.0))
+            .p(dp(10.0))
             .bg(palette.panel)
             .rounded(theme::ROUND)
             .child(head)
@@ -261,7 +261,7 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .pl(px(28.0))
+            .pl(dp(28.0))
             .text_size(theme::SMALL)
             .child(div().text_color(palette.danger).child(format!("Conflicts with {with}")))
             .children(names)

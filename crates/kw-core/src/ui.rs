@@ -79,6 +79,10 @@ pub struct TerminalLook {
     pub larger: i8,
 }
 
+/// How large the text of the window can be, in percent of the usual size. Terminals have a size of their own.
+const TEXT_SIZES: [u16; 6] = [85, 100, 115, 130, 150, 175];
+const USUAL_TEXT: u16 = 100;
+
 /// What a new worktree starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +196,9 @@ pub struct Ui {
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     #[serde(deserialize_with = "or_none")]
     pub terminal: TerminalLook,
+    /// In percent, as far as the user has chosen it.
+    #[serde(deserialize_with = "or_none")]
+    pub text: Option<u16>,
     /// None: the user has not chosen, and gets a terminal.
     #[serde(deserialize_with = "or_none")]
     pub starts_with: Option<StartsWith>,
@@ -244,6 +251,20 @@ impl Ui {
         let layout = self.layouts.entry(workspace.clone()).or_default();
         layout.follow(terminals);
         layout
+    }
+
+    /// One of the sizes there are, also when somebody else has written another one.
+    pub fn text_size(&self) -> u16 {
+        let wanted = self.text.unwrap_or(USUAL_TEXT);
+        TEXT_SIZES.into_iter().min_by_key(|size| size.abs_diff(wanted)).unwrap_or(USUAL_TEXT)
+    }
+
+    /// The next size in this direction, or the same at the end.
+    pub fn next_text_size(&self, is_larger: bool) -> u16 {
+        let now = self.text_size();
+        let mut sizes = TEXT_SIZES.into_iter();
+        let next = if is_larger { sizes.find(|size| *size > now) } else { sizes.rfind(|size| *size < now) };
+        next.unwrap_or(now)
     }
 
     /// Hides the panel on the right, which has the same again the next time.
@@ -390,6 +411,25 @@ mod tests {
         // Then
         assert_eq!((read.sidebar_width, read.bounds), (Some(280), None));
         assert_eq!(read.layouts.keys().collect::<Vec<_>>(), [&WorkspaceId::new("ws_2")]);
+    }
+
+    #[rstest]
+    #[case::never_chosen(None, (85, 100, 115))]
+    #[case::smallest(Some(85), (85, 85, 100))]
+    #[case::largest(Some(175), (150, 175, 175))]
+    #[case::written_by_somebody_else(Some(60_000), (150, 175, 175))]
+    fn given_size_of_the_text_when_changing_it_then_it_is_one_of_those_there_are(
+        #[case] text: Option<u16>,
+        #[case] expected: (u16, u16, u16),
+    ) {
+        // Given
+        let ui = Ui { text, ..Ui::default() };
+
+        // When
+        let sizes = (ui.next_text_size(false), ui.text_size(), ui.next_text_size(true));
+
+        // Then
+        assert_eq!(sizes, expected);
     }
 
     #[rstest]

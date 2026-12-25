@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, FontFeatures, Global, Hsla, IntoElement, ParentElement, Pixels, Styled, Window, WindowAppearance, div, px, rgb,
+    App, FontFeatures, Global, Hsla, IntoElement, ParentElement, Pixels, Rems, Styled, Window, WindowAppearance, div,
+    px, rems, rgb,
 };
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode};
@@ -53,9 +54,39 @@ impl Global for Palette {}
 pub const UI_FONT: &str = ".SystemUIFont";
 
 /// There are three sizes of text around the terminals and no others, so that one sees at once what belongs to what.
-pub const TITLE: Pixels = px(15.0);
-pub const BODY: Pixels = px(13.0);
-pub const SMALL: Pixels = px(11.0);
+pub const TITLE: Rems = dp(15.0);
+pub const BODY: Rems = dp(13.0);
+pub const SMALL: Rems = dp(11.0);
+
+/// The size of most text, as long as the user has not chosen another one.
+const USUAL: f32 = 13.0;
+
+/// A size that grows with the text of the window. Hairlines, corners, and widths that the user pulls stay in pixels.
+pub const fn dp(size: f32) -> Rems {
+    rems(size / USUAL)
+}
+
+/// How much larger everything in the window is than usual, other than the terminals, which have a size of their own.
+struct Scale(f32);
+
+impl Global for Scale {}
+
+pub fn scale(cx: &App) -> f32 {
+    cx.try_global::<Scale>().map_or(1.0, |scale| scale.0)
+}
+
+/// The same as `dp`, for what is computed in pixels.
+pub fn pixels(size: f32, cx: &App) -> Pixels {
+    px(size * scale(cx))
+}
+
+pub fn enlarge(percent: u16, window: &mut Window, cx: &mut App) {
+    let scale = f32::from(percent) / 100.0;
+    cx.set_global(Scale(scale));
+    // The root of the window makes one rem of this.
+    Theme::global_mut(cx).font_size = px(USUAL * scale);
+    window.refresh();
+}
 
 /// Corners of rows, buttons and fields, and those of everything that lies above the window or stands out of it.
 pub const ROUND: Pixels = px(6.0);
@@ -75,8 +106,9 @@ pub fn paint(palette: Palette, window: &mut Window, cx: &mut App) {
     cx.set_global(palette);
     let mode = if palette.is_dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
+    let scale = scale(cx);
     let theme = Theme::global_mut(cx);
-    theme.font_size = px(13.0);
+    theme.font_size = px(USUAL * scale);
     theme.radius = ROUND;
     theme.radius_lg = ROUND_LARGE;
     theme.background = palette.ground;
@@ -173,21 +205,21 @@ impl Palette {
     /// The mark of a state. Each has its own shape, so that nobody needs to tell colors apart.
     pub fn mark(&self, state: NodeState) -> impl IntoElement + use<> {
         let color = self.state(state);
-        let base = div().size(px(9.0)).flex_none().flex().items_center().justify_center();
+        let base = div().size(dp(9.0)).flex_none().flex().items_center().justify_center();
         let sign = |sign: &'static str| {
-            let text = div().text_size(SMALL).line_height(px(9.0)).text_color(color);
+            let text = div().text_size(SMALL).line_height(dp(9.0)).text_color(color);
             text.font_weight(gpui::FontWeight::BOLD).child(sign)
         };
         match state {
-            NodeState::NeedsYou => base.rounded(px(2.0)).bg(color),
+            NodeState::NeedsYou => base.rounded(dp(2.0)).bg(color),
             NodeState::Working => {
-                let core = div().size(px(4.0)).rounded_full().bg(color);
+                let core = div().size(dp(4.0)).rounded_full().bg(color);
                 base.rounded_full().border_1().border_color(color).opacity(self.breath).child(core)
             }
             NodeState::Done => base.rounded_full().bg(color),
             NodeState::Idle => base.rounded_full().border_1().border_color(color),
-            NodeState::Failed => base.child(icon(CLOSE, px(11.0), color)),
-            NodeState::Stopped => base.child(icon(MINUS, px(11.0), color)),
+            NodeState::Failed => base.child(icon(CLOSE, dp(11.0), color)),
+            NodeState::Stopped => base.child(icon(MINUS, dp(11.0), color)),
             NodeState::Unknown => base.child(sign("?")),
         }
     }

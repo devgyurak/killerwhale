@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    Window, div,
 };
 use kw_app::api::{Accepted, Failure, FailureKind, Reply, Request, Successor};
 use kw_core::agent::AgentKind;
@@ -12,7 +12,7 @@ use kw_core::id::{AgentId, SessionId};
 use crate::dialogs::{Field, Modal};
 use crate::forms::{OnEnter, Text};
 use crate::shell::Shell;
-use crate::theme::Palette;
+use crate::theme::{Palette, dp};
 
 pub(crate) struct HandoverForm {
     agent: AgentId,
@@ -167,7 +167,7 @@ impl Shell {
             (false, false) => "Continue",
         };
         Self::sheet(format!("Continue the work of {from} with"))
-            .when(open.kinds.is_some(), |sheet| sheet.child(div().flex().flex_wrap().gap(px(6.0)).children(rows)))
+            .when(open.kinds.is_some(), |sheet| sheet.child(div().flex().flex_wrap().gap(dp(6.0)).children(rows)))
             .child(self.labelled("Model", &open.model, cx))
             .child(self.text_field("Request", &open.more, cx))
             .child(div().text_color(palette.dim).child(about))

@@ -21,7 +21,7 @@ use crate::pane::Link;
 use crate::review::name_of;
 use crate::shell::{Shell, Zoom};
 use crate::store::state_of;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 
 /// The border after part `at` of the split that `path` leads to, while it is dragged.
@@ -51,7 +51,7 @@ pub(crate) struct Ghost(pub SharedString);
 impl gpui::Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let ghost = div().px(px(10.0)).py(px(5.0)).bg(palette.selected).text_color(palette.text);
+        let ghost = div().px(dp(10.0)).py(dp(5.0)).bg(palette.selected).text_color(palette.text);
         ghost.text_size(theme::BODY).border_1().rounded(theme::ROUND).border_color(palette.line).child(self.0.clone())
     }
 }
@@ -99,7 +99,7 @@ impl Shell {
 
     fn message(&self, title: &'static str, lines: Vec<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let text = div().flex().flex_col().gap(px(10.0)).w(px(420.0));
+        let text = div().flex().flex_col().gap(dp(10.0)).w(dp(420.0));
         let text = text
             .child(
                 div()
@@ -128,7 +128,7 @@ impl Shell {
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
         let agent = self.button("empty-agent", "Start agent\u{2026}", true, cx);
         let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx)));
-        let buttons = div().flex().gap(px(8.0)).child(agent).child(terminal).into_any_element();
+        let buttons = div().flex().gap(dp(8.0)).child(agent).child(terminal).into_any_element();
         self.message("Nothing runs here", vec![buttons], cx)
     }
 
@@ -158,9 +158,9 @@ impl Shell {
             let border = (at + 1 < parts.len()).then(|| {
                 let handle = div().id(SharedString::from(format!("border-{path:?}-{at}"))).absolute();
                 let handle = if is_row {
-                    handle.top_0().right(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize()
+                    handle.top_0().right(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize()
                 } else {
-                    handle.left_0().bottom(px(-3.0)).h(px(6.0)).w_full().cursor_row_resize()
+                    handle.left_0().bottom(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
                 };
                 handle.on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
             });
@@ -215,7 +215,7 @@ impl Shell {
             .id(SharedString::from(format!("tabs-{id:?}")))
             .flex()
             .items_center()
-            .pl(px(2.0))
+            .pl(dp(2.0))
             .h_full()
             .flex_1()
             .min_w_0()
@@ -232,7 +232,7 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(30.0))
+            .h(dp(30.0))
             .bg(palette.panel)
             .child(bar)
             .children(self.zoomed(beside, cx))
@@ -290,7 +290,7 @@ impl Shell {
     fn zoomed(&self, beside: Beside, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let Beside::Hidden(count @ 1..) = beside else { return None };
         let palette = Palette::get(cx);
-        let sign = div().id("zoomed").flex().flex_none().items_center().h(px(22.0)).px(px(8.0)).cursor_pointer();
+        let sign = div().id("zoomed").flex().flex_none().items_center().h(dp(22.0)).px(dp(8.0)).cursor_pointer();
         let sign = sign.rounded(theme::ROUND).bg(palette.selected).text_size(theme::SMALL);
         let about = "Show all parts of the window again";
         Some(
@@ -308,7 +308,7 @@ impl Shell {
     fn tab_buttons(&self, group: GroupId, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let button = |name: &'static str, about: &'static str, edge: Option<Edge>, sign: &'static str| {
-            let button = tool(format!("{name}-{group:?}"), sign, about, palette).w(px(26.0));
+            let button = tool(format!("{name}-{group:?}"), sign, about, palette).w(dp(26.0));
             button.on_click(cx.listener(move |shell, _, window, cx| {
                 shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.focus(group), cx));
                 shell.new_terminal(edge, window, cx);
@@ -416,24 +416,24 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(17.0))
-            .rounded(px(4.0))
+            .size(dp(17.0))
+            .rounded(dp(4.0))
             .hover(|style| style.bg(palette.line))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 cx.stop_propagation();
                 shell.close_tab(id, window, cx);
             }))
-            .child(icon(CLOSE, px(11.0), palette.dim));
+            .child(icon(CLOSE, dp(11.0), palette.dim));
         let name = SharedString::from(format!("tab-{id:?}"));
         let ground = div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(7.0))
-            .h(px(24.0))
-            .pl(px(10.0))
-            .pr(px(4.0))
+            .gap(dp(7.0))
+            .h(dp(24.0))
+            .pl(dp(10.0))
+            .pr(dp(4.0))
             .rounded(theme::ROUND)
             .text_color(if is_shown { palette.text } else { palette.dim })
             // The one with the keyboard stands out more than those in the other parts of the window.
@@ -445,7 +445,7 @@ impl Shell {
                 }
             })
             .children(state.map(|state| palette.mark(state)))
-            .children(kind.map(|kind| icon(icon_of(kind), px(13.0), palette.text)))
+            .children(kind.map(|kind| icon(icon_of(kind), dp(13.0), palette.text)))
             .child(
                 div()
                     .flex_1()
@@ -455,8 +455,8 @@ impl Shell {
                     .when(is_gone, |label| label.line_through().text_color(palette.faint))
                     .child(label.clone()),
             )
-            .children(has_rung.then(|| icon(BELL, px(12.0), palette.text)))
-            .children(is_unsaved.then(|| div().flex_none().size(px(7.0)).rounded_full().bg(palette.text)))
+            .children(has_rung.then(|| icon(BELL, dp(12.0), palette.text)))
+            .children(is_unsaved.then(|| div().flex_none().size(dp(7.0)).rounded_full().bg(palette.text)))
             .child(close);
         // Around the ground it can be clicked and dropped on, too, so that nothing goes past it.
         div()
@@ -466,9 +466,9 @@ impl Shell {
             .flex()
             // With little room they get narrower first. The button that closes them stays in sight.
             .flex_shrink(1.0)
-            .min_w(px(98.0))
+            .min_w(dp(98.0))
             .items_center()
-            .max_w(px(262.0))
+            .max_w(dp(262.0))
             .h_full()
             .px(px(1.0))
             .text_size(theme::BODY)
@@ -533,7 +533,7 @@ impl Shell {
         let forget = self.button("forget", "Close", false, cx).on_click(cx.listener(move |shell, _, _, cx| {
             shell.ask(Request::ForgetSession { session: gone.clone() }, cx);
         }));
-        let bar = div().flex().flex_none().items_center().gap(px(8.0)).px(px(12.0)).py(px(6.0));
+        let bar = div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(6.0));
         let bar = bar.bg(palette.panel).border_t_1().border_color(palette.line).text_size(theme::BODY);
         let failed = matches!(link, Link::Ended(Some(1..)) | Link::Broken(_));
         let mark = palette.mark(if failed { NodeState::Failed } else { NodeState::Stopped });

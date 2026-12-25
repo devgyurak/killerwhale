@@ -46,7 +46,7 @@ use crate::review::{self, Review, ReviewSignal};
 use crate::sheet::Key;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 use crate::trees::Trees;
 
 const SIDEBAR: u32 = 280;
@@ -84,6 +84,9 @@ actions!(
         Zoom,
         ToggleSidebar,
         TogglePanel,
+        LargerText,
+        SmallerText,
+        UsualText,
         OpenPalette,
         NextWaiting,
         GoBack,
@@ -222,6 +225,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         finding("cmd-f", "ctrl-shift-f", terminal::Find),
         finding("cmd-g", "f3", terminal::FindOlder),
         finding("cmd-shift-g", "shift-f3", terminal::FindNewer),
+        // Where no terminal has the keyboard, the same keys are for the window.
+        bind("cmd-=", "ctrl-=", LargerText),
+        bind("cmd-+", "ctrl-+", LargerText),
+        bind("cmd--", "ctrl--", SmallerText),
+        bind("cmd-0", "ctrl-0", UsualText),
         in_terminal("cmd-=", "ctrl-=", terminal::Larger),
         in_terminal("cmd-+", "ctrl-+", terminal::Larger),
         in_terminal("cmd--", "ctrl--", terminal::Smaller),
@@ -235,12 +243,13 @@ pub fn bindings() -> Vec<KeyBinding> {
 }
 
 /// What a terminal needs to be of use. The usual sidebar still fits beside it in the smallest window.
-const LEAST_CONTENT: Pixels = px(354.0);
+const LEAST_CONTENT: f32 = 354.0;
 
-fn pixels(width: u32) -> Pixels {
+/// Widths are kept as they are at the usual size of the text, and grow with it.
+fn pixels(width: u32, cx: &App) -> Pixels {
     #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
     let width = width.clamp(NARROWEST, WIDEST) as f32;
-    px(width)
+    theme::pixels(width, cx)
 }
 
 /// Which panels have room beside the content. The others lie over it.
@@ -252,10 +261,10 @@ struct Fits {
 
 impl Fits {
     /// The sidebar goes first: whoever has opened the other panel works with it now.
-    fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>) -> Self {
+    fn new(window: Pixels, sidebar: Pixels, side: Option<Pixels>, least: Pixels) -> Self {
         let left = window - side.unwrap_or_default() - GAP;
         // The sheet has a margin at the left, too, when the sidebar is not there.
-        Self { sidebar: left - sidebar >= LEAST_CONTENT, side: left - GAP >= LEAST_CONTENT }
+        Self { sidebar: left - sidebar >= least, side: left - GAP >= least }
     }
 }
 
@@ -327,10 +336,10 @@ struct SidebarEdge;
 /// The border of the panel on the right, while it is dragged.
 struct SideEdge;
 
-struct OpenReview {
+pub(crate) struct OpenReview {
     workspace: WorkspaceId,
     scope: Scope,
-    view: Entity<Review>,
+    pub(crate) view: Entity<Review>,
     _signals: Subscription,
 }
 
@@ -377,7 +386,7 @@ pub struct Shell {
     /// The file that the explorer was opened at.
     pub(crate) revealed: Option<(WorkspaceId, PathBuf)>,
     /// Looked at last at the end.
-    reviews: Vec<OpenReview>,
+    pub(crate) reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
     /// Terminals that rang while they were behind others, until somebody looks.
@@ -404,6 +413,8 @@ pub struct Shell {
     breathing: Option<gpui::Task<()>>,
     /// Where the user was before they went to an agent that waited.
     back: Option<SessionId>,
+    /// In percent, as the window has it now.
+    pub(crate) text_size: u16,
     connection: u64,
     was_live: bool,
     focus: FocusHandle,
@@ -551,6 +562,7 @@ impl Shell {
             stamps: (None, HashMap::new()),
             revealed: None,
             reviews: Vec::new(),
+            text_size: 100,
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
@@ -631,6 +643,7 @@ impl Shell {
         if self.store.read(cx).ui.terminal != self.look {
             self.wear(cx);
         }
+        self.follow_text_size(window, cx);
         self.enter_awaited(window, cx);
         self.welcome_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
@@ -1251,29 +1264,30 @@ impl Shell {
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
         // With wide letters the names are cut and not the tools, which are nowhere else.
-        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(px(14.0));
+        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(dp(14.0));
         let names = names
             .child(tab(Side::Files, "side-files", "Files"))
             .child(tab(Side::Search, "side-search", "Search"))
             .child(tab(Side::Changes, "side-changes", "Changes"));
-        let bar = div().flex().flex_none().items_center().gap(px(8.0)).h(px(30.0)).pl(px(12.0)).pr(px(8.0));
+        let bar = div().flex().flex_none().items_center().gap(dp(8.0)).h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
         bar.text_size(theme::BODY).child(names).child(div().flex_none().child(tools))
     }
 
     pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
-        pixels(self.store.read(cx).ui.sidebar_width.unwrap_or(SIDEBAR))
+        pixels(self.store.read(cx).ui.sidebar_width.unwrap_or(SIDEBAR), cx)
     }
 
     /// The panel on the right that is shown, and how wide it is.
     fn side(&self, cx: &App) -> Option<(Side, Pixels)> {
         let store = self.store.read(cx);
         let side = store.ui.side.filter(|_| store.selected().is_some())?;
-        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE).max(NARROWEST_SIDE))))
+        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE).max(NARROWEST_SIDE), cx)))
     }
 
     fn fits(&self, window: &Window, cx: &App) -> Fits {
         let sidebar = if self.has_sidebar { self.sidebar_width(cx) } else { px(0.0) };
-        Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width))
+        let least = theme::pixels(LEAST_CONTENT, cx);
+        Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width), least)
     }
 
     /// In a narrow window it lies over the content until the user goes somewhere.
@@ -1289,7 +1303,7 @@ impl Shell {
     fn side_panel(&self, fits: bool, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
         let (side, width) = self.side(cx)?;
-        let edge = div().id("side-edge").absolute().top_0().left(px(-3.0)).w(px(6.0)).h_full().cursor_col_resize();
+        let edge = div().id("side-edge").absolute().top_0().left(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize();
         let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
         let content = match side {
             Side::Files => self.explorer.clone().into_any_element(),
@@ -1376,9 +1390,9 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(16.0))
-            .h(px(24.0))
-            .px(px(12.0))
+            .gap(dp(16.0))
+            .h(dp(24.0))
+            .px(dp(12.0))
             .text_size(theme::SMALL)
             .text_color(palette.dim)
             .children(connection.map(|text| div().flex_none().text_color(palette.danger).child(text)))
@@ -1390,7 +1404,7 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(dp(6.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text))
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
@@ -1400,7 +1414,7 @@ impl Shell {
             }))
             .children((questions > 0).then(|| {
                 let text = if questions == 1 { "1 decision".to_owned() } else { format!("{questions} decisions") };
-                let item = div().id("questions").flex().flex_none().items_center().gap(px(6.0)).cursor_pointer();
+                let item = div().id("questions").flex().flex_none().items_center().gap(dp(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
@@ -1409,7 +1423,7 @@ impl Shell {
             // They may be cut off when the window is narrow, and nothing else may.
             .children(
                 (!limits.is_empty())
-                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(px(14.0)).children(limits)),
+                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)),
             )
             .child(self.refresh_button(cx))
             .child(self.awake(cx))
@@ -1456,7 +1470,7 @@ impl Shell {
         };
         let action = div()
             .id("banner-action")
-            .px(px(8.0))
+            .px(dp(8.0))
             .border_1()
             .border_color(palette.line)
             .rounded(theme::ROUND)
@@ -1470,7 +1484,7 @@ impl Shell {
                 cx.notify();
             }))
             .child(if is_lost { "Start" } else { "Dismiss" });
-        let banner = div().flex().flex_none().items_center().gap(px(10.0)).px(px(12.0)).py(px(6.0));
+        let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
         let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         Some(banner.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(text)).child(action))
     }
@@ -1495,8 +1509,8 @@ impl Render for Shell {
                 .id("sidebar-edge")
                 .absolute()
                 .top_0()
-                .right(px(-3.0))
-                .w(px(6.0))
+                .right(dp(-3.0))
+                .w(dp(6.0))
                 .h_full()
                 .cursor_col_resize()
                 .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
@@ -1655,11 +1669,18 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
                 shell.change_look(|look| look.larger = 0, cx);
             }))
+            .on_action(cx.listener(|shell, _: &LargerText, _, cx| {
+                shell.resize_text(|ui| Some(ui.next_text_size(true)), cx);
+            }))
+            .on_action(cx.listener(|shell, _: &SmallerText, _, cx| {
+                shell.resize_text(|ui| Some(ui.next_text_size(false)), cx);
+            }))
+            .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SidebarEdge>, _, cx| {
-                let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0);
+                let left = f32::from(event.event.position.x - event.bounds.origin.x).max(0.0) / theme::scale(cx);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (left as u32).clamp(NARROWEST, WIDEST);
                 shell.store.update(cx, |store, cx| {
@@ -1668,7 +1689,7 @@ impl Render for Shell {
                 });
             }))
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
-                let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0);
+                let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0) / theme::scale(cx);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
                 let width = (right as u32).clamp(NARROWEST_SIDE, WIDEST);
                 shell.store.update(cx, |store, cx| {
@@ -1685,7 +1706,7 @@ impl Render for Shell {
             .text_size(theme::BODY)
             .font_family(theme::UI_FONT)
             .map(theme::tabular)
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .children(self.banner(cx))
             .child(
                 div()
@@ -1738,7 +1759,7 @@ mod tests {
         let side = side.map(px);
 
         // When
-        let fits = Fits::new(px(window), px(sidebar), side);
+        let fits = Fits::new(px(window), px(sidebar), side, px(LEAST_CONTENT));
 
         // Then
         assert_eq!((fits.sidebar, fits.side), expected);

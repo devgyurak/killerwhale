@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kw_app::api::{FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
@@ -20,7 +20,7 @@ use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::{Shell, no_dialog};
 use crate::store::Connection;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -270,7 +270,7 @@ impl Shell {
         let step = open.step();
         let marks = STEPS.iter().enumerate().map(|(at, step)| {
             let color = if at <= open.at { palette.text } else { palette.line };
-            let mark = div().id(("step", at)).flex_1().flex().flex_col().gap(px(6.0));
+            let mark = div().id(("step", at)).flex_1().flex().flex_col().gap(dp(6.0));
             let is_past = at < open.at;
             let name = match step {
                 Step::Agent => "Agent",
@@ -278,7 +278,7 @@ impl Shell {
                 Step::Project => "Project",
             };
             let dim = if at == open.at { palette.text } else { palette.faint };
-            mark.child(div().h(px(2.0)).w_full().rounded_full().bg(color))
+            mark.child(div().h(dp(2.0)).w_full().rounded_full().bg(color))
                 .child(div().text_size(theme::SMALL).text_color(dim).child(format!("{} {name}", at + 1)))
                 .when(is_past, |mark| {
                     mark.cursor_pointer()
@@ -293,13 +293,13 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(20.0))
-            .child(div().flex().gap(px(6.0)).children(marks))
+            .gap(dp(20.0))
+            .child(div().flex().gap(dp(6.0)).children(marks))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(dp(6.0))
                     .children(
                         (open.at == 0).then(|| {
                             div().text_size(theme::SMALL).text_color(palette.dim).child("Welcome to killerwhale")
@@ -308,14 +308,14 @@ impl Shell {
                     .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(step.title()))
                     .child(div().text_color(palette.dim).child(step.about())),
             )
-            .child(div().id("welcome-content").min_h(px(210.0)).max_h(px(380.0)).overflow_y_scroll().child(content))
+            .child(div().id("welcome-content").min_h(dp(210.0)).max_h(dp(380.0)).overflow_y_scroll().child(content))
             .child(self.welcome_buttons(open, cx))
             .into_any_element()
     }
 
     fn welcome_buttons(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
-        let row = div().flex().items_center().gap(px(8.0));
+        let row = div().flex().items_center().gap(dp(8.0));
         let later = |id, label| {
             self.button(id, label, false, cx)
                 .on_click(cx.listener(|shell, _, window, cx| shell.end_welcome(window, cx)))
@@ -357,17 +357,17 @@ impl Shell {
             let is_chosen = open.chosen == Some(own);
             let color = if is_chosen { palette.text } else { palette.dim };
             let sign = match own {
-                StartsWith::Agent(kind) => icon(icon_of(kind), px(18.0), color).into_any_element(),
-                StartsWith::Terminal => div().w(px(18.0)).text_color(color).child(">_").into_any_element(),
+                StartsWith::Agent(kind) => icon(icon_of(kind), dp(18.0), color).into_any_element(),
+                StartsWith::Terminal => div().w(dp(18.0)).text_color(color).child(">_").into_any_element(),
             };
             div()
                 .id(id)
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .w(px(208.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .gap(dp(10.0))
+                .w(dp(208.0))
+                .px(dp(12.0))
+                .py(dp(8.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
@@ -406,9 +406,9 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(dp(12.0))
             .children(remark.map(|text| div().text_color(palette.dim).child(text)))
-            .child(div().flex().flex_wrap().gap(px(8.0)).children(agents).child(terminal))
+            .child(div().flex().flex_wrap().gap(dp(8.0)).children(agents).child(terminal))
     }
 
     fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {
@@ -424,7 +424,7 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(dp(12.0))
             .child(div().text_color(palette.dim).child(usual))
             .children(Self::problem(open.error.as_deref(), palette))
             .children(plain.map(|button| div().flex().child(button)))

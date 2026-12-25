@@ -26,7 +26,7 @@ use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::store::Store;
 use crate::syntax::draw;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 
 pub const CONTEXT: &str = "Review";
@@ -126,7 +126,7 @@ pub fn counts(lines: Option<LineCount>, palette: &Palette) -> Option<Div> {
     let lines = lines.filter(|lines| lines.added + lines.removed > 0)?;
     let part =
         |count: u32, sign: &str, color| (count > 0).then(|| div().text_color(color).child(format!("{sign}{count}")));
-    let counts = div().flex().flex_none().gap(px(5.0)).text_size(theme::SMALL);
+    let counts = div().flex().flex_none().gap(dp(5.0)).text_size(theme::SMALL);
     Some(counts.children(part(lines.added, "+", palette.added)).children(part(
         lines.removed,
         "\u{2212}",
@@ -388,6 +388,11 @@ impl Review {
         self.wanted = None;
     }
 
+    /// Everything is as high as its text, which has another size now.
+    pub fn measure_again(&mut self) {
+        self.list.remeasure();
+    }
+
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         let (before, now) = change(&mut self.sheet);
         self.cursor = None;
@@ -466,20 +471,21 @@ impl Review {
     }
 
     fn scroll_sideways(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(LINE));
+        let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
         }
         #[expect(clippy::cast_precision_loss, reason = "lines are far shorter")]
         let widest = self.letter(window) * self.sheet.widest() as f32;
-        self.left = (self.left - delta.x).clamp(px(0.0), (widest - px(200.0)).max(px(0.0)));
+        self.left = (self.left - delta.x).clamp(px(0.0), (widest - theme::pixels(200.0, cx)).max(px(0.0)));
         cx.notify();
     }
 
     fn letter(&self, window: &Window) -> Pixels {
         let text = window.text_system();
         let font = text.resolve_font(&self.font);
-        text.advance(font, px(TEXT), '0').map_or(px(TEXT * 0.6), |advance| advance.width)
+        let size = dp(TEXT).to_pixels(window.rem_size());
+        text.advance(font, size, '0').map_or(size * 0.6, |advance| advance.width)
     }
 
     fn item(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -515,10 +521,10 @@ impl Review {
             .id(SharedString::from(format!("{id}-{at}")))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .h(px(HEADING))
+            .gap(dp(8.0))
+            .h(dp(HEADING))
             .w_full()
-            .px(px(12.0))
+            .px(dp(12.0))
             .bg(palette.panel)
             .border_b_1()
             .border_t_1()
@@ -529,8 +535,8 @@ impl Review {
                 review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
                 cx.notify();
             }))
-            .child(arrow(!section.is_folded, px(12.0), palette.dim))
-            .child(div().w(px(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(arrow(!section.is_folded, dp(12.0), palette.dim))
+            .child(div().w(dp(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {
@@ -562,8 +568,8 @@ impl Review {
         let (text, action) = match &section.load {
             Load::Waiting | Load::Loading | Load::Ready(_) => {
                 return div()
-                    .h(px(height))
-                    .p(px(12.0))
+                    .h(dp(height))
+                    .p(dp(12.0))
                     .text_color(palette.faint)
                     .child("Comparing\u{2026}")
                     .into_any_element();
@@ -575,7 +581,7 @@ impl Review {
         let action = action.map(|label| {
             div()
                 .id(SharedString::from(format!("load-{at}")))
-                .px(px(8.0))
+                .px(dp(8.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(palette.line)
@@ -588,7 +594,7 @@ impl Review {
                 }))
                 .child(label)
         });
-        let row = div().flex().items_center().gap(px(10.0)).p(px(12.0)).text_color(palette.dim);
+        let row = div().flex().items_center().gap(dp(10.0)).p(dp(12.0)).text_color(palette.dim);
         row.child(div().min_w_0().child(text)).children(action).into_any_element()
     }
 
@@ -605,8 +611,8 @@ impl Review {
         let digits = (body.before.len().max(body.after.len()) + 1).ilog10() + 1;
         #[expect(clippy::cast_precision_loss, reason = "at most ten digits")]
         let gutter = self.letter(window) * (digits.max(3) as f32 + 1.0);
-        let row = div().flex().w_full().min_h(px(LINE)).font(self.font.clone()).text_size(px(TEXT));
-        let row = row.line_height(px(LINE)).when(is_current, |row| row.border_l_2().border_color(palette.text));
+        let row = div().flex().w_full().min_h(dp(LINE)).font(self.font.clone()).text_size(dp(TEXT));
+        let row = row.line_height(dp(LINE)).when(is_current, |row| row.border_l_2().border_color(palette.text));
         let path = self.takes_notes(section).then_some(self.sheet.sections()[section].file.path.as_path());
         let half = |line: Option<u32>, is_after: bool, is_change: bool| {
             self.half(body, Half { line, is_after, is_change }, gutter, path.filter(|_| is_after), cx)
@@ -616,11 +622,11 @@ impl Review {
                 let text = format!("\u{22ef}  {lines} unchanged lines");
                 div()
                     .id(SharedString::from(format!("fold-{section}-{after}")))
-                    .h(px(LINE + 5.0))
+                    .h(dp(LINE + 5.0))
                     .w_full()
                     .flex()
                     .items_center()
-                    .pl(gutter + px(12.0))
+                    .pl(gutter + theme::pixels(12.0, cx))
                     .bg(palette.panel)
                     .text_size(theme::SMALL)
                     .text_color(palette.faint)
@@ -659,7 +665,7 @@ impl Review {
         cx: &Context<Self>,
     ) -> Div {
         let palette = Palette::get(cx);
-        let half = div().flex().flex_1().min_w_0().min_h(px(LINE)).overflow_hidden();
+        let half = div().flex().flex_1().min_w_0().min_h(dp(LINE)).overflow_hidden();
         let Some(line) = line else { return half.bg(palette.panel) };
         let (text, inks) = if is_after { (&body.after, &body.after_inks) } else { (&body.before, &body.before_inks) };
         let (ground, word, sign, color) = match (is_change, is_after) {
@@ -673,7 +679,7 @@ impl Review {
         let content = div().text_color(palette.text).child(content);
         let content =
             if self.style.wraps { content.w_full() } else { content.flex_none().whitespace_nowrap().ml(-self.left) };
-        let number = div().w(gutter).flex_none().pr(px(6.0)).text_right().text_color(palette.faint);
+        let number = div().w(gutter).flex_none().pr(dp(6.0)).text_right().text_color(palette.faint);
         let number = number.child((line + 1).to_string());
         let number = match path {
             Some(path) => self.pickable(number, path, line + 1, cx),
@@ -688,7 +694,7 @@ impl Review {
         });
         half.when_some(ground, |half, ground| half.bg(ground))
             .child(number)
-            .child(div().w(px(16.0)).flex_none().text_color(color).child(sign))
+            .child(div().w(dp(16.0)).flex_none().text_color(color).child(sign))
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
     }
 
@@ -697,7 +703,7 @@ impl Review {
         let palette = Palette::get(cx);
         let is_marked = self.notes.read(cx).marks(path, line);
         let path = path.to_owned();
-        let plus = div().absolute().left(px(3.0)).top_0().text_color(palette.text).child("+");
+        let plus = div().absolute().left(dp(3.0)).top_0().text_color(palette.text).child("+");
         number
             .relative()
             .group("number")
@@ -724,8 +730,8 @@ impl Review {
             div()
                 .id(id)
                 .flex_none()
-                .px(px(7.0))
-                .py(px(2.0))
+                .px(dp(7.0))
+                .py(dp(2.0))
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .text_color(if is_on { palette.text } else { palette.dim })
@@ -741,9 +747,9 @@ impl Review {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
-            .h(px(30.0))
-            .px(px(12.0))
+            .gap(dp(6.0))
+            .h(dp(30.0))
+            .px(dp(12.0))
             .text_size(theme::SMALL)
             .border_b_1()
             .border_color(palette.line)
@@ -781,7 +787,7 @@ impl Review {
     }
 
     fn strip(text: String, palette: Palette) -> Div {
-        let strip = div().flex_none().px(px(12.0)).py(px(5.0)).text_size(theme::BODY).text_color(palette.dim);
+        let strip = div().flex_none().px(dp(12.0)).py(dp(5.0)).text_size(theme::BODY).text_color(palette.dim);
         strip.border_b_1().border_color(palette.line).child(text)
     }
 }

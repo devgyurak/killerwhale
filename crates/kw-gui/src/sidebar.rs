@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Bounds, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point, px,
-    size,
+    Pixels, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point,
+    px, size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -24,18 +24,18 @@ use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
 use crate::checks::{in_words, part};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
-use crate::merges::clashes;
+use crate::merges::conflicts;
 use crate::outcomes::{Tone, describe, open_pull, parts, pull_part, tone_of};
 use crate::panes::Ghost;
 use crate::shell::{Shell, gives_way};
 use crate::store::{HISTORY, Shelf, now, state_of};
-use crate::theme::{self, Palette, doing};
+use crate::theme::{self, Palette, doing, dp};
 use crate::tool::tool;
 
 /// From here on there is room for how long an agent has waited, beside what it waits for.
-const WIDE: Pixels = px(340.0);
+const WIDE: f32 = 340.0;
 /// Below this, only the name of an agent that waits is left in its row.
-const ROOMY: Pixels = px(240.0);
+const ROOMY: f32 = 240.0;
 
 /// A project while it is dragged.
 struct MovedProject {
@@ -110,7 +110,7 @@ fn strip(changes: Vec<(Millis, NodeState)>, palette: Palette) -> impl IntoElemen
             window.paint_quad(fill(part, color).corner_radii(px(1.0)));
         }
     };
-    canvas(|_, _, _| (), draw).w_full().h(px(2.0))
+    canvas(|_, _, _| (), draw).w_full().h(dp(2.0))
 }
 
 impl Shell {
@@ -141,7 +141,7 @@ impl Shell {
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
             let about = "These agents run in terminals of killerwhale, in folders of no project.";
-            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
+            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(dp(8.0)).pb(dp(3.0)).text_color(palette.dim);
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child("No project").into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
@@ -153,16 +153,16 @@ impl Shell {
             .id("add-project")
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(dp(6.0))
             .m(MARGIN)
             .px(MARGIN)
-            .h(px(26.0))
+            .h(dp(26.0))
             .rounded(theme::ROUND)
             .text_color(palette.dim)
             .hover(|style| style.text_color(palette.text).bg(palette.hover))
             .cursor_pointer()
             .on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)))
-            .child(icon(PLUS, px(13.0), palette.dim))
+            .child(icon(PLUS, dp(13.0), palette.dim))
             .child("Add project");
         div()
             .flex()
@@ -196,13 +196,13 @@ impl Shell {
                 let used = f32::from(window.used_percent) / 100.0;
                 let is_urgent = window.used_percent >= 90 && window.used_percent == most;
                 let color = if is_urgent { palette.danger } else { palette.dim };
-                let gauge = div().w(px(26.0)).h(px(3.0)).rounded_full().bg(palette.line);
+                let gauge = div().w(dp(26.0)).h(dp(3.0)).rounded_full().bg(palette.line);
                 let gauge = gauge.child(div().h_full().w(gpui::relative(used)).rounded_full().bg(color));
                 let left = window.left(now).filter(|_| is_urgent).map(|left| format!("{left} left"));
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(dp(5.0))
                     .child(window.label())
                     .child(gauge)
                     .child(div().text_color(color).child(format!("{}%", window.used_percent)))
@@ -221,9 +221,9 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.0))
+                .gap(dp(8.0))
                 .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-                .child(icon(icon_of(limits.kind), px(13.0), palette.text))
+                .child(icon(icon_of(limits.kind), dp(13.0), palette.text))
                 .children(gauges)
                 .into_any_element()
         });
@@ -235,10 +235,10 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.0))
+                .gap(dp(5.0))
                 .text_color(palette.faint)
                 .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-                .child(icon(icon_of(untold.kind), px(13.0), palette.faint))
+                .child(icon(icon_of(untold.kind), dp(13.0), palette.faint))
                 .child("\u{2013}")
                 .into_any_element()
         });
@@ -260,10 +260,10 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(18.0))
+            .size(dp(18.0))
             .rounded(theme::ROUND)
             .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
-            .child(icon(REFRESH, px(12.0), if is_held { palette.line } else { palette.dim }));
+            .child(icon(REFRESH, dp(12.0), if is_held { palette.line } else { palette.dim }));
         if is_held {
             return button;
         }
@@ -302,7 +302,7 @@ impl Shell {
     /// Below all projects. A right click here is about none of them.
     fn empty_space(cx: &Context<Self>) -> impl IntoElement + use<> {
         let shell = cx.weak_entity();
-        div().id("below-projects").flex_1().min_h(px(40.0)).context_menu(move |menu, _, _| {
+        div().id("below-projects").flex_1().min_h(dp(40.0)).context_menu(move |menu, _, _| {
             menu.item(Self::does(&shell, "New group\u{2026}", |shell, window, cx| {
                 shell.ask_name(Naming::NewGroup(None), window, cx);
             }))
@@ -328,9 +328,9 @@ impl Shell {
                 if moved.id == over {
                     style.border_color(gpui::transparent_black())
                 } else if is_below {
-                    style.border_t_0().pt(px(2.0))
+                    style.border_t_0().pt(dp(2.0))
                 } else {
-                    style.border_b_0().pb(px(2.0))
+                    style.border_b_0().pb(dp(2.0))
                 }
             })
             .on_drop(cx.listener(move |shell, moved: &MovedProject, _, cx| {
@@ -365,12 +365,12 @@ impl Shell {
             }))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(dp(6.0))
             .mx(MARGIN)
-            .pl(px(2.0))
+            .pl(dp(2.0))
             .pr(MARGIN)
-            .pt(px(14.0))
-            .pb(px(2.0))
+            .pt(dp(14.0))
+            .pb(dp(2.0))
             .text_size(theme::SMALL)
             .text_color(palette.dim)
             .cursor_pointer()
@@ -383,7 +383,7 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(arrow(shelf.is_open, px(13.0), palette.dim))
+            .child(arrow(shelf.is_open, dp(13.0), palette.dim))
             .child(div().min_w_0().truncate().child(name.to_owned()))
             .child(div().flex_1())
             .children(hidden.map(|state| palette.mark(state)))
@@ -411,17 +411,17 @@ impl Shell {
 
     /// Who owns the repository, or that it is a plain folder.
     fn face(&self, project: &Project, palette: Palette) -> AnyElement {
-        const SIDE: Pixels = px(16.0);
+        const SIDE: Rems = dp(16.0);
         if project.kind == ProjectKind::Folder {
             return div().flex_none().child(icon(FOLDER, SIDE, palette.dim)).into_any_element();
         }
         let owner = project.forge.as_ref().and_then(owner_of);
         if let Some(face) = owner.and_then(|owner| self.faces.get(&owner)?.clone()) {
-            return img(face).size(SIDE).flex_none().rounded(px(3.0)).into_any_element();
+            return img(face).size(SIDE).flex_none().rounded(dp(3.0)).into_any_element();
         }
         let name = project.forge.as_ref().map_or(&project.name, |forge| &forge.owner);
         let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
-        let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(px(3.0));
+        let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(dp(3.0));
         let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(theme::SMALL);
         tile.child(letter.unwrap_or_default()).into_any_element()
     }
@@ -470,7 +470,7 @@ impl Shell {
         let new = {
             let id = id.clone();
             tool(format!("new-{id}"), PLUS, "New worktree", palette)
-                .size(px(20.0))
+                .size(dp(20.0))
                 .invisible()
                 .group_hover(group.clone(), gpui::Styled::visible)
                 .on_click(cx.listener(move |shell, _, window, cx| {
@@ -483,12 +483,12 @@ impl Shell {
             .group(group)
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(dp(6.0))
             .mx(MARGIN)
-            .pl(px(2.0))
+            .pl(dp(2.0))
             .pr(MARGIN)
-            .pt(px(10.0))
-            .pb(px(3.0))
+            .pt(dp(10.0))
+            .pb(dp(3.0))
             .cursor_pointer()
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let id = id.clone();
@@ -499,7 +499,7 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(arrow(is_open, px(13.0), palette.dim))
+            .child(arrow(is_open, dp(13.0), palette.dim))
             .child(self.face(project, palette))
             .child(
                 div()
@@ -568,21 +568,21 @@ impl Shell {
             let other = store.state.workspaces.iter().find(|other| other.id == *id);
             other.map_or_else(|| id.to_string(), |other| other.name.clone())
         };
-        let clash = findings.filter(|_| workspace.present).and_then(|findings| clashes(findings, &id, name));
-        let clash = clash.map(|(short, in_words)| {
+        let conflict = findings.filter(|_| workspace.present).and_then(|findings| conflicts(findings, &id, name));
+        let conflict = conflict.map(|(short, in_words)| {
             about.extend(in_words);
             (short, Tone::Danger)
         });
         // Nothing to see there would mean that it goes together with all the others.
         let blind = findings.filter(|_| workspace.present).and_then(|findings| findings.blind_to(&id));
         about.extend(blind.map(|why| format!("Not compared with the other worktrees: {why}")));
-        let clash = clash.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
+        let conflict = conflict.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
         let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
         about.extend(card.into_iter().flat_map(in_words));
         let cost = store.state.costs.iter().find(|cost| cost.workspace == id);
         about.extend(cost.map(|cost| format!("Agents have used {} here", cost.bill.label())));
         let about: SharedString = about.join("\n").into();
-        let outcome = Self::outcome_line(digest, pull, clash, card.and_then(part), palette);
+        let outcome = Self::outcome_line(digest, pull, conflict, card.and_then(part), palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
         let text = if workspace.present { palette.text } else { palette.faint };
@@ -592,9 +592,9 @@ impl Shell {
             .flex()
             .flex_col()
             .justify_center()
-            .h(px(if outcome.is_some() { 40.0 } else { 26.0 }))
+            .h(dp(if outcome.is_some() { 40.0 } else { 26.0 }))
             .mx(MARGIN)
-            .pl(px(21.0))
+            .pl(dp(21.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
             .cursor_pointer()
@@ -609,7 +609,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(dp(8.0))
                     .child(
                         div()
                             .min_w_0()
@@ -637,12 +637,12 @@ impl Shell {
     fn outcome_line(
         digest: Option<&Digest>,
         pull: Option<&PullRequest>,
-        clash: Option<(String, Tone)>,
+        conflict: Option<(String, Tone)>,
         check: Option<(&'static str, Tone)>,
         palette: Palette,
     ) -> Option<Div> {
         let mut parts: Vec<_> = digest.map(parts).unwrap_or_default();
-        parts.extend(clash);
+        parts.extend(conflict);
         parts.extend(check.map(|(check, tone)| (check.to_owned(), tone)));
         let link = pull.map(|pull| {
             let ((text, tone), url) = (pull_part(pull), pull.url.clone());
@@ -658,7 +658,7 @@ impl Shell {
             let part = div().text_color(tone_of(tone, &palette)).child(text);
             if is_state { part.min_w_0().truncate() } else { part.flex_none() }
         });
-        let line = div().flex().gap(px(7.0)).overflow_hidden().text_size(theme::SMALL).children(parts).children(link);
+        let line = div().flex().gap(dp(7.0)).overflow_hidden().text_size(theme::SMALL).children(parts).children(link);
         (!is_empty).then_some(line)
     }
 
@@ -719,8 +719,8 @@ impl Shell {
         let state = state_of(agent);
         let changes: Vec<_> = store.history(&agent.id).collect();
         let crew = agent.crew.alive();
-        let is_wide = self.sidebar_width(cx) >= WIDE;
-        let has_room = self.sidebar_width(cx) >= ROOMY;
+        let is_wide = self.sidebar_width(cx) >= theme::pixels(WIDE, cx);
+        let has_room = self.sidebar_width(cx) >= theme::pixels(ROOMY, cx);
         let given = store.given_name(agent.session.as_ref());
         // What nobody has looked at yet stands out like a letter that was not opened.
         let is_news = agent.status.is_unseen();
@@ -754,10 +754,10 @@ impl Shell {
             .id(SharedString::from(format!("agent-{id}")))
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .h(px(24.0))
+            .gap(dp(7.0))
+            .h(dp(24.0))
             .mx(MARGIN)
-            .pl(px(NAME - 36.0))
+            .pl(dp(NAME - 36.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
             .relative()
@@ -770,7 +770,7 @@ impl Shell {
             .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
             .on_click(cx.listener(move |shell, _, window, cx| shell.show_agent(&id, window, cx)))
             .child(palette.mark(state))
-            .child(icon(icon_of(agent.kind), px(13.0), palette.text))
+            .child(icon(icon_of(agent.kind), dp(13.0), palette.text))
             .child(
                 div()
                     .flex_1()
@@ -783,8 +783,8 @@ impl Shell {
             )
             // In a narrow sidebar the name needs the room more. The ground already says that it waits.
             .when(crew > 0 && (has_room || waits_for.is_none()), |row| {
-                let sign = div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL);
-                let sign = sign.text_color(palette.dim).child(icon(CREW, px(11.0), palette.dim));
+                let sign = div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL);
+                let sign = sign.text_color(palette.dim).child(icon(CREW, dp(11.0), palette.dim));
                 row.child(sign.child(crew.to_string()))
             })
             .children(
@@ -800,7 +800,7 @@ impl Shell {
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(
                     div()
-                        .w(px(24.0))
+                        .w(dp(24.0))
                         .flex_none()
                         .text_right()
                         .text_size(theme::SMALL)
@@ -808,7 +808,7 @@ impl Shell {
                         .child(ago(agent.status.since, now())),
                 )
             })
-            .child(div().absolute().left(px(NAME)).right(MARGIN).bottom(px(1.0)).child(strip(changes, palette)))
+            .child(div().absolute().left(dp(NAME)).right(MARGIN).bottom(px(1.0)).child(strip(changes, palette)))
             .context_menu(move |menu, _, _| match &session {
                 Some(session) => Self::session_menu(&shell, session, menu),
                 None => menu,
@@ -821,8 +821,8 @@ impl Shell {
             .id("archives")
             .mx(MARGIN)
             .px(MARGIN)
-            .pt(px(14.0))
-            .pb(px(4.0))
+            .pt(dp(14.0))
+            .pb(dp(4.0))
             .text_size(theme::SMALL)
             .text_color(palette.faint)
             .cursor_pointer()

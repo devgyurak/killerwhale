@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::checkpoint::{Checkpoint, Moment};
@@ -13,7 +13,7 @@ use kw_core::path::{FileName, one_line};
 use crate::dialogs::Modal;
 use crate::shell::Shell;
 use crate::store::now;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 /// Names of files that are shown. More would hide the buttons.
 const NAMED: usize = 8;
@@ -153,14 +153,14 @@ impl Shell {
             let label = one.label();
             let mut letters = label.chars();
             let label: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
-            let row = div().id(SharedString::from(format!("turn-{number}"))).flex().gap(px(10.0)).px(px(8.0));
-            let row = row.py(px(4.0)).rounded(theme::ROUND).cursor_pointer().hover(|style| style.bg(palette.hover));
+            let row = div().id(SharedString::from(format!("turn-{number}"))).flex().gap(dp(10.0)).px(dp(8.0));
+            let row = row.py(dp(4.0)).rounded(theme::ROUND).cursor_pointer().hover(|style| style.bg(palette.hover));
             row.when(is_chosen, |row| row.bg(palette.hover))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(div().flex_none().text_color(palette.dim).child(files))
                 .child(
                     div()
-                        .w(px(32.0))
+                        .w(dp(32.0))
                         .flex_none()
                         .text_right()
                         .text_color(palette.dim)
@@ -172,7 +172,7 @@ impl Shell {
             .id("turns")
             .flex()
             .flex_col()
-            .max_h(px(230.0))
+            .max_h(dp(230.0))
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
             .children(rows);

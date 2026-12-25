@@ -7,7 +7,7 @@ mod support;
 use kw_app::api::{Failure, Reply, Request};
 use kw_core::id::WorkspaceId;
 use kw_core::radar::{MergeOrder, RadarMode};
-use kw_gui::merges::clashes;
+use kw_gui::merges::conflicts;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
@@ -93,12 +93,12 @@ fn given_worktrees_that_clash_when_describing_one_then_all_it_clashes_with_are_n
     let name = |id: &WorkspaceId| format!("<{id}>");
 
     // When
-    let own = clashes(&state.conflicts[0], &WorkspaceId::new("ws_2"), name);
-    let other = clashes(&state.conflicts[0], &WorkspaceId::new("ws_3"), name);
+    let own = conflicts(&state.conflicts[0], &WorkspaceId::new("ws_2"), name);
+    let other = conflicts(&state.conflicts[0], &WorkspaceId::new("ws_3"), name);
 
     // Then
     let words = ["Would conflict with <ws_3> in 3 files", "Would conflict with origin/main in 3 files"];
-    assert_eq!(own, Some(("clashes with 2".to_owned(), words.map(str::to_owned).to_vec())));
-    assert_eq!(other.map(|(short, _)| short), Some("clashes with <ws_2>".to_owned()));
+    assert_eq!(own, Some(("conflicts with 2".to_owned(), words.map(str::to_owned).to_vec())));
+    assert_eq!(other.map(|(short, _)| short), Some("conflicts with <ws_2>".to_owned()));
     assert_eq!(state.radar, RadarMode::Tell);
 }

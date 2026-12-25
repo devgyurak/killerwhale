@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use kw_app::api::{Look, Reply, Request};
@@ -23,7 +23,7 @@ use crate::palette::search;
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 const MOST_BRANCHES: usize = 6;
 
@@ -405,7 +405,7 @@ impl Shell {
         let input = div().border_1().rounded(theme::ROUND).border_color(palette.line).bg(palette.ground);
         let input = input.child(Textarea::new(&text.input).appearance(false).bordered(false));
         let label = div().text_size(theme::SMALL).text_color(palette.dim).child(label);
-        div().flex().flex_col().gap(px(4.0)).child(label).child(input)
+        div().flex().flex_col().gap(dp(4.0)).child(label).child(input)
     }
 
     pub(crate) fn hint(text: &'static str, cx: &Context<Self>) -> Div {
@@ -416,8 +416,8 @@ impl Shell {
     pub(crate) fn chip(kind: Option<AgentKind>, is_chosen: bool, palette: Palette) -> Div {
         let color = if is_chosen { palette.text } else { palette.dim };
         div()
-            .px(px(10.0))
-            .py(px(4.0))
+            .px(dp(10.0))
+            .py(dp(4.0))
             .border_1()
             .rounded(theme::ROUND)
             .border_color(if is_chosen { palette.text } else { palette.line })
@@ -425,8 +425,8 @@ impl Shell {
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .children(kind.map(|kind| icon(icon_of(kind), px(14.0), color)))
+            .gap(dp(6.0))
+            .children(kind.map(|kind| icon(icon_of(kind), dp(14.0), color)))
             .child(kind.map_or("Terminal", AgentKind::label))
     }
 
@@ -447,9 +447,9 @@ impl Shell {
                     .id(("branch", at))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .h(px(24.0))
-                    .px(px(6.0))
+                    .gap(dp(10.0))
+                    .h(dp(24.0))
+                    .px(dp(6.0))
                     .rounded(theme::ROUND)
                     .cursor_pointer()
                     .map(|row| {
@@ -468,13 +468,13 @@ impl Shell {
             });
         let branches: Vec<_> = branches.collect();
         let more = (more > 0).then(|| {
-            let more = div().px(px(10.0)).py(px(3.0)).text_size(theme::SMALL).text_color(palette.dim);
+            let more = div().px(dp(10.0)).py(dp(3.0)).text_size(theme::SMALL).text_color(palette.dim);
             more.child(format!("{} more", found.len() - first - MOST_BRANCHES))
         });
         let branches = (!branches.is_empty()).then(|| {
             let list = div()
-                .mt(px(-8.0))
-                .p(px(4.0))
+                .mt(dp(-8.0))
+                .p(dp(4.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(palette.line)
@@ -499,18 +499,18 @@ impl Shell {
         let choices = div()
             .id("starts")
             .track_focus(&open.choice_focus)
-            .mx(px(-3.0))
-            .p(px(2.0))
+            .mx(dp(-3.0))
+            .p(dp(2.0))
             .border_1()
             .rounded(theme::ROUND)
             .border_color(gpui::transparent_black())
             .focus(|style| style.border_color(palette.dim))
             .flex()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(dp(6.0))
             .children(choices);
         let label = div().text_size(theme::SMALL).text_color(palette.dim).child("Then start");
-        let choices = div().flex().flex_col().gap(px(2.0)).child(label).child(choices);
+        let choices = div().flex().flex_col().gap(dp(2.0)).child(label).child(choices);
         let has_agent = matches!(open.starts, StartsWith::Agent(_));
         Self::sheet(title)
             .child(self.labelled("Name, also of the branch", &open.name, cx))
@@ -622,10 +622,10 @@ impl Shell {
             _ => None,
         };
         let way = way.map(|way| div().text_size(theme::SMALL).text_color(palette.dim).child(way));
-        let tick = div().size(px(13.0)).flex_none().border_1().rounded(px(3.0)).border_color(palette.dim);
+        let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
         let tick = tick.when(open.is_draft, |tick| tick.bg(palette.text));
-        let draft = div().id("draft").flex().items_center().gap(px(8.0)).cursor_pointer().child(tick);
-        let draft = draft.child("Only a draft").on_click(cx.listener(|shell, _, _, cx| {
+        let draft = div().id("draft").flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick);
+        let draft = draft.child("Create as draft").on_click(cx.listener(|shell, _, _, cx| {
             if let Some(Modal::Pull(open)) = &mut shell.modal {
                 open.is_draft = !open.is_draft;
                 cx.notify();

@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    div,
 };
 use kw_app::api::{Reply, Request};
 use kw_core::id::DecisionId;
@@ -13,7 +13,7 @@ use crate::dialogs::{Field, Modal};
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::Connection;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 pub(crate) struct Question {
     decision: Decision,
@@ -128,8 +128,8 @@ impl Shell {
             let is_chosen = open.chosen == Some(at) && !is_own;
             div()
                 .id(("option", at))
-                .px(px(10.0))
-                .py(px(5.0))
+                .px(dp(10.0))
+                .py(dp(5.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
@@ -144,13 +144,13 @@ impl Shell {
                     }
                 }))
         });
-        let options = div().flex().flex_col().gap(px(6.0)).children(options);
-        let text = div().id("question").max_h(px(280.0)).overflow_y_scroll().child(decision.question.clone());
+        let options = div().flex().flex_col().gap(dp(6.0)).children(options);
+        let text = div().id("question").max_h(dp(280.0)).overflow_y_scroll().child(decision.question.clone());
         let is_ready = open.is_ready() && open.answer(cx).is_some();
         Self::sheet("Your agents need a decision")
             .children(task.map(|task| div().text_size(theme::SMALL).text_color(palette.dim).child(task)))
             .child(text)
-            .child(div().id("options").max_h(px(240.0)).overflow_y_scroll().child(options))
+            .child(div().id("options").max_h(dp(240.0)).overflow_y_scroll().child(options))
             .child(self.labelled("Or in your own words", &open.own, cx))
             .children(Self::problem(open.error.as_deref(), palette))
             .child(self.buttons("Answer", is_ready, cx))

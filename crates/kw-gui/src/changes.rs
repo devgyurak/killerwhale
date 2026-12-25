@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    Subscription, UniformListScrollHandle, Window, div, uniform_list,
 };
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use kw_app::api::{Edit, FileName};
@@ -22,7 +22,7 @@ use crate::outcomes::{Outcomes, describe, open_pull, pull_part, tone_of};
 use crate::review::{color_of, counts, letter};
 use crate::sheet::Key;
 use crate::store::Store;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 use crate::trees::Trees;
 
@@ -292,7 +292,7 @@ impl ChangesPanel {
             .flex()
             .flex_none()
             .justify_center()
-            .min_w(px(20.0))
+            .min_w(dp(20.0))
             .cursor_pointer()
             .text_color(palette.dim)
             .hover(|style| style.text_color(palette.text))
@@ -308,7 +308,7 @@ impl ChangesPanel {
             Area::Staged => "Staged",
         };
         let row =
-            div().id(name).w_full().flex().items_center().gap(px(6.0)).h(px(ROW)).px(px(12.0)).text_size(theme::SMALL);
+            div().id(name).w_full().flex().items_center().gap(dp(6.0)).h(dp(ROW)).px(dp(12.0)).text_size(theme::SMALL);
         let row = row.text_color(palette.dim).child(div().font_weight(FontWeight::SEMIBOLD).child(name));
         let row = row.child(tree.of(area).count().to_string()).child(div().flex_1());
         let row = match area {
@@ -387,9 +387,9 @@ impl ChangesPanel {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .h(px(ROW))
-            .px(px(12.0))
+            .gap(dp(7.0))
+            .h(dp(ROW))
+            .px(dp(12.0))
             .rounded(theme::ROUND)
             .text_size(theme::BODY)
             .cursor_pointer()
@@ -399,8 +399,8 @@ impl ChangesPanel {
                     cx.emit(ChangesSignal::Review(Some(key.clone())));
                 }
             }))
-            .child(div().w(px(10.0)).flex_none().text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
-            .child(div().flex_none().max_w(px(200.0)).truncate().child(name))
+            .child(div().w(dp(10.0)).flex_none().text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
+            .child(div().flex_none().max_w(dp(200.0)).truncate().child(name))
             .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(folder))
             .child(actions)
             .children(counts(file.lines, &palette))
@@ -425,8 +425,8 @@ impl ChangesPanel {
                 .id(id)
                 .flex_none()
                 .max_w_full()
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(dp(8.0))
+                .py(dp(3.0))
                 .border_1()
                 .rounded(theme::ROUND)
                 .border_color(palette.line);
@@ -485,7 +485,7 @@ impl ChangesPanel {
             text.child(format!("Nothing is known about a pull request: {why}"))
         });
         let is_empty = review.is_none() && merge.is_none() && pull.is_none() && trouble.is_none();
-        let steps = div().flex().flex_wrap().gap(px(6.0)).children(review).children(merge).children(pull);
+        let steps = div().flex().flex_wrap().gap(dp(6.0)).children(review).children(merge).children(pull);
         (!is_empty).then(|| steps.children(trouble))
     }
 
@@ -508,8 +508,8 @@ impl ChangesPanel {
         let button = div()
             .id("commit")
             .flex_none()
-            .px(px(12.0))
-            .py(px(4.0))
+            .px(dp(12.0))
+            .py(dp(4.0))
             .rounded(theme::ROUND)
             .bg(palette.text)
             .text_color(palette.ground)
@@ -528,7 +528,7 @@ impl ChangesPanel {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(dp(8.0))
                 .text_size(theme::SMALL)
                 .text_color(palette.dim)
                 .child(div().min_w_0().truncate().child(name))
@@ -543,21 +543,21 @@ impl ChangesPanel {
         let hint = busy.or(why).unwrap_or_default();
         let hint = div().flex_1().min_w_0().text_size(theme::SMALL).text_color(palette.dim).child(hint);
         let error = error.map(|why| {
-            let text = div().id("changes-error").max_h(px(120.0)).overflow_y_scroll().text_size(theme::SMALL);
+            let text = div().id("changes-error").max_h(dp(120.0)).overflow_y_scroll().text_size(theme::SMALL);
             text.text_color(palette.danger).child(why)
         });
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(12.0))
+            .gap(dp(8.0))
+            .p(dp(12.0))
             .border_t_1()
             .border_color(palette.line)
             .children(branch)
             .child(message)
             .children(error)
-            .child(div().flex().items_center().gap(px(8.0)).child(hint).child(button))
+            .child(div().flex().items_center().gap(dp(8.0)).child(hint).child(button))
             .children(tree.and_then(|tree| self.next_steps(tree, cx)))
     }
 }
@@ -567,9 +567,9 @@ impl Render for ChangesPanel {
         let palette = Palette::get(cx);
         let tree = self.tree(cx);
         let error = self.shown.as_ref().and_then(|id| self.trees.read(cx).of(id)).and_then(|known| known.error.clone());
-        let quiet = |text: String| div().flex_1().p(px(12.0)).text_color(palette.dim).child(text).into_any_element();
+        let quiet = |text: String| div().flex_1().p(dp(12.0)).text_color(palette.dim).child(text).into_any_element();
         let problem = error.as_ref().filter(|_| tree.is_some()).map(|why| {
-            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(theme::SMALL).text_color(palette.danger);
+            let row = div().flex_none().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.danger);
             row.child(format!("This may be out of date: {why}"))
         });
         let content = match (&tree, error) {
@@ -592,7 +592,7 @@ impl Render for ChangesPanel {
             }
         };
         let left_out = tree.as_ref().filter(|tree| tree.left_out > 0).map(|tree| {
-            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(theme::SMALL).text_color(palette.dim);
+            let row = div().flex_none().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.dim);
             row.child(format!("{} more files are not listed", tree.left_out))
         });
         div()

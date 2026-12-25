@@ -16,15 +16,17 @@ use crate::shell::{
     BAR, BUTTONS, NewTerminal, NewWorktree, ReviewClasses, Shell, ShowAgents, ShowMerges, SplitDown, SplitRight,
     StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, dp};
 
 const HIGH: f32 = 24.0;
 /// Of each view, so that they stay in place whatever they are called.
 const WIDE: f32 = 88.0;
+/// In a narrower window they have only their signs, so that the name of the worktree can still be read.
+const ROOM: f32 = 900.0;
 
 /// The hint has the key of the action, too, when there is one.
 fn hinted(id: &'static str, about: &'static str, action: Option<Box<dyn Action>>) -> Stateful<Div> {
-    let button = div().id(id).flex().flex_none().items_center().justify_center().gap(px(5.0)).cursor_pointer();
+    let button = div().id(id).flex().flex_none().items_center().justify_center().gap(dp(5.0)).cursor_pointer();
     button.tooltip(move |window, cx| {
         let hint = Tooltip::new(about);
         let hint = match &action {
@@ -70,12 +72,12 @@ impl DropdownMenu for More {}
 impl RenderOnce for More {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
-        self.base.when(self.is_open, |base| base.bg(palette.selected)).child(arrow(true, px(12.0), palette.dim))
+        self.base.when(self.is_open, |base| base.bg(palette.selected)).child(arrow(true, dp(12.0), palette.dim))
     }
 }
 
 impl Shell {
-    pub(crate) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let place = store.selected().map(|workspace| {
@@ -91,8 +93,8 @@ impl Shell {
         let has_panel = store.ui.side.is_some() && store.selected().is_some();
         let panel = |id, about, action, sign, is_shown| {
             let color = if is_shown { palette.text } else { palette.dim };
-            let button = hinted(id, about, action).h(px(HIGH)).px(px(8.0)).rounded(theme::ROUND);
-            button.hover(|style| style.bg(palette.hover)).child(icon(sign, px(15.0), color))
+            let button = hinted(id, about, action).h(dp(HIGH)).px(dp(8.0)).rounded(theme::ROUND);
+            button.hover(|style| style.bg(palette.hover)).child(icon(sign, dp(15.0), color))
         };
         let sidebar = panel("toggle-sidebar", "Sidebar", Some(Box::new(ToggleSidebar)), SIDEBAR, self.has_sidebar);
         let side = panel("toggle-panel", "Files, search, and changes", Some(Box::new(TogglePanel)), PANEL, has_panel);
@@ -100,10 +102,11 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
-            .h(px(BAR))
-            .pl(px(BUTTONS))
-            .pr(px(8.0))
+            .gap(dp(6.0))
+            .h(dp(BAR))
+            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(BUTTONS)))
+            .when(!cfg!(target_os = "macos"), |bar| bar.pl(dp(BUTTONS)))
+            .pr(dp(8.0))
             .window_control_area(WindowControlArea::Drag)
             .child(sidebar.on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx))))
             .when_some(place, |bar, (project, workspace, branch, path)| {
@@ -120,7 +123,7 @@ impl Shell {
             })
             .child(div().flex_1())
             .child(self.maker(cx))
-            .child(self.views(cx))
+            .child(self.views(window.viewport_size().width >= theme::pixels(ROOM, cx), cx))
             .child(side.on_click(cx.listener(|shell, _, window, cx| shell.flip_panel(window, cx))))
     }
 
@@ -128,9 +131,9 @@ impl Shell {
     fn maker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let half = |id, about, action| hinted(id, about, action).h_full().hover(|style| style.bg(palette.hover));
-        let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(px(8.0));
-        let agent = agent.child(icon(PLUS, px(12.0), palette.dim)).child("Agent");
-        let more = half("make-more", "Terminal, split, or worktree", None).w(px(22.0));
+        let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(dp(8.0));
+        let agent = agent.child(icon(PLUS, dp(12.0), palette.dim)).child("Agent");
+        let more = half("make-more", "Terminal, split, or worktree", None).w(dp(22.0));
         let shell = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let make = |label,
@@ -162,7 +165,7 @@ impl Shell {
         div()
             .flex()
             .flex_none()
-            .h(px(HIGH))
+            .h(dp(HIGH))
             .rounded(theme::ROUND)
             .overflow_hidden()
             .bg(palette.panel)
@@ -172,7 +175,7 @@ impl Shell {
     }
 
     /// What is shown in a tab of its own. None of them is chosen while a terminal or a file is in front.
-    fn views(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn views(&self, has_names: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
@@ -182,11 +185,15 @@ impl Shell {
         // Whether it is shown now must be seen without a click.
         let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
             let color = if is_shown { palette.text } else { palette.dim };
-            let view = hinted(id, about, action).h_full().w(px(WIDE)).rounded(px(4.0)).text_color(color);
+            let view = hinted(id, about, action)
+                .h_full()
+                .w(dp(if has_names { WIDE } else { 30.0 }))
+                .rounded(dp(4.0))
+                .text_color(color);
             view.when(is_shown, |view| view.bg(palette.selected))
                 .when(!is_shown, |view| view.hover(|style| style.text_color(palette.text).bg(palette.hover)))
-                .child(icon(sign, px(13.0), color))
-                .child(label)
+                .child(icon(sign, dp(13.0), color))
+                .children(has_names.then_some(label))
         };
         let about = "All agents of the project, in a tab";
         let agents = view("agents", "Agents", about, Some(Box::new(ShowAgents)), CREW, shows_agents);
@@ -197,7 +204,7 @@ impl Shell {
         div()
             .flex()
             .flex_none()
-            .h(px(HIGH))
+            .h(dp(HIGH))
             .p(px(1.0))
             .gap(px(1.0))
             .border_1()

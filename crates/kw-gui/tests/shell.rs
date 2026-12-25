@@ -28,7 +28,7 @@ use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::NextDecision;
+use kw_gui::shell::{LargerText, NextDecision, UsualText};
 use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
@@ -1613,10 +1613,10 @@ fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_
     let before = ground(&mut desk, "look");
 
     // When
-    desk.click(MouseButton::Left, 832.0, 195.0);
+    desk.click(MouseButton::Left, 832.0, 242.0);
     let changed = ground(&mut desk, "look-changed");
     let look = wears(&desk);
-    desk.click(MouseButton::Left, 800.0, 254.0);
+    desk.click(MouseButton::Left, 800.0, 301.0);
     desk.press("cmd-a", "ctrl-a");
     desk.write("#0d1b2a");
     let typed = ground(&mut desk, "look-typed");
@@ -1645,6 +1645,49 @@ fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_an
     // Then
     assert_eq!((larger, wears(&desk).larger), (1, 0));
     desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
+}
+
+/// In pixels, of the text that everything else is measured by.
+fn text_height(desk: &mut Desk) -> f32 {
+    desk.settle();
+    let size = desk.window.update(&mut desk.cx, |_, window, _| window.rem_size());
+    f32::from(size.unwrap())
+}
+
+#[test]
+fn given_window_when_making_its_text_larger_and_usual_again_then_the_terminal_stays_as_it_is() {
+    // Given
+    let mut desk = desk(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    desk.does(LargerText);
+    desk.does(LargerText);
+    let larger = text_height(&mut desk);
+    desk.pass(2_000);
+    desk.asked("the size", |request| looks(request, |ui| ui.text == Some(130)));
+    shot(&mut desk.cx, desk.window.into(), "text-larger");
+    desk.does(UsualText);
+    let usual = text_height(&mut desk);
+
+    // Then
+    assert_eq!([larger, usual].map(|size| format!("{size:.1}")), ["16.9", "13.0"]);
+    assert_eq!(wears(&desk), TerminalLook::default());
+}
+
+#[test]
+fn given_size_of_the_text_from_the_last_time_when_opening_the_window_then_it_has_that_size() {
+    // Given
+    let ui = Ui { text: Some(175), side: Some(Side::Files), ..selected("ws_2") };
+
+    // When
+    let mut desk = desk(ui, busy());
+    desk.opened("se_1");
+    let size = text_height(&mut desk);
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "text-largest");
+    assert_eq!(format!("{size:.2}"), "22.75");
 }
 
 #[test]
@@ -1676,10 +1719,10 @@ fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of
     desk.settle();
 
     // When
-    desk.click(MouseButton::Left, 800.0, 392.0);
+    desk.click(MouseButton::Left, 800.0, 439.0);
     desk.write("sea");
     shot(&mut desk.cx, desk.window.into(), "look-theme");
-    desk.click(MouseButton::Left, 680.0, 428.0);
+    desk.click(MouseButton::Left, 680.0, 475.0);
 
     // Then
     let look = wears(&desk);
