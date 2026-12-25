@@ -125,6 +125,7 @@ impl Engine {
             took,
             swap: None,
             tests: Vec::new(),
+            more_tests: 0,
         };
         self.checks.keep(evidence.clone())?;
         if !job.swaps || ending != Ending::Passed || evidence.was_disturbed {
@@ -149,7 +150,7 @@ impl Engine {
         }
         let unclear = |failure: Failure| (Swap::Unclear(Doubt::Failed(failure.message)), Vec::new());
         let (swap, tests) = swapped.unwrap_or_else(unclear);
-        (evidence.swap, evidence.tests) = (Some(swap), tests);
+        evidence.add_swap(swap, tests);
         self.checks.add_swap(evidence)
     }
 
@@ -175,8 +176,11 @@ impl Engine {
             return Ok(self.sessions.restart(&same.id, path, Some(workspace), None, None)?.id);
         }
         if let Some((id, _)) = self.checks.session(&workspace.id) {
-            // It is about another command, and one that somebody has started again stays.
-            let _ = self.sessions.close_terminal(&id, false);
+            let is_ours = |session: &Session| session.id == id && session.name.as_deref() == Some(NAME);
+            if self.sessions.all().iter().any(is_ours) {
+                // It is about another command. One that somebody has given a name or started again stays.
+                let _ = self.sessions.close_terminal(&id, false);
+            }
         }
         let new = NewTerminal {
             id: None,

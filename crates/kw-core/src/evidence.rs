@@ -139,6 +139,9 @@ pub struct Evidence {
     /// The files that were taken for tests and tried with the old code. Their names decide, which can be wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<FileName>,
+    /// How many more there were. A card is sent to every client at every change, so it names only some.
+    #[serde(default)]
+    pub more_tests: usize,
 }
 
 /// How far a card can be relied on.
@@ -291,12 +294,20 @@ impl Evidence {
 }
 
 impl Evidence {
-    /// Which files were taken for the new tests, in one line.
-    pub fn tests_label(&self) -> Option<String> {
+    /// Adds what the new tests have shown with the old code.
+    pub fn add_swap(&mut self, swap: Swap, mut tests: Vec<FileName>) {
         const NAMED: usize = 3;
-        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.0.display().to_string()).collect();
-        let more = self.tests.len().saturating_sub(NAMED);
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        self.more_tests = tests.len().saturating_sub(NAMED);
+        tests.truncate(NAMED);
+        (self.swap, self.tests) = (Some(swap), tests);
+    }
+
+    /// Which files were taken for the new tests, in one line. A name must not look like another line of the card.
+    pub fn tests_label(&self) -> Option<String> {
+        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        let name = |test: &FileName| test.0.display().to_string().replace(breaks, "\u{fffd}");
+        let names: Vec<_> = self.tests.iter().map(name).collect();
+        let more = if self.more_tests > 0 { format!(" and {} more", self.more_tests) } else { String::new() };
         (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))
     }
 }
@@ -310,8 +321,8 @@ impl Swap {
             Self::OnlyTests => "Only tests have changed".into(),
             Self::Unclear(Doubt::OldFails) => "Not clear: the old code fails with its own tests in a fresh copy".into(),
             Self::Unclear(Doubt::NewFails) => "Not clear: the new code fails in a fresh copy, too".into(),
-            Self::Unclear(Doubt::TookTooLong) => "Not clear: it took too long with the old code".into(),
-            Self::Unclear(Doubt::CutOff) => "Not clear: the run with the old code was cut off".into(),
+            Self::Unclear(Doubt::TookTooLong) => "Not clear: a run in the fresh copy took too long".into(),
+            Self::Unclear(Doubt::CutOff) => "Not clear: a run in the fresh copy was cut off".into(),
             Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {why}"),
         }
     }
@@ -456,6 +467,7 @@ mod tests {
             took: 65_000,
             swap: None,
             tests: Vec::new(),
+            more_tests: 0,
         };
 
         // When
