@@ -10,6 +10,7 @@ use kw_app::computer::{Condition, wait};
 use kw_core::computer::{
     Act, Answer, Ask, Button, Code, Delivery, Direction, Doubt, Grant, Look, Outcome, Permission, PictureFormat,
     PictureWish, Pictured, Place, Point, Property, Refusal, State, Target, Verification, Way, Window, WindowChoice,
+    plain,
 };
 use kw_host::SystemClock;
 use serde_json::json;
@@ -425,7 +426,7 @@ fn window_line(window: &Window) -> String {
         (.., true) => "  (main)",
         _ => "",
     };
-    format!("{name}  \"{}\"  {}x{}{state}", window.title, window.frame.width, window.frame.height)
+    format!("{name}  \"{}\"  {}x{}{state}", plain(&window.title), window.frame.width, window.frame.height)
 }
 
 fn outcome_line(outcome: &Outcome) -> String {
@@ -462,7 +463,7 @@ fn outcome_line(outcome: &Outcome) -> String {
     };
     let moved = outcome.scrolled.map(|s| format!(" ({:.2} to {:.2})", s.before, s.after)).unwrap_or_default();
     let front = if outcome.delivery == Delivery::Foreground { "; the app is in front now" } else { "" };
-    format!("{} through {way}, {checked}{moved}{front}", outcome.action)
+    format!("{} through {way}, {checked}{moved}{front}", plain(&outcome.action))
 }
 
 fn picture_line(picture: &Pictured) -> String {
@@ -513,16 +514,16 @@ fn text(answer: &Answer) -> String {
         Answer::Apps(apps) => {
             let line = |app: &kw_core::computer::App| {
                 let front = if app.is_in_front { "  (in front)" } else { "" };
-                format!("{}  {}  pid:{}{front}", app.name, app.id.as_deref().unwrap_or("-"), app.pid)
+                format!("{}  {}  pid:{}{front}", plain(&app.name), plain(app.id.as_deref().unwrap_or("-")), app.pid)
             };
             apps.iter().map(line).collect::<Vec<_>>().join("\n")
         }
         Answer::Launched { app, is_new, delivery } => {
             let done = if *is_new { "started" } else { "was running already" };
             let place = if *delivery == Delivery::Foreground { "in front" } else { "in the background" };
-            format!("{} {done}, {place} (pid:{})", app.name, app.pid)
+            format!("{} {done}, {place} (pid:{})", plain(&app.name), app.pid)
         }
-        Answer::Windows { app, windows } if windows.is_empty() => format!("{} has no window", app.name),
+        Answer::Windows { app, windows } if windows.is_empty() => format!("{} has no window", plain(&app.name)),
         Answer::Windows { windows, .. } => windows.iter().map(window_line).collect::<Vec<_>>().join("\n"),
         Answer::State(state) => state_text(state),
     }

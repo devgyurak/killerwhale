@@ -73,12 +73,12 @@ impl OnClipboardWrite for Witness {
             return write.reply(Err(ClipboardWriteError::Denied)).finish();
         }
         let plain = write.contents().find(|content| content.mime.starts_with(b"text/plain"));
-        let text = plain.and_then(|content| std::str::from_utf8(content.data).ok()).filter(|text| !text.is_empty());
+        let text = plain.and_then(|content| std::str::from_utf8(content.data).ok());
         let text = text.filter(|text| text.len() <= LARGEST_COPY);
-        let Some(text) = text else { return write.reply(Err(ClipboardWriteError::Unsupported)).finish() };
         // Whoever pastes it does not see the others, and another terminal might obey them.
         let is_text = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\r' | '\t');
-        let text: String = text.chars().filter(is_text).collect();
+        let text = text.map(|text| text.chars().filter(is_text).collect::<String>()).filter(|text| !text.is_empty());
+        let Some(text) = text else { return write.reply(Err(ClipboardWriteError::Unsupported)).finish() };
         let is_primary = write.location() != ClipboardLocation::Standard;
         self.deeds.copied = Some(Copied { text, is_primary });
         write.reply(Ok(())).finish()
@@ -222,6 +222,13 @@ pub struct CellSize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnsafePaste;
 
+/// A search that found too many, when the output had this many rows.
+#[derive(Clone, Copy)]
+struct GivenUp {
+    rows: u64,
+    lines_since: u64,
+}
+
 pub struct Emulator {
     terminal: Terminal<'static>,
     size: GridSize,
@@ -238,8 +245,8 @@ pub struct Emulator {
     contrast: f32,
     /// While somebody looks for text.
     search: Option<Search<'static>>,
-    /// So many matches that the search was given up.
-    has_too_many: bool,
+    needle: String,
+    given_up: Option<GivenUp>,
     found: MatchBuffer,
     /// Where the chosen match begins.
     chosen: Option<TrackedGridRef<'static>>,
@@ -438,7 +445,8 @@ impl Emulator {
             bold_color: None,
             contrast: 1.0,
             search: None,
-            has_too_many: false,
+            needle: String::new(),
+            given_up: None,
             found: MatchBuffer::new(),
             chosen: None,
             frame: Frame { rows: Vec::new(), cursor: None, background: blank, foreground: blank },
@@ -476,12 +484,15 @@ impl Emulator {
         self.selection_colors = (settings.selection_background, settings.selection_foreground);
         self.bold_color = settings.bold_color;
         self.contrast = settings.contrast.unwrap_or(1.0);
-        self.terminal.effect_handler_mut::<Witness>()?.may_copy = !settings.keeps_clipboard;
+        self.terminal.effect_handler_mut::<Witness>()?.may_copy = settings.keeps_clipboard != Some(true);
         self.is_stale = true;
         Ok(())
     }
 
     pub fn feed(&mut self, output: &[u8]) -> Deeds {
+        if let Some(given_up) = &mut self.given_up {
+            given_up.lines_since += output.iter().filter(|byte| **byte == b'\n').count() as u64;
+        }
         self.terminal.vt_write(output);
         self.terminal
             .effect_handler_mut::<Witness>()
@@ -722,7 +733,7 @@ impl Emulator {
 
     /// Looks for this text from now on. Nothing is looked at yet.
     pub fn seek(&mut self, text: &str) -> Result<(), Error> {
-        self.has_too_many = false;
+        (self.needle, self.given_up) = (text.to_owned(), None);
         let search = match &mut self.search {
             Some(search) => search,
             none => none.insert(Search::new(&self.terminal)?),
@@ -737,12 +748,19 @@ impl Emulator {
 
     pub fn stop_seeking(&mut self) {
         (self.search, self.chosen, self.found) = (None, None, MatchBuffer::new());
-        self.has_too_many = false;
+        self.given_up = None;
     }
 
     /// Goes on looking, also through what came since the last call, for about this long. True when it is through, or has
     /// found too many.
     pub fn look(&mut self, time: Duration) -> Result<bool, Error> {
+        if let Some(GivenUp { rows, lines_since }) = self.given_up {
+            // With more output there are not fewer of them, until the lines that had them are gone from a full history.
+            if self.position()?.total >= rows && lines_since < rows {
+                return Ok(true);
+            }
+            self.seek(&self.needle.clone())?;
+        }
         let Some(search) = &mut self.search else { return Ok(true) };
         let until = Instant::now() + time;
         search.feed(&self.terminal)?;
@@ -750,7 +768,7 @@ impl Emulator {
             let status = search.tick()?;
             if search.total_matches()? >= MOST_MATCHES {
                 self.stop_seeking();
-                self.has_too_many = true;
+                self.given_up = Some(GivenUp { rows: self.position()?.total, lines_since: 0 });
                 return Ok(true);
             }
             match status {
@@ -765,7 +783,7 @@ impl Emulator {
     }
 
     pub fn matches(&self) -> Matches {
-        if self.has_too_many {
+        if self.given_up.is_some() {
             return Matches { count: MOST_MATCHES, chosen: None };
         }
         let of = |search: &Search<'static>| Matches {

@@ -7,7 +7,7 @@ mod support;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -698,7 +698,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
     let world = World::with_agent();
     // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
     // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
-    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.tool_that_is("codex", "/bin/cat");
     let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
 
     // When
@@ -723,7 +723,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
 fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
     // Given
     let world = World::with_agent();
-    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.tool_that_is("codex", "/bin/cat");
     world.kw("app", &["project", "add"]);
     let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
     let listed = world.kw("", &["agent", "list"]);
@@ -952,6 +952,31 @@ fn given_link_to_another_worktree_in_the_place_of_the_agents_folder_when_restart
     // Then
     assert!(kill.success());
     assert!(refusal.contains("a link to another worktree has its place"), "{refusal}");
+}
+
+/// Some agents run their hooks in a shell of their own, which is then the parent.
+#[test]
+fn given_hook_that_is_not_run_by_the_agent_itself_when_it_names_the_agent_then_the_event_counts_for_that_one() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\necho $$ > \"$HOME/agent.new\"\nmv \"$HOME/agent.new\" \"$HOME/agent\"\nread -r line\n",
+    );
+    world.kw("app", &["agent", "start", "claude"]);
+    world.until("the agent runs", || world.path("agent").exists());
+    world.until_listed("app");
+    let pid = std::fs::read_to_string(world.path("agent")).unwrap();
+    let mut hook = world.command(&world.path("app"), &["hook", "claude", "UserPromptSubmit", pid.trim()]);
+
+    // When
+    let mut running = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    running.stdin.take().unwrap().write_all(br#"{"session_id":"talk-1","prompt":"mend the login"}"#).unwrap();
+    let code = running.wait().unwrap().code();
+
+    // Then
+    assert_eq!(code, Some(0));
+    world.until_listed("working");
 }
 
 #[test]
@@ -2077,4 +2102,66 @@ fn given_desktop_that_sets_no_language_when_a_terminal_starts_then_its_programs_
 
     // Then
     world.until_shown(&terminal, "UTF-8]");
+}
+
+/// Answers like `codex app-server`, and writes down that it was asked.
+const CODEX: &str = r#"#!/bin/sh
+echo asked >> "$HOME/questions"
+read -r hello; echo '{"id":1,"result":{}}'; read -r ready; read -r ask
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300}}}}'
+cat > /dev/null
+"#;
+
+/// Tells what it is as an agent, and as `codex app-server` answers only when it is allowed to.
+const SLOW_CODEX: &str = r#"#!/bin/sh
+if [ "$1" != app-server ]; then cat; exit; fi
+echo asked >> "$HOME/questions"
+read -r hello; echo '{"id":1,"result":{}}'; read -r ready; read -r ask
+while [ ! -e "$HOME/go" ]; do sleep 0.1; done
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300}}}}'
+cat > /dev/null
+"#;
+
+#[test]
+fn given_daemon_that_awaits_an_answer_when_the_user_asks_then_the_agent_is_not_asked_twice() {
+    // Given
+    let world = World::new();
+    world.tool("codex", SLOW_CODEX);
+    std::fs::create_dir_all(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/auth.json"), "{}").unwrap();
+    world.kw("app", &["project", "add"]);
+    world.id("app", &["agent", "start", "codex"]);
+    let questions = || std::fs::read_to_string(world.path("questions")).unwrap_or_default();
+    world.until("the daemon asks by itself", || questions() == "asked\n");
+
+    // When
+    world.kw("", &["limits", "--refresh"]);
+
+    // Then
+    assert_eq!(questions(), "asked\n");
+    std::fs::write(world.path("go"), "").unwrap();
+    world.until("the answer is there", || world.kw("", &["limits"]).contains("Codex  5h 12%"));
+}
+
+#[test]
+fn given_user_who_has_just_asked_for_the_limits_when_asking_again_then_no_agent_is_asked() {
+    // Given
+    let world = World::new();
+    world.tool("codex", CODEX);
+    world.tool("opencode", "#!/bin/sh\necho \"$*\" >> \"$HOME/started\"\n");
+    std::fs::create_dir_all(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/auth.json"), "{}").unwrap();
+
+    // When
+    let first = world.kw("", &["limits", "--refresh"]);
+    let refusal = world.refusal("", &["limits", "--refresh"]);
+
+    // Then
+    assert!(
+        first.contains("Codex  5h 12%") && first.contains("OpenCode  not asked anew: it is asked only while"),
+        "{first}"
+    );
+    assert!(refusal.contains("asked just now; ask again in "), "{refusal}");
+    assert_eq!(std::fs::read_to_string(world.path("questions")).unwrap(), "asked\n");
+    assert!(!world.path("started").exists(), "a service was started for nothing");
 }

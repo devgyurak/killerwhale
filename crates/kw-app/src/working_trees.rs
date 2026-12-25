@@ -5,18 +5,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use kw_core::classes::ClassQuery;
+use kw_core::forge::{Forge, Remote};
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
+use kw_core::pull_request::{Agreed, PullAnswer, PullPlan, PullRequest, base_names, draft, is_into_itself};
 use kw_core::source_control::{Exchange, Scope};
 
 use crate::api::{Edit, Failure, FailureKind, FileName, Look, Reply};
-use crate::ports::{ClassReader, GitError, SourceControl};
+use crate::ports::{ClassReader, GitError, NewPull, PullError, PullRequests, PushPlace, SourceControl};
 
 /// More commits than anybody reads in a list.
 const MOST_COMMITS: u32 = 1000;
 
 pub struct WorkingTrees {
     git: Arc<dyn SourceControl>,
+    pulls: Arc<dyn PullRequests>,
     classes: Arc<dyn ClassReader>,
     /// Held while the index or the files of a worktree are changed.
     locks: Mutex<HashMap<WorkspaceId, Arc<Mutex<()>>>>,
@@ -49,9 +52,65 @@ impl From<GitError> for Failure {
     }
 }
 
+impl From<PullError> for Failure {
+    fn from(e: PullError) -> Self {
+        Self::new(FailureKind::Unavailable, e.to_string())
+    }
+}
+
+fn refusal(message: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::Conflict, message)
+}
+
+/// Where a pull request of the current branch would go, when nothing is in the way.
+/// What the user wants.
+#[derive(Debug, Clone)]
+pub struct PullWish {
+    /// As they wrote it.
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub is_draft: bool,
+    pub push: bool,
+    pub agreed: Option<Agreed>,
+}
+
+struct Plan<'a> {
+    forge: &'a Forge,
+    place: PushPlace,
+    /// The project the branch is in, or will be.
+    from: Forge,
+    head: Option<String>,
+}
+
+impl Plan<'_> {
+    fn is_from_the_project(&self) -> bool {
+        self.from.is_same(self.forge)
+    }
+
+    fn needs_push(&self) -> bool {
+        self.place.gap.is_none_or(|gap| gap.ahead > 0)
+    }
+
+    /// The branch as the user sees it.
+    fn name(&self) -> String {
+        let branch = &self.place.branch;
+        if self.is_from_the_project() { branch.clone() } else { format!("{}:{branch}", self.from.owner) }
+    }
+
+    fn into(&self) -> String {
+        format!("{}/{}", self.forge.owner, self.forge.repo)
+    }
+
+    fn describe(&self) -> PullPlan {
+        let (into, from) = (self.into(), self.name());
+        PullPlan::Possible { into, from, needs_push: self.needs_push(), head: self.head.clone() }
+    }
+}
+
 impl WorkingTrees {
-    pub fn new(git: Arc<dyn SourceControl>, classes: Arc<dyn ClassReader>) -> Self {
-        Self { git, classes, locks: Mutex::default() }
+    pub fn new(git: Arc<dyn SourceControl>, pulls: Arc<dyn PullRequests>, classes: Arc<dyn ClassReader>) -> Self {
+        Self { git, pulls, classes, locks: Mutex::default() }
     }
 
     /// Is a change being made somewhere?
@@ -70,6 +129,7 @@ impl WorkingTrees {
         worktree: &CanonicalPath,
         look: Look,
         base: impl FnOnce() -> Result<String, Failure>,
+        forge: Option<&Forge>,
     ) -> Result<Reply, Failure> {
         Ok(match look {
             Look::Changes => Reply::WorkingTree(Box::new(self.git.working_tree(worktree)?)),
@@ -82,6 +142,27 @@ impl WorkingTrees {
             }
             Look::Commit { id } => Reply::ChangeSet(Box::new(self.git.changes_in(worktree, &id)?)),
             Look::Log { most } => Reply::Log(self.git.log(worktree, most.min(MOST_COMMITS))?),
+            Look::Digest => {
+                let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).ok();
+                Reply::Digest(self.git.digest(worktree, base.as_deref())?)
+            }
+            Look::Branches => Reply::Branches(self.git.branches(worktree)?),
+            Look::PullRequest => Reply::PullRequest(self.pull_request(worktree, forge)?),
+            Look::PullDraft => {
+                // Without one the user has to name it.
+                let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).unwrap_or_default();
+                let messages = self.git.messages(worktree, &base).unwrap_or_default();
+                let own = self.git.working_tree(worktree)?.branch.unwrap_or_default();
+                let template = self.git.pull_template(worktree);
+                let there = self.git.followed(worktree, &base)?.map(|(_, name)| name);
+                let there = there.or_else(|| base.strip_prefix("refs/heads/").map(str::to_owned)).unwrap_or_default();
+                let (branch, plan) = match self.plan(worktree, forge) {
+                    Ok(plan) => (plan.place.branch.clone(), plan.describe()),
+                    Err(why) if why.kind == FailureKind::Conflict => (own, PullPlan::Blocked { why: why.message }),
+                    Err(why) => return Err(why),
+                };
+                Reply::PullDraft(draft(&branch, &messages, template, there, plan))
+            }
             Look::Classes { query } => {
                 let query = match query {
                     ClassQuery::Changes(Scope::Since(None)) => ClassQuery::Changes(Scope::Since(Some(base()?))),
@@ -93,12 +174,125 @@ impl WorkingTrees {
         })
     }
 
+    fn pull_request(&self, worktree: &CanonicalPath, forge: Option<&Forge>) -> Result<PullAnswer, Failure> {
+        let Some(forge) = forge.filter(|forge| forge.is_github()) else { return Ok(PullAnswer::Elsewhere) };
+        let place = match self.git.push_place(worktree) {
+            Ok(place) if place.gap.is_some() => place,
+            Ok(_) | Err(GitError::Refused(_)) => return Ok(PullAnswer::Unpublished),
+            Err(e) => return Err(e.into()),
+        };
+        let from = Forge::read(&place.remote.url).filter(|from| from.host == forge.host);
+        let Some(from) = from else { return Ok(PullAnswer::Elsewhere) };
+        let head = self.git.log(worktree, 1)?.pop().map(|commit| commit.id);
+        let found = self.pulls.of_branch(forge, &from, &place.branch, head.as_deref())?;
+        Ok(found.map_or(PullAnswer::None, PullAnswer::Found))
+    }
+
+    /// What is in the way is told as a conflict, the first thing in the order of Orca.
+    fn plan<'a>(&self, worktree: &CanonicalPath, forge: Option<&'a Forge>) -> Result<Plan<'a>, Failure> {
+        let forge = forge.filter(|forge| forge.is_github());
+        let forge = forge.ok_or_else(|| refusal("the project is not on GitHub"))?;
+        let tree = self.git.working_tree(worktree)?;
+        if tree.branch.is_none() {
+            return Err(refusal("no branch is checked out"));
+        }
+        if let Some(operation) = tree.operation {
+            return Err(refusal(format!("finish or abort the {} first", operation.label())));
+        }
+        if !tree.files.is_empty() {
+            return Err(refusal("commit or discard the changes first; they would not be in it"));
+        }
+        let place = self.git.push_place(worktree)?;
+        if place.gap.is_some_and(|gap| gap.behind > 0) {
+            return Err(refusal("the remote has commits that are not here; pull first"));
+        }
+        let from = Forge::read(&place.remote.url).filter(|from| from.host == forge.host);
+        let from = from.ok_or_else(|| {
+            refusal(format!("the branch is pushed to {}, which is not on {}", place.remote.name, forge.host))
+        })?;
+        Ok(Plan { forge, place, from, head: tree.head })
+    }
+
+    /// The branch of the project that `written` means. GitHub would refuse any other one, but only after the push.
+    fn base_there(&self, worktree: &CanonicalPath, plan: &Plan<'_>, written: &str) -> Result<String, Failure> {
+        let is_project = |remote: &Remote| Forge::read(&remote.url).is_some_and(|forge| forge.is_same(plan.forge));
+        let remotes: Vec<_> = self.git.sources(worktree)?.into_iter().filter(is_project).collect();
+        let is_itself = |remote: &Remote| is_into_itself(written, &remote.name, &plan.place.branch);
+        if plan.is_from_the_project() && remotes.iter().any(is_itself) {
+            return Err(refusal("a branch cannot be merged into itself; make a worktree for the changes"));
+        }
+        for remote in &remotes {
+            for name in base_names(written, &remote.name) {
+                match self.git.gap_to(worktree, &remote.name, name)? {
+                    Some(gap) if gap.ahead == 0 => {
+                        return Err(refusal(format!("the branch has no commit that {name} does not have")));
+                    }
+                    Some(_) => return Ok(name.to_owned()),
+                    None => {}
+                }
+            }
+        }
+        let (into, written) = (plan.into(), written.trim());
+        // With both names, because a clone may be set up to fetch only one branch.
+        let how = remotes.first().and_then(|Remote { name: remote, .. }| {
+            let is_plain = |letter: char| letter.is_alphanumeric() || "/._-".contains(letter);
+            let name = base_names(written, remote)
+                .pop()
+                .filter(|name| !name.starts_with('-') && name.chars().all(is_plain))?;
+            Some(format!("; if it is new, run \"git fetch {remote} {name}:refs/remotes/{remote}/{name}\""))
+        });
+        let how = how.unwrap_or_default();
+        Err(refusal(format!("{into} has no branch {written:?} as far as is known here{how}")))
+    }
+
+    /// Makes a pull request. With `push`, what the remote does not have is pushed before, but not before everything was
+    /// checked that can be: what was pushed cannot be taken back.
+    pub fn create_pull(
+        &self,
+        worktree: &CanonicalPath,
+        forge: Option<&Forge>,
+        wish: PullWish,
+    ) -> Result<String, Failure> {
+        let plan = self.plan(worktree, forge)?;
+        let is_as_agreed = |agreed: &Agreed| agreed.from == plan.name() && agreed.head == plan.head;
+        if !wish.agreed.as_ref().map_or(!wish.push, is_as_agreed) {
+            let message = "the branch has changed since this was asked; look at it again and repeat";
+            return Err(refusal(message));
+        }
+        if wish.title.trim().is_empty() {
+            return Err(refusal("the title is empty"));
+        }
+        let base = self.base_there(worktree, &plan, &wish.base)?;
+        if plan.needs_push() && !wish.push {
+            let what = if plan.place.gap.is_none() { "branch" } else { "commits" };
+            return Err(refusal(format!("push the {what} first")));
+        }
+        // This also tells whether `gh` is there and signed in.
+        let found = self.pulls.of_branch(plan.forge, &plan.from, &plan.place.branch, plan.head.as_deref())?;
+        if let Some(open) = found.filter(PullRequest::is_open) {
+            return Err(refusal(format!("there is one already: {}", open.url)));
+        }
+        if plan.needs_push() {
+            self.git.push_to(worktree, &plan.place, plan.head.as_deref())?;
+        }
+        let PullWish { title, body, is_draft, .. } = wish;
+        let new = NewPull { from: plan.from, branch: plan.place.branch, base, title, body, is_draft };
+        self.pulls.create(worktree, plan.forge, &new).map_err(|e| match e {
+            PullError::Offline => {
+                let message = "GitHub did not answer in time. It may have been made; look there before you try again";
+                Failure::new(FailureKind::Unavailable, message)
+            }
+            e => e.into(),
+        })
+    }
+
     /// `worktree` is asked once nobody else is at work: it may have been removed while we waited.
     pub fn edit(
         &self,
         workspace: &WorkspaceId,
         worktree: impl FnOnce() -> Result<CanonicalPath, Failure>,
         edit: Edit,
+        base: impl FnOnce() -> Result<String, Failure>,
     ) -> Result<(), Failure> {
         // These two change neither files nor index, and can take long.
         if let Edit::Exchange { exchange: exchange @ (Exchange::Fetch | Exchange::Push) } = edit {
@@ -115,6 +309,7 @@ impl WorkingTrees {
             Edit::Discard { files } => self.git.discard(worktree, &files),
             Edit::Commit { message } => self.git.commit(worktree, &message),
             Edit::Exchange { exchange } => self.git.exchange(worktree, exchange),
+            Edit::MergeBase => self.git.full_name(worktree, &base()?).and_then(|base| self.git.merge(worktree, &base)),
         };
         Ok(result?)
     }

@@ -136,6 +136,55 @@ pub struct WorkingTree {
     pub left_out: u32,
 }
 
+/// Where a worktree is, compared with the branch it was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Distance {
+    pub base: String,
+    /// Commits only this one has.
+    pub ahead: u32,
+    /// Commits only the base has.
+    pub behind: u32,
+    /// Everything since the branch left the base, committed or not.
+    pub lines: LineCount,
+}
+
+/// What a worktree has come to, in a few numbers for a list of many.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Digest {
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    /// Compared with the upstream.
+    pub ahead: u32,
+    pub behind: u32,
+    pub operation: Option<Operation>,
+    /// Files that are not committed, with the ones in conflict.
+    pub uncommitted: u32,
+    pub conflicts: u32,
+    /// None when there is nothing to compare with.
+    pub distance: Option<Distance>,
+}
+
+/// A branch to start from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    /// Full name of the ref, which nothing else can be called.
+    pub name: String,
+    /// Of its last commit, in seconds since 1970.
+    pub time: i64,
+}
+
+/// `refs/remotes/origin/main` as `origin/main`.
+pub fn short_ref(name: &str) -> &str {
+    let rest = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/remotes/"));
+    rest.unwrap_or(name)
+}
+
+impl Branch {
+    pub fn label(&self) -> &str {
+        short_ref(&self.name)
+    }
+}
+
 /// Which two versions of a file to compare. Commits are full object names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

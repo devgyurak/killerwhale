@@ -1,15 +1,18 @@
 //! Reads the elements of a window.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use kw_app::computer::{Limits, Reading};
-use kw_core::computer::Refusal;
 use kw_core::computer::tree::{Kind, Node};
+use kw_core::computer::{Code, Refusal, plain};
 
 use super::ax::{Element, Value, frame};
 
 /// The window shows less of a text anyway, and an editor may hold a whole book.
 const LONGEST_VALUE: usize = 2100;
+/// What a slow application has not told by then counts as unread.
+const LONGEST_READING: Duration = Duration::from_secs(15);
 
 const ATTRIBUTES: &[&str] = &[
     "AXRole",
@@ -99,9 +102,9 @@ fn role_name(role: &str, subrole: &str) -> String {
 /// The name of an action for agents. An application's own ones come as `Name:Copy`, `Target:…`, and `Selector:…`.
 fn action_name(action: &str) -> String {
     if let Some(own) = action.strip_prefix("Name:") {
-        return own.lines().next().unwrap_or_default().trim().to_owned();
+        return plain(own.lines().next().unwrap_or_default().trim());
     }
-    words(&action.replace("ByPage", "")).replace(char::is_control, " ")
+    plain(&words(&action.replace("ByPage", "")))
 }
 
 /// Those worth telling, by their name for agents and the one of macOS.
@@ -169,7 +172,6 @@ fn read_one(element: &Element, number: u64, depth: usize) -> Result<(Node, Vec<E
 
 /// None when it is gone.
 pub(super) fn read_again(known: &Known, number: u64) -> Result<Option<Node>, Refusal> {
-    use kw_core::computer::Code;
     let Some(element) = known.get(number) else { return Ok(None) };
     match read_one(element, number, 0) {
         // Some applications answer nothing at all for what is gone.
@@ -183,12 +185,13 @@ pub(super) fn read(known: &mut Known, root: &Element, limits: Limits) -> Result<
     let mut nodes: Vec<Node> = Vec::new();
     let mut seen: HashSet<Element> = HashSet::new();
     let mut open: Vec<(Element, usize, Option<usize>)> = vec![(root.clone(), 0, None)];
+    let start = Instant::now();
     while let Some((element, depth, parent)) = open.pop() {
         // Some applications list an element among its own children.
         if seen.contains(&element) {
             continue;
         }
-        if nodes.len() >= limits.nodes || depth >= limits.depth {
+        if nodes.len() >= limits.nodes || depth >= limits.depth || start.elapsed() > LONGEST_READING {
             if let Some(parent) = parent {
                 nodes[parent].unread += 1;
             }
@@ -197,9 +200,15 @@ pub(super) fn read(known: &mut Known, root: &Element, limits: Limits) -> Result<
         let number = known.number(&element);
         let (mut node, children) = match read_one(&element, number, depth) {
             Ok(read) => read,
-            // One that has gone meanwhile is no reason to tell nothing about the others.
-            Err(_) if parent.is_some() => continue,
-            Err(why) => return Err(why),
+            Err(why) => {
+                let Some(parent) = parent else { return Err(why) };
+                // The others may still answer, as long as there is time for all of them. One that has gone meanwhile is
+                // not missing.
+                if why.code == Code::ActionTimeout {
+                    nodes[parent].unread += 1;
+                }
+                continue;
+            }
         };
         node.is_in_page = parent.is_some_and(|parent| nodes[parent].is_in_page || nodes[parent].kind == Kind::WebArea);
         if let Some(value) = &mut node.value

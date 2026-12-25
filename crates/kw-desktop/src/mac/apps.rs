@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use kw_app::computer::Installed;
 use kw_core::computer::{App, Code, Point, Rect, Refusal};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
@@ -13,7 +14,7 @@ use objc2_core_foundation::{
     CFArray, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFString, CFType, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID};
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 
 const LONGEST_LAUNCH: Duration = Duration::from_secs(30);
 const FOLDERS: &[&str] =
@@ -39,7 +40,7 @@ fn describe(app: &NSRunningApplication) -> Option<App> {
 pub(super) fn running() -> Vec<App> {
     catch_up();
     let shown = on_screen();
-    let has_window = |pid: u32| shown.iter().any(|window| window.pid == pid);
+    let has_window = |pid: u32| shown.iter().any(|window| window.pid == pid && window.layer == 0);
     let is_wanted = |app: &NSRunningApplication| match app.activationPolicy() {
         NSApplicationActivationPolicy::Regular => true,
         NSApplicationActivationPolicy::Accessory => u32::try_from(app.processIdentifier()).is_ok_and(has_window),
@@ -76,6 +77,14 @@ fn place_of(app: &str) -> Option<Retained<NSURL>> {
     folders
         .find_map(|folder| Some(folder.join(format!("{app}.app"))).filter(|path| path.is_dir()))
         .and_then(|path| at(&path))
+}
+
+/// Its own identifier, whatever the folder is called.
+pub(super) fn installed(app: &str) -> Option<Installed> {
+    let place = place_of(app)?;
+    let id = NSBundle::bundleWithURL(&place).and_then(|bundle| bundle.bundleIdentifier()).map(|id| id.to_string());
+    let name = place.path().and_then(|path| Some(Path::new(&path.to_string()).file_stem()?.to_str()?.to_owned()));
+    Some(Installed { name: name.unwrap_or_else(|| app.to_owned()), id })
 }
 
 pub(super) fn launch(app: &str, activate: bool) -> Result<App, Refusal> {
@@ -118,6 +127,8 @@ pub(super) fn launch(app: &str, activate: bool) -> Result<App, Refusal> {
 pub(super) struct Shown {
     pub(super) id: u64,
     pub(super) pid: u32,
+    /// Usual windows are at 0, and those above lie over them.
+    pub(super) layer: i64,
     pub(super) frame: Rect,
 }
 
@@ -126,7 +137,7 @@ unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const CFArray;
 }
 
-/// Usual windows, the front one first.
+/// The front one first, with menus and other things that lie over the usual windows.
 pub(super) fn on_screen() -> Vec<Shown> {
     /// `kCGWindowListOptionOnScreenOnly` and `kCGWindowListExcludeDesktopElements`.
     const SHOWN: u32 = 1 | 16;
@@ -146,15 +157,15 @@ pub(super) fn on_screen() -> Vec<Shown> {
         let bounds = unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(bounds) };
         let side =
             |key: &'static str| bounds.get(&CFString::from_static_str(key))?.downcast_ref::<CFNumber>()?.as_f64();
-        let frame = Rect { x: side("X")?, y: side("Y")?, width: side("Width")?, height: side("Height")? };
-        let is_usual = number(layer)? == 0 && !is_clear;
+        let frame = Rect::read(side("X")?, side("Y")?, side("Width")?, side("Height")?)?;
+        let layer = number(layer)?;
         let (id, pid) = (u64::try_from(number(id)?).ok()?, u32::try_from(number(pid)?).ok()?);
-        is_usual.then_some(Shown { id, pid, frame })
+        (layer >= 0 && !is_clear).then_some(Shown { id, pid, layer, frame })
     };
     list.iter().filter_map(read).collect()
 }
 
-/// The window that a click there would reach.
-pub(super) fn window_at(point: Point) -> Option<u64> {
-    on_screen().into_iter().find(|window| window.frame.contains(point)).map(|window| window.id)
+/// The first one that can be seen there.
+pub(super) fn window_at(point: Point) -> Option<Shown> {
+    on_screen().into_iter().find(|window| window.frame.contains(point))
 }

@@ -147,12 +147,16 @@ fn cwd(pid: u32) -> Option<PathBuf> {
 fn list() -> Result<Vec<Process>> {
     let mut buffer = vec![0; ARGUMENTS_MAX];
     let (mut all, mut secret) = (Vec::new(), Vec::new());
+    let own = rustix::process::geteuid().as_raw();
     for pid in pids()? {
         // One that is not there has ended since.
         let Some(info) = about(pid).filter(|info| info.pbsi_status != libc::SZOMB) else { continue };
         let interactive = info.pbsi_flags & CONTROLT != 0;
         let arguments = arguments(pid, &mut buffer).unwrap_or_else(|| {
             let program = program_of(pid, &info);
+            if info.pbsi_uid == own {
+                return vec![changing(&program)];
+            }
             if interactive {
                 let of = Foreign { pid, parent: info.pbsi_ppid, group: info.pbsi_pgid, program: program.clone() };
                 secret.push((all.len(), of));
@@ -244,6 +248,12 @@ fn about(pid: u32) -> Option<libc::proc_bsdshortinfo> {
         (written, info.assume_init())
     };
     (written == size).then_some(info)
+}
+
+/// What to call a program of our own user whose arguments cannot be read, because it begins or ends just now. As `ps` does.
+#[cfg(target_os = "macos")]
+fn changing(program: &str) -> String {
+    format!("({})", program.rsplit('/').next().unwrap_or(program))
 }
 
 /// The path of the program, or its short name when the system does not tell it.
@@ -399,6 +409,18 @@ mod tests {
             parsed,
             [Some((311, ["sudo", "-E", "claude", "--model", "a"].map(str::to_owned).to_vec())), None, None]
         );
+    }
+
+    #[test]
+    fn given_program_that_has_ended_but_is_still_there_when_naming_it_then_it_looks_as_in_ps() {
+        // Given
+        let programs = ["/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", "git"];
+
+        // When
+        let names = programs.map(changing);
+
+        // Then
+        assert_eq!(names, ["(xcodebuild)", "(git)"]);
     }
 
     fn foreign(pid: u32, program: &str) -> Foreign {

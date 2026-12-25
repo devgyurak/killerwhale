@@ -19,7 +19,7 @@ use crate::assets::arrow;
 use crate::link::off_thread;
 use crate::shell::StartWithNotes;
 use crate::store::Store;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 /// Letters of a task that fit on a button.
 const TASK: usize = 28;
@@ -259,7 +259,7 @@ impl Notes {
         let palette = Palette::get(cx);
         let frame = || {
             let card = div().w_full().max_w(px(640.0)).border_l_2().border_color(palette.text).bg(palette.panel);
-            card.px(px(10.0)).py(px(6.0)).text_size(px(12.5)).text_color(palette.text)
+            card.px(px(10.0)).py(px(6.0)).text_size(theme::BODY).text_color(palette.text)
         };
         let row =
             |card: AnyElement| div().w_full().pl(px(56.0)).pr(px(12.0)).py(px(3.0)).child(card).into_any_element();
@@ -275,7 +275,7 @@ impl Notes {
                     view.write(lines, Some(own.clone()), window, cx);
                 });
                 let state = if is_sending { "Sending\u{2026}".to_owned() } else { place(note) };
-                let foot = div().flex().items_center().text_size(px(11.0)).text_color(palette.faint);
+                let foot = div().flex().items_center().text_size(theme::SMALL).text_color(palette.faint);
                 let foot = foot.child(div().flex_1().child(state)).when(!is_sending, |foot| {
                     let remove = Self::button(format!("note-remove-{at}"), "Remove", palette);
                     foot.child(Self::button(format!("note-edit-{at}"), "Edit", palette).on_click(edit))
@@ -289,7 +289,7 @@ impl Notes {
         {
             let (first, last) = draft.lines.range().into_inner();
             let lines = if first == last { format!("Line {last}") } else { format!("Lines {first}\u{2013}{last}") };
-            let foot = div().flex().items_center().text_size(px(11.0)).text_color(palette.faint);
+            let foot = div().flex().items_center().text_size(theme::SMALL).text_color(palette.faint);
             let foot = foot
                 .child(div().flex_1().child(lines))
                 .child(
@@ -340,7 +340,7 @@ impl Notes {
             .collect();
         let targets = targets.into_iter().map(|(id, name, is_waiting)| {
             let button = div().id(SharedString::from(format!("send-{id}"))).flex_none().px(px(8.0)).py(px(1.0));
-            let button = button.border_1().border_color(palette.line);
+            let button = button.border_1().rounded(theme::ROUND).border_color(palette.line);
             // It would be taken for the answer to its question.
             if is_waiting || !has_unsent {
                 let why = if is_waiting { " needs an answer first" } else { "" };
@@ -378,7 +378,15 @@ impl Notes {
             let sending = view.sending.clone();
             view.change(cx, |all| all.retain(|note| sending.contains(note)));
         }));
-        let bar = div().flex().flex_wrap().items_center().gap(px(6.0)).child(fold).children(targets).children(start);
+        let bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(theme::SMALL)
+            .child(fold)
+            .children(targets)
+            .children(start);
         let bar = bar.child(div().flex_1()).child(copy).child(clear);
         let rows = self.known.iter().enumerate().filter(|_| !self.is_folded).map(|(at, note)| {
             let (path, line) = (note.path.clone(), note.last);
@@ -395,7 +403,7 @@ impl Notes {
         });
         let rows = div().id("notes").max_h(px(110.0)).overflow_y_scroll().children(rows);
         let error = self.error.as_ref().map(|why| div().text_color(palette.danger).child(format!("Not sent: {why}")));
-        let shelf = div().flex_none().flex().flex_col().gap(px(4.0)).px(px(12.0)).py(px(6.0)).text_size(px(12.0));
+        let shelf = div().flex_none().flex().flex_col().gap(px(4.0)).px(px(12.0)).py(px(6.0)).text_size(theme::BODY);
         Some(shelf.border_b_1().border_color(palette.line).child(bar).children(error).child(rows))
     }
 }

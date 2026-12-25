@@ -45,6 +45,9 @@ canvas.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
 
 
 def on_key(_, event):
+    if event.keyval == Gdk.KEY_v and event.state & Gdk.ModifierType.CONTROL_MASK:
+        said.set_text("pasted " + Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text())
+        return True
     code = Gdk.keyval_to_unicode(event.keyval)
     if code:
         heard.append(chr(code))

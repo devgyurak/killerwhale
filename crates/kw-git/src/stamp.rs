@@ -30,11 +30,17 @@ fn data(root: &Path) -> Option<PathBuf> {
     own.join("HEAD").is_file().then_some(own)
 }
 
+/// The branch, for a repository or one of its worktrees. With reftables `HEAD` always says the same, and the list of
+/// tables is another one after every change.
+fn head(data: &Path) -> [Option<Vec<u8>>; 2] {
+    [data.join("HEAD"), data.join("reftable/tables.list")].map(|file| read(&file))
+}
+
 /// Something else as soon as `git worktree list` would say something else. None when the repository is not there.
 pub fn stamp(root: &Path) -> Option<u64> {
     let data = data(root)?;
     let mut stamp = DefaultHasher::new();
-    read(&data.join("HEAD")).hash(&mut stamp);
+    head(&data).hash(&mut stamp);
     let entries = std::fs::read_dir(data.join("worktrees")).into_iter().flatten().flatten();
     let mut entries: Vec<_> = entries.map(|entry| entry.path()).collect();
     entries.sort();
@@ -44,8 +50,35 @@ pub fn stamp(root: &Path) -> Option<u64> {
         // Another worktree may be in its place by now.
         let content = link.as_deref().and_then(read);
         let is_locked = entry.join("locked").symlink_metadata().is_ok();
-        let head = read(&entry.join("HEAD"));
+        let head = head(&entry);
         (entry, head, place, content, is_locked).hash(&mut stamp);
     }
     Some(stamp.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_repository_with_reftables_when_a_branch_is_switched_then_the_stamp_is_another_one() {
+        // Given: as git 2.45 and newer write it.
+        let dir = tempfile::tempdir().unwrap();
+        let (own, linked) = (dir.path().join(".git"), dir.path().join(".git/worktrees/fix"));
+        [&own, &linked].into_iter().for_each(|data| {
+            std::fs::create_dir_all(data.join("reftable")).unwrap();
+            std::fs::write(data.join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+            std::fs::write(data.join("reftable/tables.list"), "1.ref\n").unwrap();
+        });
+        let before = stamp(dir.path());
+
+        // When
+        std::fs::write(linked.join("reftable/tables.list"), "1.ref\n2.ref\n").unwrap();
+        let in_linked = stamp(dir.path());
+        std::fs::write(own.join("reftable/tables.list"), "1.ref\n2.ref\n").unwrap();
+        let in_main = stamp(dir.path());
+
+        // Then
+        assert!(before.is_some() && before != in_linked && in_linked != in_main);
+    }
 }

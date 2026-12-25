@@ -14,11 +14,11 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
-use kw_app::computer::{Aim, Desktop, FieldText, Gesture, Limits, Reading};
+use kw_app::computer::{Aim, Desktop, FieldText, Gesture, Installed, Limits, Reading};
 use kw_core::computer::keys::{Chord, Platform};
 use kw_core::computer::tree::Node;
 use kw_core::computer::{
-    App, Capabilities, Code, Direction, Permission, Permissions, Picture, PictureWish, Refusal, Window,
+    App, Capabilities, Code, Direction, Permission, Permissions, Picture, PictureWish, Point, Refusal, Window,
 };
 use objc2_app_kit::NSApplicationActivationOptions;
 
@@ -46,6 +46,8 @@ const CHROMIUM: &[&str] = &[
 const WAKING: Duration = Duration::from_millis(500);
 const RESTORING: Duration = Duration::from_millis(100);
 const RESTORE_TRIES: u32 = 10;
+/// Menus lie at this height and above it.
+const MENUS: i64 = 101;
 /// How far above a row its list may be.
 const ROW_PARENTS: usize = 4;
 
@@ -148,15 +150,31 @@ impl Mac {
     fn check_keys(&self, aim: Aim<'_>) -> Result<(), Refusal> {
         let window = self.window_element(aim.pid, aim.window)?;
         let app = Element::application(aim.pid);
-        let has_keys = |attribute| app.element(attribute).is_some_and(|other| other == window);
+        // The main window gets them only while no panel has taken them.
+        let taker = app.element("AXFocusedWindow").or_else(|| app.element("AXMainWindow"));
+        // A sheet belongs to its window.
+        let has_keys = taker.is_some_and(|taker| taker == window || taker.window() == window);
         if aim.is_in_front {
-            return Self::check_front(aim, has_keys("AXFocusedWindow"));
+            return Self::check_front(aim, has_keys);
         }
-        if has_keys("AXMainWindow") || has_keys("AXFocusedWindow") {
+        if has_keys {
             return Ok(());
         }
         let message = "the application takes keys for another of its windows, so nothing was sent";
         Err(Refusal::new(Code::BackgroundUnavailable, message))
+    }
+
+    /// Whether the pointer would reach this window there. What nobody can tell counts as covered.
+    fn is_reached(&self, aim: Aim<'_>, at: Point) -> bool {
+        let is_it = apps::window_at(at).is_some_and(|top| {
+            // A menu that is open belongs to the window that was used last, which is in front.
+            Some(top.id) == aim.window.id || top.pid == aim.pid && top.layer >= MENUS
+        });
+        // Some programs lay a window over everything that lets the pointer through.
+        is_it
+            || Element::at(at)
+                .filter(|hit| hit.pid() == Some(aim.pid))
+                .is_some_and(|hit| self.window_element(aim.pid, aim.window).is_ok_and(|window| hit.window() == window))
     }
 
     fn check_front(aim: Aim<'_>, has_window: bool) -> Result<(), Refusal> {
@@ -184,7 +202,7 @@ impl Desktop for Mac {
             keyboard: true,
             clipboard: true,
             notes: vec![
-                "Keys reach the main window of an app that is not in front. The pointer needs --restore-window."
+                "Keys reach the window with the focus of an app that is not in front. The pointer needs --restore-window."
                     .to_owned(),
             ],
         }
@@ -201,6 +219,10 @@ impl Desktop for Mac {
 
     fn apps(&self) -> Result<Vec<App>, Refusal> {
         Ok(apps::running())
+    }
+
+    fn installed(&self, app: &str) -> Option<Installed> {
+        apps::installed(app)
     }
 
     fn launch(&self, app: &str, activate: bool) -> Result<App, Refusal> {
@@ -260,8 +282,11 @@ impl Desktop for Mac {
         self.known.borrow_mut().keep_only(elements);
     }
 
-    fn focused(&self, pid: u32) -> Option<u64> {
+    fn focused(&self, pid: u32, window: &Window) -> Option<u64> {
         let element = Element::application(pid).element("AXFocusedUIElement")?;
+        if self.window_element(pid, window).ok()? != element.window() {
+            return None;
+        }
         Some(self.known.borrow_mut().number(&element))
     }
 
@@ -395,11 +420,11 @@ impl Desktop for Mac {
             let message = "the pointer reaches only a window in front, so nothing was sent";
             return Err(Refusal::new(Code::BackgroundUnavailable, message));
         }
-        let at = match gesture {
-            Gesture::Click { at, .. } | Gesture::Wheel { at, .. } => *at,
-            Gesture::Drag { from, .. } => *from,
-        };
-        Self::check_front(aim, aim.window.id.is_none_or(|id| apps::window_at(at) == Some(id)))?;
+        Self::check_front(aim, true)?;
+        if !gesture.places().all(|at| self.is_reached(aim, at)) {
+            let message = "another window covers that place, so nothing was sent";
+            return Err(Refusal::new(Code::WindowNotFocused, message));
+        }
         input::point(gesture)
     }
 
@@ -410,7 +435,7 @@ impl Desktop for Mac {
 
     fn type_text(&self, aim: Aim<'_>, text: &str) -> Result<(), Refusal> {
         self.check_keys(aim)?;
-        input::text(aim.pid, text)
+        input::text(aim.pid, text, || self.check_keys(aim))
     }
 
     fn paste(&self, aim: Aim<'_>, text: &str) -> Result<(), Refusal> {

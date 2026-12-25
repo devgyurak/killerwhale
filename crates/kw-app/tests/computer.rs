@@ -6,11 +6,11 @@ mod support;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kw_app::computer::{Aim, Computer, Condition, Desktop, FieldText, Gesture, Limits, Reading, wait};
+use kw_app::computer::{Aim, Computer, Condition, Desktop, FieldText, Gesture, Installed, Limits, Reading, wait};
 use kw_app::ports::Clock;
 use kw_core::computer::keys::{Chord, Platform};
 use kw_core::computer::tree::{Kind, Node};
@@ -45,6 +45,10 @@ struct World {
     apps: Vec<App>,
     windows: Vec<Window>,
     nodes: Vec<Node>,
+    /// What the second window has in it, when that is not the same.
+    others: Vec<Node>,
+    /// Of applications that are installed under another name.
+    installed: Option<Installed>,
     focused: Option<u64>,
     front: u32,
     selection: Option<std::ops::Range<usize>>,
@@ -60,6 +64,9 @@ struct World {
     has_pictures: bool,
     kept: HashSet<u64>,
     log: Vec<String>,
+    /// What happens each time a window is read, and why it cannot be.
+    reading: Option<Box<dyn Fn() + Send>>,
+    unreadable: Option<Refusal>,
 }
 
 const EDITOR: u32 = 10;
@@ -110,6 +117,8 @@ impl Default for World {
             apps: vec![app("Browser", "org.example.browser", OTHER), app("Notes", "org.example.notes", EDITOR)],
             windows: vec![window(1, "Notes"), window(2, "Settings")],
             nodes: editor(),
+            others: Vec::new(),
+            installed: None,
             focused: Some(3),
             front: OTHER,
             selection: Some(3..3),
@@ -122,6 +131,8 @@ impl Default for World {
             has_pictures: true,
             kept: HashSet::new(),
             log: Vec::new(),
+            reading: None,
+            unreadable: None,
         }
     }
 }
@@ -152,6 +163,15 @@ struct Fake(Arc<Mutex<World>>);
 fn needs_front(aim: Aim<'_>) -> Result<(), Refusal> {
     let refusal = Refusal::new(Code::BackgroundUnavailable, "only in front");
     if aim.is_in_front { Ok(()) } else { Err(refusal) }
+}
+
+impl Fake {
+    /// Like the real ones: keys for a window behind others go to the one with the focus.
+    fn takes_keys(&self, aim: Aim<'_>) -> Result<(), Refusal> {
+        let is_there = self.0.lock().unwrap().focused.is_none() || self.focused(aim.pid, aim.window).is_some();
+        let refused = Refusal::new(Code::BackgroundUnavailable, "another window takes the keys");
+        if aim.is_in_front || is_there { Ok(()) } else { Err(refused) }
+    }
 }
 
 impl Desktop for Fake {
@@ -187,6 +207,10 @@ impl Desktop for Fake {
         Ok(self.0.lock().unwrap().apps.clone())
     }
 
+    fn installed(&self, _: &str) -> Option<Installed> {
+        self.0.lock().unwrap().installed.clone()
+    }
+
     fn launch(&self, name: &str, activate: bool) -> Result<App, Refusal> {
         let mut world = self.0.lock().unwrap();
         let new = app(name, name, 30);
@@ -213,7 +237,10 @@ impl Desktop for Fake {
 
     fn read(&self, _: u32, window: &Window, root: Option<u64>, _: Limits) -> Result<Reading, Refusal> {
         let world = self.0.lock().unwrap();
-        let mut nodes = world.nodes.clone();
+        world.reading.iter().for_each(|happens| happens());
+        world.unreadable.clone().map_or(Ok(()), Err)?;
+        let is_second = window.id == Some(2) && !world.others.is_empty();
+        let mut nodes = if is_second { world.others.clone() } else { world.nodes.clone() };
         nodes[0].title = Some(window.title.clone());
         if let Some(root) = root {
             let start = nodes.iter().position(|node| node.element == root).unwrap();
@@ -226,15 +253,19 @@ impl Desktop for Fake {
     }
 
     fn element(&self, element: u64) -> Result<Option<Node>, Refusal> {
-        Ok(self.0.lock().unwrap().nodes.iter().find(|node| node.element == element).cloned())
+        let world = self.0.lock().unwrap();
+        Ok(world.nodes.iter().chain(&world.others).find(|node| node.element == element).cloned())
     }
 
     fn keep_only(&self, elements: &HashSet<u64>) {
         self.0.lock().unwrap().kept.clone_from(elements);
     }
 
-    fn focused(&self, _: u32) -> Option<u64> {
-        self.0.lock().unwrap().focused
+    fn focused(&self, _: u32, window: &Window) -> Option<u64> {
+        let world = self.0.lock().unwrap();
+        let is_second = window.id == Some(2) && !world.others.is_empty();
+        let nodes = if is_second { &world.others } else { &world.nodes };
+        world.focused.filter(|focused| nodes.iter().any(|node| node.element == *focused))
     }
 
     fn press(&self, element: u64) -> Result<(), Refusal> {
@@ -315,7 +346,8 @@ impl Desktop for Fake {
         Ok(())
     }
 
-    fn type_text(&self, _: Aim<'_>, text: &str) -> Result<(), Refusal> {
+    fn type_text(&self, aim: Aim<'_>, text: &str) -> Result<(), Refusal> {
+        self.takes_keys(aim)?;
         let mut world = self.0.lock().unwrap();
         let focused = world.focused.filter(|element| world.nodes.iter().any(|node| node.element == *element));
         if let Some(element) = focused.filter(|_| world.effect.is_none()) {
@@ -325,7 +357,8 @@ impl Desktop for Fake {
         Ok(())
     }
 
-    fn paste(&self, _: Aim<'_>, text: &str) -> Result<(), Refusal> {
+    fn paste(&self, aim: Aim<'_>, text: &str) -> Result<(), Refusal> {
+        self.takes_keys(aim)?;
         let mut world = self.0.lock().unwrap();
         let focused = world.focused.unwrap();
         world.insert(focused, text);
@@ -413,6 +446,168 @@ fn changing(effect: impl Fn(&mut World) + Send + 'static) -> Option<Effect> {
 
 const VERIFIED: fn(Property) -> Verification = |property| Verification::Verified { property };
 const DOUBT: fn(Doubt) -> Verification = |reason| Verification::Unverified { reason };
+
+/// Two windows, and the text goes to the second one.
+fn with_focus_elsewhere(world: &mut World) {
+    let field =
+        Node { value: Some(String::new()), is_settable: true, ..node(22, 1, Kind::TextField, "text field", "Search") };
+    world.others = vec![node(21, 0, Kind::Other, "window", "Settings"), field];
+    world.focused = Some(22);
+}
+
+#[rstest]
+#[case::typed(Act::Type { element: None, text: "x".to_owned() })]
+#[case::pasted(Act::Paste { text: "x".to_owned() })]
+fn given_focus_in_another_window_when_typing_then_nothing_is_sent(#[case] act: Act) {
+    // Given
+    let mut bench = Bench::with(with_focus_elsewhere);
+
+    // When
+    let refusal = bench.act(act).unwrap_err();
+
+    // Then
+    assert_eq!((refusal.code, refusal.may_have_happened), (Code::BackgroundUnavailable, false));
+    assert_eq!(bench.log(), Vec::<String>::new());
+}
+
+#[test]
+fn given_focus_elsewhere_when_typing_into_a_window_in_front_then_only_keys_are_used() {
+    // Given
+    let mut bench = Bench::with(with_focus_elsewhere);
+
+    // When
+    let state = bench.act_in_front(Act::Type { element: None, text: "x".to_owned() });
+
+    // Then
+    assert_eq!(told(state), (Way::Synthetic, DOUBT(Doubt::SyntheticInput)));
+    assert_eq!(bench.log(), ["restore Notes", "type"]);
+}
+
+#[rstest]
+#[case::index(click(1))]
+#[case::point(Act::Click { place: Place::Point(Point { x: 5.0, y: 5.0 }), button: Button::Left, count: 1, modifiers: None })]
+fn given_another_window_that_came_up_when_acting_on_what_was_read_then_nothing_happens(#[case] act: Act) {
+    // Given
+    let mut bench = Bench::new();
+    let second = Target { window: Some(WindowChoice::Id(2)), ..target() };
+    bench.computer.answer("agent", Ask::State { target: second, look: Look::default() }).unwrap();
+    bench.look(Look::default()).unwrap();
+    bench.world.lock().unwrap().windows.iter_mut().for_each(|window| window.is_main = window.id == Some(2));
+
+    // When
+    let refusal = bench.act_in_front(act).unwrap_err();
+
+    // Then
+    assert_eq!(refusal.code, Code::WindowStale);
+    assert_eq!(bench.log(), Vec::<String>::new());
+}
+
+#[rstest]
+#[case::running(true)]
+#[case::by_path(false)]
+fn given_password_manager_under_another_name_when_launching_then_it_is_refused(#[case] is_running: bool) {
+    // Given
+    let mut bench = Bench::with(|world| {
+        let id = "com.1password.1password";
+        world.installed = Some(Installed { name: "Tools".to_owned(), id: Some(id.to_owned()) });
+        world.apps.extend(is_running.then(|| app("/Applications/Tools.app", id, 40)));
+    });
+
+    // When
+    let launch = Ask::Launch { app: "/Applications/Tools.app".to_owned(), activate: false };
+    let refusal = bench.computer.answer("agent", launch).unwrap_err();
+
+    // Then
+    assert_eq!(refusal.code, Code::AppBlocked);
+    assert_eq!(bench.log(), Vec::<String>::new());
+}
+
+#[test]
+fn given_names_with_control_characters_when_looked_at_then_a_terminal_obeys_none() {
+    // Given
+    let mut bench = Bench::with(|world| {
+        world.apps[1].name = "Notes\u{1b}[2J".to_owned();
+        world.apps[1].id = Some("org\u{7}".to_owned());
+        world.node(2).role = "but\u{1b}ton".to_owned();
+        world.node(2).actions = vec!["show\u{1b}[2J".to_owned()];
+        world.node(3).role = "text\nfield".to_owned();
+        world.node(3).actions = vec!["show\n9 button".to_owned()];
+    });
+    let notes = Target { app: format!("pid:{EDITOR}"), window: None };
+
+    // When
+    let state = Bench::state(bench.computer.answer("agent", Ask::State { target: notes, look: Look::default() }));
+
+    // Then
+    let tree = state.unwrap().tree;
+    assert!(tree.contains("show [2J") && !tree.contains(['\u{1b}', '\u{7}']), "{tree:?}");
+    assert!(tree.contains("show 9 button") && !tree.contains("\n9 button"), "{tree:?}");
+}
+
+#[test]
+fn given_names_with_control_characters_when_something_is_refused_then_the_refusal_has_none() {
+    // Given
+    let mut bench = Bench::with(|world| {
+        world.apps[1].name = "No\ntes".to_owned();
+        world.node(2).actions = vec!["show\nall".to_owned()];
+    });
+    let aim = |window| Target { app: format!("pid:{EDITOR}"), window };
+    let look = |window| Ask::State { target: aim(window), look: Look::default() };
+    let perform = Act::Perform { element: 1, action: "hide".to_owned() };
+    bench.computer.answer("agent", look(Some(WindowChoice::Id(1)))).unwrap();
+
+    // When
+    let gone = bench.computer.answer("agent", look(Some(WindowChoice::Id(9)))).unwrap_err();
+    let unknown = Ask::Act { target: aim(None), act: perform, look: Look::default() };
+    let unknown = bench.computer.answer("agent", unknown).unwrap_err();
+
+    // Then
+    assert_eq!(gone.message, "No tes no longer has that window");
+    assert_eq!(unknown.message, "element 1 has no action `hide`; it has: show all");
+}
+
+#[rstest]
+#[case::unknown_element(Some(99), None)]
+#[case::it_does_not_answer(None, Some(Refusal::new(Code::ActionTimeout, "it does not answer")))]
+fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_still_the_last(
+    #[case] element: Option<usize>,
+    #[case] unreadable: Option<Refusal>,
+) {
+    // Given
+    let mut bench = Bench::new();
+    let look = |id, element| Ask::State {
+        target: Target { window: Some(WindowChoice::Id(id)), ..target() },
+        look: Look { element, ..Look::default() },
+    };
+    bench.computer.answer("agent", look(1, None)).unwrap();
+    bench.computer.answer("agent", look(2, None)).unwrap();
+    bench.world.lock().unwrap().unreadable = unreadable;
+    bench.computer.answer("agent", look(1, element)).unwrap_err();
+    bench.world.lock().unwrap().unreadable = None;
+
+    // When
+    let refusal = bench.act_in_front(click(1)).unwrap_err();
+
+    // Then
+    assert_eq!(refusal.code, Code::WindowStale);
+    assert!(refusal.message.contains("--window-id"), "{refusal}");
+}
+
+#[test]
+fn given_window_that_cannot_be_read_for_a_moment_when_acting_then_the_indexes_are_still_known() {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().unreadable = Some(Refusal::new(Code::ActionTimeout, "it does not answer"));
+    bench.look(Look::default()).unwrap_err();
+    bench.world.lock().unwrap().unreadable = None;
+
+    // When
+    let state = bench.act(click(1));
+
+    // Then
+    assert!(state.is_ok(), "{state:?}");
+    assert_eq!(bench.log(), ["press 2"]);
+}
 
 #[test]
 fn given_window_when_looked_at_then_its_tree_has_a_header_numbers_and_the_focus() {
@@ -580,6 +775,78 @@ fn given_button_when_clicked_then_it_is_pressed_without_the_pointer(
         (Way::Accessibility, Delivery::Background, DOUBT(doubt))
     );
     assert_eq!(bench.log(), ["press 2"]);
+}
+
+/// Each reading takes this long, except the first ones.
+fn slow(clock: Arc<Waits>, takes: u64, quick: u32) -> Box<dyn Fn() + Send> {
+    let done = AtomicU32::new(0);
+    Box::new(move || {
+        if done.fetch_add(1, Ordering::SeqCst) >= quick {
+            clock.0.fetch_add(takes, Ordering::SeqCst);
+        }
+    })
+}
+
+/// The daemon ends everything after a minute, and then nobody knows what has happened.
+#[rstest]
+#[case::click_that_is_always_slow(click(1), 15_000, 0, 30_000)]
+#[case::click_that_becomes_slow(click(1), 15_000, 1, 30_000)]
+#[case::action_that_is_always_slow(Act::Perform { element: 2, action: "Copy".to_owned() }, 15_000, 0, 30_000)]
+fn given_application_that_answers_slowly_when_acting_then_it_is_not_asked_again_and_again(
+    #[case] act: Act,
+    #[case] takes: u64,
+    #[case] quick: u32,
+    #[case] longest: u64,
+) {
+    // Given
+    let mut bench = Bench::seen(|world| world.node(3).actions = vec!["Copy".to_owned()]);
+    bench.world.lock().unwrap().reading = Some(slow(bench.clock.clone(), takes, quick));
+    let before = bench.clock.now();
+
+    // When
+    let (_, verification) = told(bench.act(act));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
+    assert!(bench.clock.now() - before <= longest, "it took {} ms", bench.clock.now() - before);
+}
+
+/// Orca watches for a second, too, and says so however long a look takes: `observeLateChange` in
+/// `native/computer-use-macos/Sources/OrcaComputerUseMacOS/main.swift`.
+#[rstest]
+#[case::quick(0)]
+#[case::large_window(400)]
+#[case::slow_window(3_000)]
+fn given_click_without_effect_when_each_look_takes_its_time_then_the_agent_hears_that_nothing_has_happened(
+    #[case] takes: u64,
+) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().reading = Some(slow(bench.clock.clone(), takes, 0));
+    let before = bench.clock.now();
+
+    // When
+    let (_, verification) = told(bench.act(click(1)));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::SuspectedNoop));
+    assert!(bench.clock.now() - before <= 15_000, "it took {} ms", bench.clock.now() - before);
+}
+
+/// It comes a moment after the first look has shown nothing.
+#[test]
+fn given_effect_that_comes_late_when_clicked_then_it_is_seen() {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    let world = bench.world.clone();
+    let saves = move || world.lock().unwrap().node(2).title = Some("Saved".to_owned());
+    *bench.clock.1.lock().unwrap() = Some(Box::new(saves));
+
+    // When
+    let (_, verification) = told(bench.act(click(1)));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
 }
 
 #[test]

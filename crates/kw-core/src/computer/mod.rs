@@ -39,6 +39,12 @@ impl Rect {
         within(point.x, self.x, self.width) && within(point.y, self.y, self.height)
     }
 
+    /// None when an application has answered something that is no number.
+    #[must_use]
+    pub fn read(x: f64, y: f64, width: f64, height: f64) -> Option<Self> {
+        [x, y, width, height].iter().all(|side| side.is_finite()).then_some(Self { x, y, width, height })
+    }
+
     /// The part both have, if there is any.
     #[must_use]
     pub fn common(&self, other: &Self) -> Option<Self> {
@@ -47,6 +53,12 @@ impl Rect {
         let height = (self.y + self.height).min(other.y + other.height) - y;
         (width > 0.0 && height > 0.0).then_some(Self { x, y, width, height })
     }
+}
+
+/// Text of an application on one line, without anything that a terminal would obey.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    text.chars().map(|char| if char.is_control() { ' ' } else { char }).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +439,22 @@ mod tests {
     use super::*;
 
     const ROOM: Rect = Rect { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
+
+    #[rstest]
+    #[case::numbers(100.0, Some(ROOM))]
+    #[case::no_number(f64::NAN, None)]
+    #[case::endless(f64::INFINITY, None)]
+    fn given_sides_from_an_application_when_read_then_only_numbers_make_a_rectangle(
+        #[case] width: f64,
+        #[case] expected: Option<Rect>,
+    ) {
+        // Given
+        let (x, y, height) = (10.0, 20.0, 50.0);
+        // When
+        let read = Rect::read(x, y, width, height);
+        // Then
+        assert_eq!(read, expected);
+    }
 
     #[rstest]
     #[case::corner(10.0, 20.0, true)]

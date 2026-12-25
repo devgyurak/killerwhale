@@ -8,7 +8,7 @@ use kw_core::graph::NodeState;
 use crate::dialogs::Modal;
 use crate::link::off_thread;
 use crate::shell::Shell;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 #[derive(Default)]
 pub(crate) struct Allowed {
@@ -81,7 +81,7 @@ impl Shell {
 
     pub(crate) fn permissions_sheet(&self, open: &Allowed, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let small = |text: String| div().text_size(px(11.0)).text_color(palette.dim).child(text);
+        let small = |text: String| div().text_size(theme::SMALL).text_color(palette.dim).child(text);
         let row = |what: &'static str, grant: Grant| -> Div {
             let (state, text) = match grant {
                 Grant::Granted => (NodeState::Done, "allowed"),

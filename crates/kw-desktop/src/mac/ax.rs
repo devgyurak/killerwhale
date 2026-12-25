@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use kw_core::computer::{Code, Rect, Refusal};
+use kw_core::computer::{Code, Point, Rect, Refusal};
 use objc2_application_services::{
     AXCopyMultipleAttributeOptions, AXError, AXUIElement, AXValue as AxValue, AXValueType as AxValueType,
 };
@@ -13,7 +13,7 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CFURL, CGPoint, CGSize, Type,
 };
 
-/// Seconds an application may take for one answer.
+/// Seconds an application may take for one answer, whichever element is asked.
 const LONGEST_ANSWER: f32 = 3.0;
 
 /// A value of an element, as far as we use it.
@@ -40,7 +40,7 @@ fn refuse(error: AXError, what: &str) -> Refusal {
             Refusal::new(Code::ElementNotFound, "the element no longer exists; run get-app-state again")
         }
         AXError::CannotComplete => {
-            Refusal::new(Code::ActionTimeout, format!("the application did not answer to {what} in time")).after_input()
+            Refusal::new(Code::ActionTimeout, format!("the application did not answer to {what} in time"))
         }
         AXError::ActionUnsupported => {
             Refusal::new(Code::ActionNotSupported, format!("the element does not support {what}"))
@@ -52,8 +52,14 @@ fn refuse(error: AXError, what: &str) -> Refusal {
     }
 }
 
+/// For what changes something.
 fn check(error: AXError, what: &str) -> Result<(), Refusal> {
-    if error == AXError::Success { Ok(()) } else { Err(refuse(error, what)) }
+    match error {
+        AXError::Success => Ok(()),
+        // It may still do it.
+        AXError::CannotComplete => Err(refuse(error, what).after_input()),
+        error => Err(refuse(error, what)),
+    }
 }
 
 /// Takes over what a function with `Copy` in its name has written. None when it wrote nothing.
@@ -88,7 +94,7 @@ fn structure(value: &AxValue) -> Option<Value> {
             // SAFETY: as above, for a range.
             let is_read = unsafe { value.value(AxValueType::CFRange, NonNull::from(&mut out).cast::<c_void>()) };
             let (start, length) = (usize::try_from(out.location).ok()?, usize::try_from(out.length).ok()?);
-            is_read.then_some(Value::Range(start, start + length))
+            is_read.then_some(Value::Range(start, start.checked_add(length)?))
         }
         // An error in the place of a value.
         _ => None,
@@ -99,7 +105,7 @@ fn value(of: &CFType) -> Option<Value> {
     if let Some(text) = of.downcast_ref::<CFString>() {
         Some(Value::Text(text.to_string()))
     } else if let Some(number) = of.downcast_ref::<CFNumber>() {
-        number.as_f64().map(Value::Number)
+        number.as_f64().filter(|number| number.is_finite()).map(Value::Number)
     } else if let Some(switch) = of.downcast_ref::<CFBoolean>() {
         Some(Value::Switch(switch.as_bool()))
     } else if let Some(list) = of.downcast_ref::<CFArray>() {
@@ -117,9 +123,34 @@ impl Element {
     pub(super) fn application(pid: u32) -> Self {
         // SAFETY: any number is allowed. Without such a process, later calls answer with an error.
         let element = unsafe { AXUIElement::new_application(pid.cast_signed()) };
-        // SAFETY: a valid element. A failure keeps the usual time.
-        let _ = unsafe { element.set_messaging_timeout(LONGEST_ANSWER) };
+        Self::limit();
         Self(element)
+    }
+
+    /// The time set for the whole system counts for every element of this process.
+    fn limit() -> CFRetained<AXUIElement> {
+        // SAFETY: makes an element without any condition.
+        let system = unsafe { AXUIElement::new_system_wide() };
+        // SAFETY: a valid element. A failure keeps the usual time.
+        let _ = unsafe { system.set_messaging_timeout(LONGEST_ANSWER) };
+        system
+    }
+
+    /// What a click there would reach.
+    #[allow(clippy::cast_possible_truncation, reason = "screens are not that large")]
+    pub(super) fn at(point: Point) -> Option<Self> {
+        let mut out: *const AXUIElement = std::ptr::null();
+        // SAFETY: `out` is a valid place for a pointer.
+        let error =
+            unsafe { Self::limit().copy_element_at_position(point.x as f32, point.y as f32, NonNull::from(&mut out)) };
+        // SAFETY: the function gives us its reference, or leaves null there.
+        let out = unsafe { owned(out) };
+        out.filter(|_| error == AXError::Success).map(Self)
+    }
+
+    /// The window it is in, or the element itself when it is one.
+    pub(super) fn window(&self) -> Self {
+        self.element("AXWindow").unwrap_or_else(|| self.clone())
     }
 
     pub(super) fn pid(&self) -> Option<u32> {
@@ -154,7 +185,9 @@ impl Element {
             unsafe { self.0.copy_multiple_attribute_values(names.as_opaque(), options, NonNull::from(&mut out)) };
         // SAFETY: the function gives us its reference, or leaves null there.
         let out = unsafe { owned(out) };
-        check(error, "reading an element")?;
+        if error != AXError::Success {
+            return Err(refuse(error, "reading an element"));
+        }
         let Some(out) = out else { return Ok(vec![None; attributes.len()]) };
         // SAFETY: the values are Core Foundation objects of any type, with markers for those that are missing.
         let mut values: Vec<_> = unsafe { out.cast_unchecked::<CFType>() }.iter().map(|one| value(&one)).collect();
@@ -260,5 +293,5 @@ impl Value {
 
 pub(super) fn frame(position: Option<Value>, size: Option<Value>) -> Option<Rect> {
     let (Some(Value::Point(at)), Some(Value::Size(size))) = (position, size) else { return None };
-    Some(Rect { x: at.x, y: at.y, width: size.width, height: size.height })
+    Rect::read(at.x, at.y, size.width, size.height)
 }

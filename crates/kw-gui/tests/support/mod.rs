@@ -7,6 +7,7 @@ pub mod desk;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,8 @@ type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sy
 pub struct FakeDaemon {
     pub states: Mutex<Option<mpsc::Receiver<State>>>,
     pub requests: Mutex<Vec<Request>>,
+    /// How many requests have no answer yet.
+    pub open_requests: AtomicUsize,
     pub answer: Mutex<Option<Answer>>,
     /// What each terminal shows at first.
     pub screens: Mutex<HashMap<SessionId, String>>,
@@ -111,6 +114,10 @@ impl FakeDaemon {
 
     pub fn asked(&self, wanted: impl Fn(&Request) -> bool) -> bool {
         self.requests.lock().unwrap().iter().any(wanted)
+    }
+
+    pub fn count(&self, wanted: impl Fn(&Request) -> bool) -> usize {
+        self.requests.lock().unwrap().iter().filter(|request| wanted(request)).count()
     }
 
     pub fn times_opened(&self, session: &str) -> usize {
@@ -136,10 +143,12 @@ impl FakeDaemon {
 
 impl Backend for FakeDaemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
+        self.open_requests.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request.clone());
         // One that takes its time must not keep the others waiting.
         let answer = self.answer.lock().unwrap().clone();
         let answer = answer.and_then(|answer| answer(&request));
+        self.open_requests.fetch_sub(1, Ordering::SeqCst);
         answer.unwrap_or_else(|| match request {
             Request::Ui => Ok(Reply::Ui(Box::default())),
             _ => Ok(Reply::Done),

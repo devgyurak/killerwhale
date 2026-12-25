@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kw_app::computer::Gesture;
 use kw_core::computer::keys::{Chord, Key, Modifier};
@@ -29,6 +29,12 @@ const DRAG_PACE: Duration = Duration::from_millis(10);
 const KEY_PACE: Duration = Duration::from_millis(4);
 /// macOS takes no more for one key.
 const LONGEST_PIECE: usize = 20;
+/// So many keys take 20 seconds. The helper is ended after a minute, and nobody would know how much was typed.
+const MOST_PIECES: usize = 2500;
+/// A busy system may take longer than that for them.
+const LONGEST_TYPING: Duration = Duration::from_secs(30);
+/// After so many, the window is looked at again.
+const LOOK_EVERY: usize = 10;
 /// Until an application has read the clipboard after the keys for it.
 const PASTE_TIME: Duration = Duration::from_millis(500);
 /// Points for one page of the wheel.
@@ -183,15 +189,29 @@ fn pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
-pub(super) fn text(pid: u32, text: &str) -> Result<(), Refusal> {
+/// `check` tells now and then whether the window still takes the keys.
+pub(super) fn text(pid: u32, text: &str, check: impl Fn() -> Result<(), Refusal>) -> Result<(), Refusal> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let pieces = pieces(&text);
+    if pieces.len() > MOST_PIECES {
+        let message = "this text takes too long to type; use paste-text or type into an element";
+        return Err(Refusal::new(Code::InvalidArgument, message));
+    }
+    let start = Instant::now();
     let mut has_sent = false;
-    for piece in pieces(&text) {
-        let done = match piece {
+    for (number, piece) in pieces.into_iter().enumerate() {
+        let checked = if start.elapsed() > LONGEST_TYPING {
+            Err(Refusal::new(Code::ActionTimeout, "typing took too long, so only a part of the text was typed"))
+        } else if number > 0 && number % LOOK_EVERY == 0 {
+            check()
+        } else {
+            Ok(())
+        };
+        let done = checked.and_then(|()| match piece {
             "\n" => send_key(pid, RETURN, &BTreeSet::new()),
             "\t" => send_key(pid, TAB, &BTreeSet::new()),
             piece => send_piece(pid, piece),
-        };
+        });
         done.map_err(|why| if has_sent { why.after_input() } else { why })?;
         has_sent = true;
     }
@@ -372,6 +392,16 @@ mod tests {
         let pieces = pieces(&text);
         // Then
         assert_eq!(pieces, expected);
+    }
+
+    #[test]
+    fn given_text_that_takes_too_long_when_typing_then_nothing_is_sent() {
+        // Given
+        let long = "a\n".repeat(1300);
+        // When
+        let refusal = super::text(std::process::id(), &long, || Ok(())).unwrap_err();
+        // Then
+        assert_eq!((refusal.code, refusal.may_have_happened), (Code::InvalidArgument, false));
     }
 
     #[rstest]

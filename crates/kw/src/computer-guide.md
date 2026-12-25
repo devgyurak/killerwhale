@@ -21,7 +21,8 @@ kw computer click --app <app> --element-index <n>
 2. `get-app-state` prints the elements with their indexes, and where the screenshot is. With several windows, use
    `list-windows` first and pass `--window-id` or `--window-index` every time.
 3. Act on an index. The answer shows what has changed, so read it before the next step. Indexes are only good for the
-   last state you have read of this window.
+   last state you have read of this window. An action without `--window-id` or `--window-index` is
+   refused when it would act on another window than the one you have read last: name the window, or read the state again.
 
 In a large window `--query <text>` prints only what has the text. When elements are missing, read what they are in with
 `get-app-state --element-index <n>`.
@@ -32,7 +33,7 @@ In a large window `--query <text>` prints only what has the text. When elements 
 | --- | --- |
 | `click --element-index <n>` | Buttons, links, rows. Also `--x --y`, `--mouse-button`, `--click-count`, `--modifiers` |
 | `set-value --element-index <n> --value <text>` | Text fields, sliders, choices of a popup. Replaces everything |
-| `type-text --element-index <n> --text <text>` | Text at the cursor of this field, without giving it the focus |
+| `type-text --element-index <n> --text <text>` | Text at the cursor of this field. On macOS the field may get the focus of its application |
 | `type-text --text <text>` | Keys for what has the focus. Click the field before |
 | `press-key --key Return` | One key |
 | `hotkey --key CmdOrCtrl+A` | One key with modifiers |
@@ -62,9 +63,12 @@ Actions run in the background where the system can. **Never add `--restore-windo
 application forward and takes screen, keyboard, and pointer from the user. When only that can do it, say what needs it and
 wait for the user to agree. The same goes for `launch-app --activate` and `--allow-system-shortcut`.
 
-- macOS: keys go to the main window of the application, also in the background. The pointer needs the window in front.
-- Linux: elements work in the background, also under Wayland. Keys, pointer, and paste need X11 and the window in front.
-  Screenshots need X11.
+- macOS: keys go to the window that has the focus of its application, also in the background. The pointer needs the
+  window in front.
+- Linux: elements work in the background, also under Wayland. Keys, pointer, and paste need X11 and the window in front,
+  except `Return` for a field with the focus, which is confirmed in the background as well. Screenshots need X11.
+- `paste-text` is refused when the clipboard holds more than text on Linux, because only text can be put back. macOS may
+  ask the user whether killerwhale may read the clipboard.
 
 ## Screenshots
 

@@ -121,7 +121,14 @@ impl SystemGit {
         let head = self.commit_of(worktree, "HEAD")?;
         let head = head.ok_or_else(|| GitError::Refused("a branch without commits cannot be archived".into()))?;
         let (scratch, index) = self.scratch_index(worktree)?;
+        let time = index.0.symlink_metadata().and_then(|index| index.modified()).ok();
         let staged = self.ok(Invocation::write(worktree, &["write-tree"]).env("GIT_INDEX_FILE", &index.0))?;
+        // It may write the index anew. With another time git would read other files again than for the last snapshot, and
+        // two of the same files could differ.
+        if let Some(time) = time {
+            let index = std::fs::File::options().write(true).open(&index.0);
+            index.and_then(|index| index.set_modified(time)).map_err(|e| io_failed("temporary index", e))?;
+        }
         let links = self.gitlinks(worktree, Some(&index.0))?;
         // Without `--sparse` git leaves out changed files that a sparse checkout does not show, and says nothing.
         let is_sparse = self.flag(worktree, "core.sparseCheckout")? == Some(true);

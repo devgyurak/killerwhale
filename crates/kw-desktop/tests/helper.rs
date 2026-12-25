@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kw_app::ports::ComputerUse as _;
@@ -19,28 +20,35 @@ struct Setup {
 
 /// A shell script takes the part of the process.
 fn setup(script: &str) -> Setup {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("fake");
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&program).unwrap();
-    std::io::Write::write_all(
-        &mut &file,
-        format!("#!/bin/sh\necho started >> '{}/log'\n{script}\n", folder.path().display()).as_bytes(),
-    )
-    .unwrap();
-    drop(file);
+    let text = format!("#!/bin/sh\necho started >> '{}/log'\n{script}\n", folder.path().display());
+    // Another program writes it. Linux runs no file that is open for writing, and a process that another test starts
+    // right now would have ours open for a moment.
+    let write = r#"printf %s "$1" > "$2" && chmod 700 "$2""#;
+    let written = Command::new("/bin/sh").args(["-c", write, "sh", &text]).arg(&program).status().unwrap();
+    assert!(written.success());
     Setup { folder, program }
 }
 
 impl Setup {
     fn helper(&self, patience: Duration) -> Helper {
-        // Through a shell, so that nobody runs a file that another thread may still have open for writing.
         Helper::with_patience(self.program.clone(), self.folder.path().join("pictures"), patience)
     }
 
     fn starts(&self) -> usize {
         std::fs::read_to_string(self.folder.path().join("log")).unwrap_or_default().lines().count()
     }
+}
+
+/// Whether a process ends in time. One that nobody has waited for yet still has its number.
+fn ends(pid: &str) -> bool {
+    let is_there = || Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap().status.success();
+    let until = Instant::now() + LONG;
+    while is_there() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !is_there()
 }
 
 fn act() -> Ask {
@@ -81,8 +89,20 @@ fn given_process_that_hangs_when_asked_then_it_is_ended_and_the_answer_says_what
     assert_eq!((refusal.code, refusal.may_have_happened), (Code::ActionTimeout, expected));
     assert!(before.elapsed() < LONG);
     let pid = std::fs::read_to_string(s.folder.path().join("pictures.pid")).unwrap();
-    let is_there = std::process::Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap().status.success();
-    assert!(!is_there);
+    assert!(ends(&pid));
+}
+
+#[test]
+fn given_process_that_waits_for_another_when_it_is_ended_then_the_other_one_ends_as_well() {
+    // Given
+    let s = setup(r#"sleep 600 & echo $! > "$1.pid"; wait"#);
+    let helper = s.helper(Duration::from_secs(2));
+
+    // When
+    helper.ask("a", &Ask::Apps).unwrap_err();
+
+    // Then
+    assert!(ends(&std::fs::read_to_string(s.folder.path().join("pictures.pid")).unwrap()));
 }
 
 #[test]
@@ -122,6 +142,6 @@ fn given_no_such_program_when_asked_then_it_is_named() {
     // When
     let refusal: Refusal = helper.ask("a", &Ask::Capabilities).unwrap_err();
     // Then
-    assert_eq!(refusal.code, Code::UnsupportedCapability);
+    assert_eq!(refusal.code, Code::NotReady);
     assert!(refusal.message.contains("/nowhere/kw-computer"), "{refusal}");
 }

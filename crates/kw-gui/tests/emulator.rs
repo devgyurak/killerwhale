@@ -289,6 +289,15 @@ fn found(emulator: &mut Emulator, text: &str) -> Matches {
     emulator.matches()
 }
 
+/// A full history loses many lines at once, how many depends on the system, and then grows again.
+fn fill(emulator: &mut Emulator, rows: u64) {
+    let is_filled = (0..50_000).any(|_| {
+        emulator.feed(b"no\r\n");
+        emulator.position().unwrap().total >= rows
+    });
+    assert!(is_filled, "the history never had {rows} rows again");
+}
+
 fn mark(row: u16, columns: std::ops::Range<u16>, is_chosen: bool) -> Mark {
     Mark { cells: (row, columns), is_chosen }
 }
@@ -340,10 +349,31 @@ fn given_letter_that_is_everywhere_when_looking_for_it_then_the_search_gives_up_
     let all = found(&mut emulator, "e");
     let marks = emulator.marks().unwrap();
     let longer = found(&mut emulator, "fox");
+    found(&mut emulator, "e");
+    emulator.feed(b"\x1b[2J\x1b[3J\x1b[Hone more");
+    let is_through = emulator.look(Duration::from_secs(20)).unwrap();
 
     // Then
     assert_eq!((all, marks), (Matches { count: 50_000, chosen: None }, Vec::new()));
-    assert_eq!(longer.count, 1);
+    assert_eq!((longer.count, is_through, emulator.matches().count), (1, true, 2));
+}
+
+#[test]
+fn given_search_that_gave_up_when_what_it_found_has_left_the_full_history_then_it_looks_again() {
+    // Given
+    let mut emulator = emulator(&"e".repeat(2_000_000));
+    let many = found(&mut emulator, "e").count;
+    let rows = emulator.position().unwrap().total;
+
+    // When
+    emulator.feed("no\r\n".repeat(55_000).as_bytes());
+    fill(&mut emulator, rows);
+    emulator.feed(b"one");
+    let is_shorter = emulator.position().unwrap().total < rows;
+    emulator.look(Duration::from_secs(20)).unwrap();
+
+    // Then
+    assert_eq!((many, is_shorter, emulator.matches().count), (50_000, false, 1));
 }
 
 #[test]
@@ -447,6 +477,7 @@ fn copied(text: &str, is_primary: bool) -> Deeds {
 #[case::not_text("\x1b]52;c;//79\x07", Deeds::default())]
 #[case::bell("a\x07b", Deeds { rang: true, copied: None })]
 #[case::copy_with_hidden_signs("\x1b]52;c;YQAbWzIwMX4IYgpj\x07", copied("a[201~b\nc", false))]
+#[case::copy_of_nothing_that_shows("\x1b]52;c;AAgb\x07", Deeds::default())]
 #[case::end_of_a_title("\x1b]2;name\x07", Deeds::default())]
 fn given_program_when_it_rings_or_copies_then_it_is_told_once(#[case] output: &str, #[case] expected: Deeds) {
     // Given
@@ -475,7 +506,7 @@ fn given_program_that_copies_far_too_much_when_it_does_then_nothing_is_told() {
 #[test]
 fn given_user_who_keeps_programs_from_copying_when_one_does_then_nothing_is_told() {
     // Given
-    let settings = Settings { keeps_clipboard: true, ..Settings::default() };
+    let settings = Settings { keeps_clipboard: Some(true), ..Settings::default() };
     let mut emulator = emulator_with("", &settings);
 
     // When

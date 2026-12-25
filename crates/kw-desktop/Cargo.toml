@@ -19,6 +19,7 @@ live-desktop = []
 image.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

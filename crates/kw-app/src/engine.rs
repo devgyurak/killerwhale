@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::limits::{Turns, leaves_a_service};
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
@@ -30,7 +31,7 @@ use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
-use crate::working_trees::{self, WorkingTrees};
+use crate::working_trees::{self, PullWish, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -85,6 +86,8 @@ pub struct Engine {
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
+    /// When the agents are asked for their limits.
+    turns: Mutex<Turns>,
     ticks: AtomicU32,
     /// What the repositories of the projects looked like when their worktrees were listed last.
     stamps: Mutex<HashMap<ProjectId, u64>>,
@@ -153,6 +156,7 @@ impl Engine {
             programs,
             computer,
             changes,
+            turns: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
@@ -267,6 +271,8 @@ impl Engine {
             sessions: self.sessions.all(),
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
+            untold_limits: self.sessions.agents().untold(),
+            limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
         }
@@ -696,25 +702,61 @@ impl Engine {
         self.teams.deliver(&self.sessions, &self.prompts);
     }
 
-    /// Asks the given agents for their limits. Fails with the first reason when none could tell.
-    pub fn refresh_limits(&self, kinds: &[AgentKind]) -> Result<(), Failure> {
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the user. Refused when they have just asked.
+    pub fn refresh_limits(&self) -> Result<(), Failure> {
         let agents = self.sessions.agents();
-        let mut failure = None;
-        let mut found = false;
-        for kind in kinds {
-            match self.programs.limits(*kind, agents.now()) {
-                Ok(Some(limits)) => {
-                    found = true;
-                    agents.limit(limits);
-                }
-                Ok(None) => {}
-                Err(e) => failure = failure.or(Some(format!("{}: {e}", kind.label()))),
+        let now = agents.now();
+        // In a line of its own, because the announcement reads it.
+        let turn = self.turns().by_user(now);
+        turn.map_err(|until| {
+            let left = until.saturating_sub(now).div_ceil(1000);
+            Failure::new(FailureKind::Conflict, format!("the agents were asked just now; ask again in {left} s"))
+        })?;
+        self.changes.announce();
+        let running = agents.running();
+        let (wanted, resting): (Vec<_>, Vec<_>) =
+            self.programs.installed().into_iter().partition(|kind| running.contains(kind) || !leaves_a_service(*kind));
+        for kind in resting {
+            agents.not_told(kind, "it is asked only while it runs".into());
+        }
+        self.ask_for_limits(wanted);
+        Ok(())
+    }
+
+    /// Asks the agents that run, when it is time to.
+    pub fn follow_limits(&self) {
+        let agents = self.sessions.agents();
+        let (running, now) = (agents.running(), agents.now());
+        let due = {
+            let turns = self.turns();
+            running.into_iter().filter(|kind| turns.is_due(*kind, now)).collect()
+        };
+        self.ask_for_limits(due);
+    }
+
+    /// All at once, because each may take its time. One that is still being asked is left out.
+    fn ask_for_limits(&self, mut kinds: Vec<AgentKind>) {
+        let agents = self.sessions.agents();
+        {
+            let (mut turns, now) = (self.turns(), agents.now());
+            kinds.retain(|kind| turns.begin(*kind, now));
+        }
+        std::thread::scope(|scope| {
+            for kind in kinds {
+                scope.spawn(move || {
+                    let answer = self.programs.limits(kind, agents.now());
+                    self.turns().ended(kind);
+                    match answer {
+                        Ok(limits) => agents.answered(limits),
+                        Err(why) => agents.not_told(kind, why),
+                    }
+                });
             }
-        }
-        match failure {
-            Some(message) if !found => Err(Failure::new(FailureKind::Unavailable, message)),
-            _ => Ok(()),
-        }
+        });
     }
 
     pub fn attach(
@@ -723,6 +765,14 @@ impl Engine {
         size: Option<GridSize>,
     ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
         self.sessions.attach(session, size)
+    }
+
+    /// What a worktree was made from.
+    fn base_of(&self, workspace: &Workspace, project: &Project) -> Result<String, Failure> {
+        match &workspace.base_ref {
+            Some(base) => Ok(base.clone()),
+            None => Ok(self.git.default_base(&project.root)?),
+        }
     }
 
     pub fn handle(&self, caller: &Caller, request: Request) -> Result<Reply, Failure> {
@@ -829,22 +879,29 @@ impl Engine {
             }
             Request::Look { workspace, look } => {
                 let (workspace, project) = self.working_tree(&workspace)?;
-                let base = || match workspace.base_ref {
-                    Some(base) => Ok(base),
-                    None => Ok(self.git.default_base(&project.root)?),
-                };
-                self.working_trees.look(&workspace.path, look, base)?
+                let base = || self.base_of(&workspace, &project);
+                self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?
             }
             Request::Edit { workspace, edit } => {
-                let moves_branch = matches!(edit, Edit::Commit { .. } | Edit::Exchange { exchange: Exchange::Pull });
+                let moves_branch =
+                    matches!(edit, Edit::Commit { .. } | Edit::MergeBase | Edit::Exchange { exchange: Exchange::Pull });
                 let place = || self.working_tree(&workspace).map(|(workspace, _)| workspace.path);
-                let result = self.working_trees.edit(&workspace, place, edit);
+                let base = || {
+                    let (workspace, project) = self.working_tree(&workspace)?;
+                    self.base_of(&workspace, &project)
+                };
+                let result = self.working_trees.edit(&workspace, place, edit, base);
                 if moves_branch && let Ok((_, project)) = self.working_tree(&workspace) {
                     // Only what is shown about the branch. It is read again anyway.
                     let _ = self.change(|w| w.refresh(&project.id));
                 }
                 result?;
                 Reply::Done
+            }
+            Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let wish = PullWish { base, title, body, is_draft: draft, push, agreed };
+                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), wish)?)
             }
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;
@@ -953,7 +1010,7 @@ impl Engine {
                 Reply::Done
             }
             Request::RefreshLimits => {
-                self.refresh_limits(&self.programs.installed())?;
+                self.refresh_limits()?;
                 Reply::Done
             }
             Request::CreateRun { objective } => {
