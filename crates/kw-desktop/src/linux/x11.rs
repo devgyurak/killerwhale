@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use kw_app::computer::Gesture;
@@ -11,8 +11,8 @@ use kw_core::computer::{Button, Code, Direction, Point, Rect, Refusal};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _,
-    EventMask, ImageFormat, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, MapState,
-    StackMode, Window,
+    EventMask, GrabMode, GrabStatus, ImageFormat, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask,
+    MOTION_NOTIFY_EVENT, MapState, StackMode, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -25,6 +25,10 @@ const DRAG_STEPS: u32 = 12;
 const REMAP_TIME: Duration = Duration::from_millis(60);
 /// Longer texts are pasted or inserted: each key takes its time, and the user cannot work meanwhile.
 const LONGEST_TYPED: usize = 600;
+/// A key that has to be given a meaning first takes much longer, so few of them fit into a text.
+const LONGEST_TYPING: Duration = Duration::from_secs(30);
+/// When the X server is slow. The helper is ended after a minute, and would leave a key down.
+const LAST_KEY: Duration = Duration::from_secs(40);
 /// Turns of the wheel for one page.
 const TURNS: f64 = 5.0;
 const DEEPEST: usize = 6;
@@ -37,6 +41,7 @@ pub(super) struct X11 {
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
+        CLIPBOARD,
         _GTK_FRAME_EXTENTS,
         _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST,
@@ -287,6 +292,25 @@ impl X11 {
         Err(Refusal::new(Code::WindowNotFocused, "the user is holding a modifier key, so nothing was sent"))
     }
 
+    /// A menu, a locked screen, or a question for a password takes all keys, whichever window is in front.
+    fn check_keyboard(&self) -> Result<(), Refusal> {
+        let now = x11rb::CURRENT_TIME;
+        let grab = self.server.grab_keyboard(false, self.root, now, GrabMode::ASYNC, GrabMode::ASYNC);
+        let status = grab.map_err(failed)?.reply().map_err(failed)?.status;
+        if status != GrabStatus::SUCCESS {
+            let message = "another program has taken the keyboard, such as a menu or a question for a password";
+            return Err(Refusal::new(Code::WindowNotFocused, message));
+        }
+        self.server.ungrab_keyboard(now).map_err(failed)?;
+        self.sync()
+    }
+
+    /// Whether anybody has copied something.
+    pub(super) fn has_clipboard(&self) -> Result<bool, Refusal> {
+        let owner = self.server.get_selection_owner(self.atoms.CLIPBOARD).map_err(failed)?;
+        Ok(owner.reply().map_err(failed)?.owner != x11rb::NONE)
+    }
+
     /// Does something while keys are held. They are let go of whatever happens.
     fn holding(
         &self,
@@ -320,6 +344,7 @@ impl X11 {
 
     pub(super) fn keys(&self, chord: &Chord) -> Result<(), Refusal> {
         self.check_hands()?;
+        self.check_keyboard()?;
         let keyboard = self.keyboard()?;
         let found = keyboard.find(symbol(chord.key));
         let (key, is_shifted) =
@@ -340,13 +365,28 @@ impl X11 {
             return Err(Refusal::new(Code::InvalidArgument, message));
         }
         self.check_hands()?;
+        self.check_keyboard()?;
         let keyboard = self.keyboard()?;
+        let time = |char| {
+            let is_known = keyboard.find(symbol_of(char)).is_some();
+            2 * if is_known { KEY_PACE } else { KEY_PACE + REMAP_TIME }
+        };
+        if text.chars().map(time).sum::<Duration>() > LONGEST_TYPING {
+            let message =
+                "the user's keyboard has no keys for much of this text; use paste-text or type into an element";
+            return Err(Refusal::new(Code::InvalidArgument, message));
+        }
+        let start = Instant::now();
         let mut spare = None;
         let mut has_sent = false;
         let mut done = Ok(());
         for char in text.chars() {
             if !is_there() {
                 done = Err(Refusal::new(Code::WindowNotFocused, "another window has come to the front"));
+                break;
+            }
+            if start.elapsed() > LAST_KEY {
+                done = Err(Refusal::new(Code::ActionTimeout, "typing took too long, so the rest is missing"));
                 break;
             }
             done = self.type_char(&keyboard, char, &mut spare);

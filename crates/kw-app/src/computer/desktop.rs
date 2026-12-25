@@ -34,12 +34,30 @@ pub struct FieldText {
     pub selection: Option<Range<usize>>,
 }
 
+/// An application that does not run yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub name: String,
+    pub id: Option<String>,
+}
+
 /// What the pointer does, in points of the screen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Gesture {
     Click { at: Point, button: Button, count: u8, modifiers: BTreeSet<Modifier> },
     Drag { from: Point, to: Point },
     Wheel { at: Point, direction: Direction, pages: f64 },
+}
+
+impl Gesture {
+    /// Where the button goes down and up.
+    pub fn places(&self) -> impl Iterator<Item = Point> {
+        let (first, last) = match self {
+            Self::Click { at, .. } | Self::Wheel { at, .. } => (*at, None),
+            Self::Drag { from, to } => (*from, Some(*to)),
+        };
+        std::iter::once(first).chain(last)
+    }
 }
 
 /// Where the input goes, and whether the user has agreed that this window is in front.
@@ -63,6 +81,8 @@ pub trait Desktop {
 
     /// The one in front comes first.
     fn apps(&self) -> Result<Vec<App>, Refusal>;
+    /// Which application a name or path would start. None when there is no such one.
+    fn installed(&self, app: &str) -> Option<Installed>;
     /// Returns when it runs.
     fn launch(&self, app: &str, activate: bool) -> Result<App, Refusal>;
     fn app_in_front(&self) -> Option<u32>;
@@ -76,7 +96,8 @@ pub trait Desktop {
     fn element(&self, element: u64) -> Result<Option<Node>, Refusal>;
     /// Elements that nobody asks for any more.
     fn keep_only(&self, elements: &HashSet<u64>);
-    fn focused(&self, pid: u32) -> Option<u64>;
+    /// The element that takes the keys of the application, when it is in this window. There is one focus for all windows.
+    fn focused(&self, pid: u32, window: &Window) -> Option<u64>;
 
     fn press(&self, element: u64) -> Result<(), Refusal>;
     /// By the name in `Node::actions`.
@@ -101,4 +122,19 @@ pub trait Desktop {
     fn paste(&self, aim: Aim<'_>, text: &str) -> Result<(), Refusal>;
 
     fn picture(&self, window: &Window, wish: PictureWish, file: &Path) -> Result<Picture, Refusal>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_drag_when_asked_for_its_places_then_the_end_counts_as_well() {
+        // Given
+        let (from, to) = (Point { x: 1.0, y: 2.0 }, Point { x: 30.0, y: 40.0 });
+        // When
+        let places: Vec<_> = Gesture::Drag { from, to }.places().collect();
+        // Then
+        assert_eq!(places, [Point { x: 1.0, y: 2.0 }, Point { x: 30.0, y: 40.0 }]);
+    }
 }

@@ -12,11 +12,11 @@ use std::sync::Arc;
 use kw_core::computer::tree::{Line, Numbers, Tree};
 use kw_core::computer::{
     Answer, App, Ask, Code, Delivery, Look, Permission, PictureFormat, Pictured, Refusal, State, Target, Window,
-    WindowChoice, safety,
+    WindowChoice, plain, safety,
 };
 use kw_core::project::Millis;
 
-pub use self::desktop::{Aim, Desktop, FieldText, Gesture, Limits, Reading};
+pub use self::desktop::{Aim, Desktop, FieldText, Gesture, Installed, Limits, Reading};
 pub use self::wait::{Condition, wait};
 use crate::ports::{Clock, Ids};
 
@@ -90,7 +90,8 @@ impl<D: Desktop> Computer<D> {
                 Answer::Windows { app, windows }
             }
             Ask::State { target, look } => {
-                let aimed = self.aim(&target, &look)?;
+                // An index is from the window that was read last.
+                let aimed = self.aim(look.element.map(|_| scope), &target, &look)?;
                 Answer::State(Box::new(self.observe(scope, aimed, &look, false)?))
             }
             Ask::Act { target, act, look } => Answer::State(Box::new(self.act(scope, &target, &act, &look)?)),
@@ -101,10 +102,17 @@ impl<D: Desktop> Computer<D> {
         let platform = self.desktop.platform();
         let before = self.desktop.app_in_front();
         let (app, is_new) = match self.find_app(name) {
-            Ok(app) => (app, false),
+            Ok(app) => {
+                safety::check_app(app.id.as_deref(), &app.name, [], platform)?;
+                (app, false)
+            }
             Err(why) if why.code != Code::AppNotFound => return Err(why),
             Err(_) => {
                 safety::check_app(Some(name), name, [], platform)?;
+                // By a path or a name, only its own identifier tells what it is.
+                if let Some(app) = self.desktop.installed(name) {
+                    safety::check_app(app.id.as_deref(), &app.name, [], platform)?;
+                }
                 (self.desktop.launch(name, activate)?, true)
             }
         };
@@ -168,9 +176,17 @@ impl<D: Desktop> Computer<D> {
         })
     }
 
-    fn aim(&self, target: &Target, look: &Look) -> Result<Aimed, Refusal> {
+    /// With a scope, only the window that it has read last will do, unless the target names one: another one can have
+    /// come up in between.
+    fn aim(&self, scope: Option<&str>, target: &Target, look: &Look) -> Result<Aimed, Refusal> {
         let (app, windows) = self.windows_of(&target.app)?;
         let window = Self::choose(&app, windows, target.window)?;
+        let last = self.snapshots.iter().rev().find(|known| scope == Some(&*known.scope) && known.pid == app.pid);
+        if target.window.is_none() && last.is_some_and(|last| last.window != name_of(&window)) {
+            let message =
+                format!("another window of {} has come up since the last snapshot; run get-app-state again", app.name);
+            return Err(Refusal::new(Code::WindowStale, message));
+        }
         if !look.restore {
             return Ok(Aimed { app, window, was_restored: false });
         }
@@ -274,10 +290,11 @@ fn not_in_snapshot(index: usize) -> Refusal {
 }
 
 fn header(app: &App, window: &Window, root: Option<usize>) -> String {
-    let name = app.id.clone().unwrap_or_else(|| app.name.replace(' ', "_"));
-    let title = window.title.replace(char::is_control, " ");
+    let own = plain(&app.name);
+    let name = app.id.as_deref().map_or_else(|| own.replace(' ', "_"), plain);
+    let title = plain(&window.title);
     let part = root.map(|index| format!("\nShowing element {index} and its descendants.")).unwrap_or_default();
-    format!("App={name} (pid {})\nWindow: \"{title}\", App: {}.{part}", app.pid, app.name)
+    format!("App={name} (pid {})\nWindow: \"{title}\", App: {own}.{part}", app.pid)
 }
 
 fn footer(tree: &Tree, focused: Option<usize>, root: Option<usize>) -> String {

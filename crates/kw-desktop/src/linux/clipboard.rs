@@ -1,49 +1,134 @@
 //! The clipboard, through `xclip`: under X11 a program has to stay and hand out what it has copied.
 
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::io::{Read as _, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::channel;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use kw_core::computer::{Code, Refusal};
 
-const TEXTS: &[&str] = &["UTF8_STRING", "STRING", "TEXT", "text/plain", "text/plain;charset=utf-8"];
-/// Every owner offers these as well.
-const ABOUT: &[&str] = &["TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS"];
+const TEXTS: &[&str] = &[
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+    "COMPOUND_TEXT",
+    "text/plain",
+    "text/plain;charset=utf-8",
+    "text/plain;charset=UTF-8",
+];
+/// These say nothing about the content. The last one is what GTK offers with every text for use inside of a program.
+const ABOUT: &[&str] = &["TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "GTK_TEXT_BUFFER_CONTENTS"];
+/// Whoever holds the clipboard may hang, and `xclip` waits for it.
+const PATIENCE: Duration = Duration::from_secs(2);
+const LOOK_EVERY: Duration = Duration::from_millis(5);
+/// More could not be put back.
+const MOST: u64 = 64 * 1024 * 1024;
 
 pub(super) fn is_there() -> bool {
     let paths = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&paths).any(|folder| folder.is_absolute() && folder.join("xclip").is_file())
 }
 
-/// None when the clipboard is empty, or `xclip` failed.
-fn read(kind: &str) -> Option<String> {
-    let output =
-        Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", kind]).stderr(Stdio::null()).output();
-    output.ok().filter(|output| output.status.success()).and_then(|output| String::from_utf8(output.stdout).ok())
+fn failed(why: &str) -> Refusal {
+    Refusal::new(Code::UnsupportedCapability, format!("xclip cannot use the clipboard, so nothing was pasted: {why}"))
 }
 
-/// The text that is there. Pictures and files could not be put back, so nothing is pasted over them.
-pub(super) fn text() -> Result<Option<String>, Refusal> {
-    let Some(kinds) = read("TARGETS") else { return Ok(None) };
-    let is_text = kinds.lines().any(|kind| TEXTS.contains(&kind));
-    let holds = |kind: &str| !kind.is_empty() && !ABOUT.contains(&kind);
-    if !is_text && kinds.lines().any(holds) {
-        let message = "the clipboard holds something that could not be put back afterwards, so nothing was pasted";
-        return Err(Refusal::new(Code::UnsupportedCapability, message));
+/// Ends it when it takes too long.
+fn end_of(mut child: Child) -> Result<ExitStatus, Refusal> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < until => sleep(LOOK_EVERY),
+            Ok(None) => {
+                // It is only waiting for others.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed("it did not answer in time"));
+            }
+            Err(e) => return Err(failed(&e.to_string())),
+        }
     }
-    Ok(read("UTF8_STRING"))
+}
+
+fn read(kind: &str) -> Result<String, Refusal> {
+    let mut command = Command::new("xclip");
+    command.args(["-selection", "clipboard", "-o", "-t", kind]);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| failed(&e.to_string()))?;
+    let output = child.stdout.take().ok_or_else(|| failed("it has no output"))?;
+    let (tell, told) = channel();
+    // Ends with the process, whose output nobody else has.
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = output.take(MOST + 1).read_to_end(&mut bytes);
+        // Nobody listens any more when it took too long.
+        let _ = tell.send(read.map(|_| bytes));
+    });
+    let status = end_of(child)?;
+    let bytes = told.recv_timeout(PATIENCE).ok().and_then(Result::ok).ok_or_else(|| failed("its output is missing"))?;
+    if !status.success() || bytes.len() as u64 > MOST {
+        return Err(failed("the content cannot be read"));
+    }
+    String::from_utf8(bytes).map_err(|_| failed("the content is not readable text"))
+}
+
+/// Only text can be put back, so nothing is pasted over anything else.
+fn check(kinds: &str) -> Result<(), Refusal> {
+    let kinds = || kinds.lines().filter(|kind| !kind.is_empty() && !ABOUT.contains(kind));
+    if kinds().next().is_some() && kinds().all(|kind| TEXTS.contains(&kind)) {
+        return Ok(());
+    }
+    let message = "the clipboard holds something that could not be put back afterwards, so nothing was pasted";
+    Err(Refusal::new(Code::UnsupportedCapability, message))
+}
+
+/// The text that somebody has copied.
+pub(super) fn text() -> Result<String, Refusal> {
+    check(&read("TARGETS")?)?;
+    read("UTF8_STRING").or_else(|_| read("STRING"))
 }
 
 pub(super) fn write(text: &str) -> Result<(), Refusal> {
-    let failed =
-        |why: String| Refusal::new(Code::UnsupportedCapability, format!("xclip cannot write the clipboard: {why}"));
-    // It leaves a process behind that hands out the text.
+    // It leaves a process behind that hands out the text, also after the helper was ended.
     let mut command = Command::new("xclip");
     command.args(["-selection", "clipboard", "-i"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|e| failed(e.to_string()))?;
+    let mut child = command.process_group(0).spawn().map_err(|e| failed(&e.to_string()))?;
     let written = child.stdin.take().map(|mut input| input.write_all(text.as_bytes()));
-    let status = child.wait().map_err(|e| failed(e.to_string()))?;
+    let status = end_of(child)?;
     if !matches!(written, Some(Ok(()))) || !status.success() {
-        return Err(failed("it has ended early".to_owned()));
+        return Err(failed("it has ended early"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::text("TARGETS\nTIMESTAMP\nUTF8_STRING\nSTRING\n", true)]
+    #[case::text_of_gtk("TIMESTAMP\nTARGETS\nMULTIPLE\nSAVE_TARGETS\nUTF8_STRING\nGTK_TEXT_BUFFER_CONTENTS\n", true)]
+    #[case::picture("TARGETS\nimage/png\n", false)]
+    #[case::formatted_text("TARGETS\nUTF8_STRING\ntext/html\n", false)]
+    #[case::nothing_told("TARGETS\n", false)]
+    fn given_kinds_on_the_clipboard_when_pasting_then_only_plain_text_may_be_replaced(
+        #[case] kinds: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let kinds = kinds.to_owned();
+        // When
+        let checked = check(&kinds);
+        // Then
+        assert_eq!(checked.is_ok(), expected);
+    }
 }

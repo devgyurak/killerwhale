@@ -1,6 +1,7 @@
 //! The process that reads and operates windows, and how the daemon talks to it: one JSON value per line, questions on
 //! its input and answers on its output.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -82,7 +83,13 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // It has nothing to save, and may hang.
+        // It has nothing to save, and may hang together with what it has started. One that has ended leaves its number to
+        // others.
+        if matches!(self.child.try_wait(), Ok(None))
+            && let Some(group) = i32::try_from(self.child.id()).ok().and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -136,19 +143,31 @@ impl ComputerUse for Helper {
     }
 }
 
-/// Makes the folder for pictures, readable for the user only, and removes old ones.
+/// Named as we name pictures: 16 digits of a random number.
+fn is_picture(name: &OsStr) -> bool {
+    let name = name.to_str().and_then(|name| name.strip_suffix(".png").or_else(|| name.strip_suffix(".jpg")));
+    name.is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Makes the folder for pictures, readable for the user only, and removes old ones. A folder with anything else in it is
+/// not ours, and stays as it is.
 fn prepare(folder: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(std::io::Error::other("the folder for pictures is a link"));
     }
+    let entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
+    // Such as those the Finder leaves everywhere.
+    let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
+    if !entries.iter().map(fs::DirEntry::file_name).all(|name| is_picture(&name) || is_hidden(&name)) {
+        return Err(std::io::Error::other("the folder for pictures has other files in it"));
+    }
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     let now = SystemTime::now();
-    for entry in fs::read_dir(folder)?.flatten() {
-        let is_picture = entry.path().extension().is_some_and(|ending| ending == "png" || ending == "jpg");
+    for entry in entries {
         let modified = entry.metadata().ok().filter(fs::Metadata::is_file).and_then(|data| data.modified().ok());
         let is_old = modified.and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age > KEPT);
-        if is_picture && is_old {
+        if is_picture(&entry.file_name()) && is_old {
             // One that stays is tried again next time.
             let _ = fs::remove_file(entry.path());
         }
@@ -182,4 +201,63 @@ pub fn serve<D: Desktop>(desktop: D, clock: Arc<dyn Clock>, ids: Arc<dyn Ids>, f
         output.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    const OLD: Duration = Duration::from_secs(25 * 60 * 60);
+
+    fn folder_with(names: &[&str]) -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        for name in names {
+            let file = fs::File::create(folder.path().join(name)).unwrap();
+            file.set_modified(SystemTime::now() - OLD).unwrap();
+        }
+        fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        folder
+    }
+
+    fn state(folder: &Path) -> (Vec<String>, u32) {
+        let mut names: Vec<_> =
+            fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        (names, fs::metadata(folder).unwrap().permissions().mode() & 0o777)
+    }
+
+    #[test]
+    fn given_old_and_new_pictures_when_preparing_then_the_old_ones_go_and_only_the_user_can_read() {
+        // Given
+        let folder = folder_with(&["0123456789abcdef.png", "0123456789abcdef.jpg", ".DS_Store"]);
+        fs::write(folder.path().join("fedcba9876543210.png"), "new").unwrap();
+
+        // When
+        prepare(folder.path()).unwrap();
+
+        // Then
+        let left = vec![".DS_Store".to_owned(), "fedcba9876543210.png".to_owned()];
+        assert_eq!(state(folder.path()), (left, 0o700));
+    }
+
+    #[rstest]
+    #[case::pictures_of_the_user("holiday.png")]
+    #[case::long_name("0123456789abcdef0.jpg")]
+    #[case::other_file("0123456789abcdef.txt")]
+    fn given_folder_of_somebody_else_when_preparing_then_it_is_refused_and_stays_as_it_is(#[case] name: &str) {
+        // Given
+        let folder = folder_with(&["0123456789abcdef.png", name]);
+        let before = state(folder.path());
+
+        // When
+        let prepared = prepare(folder.path());
+
+        // Then
+        assert!(prepared.is_err());
+        assert_eq!(state(folder.path()), before);
+        assert_eq!((before.0.len(), before.1), (2, 0o755));
+    }
 }

@@ -105,7 +105,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         unsaved: window.clone(),
     };
     let workspaces = Workspaces::open(ports, home.join("worktrees"))?;
-    let helper = std::env::current_exe()?.with_file_name("kw-computer");
+    let helper = std::env::current_exe()?.canonicalize()?.with_file_name("kw-computer");
     let computer = Arc::new(Helper::new(helper, home.join("computer")));
     let version = VERSION.into();
     Ok(Arc::new(Engine::new(Parts {

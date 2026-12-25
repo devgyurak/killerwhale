@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use super::{Changes, Rect, safety};
+use super::{Changes, Rect, plain, safety};
 
 /// Of one name or value. An editor may hold a whole book.
 const LONGEST_TEXT: usize = 2000;
@@ -169,7 +169,7 @@ impl Node {
             Kind::MenuBarItem => {}
             Kind::Group => parts.push("container".to_owned()),
             Kind::Link => parts.push("link".to_owned()),
-            _ => parts.push(self.role.to_lowercase()),
+            _ => parts.push(plain(&self.role.to_lowercase())),
         }
         let traits = [
             (self.is_selected, "selected"),
@@ -199,7 +199,7 @@ impl Node {
         let is_level = self.kind == Kind::Heading && value.as_ref().is_some_and(|value| value.parse::<u32>().is_ok());
         add("Value", value.filter(|_| !is_level && self.kind != Kind::Link));
         add("Placeholder", clean(self.placeholder.as_ref()).filter(|text| Some(text) != self.value.as_ref()));
-        add("Secondary Actions", (!self.actions.is_empty()).then(|| self.actions.join(", ")));
+        add("Secondary Actions", (!self.actions.is_empty()).then(|| plain(&self.actions.join(", "))));
         line
     }
 

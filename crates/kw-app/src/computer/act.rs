@@ -80,7 +80,7 @@ impl<D: Desktop> Computer<D> {
             _ => None,
         };
         let front_before = self.desktop.app_in_front();
-        let aimed = self.aim(target, look)?;
+        let aimed = self.aim(Some(scope), target, look)?;
         let known = self.position(scope, aimed.app.pid, name_of(&aimed.window)).map(|at| &self.snapshots[at]);
         let doing = Doing { computer: self, known, aimed: &aimed };
         let done = match act {
@@ -124,12 +124,12 @@ impl<D: Desktop> Computer<D> {
         mut outcome: Outcome,
     ) -> Result<State, Refusal> {
         let same = Target { window: Some(name_of(&aimed.window)), ..target.clone() };
-        let aimed = match self.aim(&same, look) {
+        let aimed = match self.aim(None, &same, look) {
             Ok(aimed) => aimed,
             // The action has closed it, as the button of a dialog does.
             Err(why) if matches!(why.code, Code::WindowStale | Code::WindowNotFound) => {
                 outcome.verification = doubt(Doubt::WindowChanged);
-                self.aim(&Target { window: None, ..target.clone() }, look)?
+                self.aim(None, &Target { window: None, ..target.clone() }, look)?
             }
             Err(why) => return Err(why),
         };
@@ -376,7 +376,8 @@ impl<D: Desktop> Doing<'_, D> {
     }
 
     fn type_at_focus(&self, text: &str, way: Way) -> Result<Done, Refusal> {
-        let focused = self.desktop().focused(self.aimed.app.pid);
+        // Without one, only the keys are left, and those are refused when another window would get them.
+        let focused = self.desktop().focused(self.aimed.app.pid, &self.aimed.window);
         let node = focused.and_then(|element| self.desktop().element(element).ok().flatten());
         let field = node.filter(|node| !node.is_disabled);
         let (doubted, action) =

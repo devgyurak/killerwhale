@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kw_app::ports::ComputerUse as _;
@@ -43,6 +44,16 @@ impl Setup {
     }
 }
 
+/// Whether a process ends in time. One that nobody has waited for yet still has its number.
+fn ends(pid: &str) -> bool {
+    let is_there = || Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap().status.success();
+    let until = Instant::now() + LONG;
+    while is_there() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !is_there()
+}
+
 fn act() -> Ask {
     let target = Target { app: "Notes".to_owned(), window: None };
     Ask::Act { target, act: Act::Paste { text: "x".to_owned() }, look: Look::default() }
@@ -81,8 +92,20 @@ fn given_process_that_hangs_when_asked_then_it_is_ended_and_the_answer_says_what
     assert_eq!((refusal.code, refusal.may_have_happened), (Code::ActionTimeout, expected));
     assert!(before.elapsed() < LONG);
     let pid = std::fs::read_to_string(s.folder.path().join("pictures.pid")).unwrap();
-    let is_there = std::process::Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap().status.success();
-    assert!(!is_there);
+    assert!(ends(&pid));
+}
+
+#[test]
+fn given_process_that_waits_for_another_when_it_is_ended_then_the_other_one_ends_as_well() {
+    // Given
+    let s = setup(r#"sleep 600 & echo $! > "$1.pid"; wait"#);
+    let helper = s.helper(Duration::from_secs(2));
+
+    // When
+    helper.ask("a", &Ask::Apps).unwrap_err();
+
+    // Then
+    assert!(ends(&std::fs::read_to_string(s.folder.path().join("pictures.pid")).unwrap()));
 }
 
 #[test]

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
-use kw_app::computer::{Aim, Desktop, FieldText, Gesture, Limits, Reading};
+use kw_app::computer::{Aim, Desktop, FieldText, Gesture, Installed, Limits, Reading};
 use kw_core::computer::keys::{Chord, Key, Modifier, Platform};
 use kw_core::computer::tree::{Kind, Node};
 use kw_core::computer::{
@@ -173,11 +173,11 @@ impl Linux {
     }
 
     /// An entry of one line does with this action what it does with Return, also in the background.
-    fn confirm(&self, pid: u32, chord: &Chord) -> Option<Result<(), Refusal>> {
+    fn confirm(&self, aim: Aim<'_>, chord: &Chord) -> Option<Result<(), Refusal>> {
         if chord.key != Key::Return || !chord.modifiers.is_empty() {
             return None;
         }
-        let number = self.focused(pid)?;
+        let number = self.focused(aim.pid, aim.window)?;
         let element = self.element_of(number).ok()?;
         let bus = self.bus().ok()?;
         let node = self.element(number).ok()??;
@@ -259,6 +259,10 @@ impl Desktop for Linux {
         Ok(apps)
     }
 
+    fn installed(&self, _app: &str) -> Option<Installed> {
+        None
+    }
+
     fn launch(&self, _app: &str, _activate: bool) -> Result<App, Refusal> {
         Err(unsupported("applications are not started on Linux; ask the user to open it"))
     }
@@ -313,10 +317,14 @@ impl Desktop for Linux {
         self.known.borrow_mut().keep_only(elements);
     }
 
-    fn focused(&self, pid: u32) -> Option<u64> {
+    fn focused(&self, pid: u32, wanted: &Window) -> Option<u64> {
         let windows = self.windows_of(pid).ok()?;
         let only = windows.len() == 1;
         let (window, _) = windows.into_iter().find(|(_, window)| window.is_main || only)?;
+        // Each window remembers a focus of its own, and only the active one has the keys.
+        if self.window_element(pid, wanted).ok()? != window {
+            return None;
+        }
         tree::read(self.bus().ok()?, &mut self.known.borrow_mut(), &window, LIMITS, Origin::Unknown).ok()?.focused
     }
 
@@ -437,11 +445,7 @@ impl Desktop for Linux {
             let message = "this needs the user's pointer, so nothing was sent";
             return Err(Refusal::new(Code::BackgroundUnavailable, message));
         }
-        let at = match gesture {
-            Gesture::Click { at, .. } | Gesture::Wheel { at, .. } => *at,
-            Gesture::Drag { from, .. } => *from,
-        };
-        if !x11.is_on_top(shown.window, at) {
+        if !gesture.places().all(|at| x11.is_on_top(shown.window, at)) {
             let message = "another window covers that place, so nothing was sent";
             return Err(Refusal::new(Code::WindowNotFocused, message));
         }
@@ -451,7 +455,7 @@ impl Desktop for Linux {
     fn keys(&self, aim: Aim<'_>, chord: &Chord) -> Result<(), Refusal> {
         match self.front(aim) {
             Ok((x11, _)) => x11.keys(chord),
-            Err(why) => self.confirm(aim.pid, chord).unwrap_or(Err(why)),
+            Err(why) => self.confirm(aim, chord).unwrap_or(Err(why)),
         }
     }
 
@@ -465,7 +469,7 @@ impl Desktop for Linux {
         if !clipboard::is_there() {
             return Err(unsupported("paste-text needs xclip, which is not installed"));
         }
-        let before = clipboard::text()?;
+        let before = if x11.has_clipboard()? { Some(clipboard::text()?) } else { None };
         clipboard::write(text)?;
         let chord = Chord { modifiers: BTreeSet::from([Modifier::Control]), key: Key::Char('v') };
         let sent = x11.keys(&chord);
@@ -473,7 +477,7 @@ impl Desktop for Linux {
             sleep(PASTE_TIME);
         }
         // Whoever has copied something meanwhile wants to keep that.
-        let is_ours = clipboard::text().is_ok_and(|now| now.as_deref() == Some(text));
+        let is_ours = clipboard::text().is_ok_and(|now| now == text);
         let back = if is_ours { clipboard::write(before.as_deref().unwrap_or_default()) } else { Ok(()) };
         sent?;
         back.map_err(Refusal::after_input)
