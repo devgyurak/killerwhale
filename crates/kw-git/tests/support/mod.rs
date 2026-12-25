@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use kw_app::ports::LiveSessions;
+use kw_app::ports::{LiveSessions, Unsaved};
 use kw_app::workspaces::{Ports, Workspaces};
+use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_git::SystemGit;
@@ -27,17 +28,27 @@ const ISOLATED: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
 ];
 
+pub fn isolated() -> Vec<(String, OsString)> {
+    ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect()
+}
+
 pub fn git_adapter() -> SystemGit {
-    SystemGit::with_env(ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect())
+    SystemGit::with_env(isolated())
 }
 
 /// Runs git and returns stdout. Panics on failure.
-pub fn git(dir: &Path, args: &[&str]) -> String {
+/// Knows nothing about the settings of who runs the tests.
+pub fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         command.env_remove(key);
     }
-    let output = command.current_dir(dir).envs(ISOLATED.iter().copied()).args(args).output().unwrap();
+    command.current_dir(dir).envs(ISOLATED.iter().copied()).args(args);
+    command
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_command(dir, args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
@@ -58,6 +69,14 @@ pub struct FakeSessions {
     then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Programs outside killerwhale that are found once the worktree was moved aside.
     late: std::sync::atomic::AtomicU32,
+}
+
+struct NothingUnsaved;
+
+impl Unsaved for NothingUnsaved {
+    fn count_in(&self, _: &WorkspaceId) -> u32 {
+        0
+    }
 }
 
 impl LiveSessions for FakeSessions {
@@ -131,6 +150,7 @@ impl World {
             clock: Arc::new(SystemClock),
             ids: Arc::new(RandomIds),
             sessions: self.sessions.clone(),
+            unsaved: Arc::new(NothingUnsaved),
         };
         Workspaces::open(ports, self.path("worktrees")).unwrap()
     }

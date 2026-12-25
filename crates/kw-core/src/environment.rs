@@ -57,6 +57,25 @@ pub fn inherited(
     })
 }
 
+/// `LANG` for somebody whose desktop sets none. macOS sets it for no application, and without it programs in a terminal
+/// take every letter outside of ASCII apart. None when the user has chosen a language, whatever it is.
+///
+/// `region` is what the system calls the language and country of the user, like `ko_KR`. Not every pair is there for
+/// programs (`is_there`): with English in Korea it is `en_KR`.
+pub fn missing_language(
+    mut ours: impl Iterator<Item = (OsString, OsString)>,
+    region: Option<&str>,
+    is_there: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let is_chosen = |name: &OsString| ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|known| name == known);
+    if ours.any(|(name, value)| is_chosen(&name) && !value.is_empty()) {
+        return None;
+    }
+    let of_the_user = region.map(|region| format!("{}.UTF-8", region.split('@').next().unwrap_or(region)));
+    let known = [of_the_user, Some("en_US.UTF-8".to_owned())].into_iter().flatten().find(|name| is_there(name));
+    Some(known.unwrap_or_else(|| "C.UTF-8".to_owned()))
+}
+
 /// `PATH` without the folders Orca adds for its own terminals.
 pub fn own_path(path: &str) -> String {
     let foreign = |dir: &&str| dir.split('/').any(|part| matches!(part, ".orca" | "Orca.app"));
@@ -65,7 +84,55 @@ pub fn own_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::of_the_user(Some("ko_KR"), "ko_KR.UTF-8")]
+    #[case::with_a_calendar(Some("ko_KR@calendar=buddhist"), "ko_KR.UTF-8")]
+    #[case::no_such_pair(Some("en_KR"), "en_US.UTF-8")]
+    #[case::nothing_known(None, "en_US.UTF-8")]
+    fn given_no_language_when_one_is_looked_for_then_it_is_one_programs_have(
+        #[case] region: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let ours = [("HOME".into(), "/home/a".into()), ("LANG".into(), "".into())];
+
+        // When
+        let found = missing_language(ours.into_iter(), region, |name| ["ko_KR.UTF-8", "en_US.UTF-8"].contains(&name));
+
+        // Then
+        assert_eq!(found.as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn given_computer_without_languages_when_one_is_looked_for_then_letters_still_work() {
+        // Given
+        let ours = std::iter::empty();
+
+        // When
+        let found = missing_language(ours, None, |_| false);
+
+        // Then
+        assert_eq!(found.as_deref(), Some("C.UTF-8"));
+    }
+
+    #[rstest]
+    #[case::language("LANG", "C")]
+    #[case::letters("LC_CTYPE", "de_DE.UTF-8")]
+    #[case::everything("LC_ALL", "POSIX")]
+    fn given_chosen_language_when_one_is_looked_for_then_it_stays(#[case] name: &str, #[case] value: &str) {
+        // Given
+        let ours = [(name.into(), value.into())];
+
+        // When
+        let found = missing_language(ours.into_iter(), Some("ko_KR"), |_| true);
+
+        // Then
+        assert_eq!(found, None);
+    }
 
     #[test]
     fn given_values_that_are_not_unicode_when_inheriting_then_they_are_passed_on_as_they_are() {

@@ -4,18 +4,18 @@
 //! workspace it is in from the folder it was started in. Neither comes from an environment variable or from a comparison
 //! with the root of a workspace, so an agent started in any subfolder, by any shell, is recognized.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
-    recognize, runs_once,
+    Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
+    read_title, recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
-use kw_core::limits::Limits;
+use kw_core::limits::{Limits, Untold};
 use kw_core::project::Millis;
 use kw_core::removal::Known;
 use kw_core::session::is_shell;
@@ -35,6 +35,10 @@ const OWNER_TRIES: usize = 5;
 const EAGER_TRIES: u32 = 15;
 /// Longest chain of parent processes looked at.
 const ANCESTORS: usize = 64;
+
+/// How long an agent may take to end after its daemon has.
+const LOOKS_FOR_ITS_END: u32 = 30;
+const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Clone)]
 pub struct AgentPorts {
@@ -112,6 +116,8 @@ struct Table {
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
+    /// Why the last question about them had no answer.
+    untold: BTreeMap<AgentKind, String>,
     /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
     /// The daemon is ending, and the agents in its terminals with it. The next one can continue them.
@@ -476,7 +482,8 @@ impl Agents {
         let mut table = self.table();
         let Some(agent) = table.by_pid(pid) else { return };
         // The agent's own kind: some run the hooks of others as well.
-        let Some(report) = read_hook(agent.kind, event) else { return };
+        let origin = Origin { conversation: agent.conversation.as_deref(), crew: Some(&agent.crew) };
+        let Some(report) = read_hook(agent.kind, event, origin) else { return };
         let mut changed = false;
         let moved = report.conversation.is_some() && agent.conversation != report.conversation;
         if moved {
@@ -495,7 +502,7 @@ impl Agents {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
         if let Some(event) = report.crew {
-            changed |= agent.crew.apply(event, now);
+            changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
         }
         let update = record(agent).filter(|_| moved);
         self.save(update);
@@ -724,6 +731,7 @@ impl Agents {
             cwd,
             conversation: None,
             pid: Some(process.pid),
+            pid_since: self.ports.processes.started(process.pid),
             task: None,
             status: Status::found(now),
             started_at: now,
@@ -1133,6 +1141,34 @@ impl Agents {
         cut_off_in(table.records.values(), session).cloned()
     }
 
+    /// An agent of this terminal that still runs, although the daemon that had the terminal is gone. A program may ignore
+    /// that its terminal hangs up, and one that saves its work takes a moment to end, for which this waits.
+    pub fn outlived_in(&self, session: &SessionId) -> Option<(AgentKind, u32)> {
+        let cut_off: Vec<_> = {
+            let table = self.table();
+            let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
+            own.filter_map(|agent| Some((agent.kind, agent.pid?, agent.pid_since))).collect()
+        };
+        let left = || {
+            let processes = self.ports.processes.list().ok();
+            let is_left = |(kind, pid, since): &(AgentKind, u32, Option<u64>)| {
+                // The number may belong to another program by now.
+                let started = self.ports.processes.started(*pid);
+                let is_same = started.is_some() && since.is_none_or(|since| Some(since) == started);
+                let is_kind = |all: &Vec<Process>| {
+                    all.iter().any(|one| one.pid == *pid && recognize(&one.arguments) == Some(*kind))
+                };
+                is_same && processes.as_ref().is_none_or(is_kind)
+            };
+            cut_off.iter().find(|agent| is_left(agent)).map(|(kind, pid, _)| (*kind, *pid))
+        };
+        for _ in 0..LOOKS_FOR_ITS_END {
+            left()?;
+            self.ports.clock.wait(BETWEEN_LOOKS);
+        }
+        left()
+    }
+
     /// Living agents of a workspace, wherever they are now.
     pub fn living_in(&self, workspace: &WorkspaceId) -> Known<Vec<Agent>> {
         let table = self.table();
@@ -1146,23 +1182,46 @@ impl Agents {
         self.table().limits.values().cloned().collect()
     }
 
-    pub fn limit(&self, new: Limits) {
+    /// The agents whose limits could not be read when they were asked last.
+    pub fn untold(&self) -> Vec<Untold> {
+        self.table().untold.iter().map(|(kind, why)| Untold { kind: *kind, why: why.clone() }).collect()
+    }
+
+    pub fn not_told(&self, kind: AgentKind, why: String) {
+        let before = self.table().untold.insert(kind, why.clone());
+        if before.as_ref() != Some(&why) {
+            self.changes.announce();
+        }
+    }
+
+    /// The kinds that run now.
+    pub fn running(&self) -> BTreeSet<AgentKind> {
+        self.table().alive().map(|agent| agent.kind).collect()
+    }
+
+    /// What an agent has answered.
+    pub fn answered(&self, limits: Limits) {
+        self.learn(limits, Limits::replace);
+    }
+
+    fn learn(&self, new: Limits, combine: impl FnOnce(&mut Limits, Limits) -> bool) {
         let mut table = self.table();
+        let was_untold = table.untold.remove(&new.kind).is_some();
         let changed = match table.limits.get_mut(&new.kind) {
-            Some(known) => known.merge(new.clone()),
+            Some(known) => combine(known, new.clone()),
             None => table.limits.insert(new.kind, new.clone()).is_none(),
         };
         let update = table.limits.get(&new.kind).filter(|_| changed).and_then(|l| put(LIMITS, l.kind.id(), l));
         self.save(update);
         drop(table);
-        if changed {
+        if changed || was_untold {
             self.changes.announce();
         }
     }
 
     pub fn status_line(&self, status: &Value) {
         if let Some(limits) = Limits::from_claude_status(status, self.ports.clock.now()) {
-            self.limit(limits);
+            self.learn(limits, Limits::merge);
         }
     }
 

@@ -13,6 +13,7 @@ use kw_core::id::SessionId;
 use crate::emulator::Emulator;
 use crate::ghostty::Settings;
 use crate::link::{Attached, Output, Shared, off_thread};
+use crate::links::Target;
 use crate::terminal::{TerminalSignal, TerminalView};
 use crate::theme::Palette;
 
@@ -28,6 +29,9 @@ pub enum PaneSignal {
         was_typed_into: bool,
     },
     UnsafePaste(String),
+    /// The user has followed a link.
+    Open(Target),
+    Rang,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +87,13 @@ impl TerminalPane {
         self.view.as_ref().map(|(view, _)| view)
     }
 
+    pub fn set_look(&mut self, settings: Rc<Settings>, cx: &mut Context<Self>) {
+        if let Some(view) = self.view() {
+            view.update(cx, |view, cx| view.set_look(&settings, cx));
+        }
+        self.settings = settings;
+    }
+
     /// Connects, also again. What was shown stays until the new content is there.
     pub fn open(&mut self, is_new_run: bool, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
@@ -124,6 +135,8 @@ impl TerminalPane {
         }
         let signals = cx.subscribe(&view, |_, _, signal, cx| match signal {
             TerminalSignal::UnsafePaste(text) => cx.emit(PaneSignal::UnsafePaste(text.clone())),
+            TerminalSignal::Open(target) => cx.emit(PaneSignal::Open(target.clone())),
+            TerminalSignal::Rang => cx.emit(PaneSignal::Rang),
         });
         self.view = Some((view, signals));
     }

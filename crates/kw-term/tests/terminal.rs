@@ -12,7 +12,8 @@ use kw_core::agent::{Need, Signal};
 use kw_core::session::GridSize;
 use kw_term::PtyTerminals;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+/// A computer that is busy with something else needs long for the largest output.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn spec(script: &str) -> TerminalSpec {
     TerminalSpec {

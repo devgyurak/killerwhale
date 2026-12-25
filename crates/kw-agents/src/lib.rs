@@ -4,8 +4,10 @@
 mod codex;
 mod hooks;
 mod programs;
+mod rpc;
 mod shell;
 mod status_line;
+mod usage;
 
 pub use hooks::{HookError, HookState, Hooks};
 pub use programs::Programs;

@@ -1,23 +1,37 @@
 //! Boundaries implemented by adapters.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use kw_core::agent::{AgentKind, Signal};
 use kw_core::archive::Snapshot;
-use kw_core::forge::Remote;
+use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::computer;
+use kw_core::files::{Entry, Found, Search};
+use kw_core::forge::{Forge, Remote};
 use kw_core::git::{ListedWorktree, Status};
-use kw_core::id::SessionId;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
 use kw_core::project::{Millis, Workspace};
+use kw_core::pull_request::PullRequest;
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
+
+    /// Only to measure how long something takes. It goes on evenly, also when somebody sets the clock.
+    fn ticks(&self) -> Millis {
+        self.now()
+    }
 
     fn wait(&self, time: Duration) {
         std::thread::sleep(time);
@@ -121,6 +135,9 @@ pub trait Git: Send + Sync {
     fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError>;
     /// The first entry is the main working tree.
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError>;
+    /// Something else when `worktrees` would say something else by now. Cheap enough to be asked all the time. None when the
+    /// repository cannot be read.
+    fn stamp(&self, repo: &CanonicalPath) -> Option<u64>;
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError>;
     /// Full name of the ref to base new worktrees on, which nothing else can be called. An error when there are no commits.
     fn default_base(&self, repo: &CanonicalPath) -> Result<String, GitError>;
@@ -168,6 +185,215 @@ pub trait Git: Send + Sync {
     fn discard_kept(&self, worktree: &CanonicalPath, snapshot: &Snapshot) -> Result<(), GitError>;
 }
 
+/// Work with the changes of one working tree. Paths are relative to its root and always meant literally.
+pub trait SourceControl: Send + Sync {
+    fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError>;
+    /// Both versions of a file. `original` is its name in the first one, if that was another.
+    fn versions(
+        &self,
+        worktree: &CanonicalPath,
+        path: &Path,
+        original: Option<&Path>,
+        comparison: &Comparison,
+    ) -> Result<Versions, GitError>;
+    /// Refuses files with conflicts: git would take them for solved.
+    fn stage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn unstage(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Takes the files as they are now for the solution.
+    fn resolve(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<(), GitError>;
+    /// Throws away what is not staged. Nothing happens when one of the files is not as the user saw it.
+    fn discard(&self, worktree: &CanonicalPath, files: &[Discard]) -> Result<(), GitError>;
+    fn commit(&self, worktree: &CanonicalPath, message: &str) -> Result<(), GitError>;
+    fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError>;
+    /// Everything that was done since the branch left `base`, committed or not.
+    fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
+    fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
+    /// Those of the paths that git ignores.
+    fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError>;
+    /// The newest first.
+    fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError>;
+    /// `base` is None when nobody can tell what the worktree was made from.
+    fn digest(&self, worktree: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError>;
+    /// The whole name of a ref the user may have written short. What is none, like a commit, stays as it is.
+    fn full_name(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError>;
+    /// Those of the repository and of its remotes, the last one with a commit first.
+    fn branches(&self, worktree: &CanonicalPath) -> Result<Vec<Branch>, GitError>;
+    /// Merges what is new in `base` into the current branch. One of a remote is fetched before.
+    fn merge(&self, worktree: &CanonicalPath, base: &str) -> Result<(), GitError>;
+    /// Where a push of the current branch would go. Refused when that is not clear, or is no branch there.
+    fn push_place(&self, worktree: &CanonicalPath) -> Result<PushPlace, GitError>;
+    /// Pushes to a place that was found before. Refused when the branch is not at `head` any more.
+    fn push_to(&self, worktree: &CanonicalPath, place: &PushPlace, head: Option<&str>) -> Result<(), GitError>;
+    /// The remotes with the addresses they are fetched from.
+    fn sources(&self, worktree: &CanonicalPath) -> Result<Vec<Remote>, GitError>;
+    /// How the current branch differs from a branch of a remote. None when the remote has none with exactly this name, as far
+    /// as is known here.
+    fn gap_to(&self, worktree: &CanonicalPath, remote: &str, branch: &str) -> Result<Option<Gap>, GitError>;
+    /// The remote of a ref like `refs/remotes/origin/main`, and the name of the branch there. None for other refs.
+    fn followed(&self, worktree: &CanonicalPath, name: &str) -> Result<Option<(String, String)>, GitError>;
+    /// Messages of the commits since the branch left `base`, the newest first.
+    fn messages(&self, worktree: &CanonicalPath, base: &str) -> Result<Vec<String>, GitError>;
+    /// What the project wants a pull request to begin with.
+    fn pull_template(&self, worktree: &CanonicalPath) -> Option<String>;
+}
+
+/// The current branch on its remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushPlace {
+    /// With the address it is pushed to, which can be another one than it is fetched from.
+    pub remote: Remote,
+    /// Its name here, without `refs/heads/`.
+    pub local: String,
+    /// Does it follow a branch already? The first push makes it follow the one it goes to.
+    pub is_following: bool,
+    /// Its name there, without `refs/heads/`.
+    pub branch: String,
+    /// None when it is not there, as far as is known here.
+    pub gap: Option<Gap>,
+}
+
+/// Commits that only one of two sides has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Gap {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PullError {
+    #[error("gh, the program of GitHub, is not installed")]
+    Missing,
+    #[error("gh is not signed in; run `gh auth login`")]
+    SignedOut,
+    #[error("GitHub takes no more questions for now; this is asked again in a few minutes")]
+    RateLimited,
+    #[error("the account gh is signed in with may not see this repository")]
+    Denied,
+    #[error("GitHub does not answer")]
+    Offline,
+    #[error("{0}")]
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPull {
+    /// The project that has the branch.
+    pub from: Forge,
+    pub branch: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub is_draft: bool,
+}
+
+pub trait PullRequests: Send + Sync {
+    /// The one for `forge` of a branch in the project `from`, whose last commit here is `head`.
+    fn of_branch(
+        &self,
+        forge: &Forge,
+        from: &Forge,
+        branch: &str,
+        head: Option<&str>,
+    ) -> Result<Option<PullRequest>, PullError>;
+    /// Returns its address.
+    fn create(&self, worktree: &CanonicalPath, forge: &Forge, new: &NewPull) -> Result<String, PullError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FileError {
+    #[error("{} does not exist", .0.display())]
+    Missing(PathBuf),
+    #[error("{} exists already", .0.display())]
+    Exists(PathBuf),
+    #[error("{} is outside of this workspace", .0.display())]
+    Outside(PathBuf),
+    #[error("{path}: {1}", path = .0.display())]
+    Unfit(PathBuf, &'static str),
+    #[error("{path}: {1}", path = .0.display())]
+    Failed(PathBuf, String),
+}
+
+/// `mark` tells whether a file was written since, without reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    /// The mark is still the one that was given.
+    Same,
+    Bytes {
+        bytes: Vec<u8>,
+        mark: u64,
+    },
+    TooLarge {
+        mark: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    Done {
+        mark: u64,
+    },
+    /// It has other content than the one that was to be replaced.
+    Changed,
+    Missing,
+}
+
+/// The files of a worktree. Paths are relative to its root, and nothing outside of it is changed, not through links
+/// either.
+///
+/// `keep`: folders that nobody may move or delete, not even with one around them. Links may lead into them under another
+/// name, so whoever follows the links compares. The same goes for the data of git, which nothing here changes.
+pub trait FileTree: Send + Sync {
+    /// Without the names nobody edits (`kw_core::files::HIDDEN`). An empty path is the root.
+    fn list(&self, root: &CanonicalPath, folder: &Path) -> Result<Vec<Entry>, FileError>;
+    /// `mark`: of the last time it was read. Follows links.
+    fn read(&self, root: &CanonicalPath, file: &Path, mark: Option<u64>, most: u64) -> Result<FileRead, FileError>;
+    /// Replaces a file if its content has the stamp `over`, or whatever it has without one. The file stays the same one,
+    /// with its mode and links. `may_create`: also when it does not exist any more.
+    fn write(
+        &self,
+        root: &CanonicalPath,
+        file: &Path,
+        bytes: &[u8],
+        over: Option<u64>,
+        may_create: bool,
+    ) -> Result<Written, FileError>;
+    /// Makes the folders above it, too. Never replaces anything.
+    fn create(&self, root: &CanonicalPath, path: &Path, is_folder: bool) -> Result<(), FileError>;
+    /// Copies a file next to itself, under a new name.
+    fn copy(&self, root: &CanonicalPath, file: &Path) -> Result<PathBuf, FileError>;
+    /// Never replaces anything.
+    fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// `Failed` when there is no trash for it.
+    fn trash(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// Cannot be undone.
+    fn delete(&self, root: &CanonicalPath, path: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
+    /// The files that git does not ignore, at most so many, and whether there are more. Nothing below `skip`.
+    fn names(
+        &self,
+        root: &CanonicalPath,
+        skip: &[CanonicalPath],
+        most: usize,
+    ) -> Result<(Vec<PathBuf>, bool), FileError>;
+    /// Looks through the same files. Ends early once `stop` is set.
+    fn search(
+        &self,
+        root: &CanonicalPath,
+        skip: &[CanonicalPath],
+        search: &Search,
+        stop: &AtomicBool,
+    ) -> Result<Found, FileError>;
+}
+
+/// Reads the classes in the source files of a worktree. The query names the base of what it compares.
+pub trait ClassReader: Send + Sync {
+    fn classes(&self, worktree: &CanonicalPath, query: &ClassQuery) -> Result<ClassAnswer, String>;
+}
+
+/// Reads and operates windows of other applications. `scope` says whose element indexes these are.
+pub trait ComputerUse: Send + Sync {
+    fn ask(&self, scope: &str, ask: &computer::Ask) -> Result<computer::Answer, computer::Refusal>;
+}
+
 pub trait Files: Send + Sync {
     /// Resolves symlinks and letter case. An error when the path does not exist.
     fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath>;
@@ -204,6 +430,12 @@ pub trait Power: Send + Sync {
 /// Terminals and other programs working in a workspace.
 pub trait LiveSessions: Send + Sync {
     fn count_in(&self, workspace: &Workspace) -> Known<Working>;
+}
+
+/// Text that the user has typed into files and not saved.
+pub trait Unsaved: Send + Sync {
+    /// In how many files.
+    fn count_in(&self, workspace: &WorkspaceId) -> u32;
 }
 
 /// What to run in a new terminal.
@@ -321,8 +553,8 @@ pub trait AgentPrograms: Send + Sync {
     fn in_shell(&self, command: &[String]) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
-    /// Asks a program how much of the plan is used. None when it cannot tell.
-    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Option<Limits>, String>;
+    /// Asks a program how much of the plan is used. The error says for the user why it is not known.
+    fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

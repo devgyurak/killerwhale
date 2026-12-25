@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kw_app::api::Caller;
+use kw_core::agent::AgentKind;
 use kw_ipc::{Client, Endpoint};
 
 pub struct World {
@@ -43,6 +44,12 @@ impl World {
         guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).current_dir(dir.path()).process_group(0);
         let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let world = Self { dir, guard };
+        // The daemon asks agents that run for their limits, and whoever runs the tests may have some.
+        for kind in AgentKind::ALL {
+            world.tool(kind.program(), "#!/bin/sh\nexit 1\n");
+        }
+        // Nor may anything ask GitHub with their account.
+        world.tool("gh", "#!/bin/sh\nexit 1\n");
         let app = world.path("app/packages/web");
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("main.ts"), "one\n").unwrap();
@@ -135,6 +142,13 @@ impl World {
         std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
         let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(self.path("tools").join(name), executable).unwrap();
+    }
+
+    /// Another program under the name of a tool.
+    pub fn tool_that_is(&self, name: &str, program: &str) {
+        self.tool(name, "");
+        std::fs::remove_file(self.path("tools").join(name)).unwrap();
+        std::os::unix::fs::symlink(program, self.path("tools").join(name)).unwrap();
     }
 
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {

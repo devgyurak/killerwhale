@@ -24,11 +24,15 @@ async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
+kw-agents.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
 kw-ipc.workspace = true
+kw-lsp.workspace = true
 kw-term.workspace = true
 libghostty-vt.workspace = true
+log.workspace = true
+lsp-types.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
 
@@ -39,6 +43,10 @@ image.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+# Tells whether the user wants less motion.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true
 
 # Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

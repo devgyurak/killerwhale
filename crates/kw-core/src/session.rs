@@ -114,7 +114,11 @@ pub const COMMANDS: &[&str] = &[
     "mail",
     "ask",
     "decision",
+    "computer",
     "guide",
+    "changes",
+    "classes",
+    "read-classes",
     "hooks",
     "hook",
     "statusline",
@@ -137,6 +141,41 @@ pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[S
     let waits = has_terminal && is_shell(arguments) && !parent.is_some_and(is_shell);
     let is_plain = |word: &String| matches!(word.as_str(), "-l" | "-i" | "-il" | "-li" | "--login");
     is_ours(arguments) || (waits && arguments.iter().skip(1).all(is_plain))
+}
+
+/// What the daemon calls itself in the list of processes.
+pub const DAEMON: &str = "killerwhale-daemon";
+
+/// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, also
+/// through `kw` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
+/// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
+pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
+    // `ps` of macOS puts the name in parentheses, without arguments, while a program begins or ends.
+    let is_only = |arguments: &[String], name: &str| matches!(arguments, [only] if only == name);
+    // `/usr/bin/git` of macOS only finds the real one, and asks this first.
+    let is_check = |arguments: &[String]| {
+        is_only(arguments, "(xcodebuild)")
+            || program(arguments) == "xcodebuild" && arguments[1..] == ["-license", "check"]
+    };
+    // Some have a script called `git` in front of the real one.
+    let is_script =
+        |arguments: &[String]| is_shell(arguments) && arguments.get(1).is_some_and(|script| script.ends_with("/git"));
+    // What a hook of git runs is work of the user.
+    let mut is_asked = true;
+    for arguments in line {
+        match program(arguments).trim_matches(['(', ')']) {
+            "killerwhale" => return true,
+            DAEMON => return is_asked && !has_terminal,
+            name => {
+                is_asked &= name == "git"
+                    || is_ours(arguments)
+                    || is_only(arguments, "(kw)")
+                    || is_check(arguments)
+                    || is_script(arguments);
+            }
+        }
+    }
+    false
 }
 
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
@@ -372,6 +411,42 @@ mod tests {
 
         // Then
         assert_eq!(bystander, expected);
+    }
+
+    #[rstest]
+    #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
+    #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
+    #[case::reader_of_classes("git rev-parse HEAD < /opt/kw read-classes < killerwhale-daemon", false, true)]
+    #[case::git_that_is_ending("(git) < killerwhale-daemon", false, true)]
+    #[case::git_of_macos("/a/xcodebuild -license check < /usr/bin/git status < killerwhale-daemon", false, true)]
+    #[case::git_of_macos_that_is_ending("(xcodebuild) < /usr/bin/git status < killerwhale-daemon", false, true)]
+    #[case::reader_of_classes_that_is_ending("(kw) < killerwhale-daemon", false, true)]
+    #[case::program_of_a_hook_that_begins("(node) < git commit < killerwhale-daemon", false, false)]
+    #[case::hook_that_is_ending("git gc < (sh) < git commit < killerwhale-daemon", false, false)]
+    #[case::script_in_front_of_git("git status < /bin/sh /home/a/bin/git status < killerwhale-daemon", false, true)]
+    #[case::script_in_the_folder_of_git("sh .git/hooks/post-merge < git merge < killerwhale-daemon", false, false)]
+    #[case::build_of_a_hook("xcodebuild build < git commit < killerwhale-daemon", false, false)]
+    #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
+    #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]
+    #[case::git_in_a_terminal("git rebase < killerwhale-daemon", true, false)]
+    #[case::git_of_somebody_else("git gc < launchd", false, false)]
+    #[case::language_server("cargo check < rust-analyzer < /Applications/a/killerwhale < -zsh", true, true)]
+    #[case::terminal_of_a_daemon_the_window_has_started("claude < killerwhale-daemon < killerwhale", true, false)]
+    #[case::nothing_of_ours("node server.js < -zsh < login", true, false)]
+    fn given_program_and_what_started_it_when_its_folder_goes_away_then_only_our_helpers_do_not_care(
+        #[case] line: &str,
+        #[case] has_terminal: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let words = |command: &str| command.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let line: Vec<_> = line.split(" < ").map(words).collect();
+
+        // When
+        let is_helper = is_helper(has_terminal, line.iter().map(Vec::as_slice));
+
+        // Then
+        assert_eq!(is_helper, expected);
     }
 
     #[test]

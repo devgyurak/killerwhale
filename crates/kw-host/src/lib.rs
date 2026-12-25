@@ -1,7 +1,11 @@
 //! File system, clock, randomness, processes and stored screens.
 
+mod language;
 mod power;
 mod processes;
+mod search;
+mod trash;
+mod tree;
 
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
@@ -13,7 +17,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::LazyLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kw_app::ports::{Clock, Files, HeldFolder, Ids, Screens};
 use kw_core::id::SessionId;
@@ -21,8 +26,10 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use rustix::fs::{Mode, OFlags};
 
+pub use language::missing_language;
 pub use power::SystemPower;
 pub use processes::SystemProcesses;
+pub use tree::DiskTree;
 
 pub struct SystemFiles;
 
@@ -123,6 +130,11 @@ impl Clock for SystemClock {
     fn now(&self) -> Millis {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         Millis::try_from(since.as_millis()).unwrap_or(Millis::MAX)
+    }
+
+    fn ticks(&self) -> Millis {
+        static FIRST: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Millis::try_from(FIRST.elapsed().as_millis()).unwrap_or(Millis::MAX)
     }
 }
 

@@ -13,12 +13,18 @@ workspace = true
 
 [dependencies]
 getrandom.workspace = true
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
 rustix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
+objc2-foundation.workspace = true
 
 [dev-dependencies]
+rstest.workspace = true
 tempfile.workspace = true

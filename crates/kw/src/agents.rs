@@ -320,16 +320,18 @@ impl App {
         if refresh {
             self.ask(&Request::RefreshLimits)?;
         }
-        let limits = self.state()?.limits;
-        self.show(&limits, || {
-            if limits.is_empty() {
+        let state = self.state()?;
+        let (limits, untold) = (state.limits, state.untold_limits);
+        self.show(&serde_json::json!({"limits": limits, "untold": untold}), || {
+            if limits.is_empty() && untold.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }
             let line = |l: &kw_core::limits::Limits| {
                 let plan = l.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default();
                 format!("{}{plan}  {}  {} ago", l.kind.label(), windows(l), ago(l.updated))
             };
-            limits.iter().map(line).collect::<Vec<_>>().join("\n")
+            let why = |u: &kw_core::limits::Untold| format!("{}  not asked anew: {}", u.kind.label(), u.why);
+            limits.iter().map(line).chain(untold.iter().map(why)).collect::<Vec<_>>().join("\n")
         })
     }
 }
@@ -349,6 +351,8 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         codex: folder(Some("CODEX_HOME"), &home, ".codex"),
         grok: folder(Some("GROK_HOME"), &home, ".grok"),
         gemini: folder(None, &home, ".gemini"),
+        copilot: folder(Some("COPILOT_HOME"), &home, ".copilot"),
+        opencode: folder(Some("OPENCODE_CONFIG_DIR"), &folder(Some("XDG_CONFIG_HOME"), &home, ".config"), "opencode"),
         // Pi resolves this itself, for a variable no shell has looked at. The others do not.
         pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
         cli: cli.clone(),

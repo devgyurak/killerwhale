@@ -1,0 +1,432 @@
+//! The questions a new user is asked: which agent they use most, how the terminals look, and the first project.
+//!
+//! What is answered counts at once. Whoever closes the window in between is asked the rest the next time.
+
+use std::path::PathBuf;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use kw_app::api::{FailureKind, Reply, Request};
+use kw_core::agent::AgentKind;
+use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::ui::{FirstSteps, StartsWith};
+
+use crate::assets::{icon, icon_of};
+use crate::dialogs::{Briefing, Modal};
+use crate::link::off_thread;
+use crate::look::LookForm;
+use crate::shell::{Shell, no_dialog};
+use crate::store::Connection;
+use crate::theme::{self, Palette};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Agent,
+    Look,
+    Project,
+}
+
+const STEPS: [Step; 3] = [Step::Agent, Step::Look, Step::Project];
+
+impl Step {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Agent => "Pick your default agent",
+            Self::Look => "Make it feel like home",
+            Self::Project => "Add your first project",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Self::Agent => {
+                "killerwhale works with every agent that runs in a terminal. New worktrees start with this one."
+            }
+            Self::Look => "Terminals look as in your Ghostty, unless you choose something else here.",
+            Self::Project => {
+                "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it."
+            }
+        }
+    }
+}
+
+pub(crate) struct Welcome {
+    at: usize,
+    /// Installed agents. None while the daemon looks for them.
+    installed: Option<Vec<AgentKind>>,
+    /// None until the user has chosen or the agents are known.
+    chosen: Option<StartsWith>,
+    look: LookForm,
+    /// A folder that is in no repository, and may be added all the same.
+    plain: Option<PathBuf>,
+    is_busy: bool,
+    error: Option<String>,
+    /// Asked whether they really want to skip it.
+    is_leaving: bool,
+}
+
+impl Welcome {
+    pub(crate) fn look(&self) -> &LookForm {
+        &self.look
+    }
+
+    pub(crate) fn look_mut(&mut self) -> &mut LookForm {
+        &mut self.look
+    }
+
+    fn step(&self) -> Step {
+        STEPS.get(self.at).copied().unwrap_or(Step::Project)
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.installed.is_some() && !self.is_busy
+    }
+}
+
+impl Shell {
+    /// Whoever has a project already, for example from the command line, knows their way.
+    pub(crate) fn welcome_new_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let is_known = store.is_ready() && store.connection == Connection::Live;
+        if self.is_welcomed || !is_known || self.modal.is_some() {
+            return;
+        }
+        self.is_welcomed = true;
+        let steps = store.ui.first_steps;
+        if !steps.are_over && store.state.projects.is_empty() {
+            self.show_welcome(steps.done, window, cx);
+        }
+    }
+
+    pub(crate) fn show_welcome(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let look = self.look_form(window, cx);
+        let welcome = Welcome {
+            at: at.min(STEPS.len() - 1),
+            installed: None,
+            chosen: self.store.read(cx).ui.starts_with,
+            look,
+            plain: None,
+            is_busy: false,
+            error: None,
+            is_leaving: false,
+        };
+        let asked = self.ask_plain(Modal::Welcome(Box::new(welcome)), window, cx);
+        let backend = self.store.read(cx).backend().clone();
+        let installed = off_thread(move || backend.request(Request::InstalledAgents));
+        cx.spawn(async move |shell, cx| {
+            let Ok(found) = installed.recv().await else { return };
+            // The window is gone.
+            let _ = shell.update(cx, |shell, cx| {
+                let is_open = shell.asked == asked;
+                let Some(Modal::Welcome(open)) = shell.modal.as_mut().filter(|_| is_open) else { return };
+                // Without an answer everything can still be chosen.
+                let found = if let Ok(Reply::Installed(found)) = found { found } else { Vec::new() };
+                open.chosen.get_or_insert(found.first().map_or(StartsWith::Terminal, |kind| StartsWith::Agent(*kind)));
+                open.installed = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_welcome(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Welcome)) {
+        if let Some(Modal::Welcome(open)) = &mut self.modal {
+            change(open);
+            cx.notify();
+        }
+    }
+
+    fn remember_steps(&self, steps: FirstSteps, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.ui.first_steps = steps;
+            store.save(cx);
+        });
+    }
+
+    /// Escape and a click beside it do not throw the questions away at once.
+    pub(crate) fn leave_welcome(&mut self, cx: &mut Context<Self>) {
+        self.change_welcome(cx, |open| open.is_leaving = !open.is_leaving);
+    }
+
+    fn end_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_steps(FirstSteps { done: STEPS.len(), are_over: true }, cx);
+        self.dismiss(window, cx);
+    }
+
+    /// The button that goes on, and Enter.
+    pub(crate) fn accept_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_projects = !self.store.read(cx).state.projects.is_empty();
+        let Some(Modal::Welcome(open)) = &mut self.modal else { return };
+        if open.is_busy {
+            return;
+        }
+        if open.is_leaving {
+            open.is_leaving = false;
+            return cx.notify();
+        }
+        let (step, at) = (open.step(), open.at);
+        match step {
+            Step::Agent => {
+                // They are still looked for.
+                let Some(chosen) = open.chosen else { return };
+                self.store.update(cx, |store, cx| {
+                    store.ui.starts_with = Some(chosen);
+                    store.save(cx);
+                });
+            }
+            Step::Look => {}
+            Step::Project if has_projects => return self.end_welcome(window, cx),
+            Step::Project => return self.choose_first(window, cx),
+        }
+        let is_last = at + 1 == STEPS.len() - 1 && has_projects;
+        if is_last {
+            return self.end_welcome(window, cx);
+        }
+        let over = self.store.read(cx).ui.first_steps.are_over;
+        self.remember_steps(FirstSteps { done: at + 1, are_over: over }, cx);
+        self.change_welcome(cx, |open| open.at = at + 1);
+    }
+
+    fn choose_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options =
+            PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
+        let chosen = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(chosen) = chosen.await else { return };
+            // The window is gone.
+            let _ =
+                shell.update_in(cx, |shell, window, cx| match chosen.map(|paths| paths.into_iter().flatten().next()) {
+                    Ok(Some(path)) => shell.add_first(path, false, window, cx),
+                    Ok(None) => {}
+                    Err(error) => shell.change_welcome(cx, |open| open.error = Some(no_dialog(&error))),
+                });
+        })
+        .detach();
+    }
+
+    /// Adds the first project, and starts in it what the user has chosen.
+    pub fn add_first(&mut self, path: PathBuf, as_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_welcome(cx, |open| (open.is_busy, open.error, open.plain) = (true, None, None));
+        let asked = self.asked;
+        let reply = self.store.read(cx).request(Request::AddProject { path: path.clone(), as_folder }, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let reply = reply.await;
+            // The window is gone.
+            let _ = shell.update_in(cx, |shell, window, cx| match reply {
+                Ok(Reply::Project(project)) => {
+                    if shell.asked == asked {
+                        shell.end_welcome(window, cx);
+                    }
+                    shell.awaited = Some(project.id.clone());
+                    shell.enter_awaited(window, cx);
+                }
+                Ok(_) => shell.change_welcome(cx, |open| open.is_busy = false),
+                Err(failure) => shell.change_welcome(cx, |open| {
+                    open.is_busy = false;
+                    let is_plain = failure.kind == FailureKind::Invalid && !as_folder;
+                    open.plain = is_plain.then_some(path);
+                    open.error = Some(if is_plain {
+                        "This folder is in no git repository. Terminals and agents work in it, but there are no worktrees and no changes to look at."
+                            .to_owned()
+                    } else {
+                        failure.message
+                    });
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Goes to a project that was just added, as soon as its folder is known here.
+    pub(crate) fn enter_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = &self.awaited else { return };
+        let Some(workspace) = self.main_of(project, cx) else { return };
+        self.awaited = None;
+        self.store.update(cx, |store, cx| store.select(&workspace, cx));
+        self.start_usual(workspace, window, cx);
+    }
+
+    fn main_of(&self, project: &ProjectId, cx: &Context<Self>) -> Option<WorkspaceId> {
+        let own = self.store.read(cx).workspaces_of(project).collect::<Vec<_>>();
+        own.iter().find(|workspace| workspace.is_main).or(own.first()).map(|workspace| workspace.id.clone())
+    }
+
+    /// Starts what the user has chosen for new worktrees.
+    pub(crate) fn start_usual(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.store.read(cx).ui.starts_with {
+            Some(StartsWith::Agent(kind)) => {
+                let briefing = Briefing { kind, workspace, prompt: String::new(), notes: Vec::new() };
+                self.start_agent(briefing, window, cx);
+            }
+            Some(StartsWith::Terminal) | None => self.new_terminal(None, window, cx),
+        }
+    }
+
+    pub(crate) fn welcome_sheet(&self, open: &Welcome, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let step = open.step();
+        let marks = STEPS.iter().enumerate().map(|(at, step)| {
+            let color = if at <= open.at { palette.text } else { palette.line };
+            let mark = div().id(("step", at)).flex_1().flex().flex_col().gap(px(6.0));
+            let is_past = at < open.at;
+            let name = match step {
+                Step::Agent => "Agent",
+                Step::Look => "Look",
+                Step::Project => "Project",
+            };
+            let dim = if at == open.at { palette.text } else { palette.faint };
+            mark.child(div().h(px(2.0)).w_full().rounded_full().bg(color))
+                .child(div().text_size(theme::SMALL).text_color(dim).child(format!("{} {name}", at + 1)))
+                .when(is_past, |mark| {
+                    mark.cursor_pointer()
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.change_welcome(cx, |open| open.at = at)))
+                })
+        });
+        let content = match step {
+            Step::Agent => self.agent_choices(open, cx),
+            Step::Look => self.look_choices(&open.look, cx),
+            Step::Project => self.first_project(open, cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(div().flex().gap(px(6.0)).children(marks))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .children(
+                        (open.at == 0).then(|| {
+                            div().text_size(theme::SMALL).text_color(palette.dim).child("Welcome to killerwhale")
+                        }),
+                    )
+                    .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(step.title()))
+                    .child(div().text_color(palette.dim).child(step.about())),
+            )
+            .child(div().id("welcome-content").min_h(px(210.0)).max_h(px(380.0)).overflow_y_scroll().child(content))
+            .child(self.welcome_buttons(open, cx))
+            .into_any_element()
+    }
+
+    fn welcome_buttons(&self, open: &Welcome, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let row = div().flex().items_center().gap(px(8.0));
+        let later = |id, label| {
+            self.button(id, label, false, cx)
+                .on_click(cx.listener(|shell, _, window, cx| shell.end_welcome(window, cx)))
+        };
+        let next = |label| {
+            self.button("accept", label, true, cx)
+                .on_click(cx.listener(|shell, _, window, cx| shell.accept_welcome(window, cx)))
+        };
+        if open.is_leaving {
+            let text = "Skip the setup? \u{201c}Set up killerwhale\u{201d} in the palette brings it back.";
+            return row
+                .child(div().flex_1().min_w_0().text_color(palette.dim).child(text))
+                .child(later("skip", "Skip"))
+                .child(next("Keep going"));
+        }
+        let has_projects = !self.store.read(cx).state.projects.is_empty();
+        let label = match open.step() {
+            Step::Look if has_projects => "Done",
+            Step::Agent | Step::Look => "Continue",
+            Step::Project if open.is_busy => "Adding\u{2026}",
+            Step::Project if has_projects => "Done",
+            Step::Project => "Choose a folder\u{2026}",
+        };
+        let back = (open.at > 0).then(|| {
+            self.button("back", "Back", false, cx)
+                .on_click(cx.listener(|shell, _, _, cx| shell.change_welcome(cx, |open| open.at -= 1)))
+        });
+        let is_waiting = open.is_busy || open.step() == Step::Agent && open.chosen.is_none();
+        row.child(later("later", "Set up later"))
+            .child(div().flex_1())
+            .children(back)
+            .child(next(label).when(is_waiting, |button| button.opacity(0.4)))
+    }
+
+    fn agent_choices(&self, open: &Welcome, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let installed = open.installed.as_deref().unwrap_or_default();
+        let choice = |id: SharedString, own: StartsWith, name: &'static str, about: &'static str, is_there: bool| {
+            let is_chosen = open.chosen == Some(own);
+            let color = if is_chosen { palette.text } else { palette.dim };
+            let sign = match own {
+                StartsWith::Agent(kind) => icon(icon_of(kind), px(18.0), color).into_any_element(),
+                StartsWith::Terminal => div().w(px(18.0)).text_color(color).child(">_").into_any_element(),
+            };
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .w(px(208.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_1()
+                .rounded(theme::ROUND)
+                .border_color(if is_chosen { palette.text } else { palette.line })
+                .when(is_chosen, |choice| choice.bg(palette.selected))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .child(sign)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_color(if is_there { palette.text } else { palette.dim }).child(name))
+                        .child(div().text_size(theme::SMALL).text_color(palette.faint).child(about)),
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.change_welcome(cx, |open| open.chosen = Some(own));
+                }))
+        };
+        // Those that are there come first.
+        let is_there = |kind: &AgentKind| installed.contains(kind);
+        let (there, missing): (Vec<_>, Vec<_>) = AgentKind::ALL.into_iter().partition(is_there);
+        let agents = there.into_iter().map(|kind| (kind, true)).chain(missing.into_iter().map(|kind| (kind, false)));
+        let agents = agents.map(|(kind, is_there)| {
+            let about = if is_there { "Installed" } else { "Not installed" };
+            choice(format!("agent-{}", kind.program()).into(), StartsWith::Agent(kind), kind.label(), about, is_there)
+        });
+        let terminal =
+            choice("agent-none".into(), StartsWith::Terminal, "Only a terminal", "Start agents yourself", true);
+        let remark = match &open.installed {
+            None => Some("Looking for installed agents\u{2026}"),
+            Some(found) if found.is_empty() => {
+                Some("No agent was found on your PATH. Pick one to install later, or go on with a terminal.")
+            }
+            Some(_) => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .children(remark.map(|text| div().text_color(palette.dim).child(text)))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(agents).child(terminal))
+    }
+
+    fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let usual = match self.store.read(cx).ui.starts_with {
+            Some(StartsWith::Agent(kind)) => format!("{} starts in it right away.", kind.label()),
+            _ => "A terminal opens in it right away.".to_owned(),
+        };
+        let plain = open.plain.clone().map(|path| {
+            self.button("plain", "Add it as a plain folder", false, cx)
+                .on_click(cx.listener(move |shell, _, window, cx| shell.add_first(path.clone(), true, window, cx)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(div().text_color(palette.dim).child(usual))
+            .children(Self::problem(open.error.as_deref(), palette))
+            .children(plain.map(|button| div().flex().child(button)))
+    }
+}

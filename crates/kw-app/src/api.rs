@@ -5,13 +5,22 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentKind};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::computer;
+use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
-use kw_core::limits::Limits;
+use kw_core::limits::{Limits, Untold};
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
+pub use kw_core::path::FileName;
 use kw_core::path::any_path;
-use kw_core::project::{Project, Workspace};
+use kw_core::project::{Millis, Project, Workspace};
+use kw_core::pull_request::{Agreed, PullAnswer, PullDraft};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
+use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,6 +112,176 @@ pub enum Recipient {
     Workers,
 }
 
+/// What to see of the source control of a worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "see", rename_all = "snake_case")]
+pub enum Look {
+    /// What is not committed.
+    Changes,
+    /// A file before and after.
+    Versions {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        /// Its name before, if that was another.
+        #[serde(default, with = "any_path::option")]
+        original: Option<PathBuf>,
+        comparison: Comparison,
+    },
+    /// Everything since the branch left another one. None means the one the worktree was made from.
+    Since {
+        base: Option<String>,
+    },
+    /// What a commit changed.
+    Commit {
+        id: String,
+    },
+    Log {
+        most: u32,
+    },
+    /// How far it has come, in a few numbers.
+    Digest,
+    /// Branches to start another one from.
+    Branches,
+    /// The pull request of its branch. Asks GitHub.
+    PullRequest,
+    /// Text for a new pull request.
+    PullDraft,
+    /// Changes class by class, or the classes there are.
+    Classes {
+        query: ClassQuery,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
+pub enum Edit {
+    Stage {
+        files: Vec<FileName>,
+    },
+    Unstage {
+        files: Vec<FileName>,
+    },
+    /// Takes files that had conflicts as they are now for the solution.
+    Resolve {
+        files: Vec<FileName>,
+    },
+    /// Cannot be undone.
+    Discard {
+        files: Vec<Discard>,
+    },
+    /// Commits what is staged.
+    Commit {
+        message: String,
+    },
+    Exchange {
+        exchange: Exchange,
+    },
+    /// Merges what is new in the branch the worktree was made from.
+    MergeBase,
+}
+
+/// A file or folder, and the mark it had when the client last heard of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    #[serde(with = "any_path")]
+    pub path: PathBuf,
+    pub mark: Option<u64>,
+}
+
+/// About the files of a workspace. Paths begin at its root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum FileAsk {
+    /// What has changed about these since they were seen. Answers come in the same order.
+    Look { folders: Vec<Seen>, files: Vec<Seen> },
+    /// All files, to choose one by its name.
+    Names,
+    /// A new search in the same workspace ends the one before.
+    Search { search: Search },
+    Save {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        text: String,
+        form: Form,
+        /// Only if the file still has this content. None replaces whatever is there.
+        over: Option<u64>,
+        /// Also when it was deleted meanwhile.
+        may_create: bool,
+    },
+    Create {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        is_folder: bool,
+    },
+    Copy {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    Move {
+        #[serde(with = "any_path")]
+        from: PathBuf,
+        #[serde(with = "any_path")]
+        to: PathBuf,
+    },
+    Trash {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    /// For files that cannot be put in the trash. Cannot be undone.
+    Delete {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderState {
+    Same,
+    Entries { mark: u64, entries: Vec<Entry> },
+    Missing,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    Same,
+    Text { mark: u64, document: Box<Document> },
+    Binary { mark: u64 },
+    TooLarge { mark: u64 },
+    Missing,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAnswer {
+    Done,
+    Look {
+        folders: Vec<FolderState>,
+        files: Vec<FileState>,
+    },
+    Names {
+        names: Vec<FileName>,
+        is_cut: bool,
+    },
+    Found(Found),
+    Saved {
+        stamp: u64,
+        mark: u64,
+    },
+    /// Nothing was written: somebody else has changed the file.
+    ChangedMeanwhile,
+    /// Nothing was written: the file was deleted.
+    GoneMeanwhile,
+    Copied(FileName),
+    /// Nothing was deleted.
+    NoTrash {
+        why: String,
+    },
+}
+
 /// Everything about a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunDetails {
@@ -113,7 +292,7 @@ pub struct RunDetails {
     pub mail: Vec<Mail>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
     Ping,
@@ -129,8 +308,11 @@ pub enum Request {
         #[serde(default)]
         as_folder: bool,
     },
+    /// Refused while there is unsaved text in it that the user has not given up.
     ForgetProject {
         project: ProjectId,
+        #[serde(default)]
+        confirmed: Vec<Blocker>,
     },
     RefreshProject {
         project: ProjectId,
@@ -174,6 +356,43 @@ pub enum Request {
     },
     DiscardArchive {
         archive: ArchiveId,
+    },
+    /// Shows changes and history. Changes nothing.
+    Look {
+        workspace: WorkspaceId,
+        look: Look,
+    },
+    /// Works with the changes. Answered when it is done.
+    Edit {
+        workspace: WorkspaceId,
+        edit: Edit,
+    },
+    /// Makes one on GitHub for the branch. Answered with its address.
+    CreatePullRequest {
+        workspace: WorkspaceId,
+        /// Branch it goes into, as the remote calls it.
+        base: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        draft: bool,
+        /// Pushes the branch before, once nothing else is in the way. Without it, one that was not pushed is refused.
+        #[serde(default)]
+        push: bool,
+        /// Refused when the branch is another one by now, or has another commit. A push needs it.
+        #[serde(default)]
+        agreed: Option<Agreed>,
+    },
+    Files {
+        workspace: WorkspaceId,
+        #[serde(flatten)]
+        ask: FileAsk,
+    },
+    /// Reads or operates windows of other applications.
+    Computer {
+        /// Whose element indexes these are. Follows from the caller when nobody says it.
+        scope: Option<String>,
+        ask: computer::Ask,
     },
     CreateSession(NewSession),
     /// Runs an ended session again in its last folder, below its old output.
@@ -242,6 +461,7 @@ pub enum Request {
         status: Value,
     },
     /// Asks the agent programs how much of the plan is used.
+    /// Asks the agents for their limits. Refused for a while after somebody did.
     RefreshLimits,
     /// Starts to coordinate a run in the terminal of the caller, if it has one.
     CreateRun {
@@ -362,12 +582,17 @@ pub struct State {
     #[serde(default)]
     pub limits: Vec<Limits>,
     #[serde(default)]
+    pub untold_limits: Vec<Untold>,
+    /// Until when nobody may ask the agents for them again.
+    #[serde(default)]
+    pub limits_held_until: Option<Millis>,
+    #[serde(default)]
     pub teams: Overview,
     #[serde(default)]
     pub awake: Awake,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", content = "value", rename_all = "snake_case")]
 pub enum Reply {
     Done,
@@ -408,6 +633,17 @@ pub enum Reply {
         #[serde(default)]
         preserved: Option<String>,
     },
+    Files(FileAnswer),
+    WorkingTree(Box<WorkingTree>),
+    Versions(Box<Versions>),
+    ChangeSet(Box<ChangeSet>),
+    Log(Vec<Commit>),
+    Digest(Digest),
+    Branches(Vec<Branch>),
+    PullRequest(PullAnswer),
+    PullDraft(PullDraft),
+    Classes(ClassAnswer),
+    Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),
     Runs(Vec<Run>),

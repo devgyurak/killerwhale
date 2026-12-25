@@ -1,15 +1,22 @@
 //! Works on repositories through the user's git binary.
 
 mod converted;
+mod github;
 mod ignored;
+mod program;
 mod run;
 mod snapshot;
+mod source_control;
+mod sources;
+mod stamp;
 
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+pub use github::GitHub;
 use ignored::{Ignored, Kept, Seen};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};
 use kw_core::archive::{Archive, Snapshot};
@@ -18,6 +25,7 @@ use kw_core::git::{ChangeKind, ListedWorktree, Status, parse_status, parse_workt
 use kw_core::path::CanonicalPath;
 use kw_core::removal::Known;
 use run::{Invocation, Output};
+pub use sources::{SourceFile, Version};
 
 /// Tried in order when the remote default branch is unknown. Source: Orca src/shared/git/refs/git-default-base-ref.ts
 const BASE_CANDIDATES: &[&str] =
@@ -27,13 +35,15 @@ const OPERATION_FILES: &[&str] =
 
 pub struct SystemGit {
     program: OsString,
+    /// Git without the go-between of macOS, for what only reads.
+    direct: OnceLock<Option<PathBuf>>,
     env: Vec<(String, OsString)>,
     write_limit: Duration,
 }
 
 impl Default for SystemGit {
     fn default() -> Self {
-        Self { program: "git".into(), env: Vec::new(), write_limit: run::WRITE_TIMEOUT }
+        Self { program: "git".into(), direct: OnceLock::new(), env: Vec::new(), write_limit: run::WRITE_TIMEOUT }
     }
 }
 
@@ -57,6 +67,24 @@ fn real(path: &Path) -> Result<CanonicalPath, GitError> {
         |e: String| GitError::Failed { command: "rev-parse".into(), message: format!("{}: {e}", path.display()) };
     CanonicalPath::new(std::fs::canonicalize(path).map_err(|e| failed(e.to_string()))?)
         .map_err(|e| failed(e.to_string()))
+}
+
+/// Folders around a place in a working tree.
+struct Around {
+    toplevel: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+}
+
+/// Reads four lines: whether it is in a working tree, then the folders. None when there are more, because a name can
+/// hold a line break.
+fn parse_around(output: &[u8]) -> Option<Around> {
+    let lines: Vec<_> = output.strip_suffix(b"\n")?.split(|byte| *byte == b'\n').collect();
+    let [b"true", folders @ ..] = lines.as_slice() else { return None };
+    let folders: Vec<_> = folders.iter().map(|line| record_path(line)).collect();
+    let [toplevel, git_dir, common_dir] = <[PathBuf; 3]>::try_from(folders).ok()?;
+    let is_whole = [&toplevel, &git_dir, &common_dir].iter().all(|folder| folder.is_absolute());
+    is_whole.then_some(Around { toplevel, git_dir, common_dir })
 }
 
 /// Is it certain that another repository, or another worktree, has the folder of a worktree by now? `common` is the folder
@@ -103,11 +131,18 @@ impl SystemGit {
     }
 
     fn call(&self, call: Invocation<'_>) -> Result<Output, GitError> {
-        run::run(&self.program, &self.env, self.write_limit, call)
+        let direct = if call.writes {
+            None
+        } else {
+            // The developer tools may have been removed or moved meanwhile.
+            let known = self.direct.get_or_init(|| program::behind_go_between(&self.env));
+            known.as_ref().filter(|git| program::is_program(git))
+        };
+        run::run(direct.map_or(&self.program, |git| git.as_os_str()), &self.env, self.write_limit, call)
     }
 
     fn ok(&self, call: Invocation<'_>) -> Result<Vec<u8>, GitError> {
-        let command = call.args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        let command = call.name();
         let output = self.call(call)?;
         if output.success { Ok(output.stdout) } else { Err(GitError::Failed { command, message: output.stderr }) }
     }
@@ -133,17 +168,42 @@ impl SystemGit {
         self.ok(Invocation::read(dir, &common)).map(|out| output_path(&out))
     }
 
-    /// The root of this folder's working tree if it is the main one. For submodules and separated git
-    /// directories the first path of `worktree list` is the git directory, not the working tree.
-    fn main_toplevel(&self, dir: &Path) -> Result<Option<CanonicalPath>, GitError> {
-        let inside = self.ok(Invocation::read(dir, &["rev-parse", "--is-inside-work-tree"]))?;
-        if text(&inside) != "true" {
-            return Ok(None);
+    /// All of it with one question, because each takes much longer to start than to answer. None outside of a working tree
+    /// and whenever something is unusual, for which the questions are asked one by one.
+    fn around(&self, dir: &Path) -> Option<Around> {
+        let folders = ["--show-toplevel", "--absolute-git-dir", "--git-common-dir"];
+        let call = Invocation::read(dir, &["rev-parse", "--is-inside-work-tree", "--path-format=absolute"]);
+        parse_around(&self.ok(call.args(&folders)).ok()?)
+    }
+
+    /// None in a repository without a working tree.
+    fn toplevel_or_reason(&self, dir: &Path) -> Result<Option<CanonicalPath>, GitError> {
+        let output = self.call(Invocation::read(dir, &["rev-parse", "--is-inside-work-tree"]))?;
+        if !output.success {
+            // A repository refused for its owner (dubious ownership) is not the same as no repository.
+            return Err(if output.stderr.contains("not a git repository") {
+                GitError::NotARepository(dir.to_path_buf())
+            } else {
+                GitError::Failed { command: "rev-parse".into(), message: output.stderr }
+            });
         }
-        if real(&self.common_dir(dir)?)? != real(&self.git_dir(dir)?)? {
+        if text(&output.stdout) != "true" {
             return Ok(None);
         }
         real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?)).map(Some)
+    }
+
+    /// Root of the working tree, folder of the repository, and whether that working tree is the main one.
+    fn place_of(&self, dir: &Path) -> Result<(Option<CanonicalPath>, CanonicalPath, bool), GitError> {
+        if let Some(around) = self.around(dir) {
+            let common_dir = real(&around.common_dir)?;
+            let is_main = common_dir == real(&around.git_dir)?;
+            return Ok((Some(real(&around.toplevel)?), common_dir, is_main));
+        }
+        let toplevel = self.toplevel_or_reason(dir)?;
+        let common_dir = real(&self.common_dir(dir)?)?;
+        let is_main = toplevel.is_some() && common_dir == real(&self.git_dir(dir)?)?;
+        Ok((toplevel, common_dir, is_main))
     }
 
     /// `listed` is what git lists first. For a submodule or a separated git directory that is the git directory.
@@ -168,6 +228,18 @@ impl SystemGit {
     fn count(&self, dir: &Path, args: &[&str]) -> Known<u32> {
         let output = self.ok(Invocation::read(dir, args));
         output.ok().and_then(|o| text(&o).parse().ok()).map_or(Known::Unknown, Known::Yes)
+    }
+
+    /// The remotes with the addresses that `git remote -v` marks with `kind`. Not from the settings directly: they may
+    /// contain names for the beginning of an address.
+    fn addresses(&self, repo: &CanonicalPath, kind: &str) -> Result<Vec<Remote>, GitError> {
+        let output = self.ok(Invocation::read(repo.as_path(), &["remote", "-v"]))?;
+        let remote = |line: &str| {
+            let (name, rest) = line.split_once('\t')?;
+            let (url, _) = rest.split_once(kind)?;
+            Some(Remote { name: name.to_owned(), url: url.to_owned() })
+        };
+        Ok(text(&output).lines().filter_map(remote).collect())
     }
 
     fn symbolic_ref(&self, dir: &Path, name: &str) -> Result<Option<String>, GitError> {
@@ -591,29 +663,14 @@ fn has_modules(git_dir: &Path) -> std::io::Result<bool> {
 impl Git for SystemGit {
     fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError> {
         let dir = dir.as_path();
-        let output = self.call(Invocation::read(dir, &["rev-parse", "--is-inside-work-tree"]))?;
-        if !output.success {
-            // A repository refused for its owner (dubious ownership) is not the same as no repository.
-            return Err(if output.stderr.contains("not a git repository") {
-                GitError::NotARepository(dir.to_path_buf())
-            } else {
-                GitError::Failed { command: "rev-parse".into(), message: output.stderr }
-            });
-        }
-        let toplevel = if text(&output.stdout) == "true" {
-            Some(real(&output_path(&self.ok(Invocation::read(dir, &["rev-parse", "--show-toplevel"]))?))?)
+        let (toplevel, common_dir, is_main) = self.place_of(dir)?;
+        let main_root = if is_main {
+            toplevel.clone()
         } else {
-            None
-        };
-        let common_dir = real(&self.common_dir(dir)?)?;
-        let main_root = match &toplevel {
-            Some(root) if common_dir == real(&self.git_dir(dir)?)? => Some(root.clone()),
-            _ => {
-                let list =
-                    parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
-                let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
-                self.main_root(&real(&first.path)?, first.bare)?
-            }
+            let list =
+                parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
+            let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
+            self.main_root(&real(&first.path)?, first.bare)?
         };
         Ok(RepoLocation { toplevel, main_root, common_dir })
     }
@@ -625,10 +682,11 @@ impl Git for SystemGit {
             // There is always the main one.
             return Err(GitError::Failed { command: "worktree".into(), message: "no worktrees were listed".into() });
         }
-        if let (Some(root), Some(first)) = (self.main_toplevel(repo.as_path())?, list.first_mut()) {
+        // For submodules and separated git directories the first path is the git directory, not the working tree.
+        let (root, common, is_main) = self.place_of(repo.as_path())?;
+        if let (Some(root), Some(first), true) = (root, list.first_mut(), is_main) {
             first.path = root.as_path().to_path_buf();
         }
-        let common = real(&self.common_dir(repo.as_path())?)?;
         for listed in list.iter_mut().skip(1) {
             // git only looks whether there is a `.git` at all.
             listed.prunable |= is_replaced(&listed.path, common.as_path());
@@ -641,6 +699,10 @@ impl Git for SystemGit {
             }
         }
         Ok(list)
+    }
+
+    fn stamp(&self, repo: &CanonicalPath) -> Option<u64> {
+        stamp::stamp(repo.as_path())
     }
 
     fn status(&self, worktree: &CanonicalPath) -> Result<Status, GitError> {
@@ -671,14 +733,7 @@ impl Git for SystemGit {
     }
 
     fn remotes(&self, repo: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
-        // Not from the settings directly: they may contain names for the beginning of an address.
-        let output = self.ok(Invocation::read(repo.as_path(), &["remote", "-v"]))?;
-        let remote = |line: &str| {
-            let (name, rest) = line.split_once('\t')?;
-            let (url, _) = rest.split_once(" (fetch)")?;
-            Some(Remote { name: name.to_owned(), url: url.to_owned() })
-        };
-        Ok(text(&output).lines().filter_map(remote).collect())
+        self.addresses(repo, " (fetch)")
     }
 
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {
@@ -821,5 +876,33 @@ impl Git for SystemGit {
 
     fn delete_ref(&self, repo: &CanonicalPath, name: &str) -> Result<(), GitError> {
         self.ok(Invocation::write(repo.as_path(), &["update-ref", "-d", name])).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_answer_with_a_line_break_in_a_name_or_an_old_git_when_reading_then_nothing_is_guessed() {
+        // Given
+        let whole = b"true\n/w/app\n/w/app/.git/worktrees/fix\n/w/app/.git\n";
+        let broken: [&[u8]; 5] = [
+            b"true\n/w/a\npp\n/w/a\npp/.git\n/w/a\npp/.git\n",
+            b"true\n/w/app\n\n/w/app\n/.git\n/w/app\n/.git\n",
+            b"true\n--path-format=absolute\n/w/app\n/w/app/.git\n.git\n",
+            b"true\n/w/app\n/w/app/.git\n.git\n",
+            b"false\n/w/app\n/w/app/.git\n/w/app/.git\n",
+        ];
+
+        // When
+        let around = parse_around(whole).unwrap();
+        let guessed = broken.map(|output| parse_around(output).is_some());
+
+        // Then
+        assert_eq!(around.toplevel, Path::new("/w/app"));
+        assert_eq!(around.git_dir, Path::new("/w/app/.git/worktrees/fix"));
+        assert_eq!(around.common_dir, Path::new("/w/app/.git"));
+        assert_eq!(guessed, [false; 5]);
     }
 }

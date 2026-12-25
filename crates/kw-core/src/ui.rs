@@ -1,13 +1,19 @@
 //! What the window looked like, so that it comes back the same.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::agent::AgentKind;
+use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
+use crate::notes::Note;
+use crate::path::FileName;
+use crate::text::Form;
 
 /// In logical pixels. The window may be on a screen that is gone by now, so whoever opens it has to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +22,136 @@ pub struct Bounds {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+/// How changes are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewStyle {
+    /// Both versions next to each other, and not in one column.
+    pub is_split: bool,
+    pub wraps: bool,
+    /// Also lines that differ only in the space around them.
+    pub shows_whitespace: bool,
+    /// A diagram of the changed classes instead of the lines.
+    pub shows_classes: bool,
+}
+
+/// What the panel on the right shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Files,
+    Search,
+    Changes,
+}
+
+/// How files are edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditStyle {
+    /// Long lines go on in the next row.
+    pub wraps: bool,
+    /// Files are saved without being asked, soon after the last key.
+    pub saves_alone: bool,
+    /// Language servers and linters look at open files. Some of them run code of the project for that.
+    pub asks_servers: bool,
+}
+
+impl Default for EditStyle {
+    fn default() -> Self {
+        Self { wraps: true, saves_alone: false, asks_servers: true }
+    }
+}
+
+/// What the user has changed about the terminals in this window. The rest is as their Ghostty has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalLook {
+    /// Red, green, and blue.
+    #[serde(deserialize_with = "or_none")]
+    pub background: Option<[u8; 3]>,
+    /// Name of a theme of Ghostty.
+    #[serde(deserialize_with = "or_none")]
+    pub theme: Option<String>,
+    /// How much larger the letters are, in points. Smaller when negative.
+    #[serde(deserialize_with = "or_none")]
+    pub larger: i8,
+}
+
+/// What a new worktree starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartsWith {
+    Terminal,
+    Agent(AgentKind),
+}
+
+/// The questions a new user is asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirstSteps {
+    /// How many were answered. The others are asked the next time.
+    pub done: usize,
+    pub are_over: bool,
+}
+
+/// Text that was typed and not saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub path: FileName,
+    pub text: String,
+    pub form: Form,
+    /// Of the file that was changed. Somebody else may have written it since.
+    pub over: u64,
+}
+
+/// What the user does with the files of a workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesUi {
+    /// Folders whose content is shown.
+    #[serde(deserialize_with = "or_none")]
+    pub expanded: BTreeSet<FileName>,
+    /// Files that were opened, the newest first.
+    #[serde(deserialize_with = "or_none")]
+    pub recent: Vec<FileName>,
+    #[serde(deserialize_with = "readable_ones")]
+    pub drafts: Vec<Draft>,
+}
+
+const MOST_RECENT: usize = 100;
+
+impl FilesUi {
+    pub fn opened(&mut self, file: &FileName) {
+        self.recent.retain(|own| own != file);
+        self.recent.insert(0, file.clone());
+        self.recent.truncate(MOST_RECENT);
+    }
+
+    pub fn draft(&self, path: &Path) -> Option<&Draft> {
+        self.drafts.iter().find(|draft| draft.path.0 == path)
+    }
+
+    /// Keeps this text in the place of an older one of the same file.
+    pub fn keep_draft(&mut self, draft: Draft) {
+        self.drop_draft(&draft.path.0);
+        self.drafts.push(draft);
+    }
+
+    pub fn drop_draft(&mut self, path: &Path) {
+        self.drafts.retain(|draft| draft.path.0 != path);
+    }
+
+    /// Something was moved, and everything that is known about it goes along.
+    pub fn follow_move(&mut self, from: &Path, to: &Path) {
+        let follow = |file: FileName| moved(&file.0, from, to).map_or(file, FileName);
+        self.expanded = std::mem::take(&mut self.expanded).into_iter().map(follow).collect();
+        self.recent = std::mem::take(&mut self.recent).into_iter().map(follow).collect();
+        for draft in &mut self.drafts {
+            draft.path = follow(draft.path.clone());
+        }
+    }
 }
 
 /// Every field may be missing: an older or newer version may have written it.
@@ -41,11 +177,40 @@ pub struct Ui {
     pub sidebar_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]
     pub bounds: Option<Bounds>,
+    #[serde(deserialize_with = "or_none")]
+    pub review: ReviewStyle,
+    #[serde(deserialize_with = "or_none")]
+    pub side: Option<Side>,
+    #[serde(deserialize_with = "or_none")]
+    pub side_width: Option<u32>,
+    #[serde(deserialize_with = "or_none")]
+    pub edit: EditStyle,
+    #[serde(deserialize_with = "readable")]
+    pub files: BTreeMap<WorkspaceId, FilesUi>,
+    #[serde(deserialize_with = "or_none")]
+    pub terminal: TerminalLook,
+    /// None: the user has not chosen, and gets a terminal.
+    #[serde(deserialize_with = "or_none")]
+    pub starts_with: Option<StartsWith>,
+    #[serde(deserialize_with = "or_none")]
+    pub first_steps: FirstSteps,
+    /// Commit messages that are not finished.
+    #[serde(deserialize_with = "readable")]
+    pub messages: BTreeMap<WorkspaceId, String>,
+    /// Remarks that no agent has got yet.
+    #[serde(deserialize_with = "readable")]
+    pub notes: BTreeMap<WorkspaceId, Vec<Note>>,
 }
 
 /// What another version has written in another way is as if it were not there, and the rest stays.
 fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
+}
+
+/// The same for every entry of a list by itself.
+fn readable_ones<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let all: Vec<Value> = or_none(from)?;
+    Ok(all.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
 }
 
 /// The same for every workspace by itself.
@@ -81,6 +246,9 @@ impl Ui {
     /// Forgets the layouts of workspaces that nothing can bring back.
     pub fn keep(&mut self, known: &BTreeSet<WorkspaceId>) {
         self.layouts.retain(|id, _| known.contains(id));
+        self.messages.retain(|id, _| known.contains(id));
+        self.notes.retain(|id, _| known.contains(id));
+        self.files.retain(|id, _| known.contains(id));
         self.selected.take_if(|id| !known.contains(id));
     }
 }
@@ -130,6 +298,65 @@ mod tests {
         // Then
         assert_eq!((count, layout.tabs().count()), (layouts, 3));
         assert_eq!(layout.current().map(|tab| &tab.content), Some(&Content::Agents));
+    }
+
+    #[test]
+    fn given_files_in_use_when_their_folder_is_moved_then_everything_goes_along() {
+        // Given
+        let name = |path: &str| FileName(path.into());
+        let draft = |path: &str| Draft { path: name(path), text: "x".into(), form: Form::default(), over: 1 };
+        let mut files = FilesUi {
+            expanded: BTreeSet::from([name("src"), name("src/web"), name("srcs")]),
+            recent: vec![name("src/web/a.ts"), name("b.ts")],
+            drafts: vec![draft("src/web/a.ts"), draft("srcs/c.ts")],
+        };
+
+        // When
+        files.follow_move(Path::new("src"), Path::new("lib/src"));
+
+        // Then
+        let expected = FilesUi {
+            expanded: BTreeSet::from([name("lib/src"), name("lib/src/web"), name("srcs")]),
+            recent: vec![name("lib/src/web/a.ts"), name("b.ts")],
+            drafts: vec![draft("lib/src/web/a.ts"), draft("srcs/c.ts")],
+        };
+        assert_eq!(files, expected);
+    }
+
+    #[test]
+    fn given_drafts_when_storing_and_reading_the_window_then_not_one_letter_is_lost() {
+        // Given
+        let (id, path) = (WorkspaceId::new("ws_1"), FileName("src/a b.rs".into()));
+        let form = Form { bom: true, crlf: true };
+        let mut ui = Ui::default();
+        let files = ui.files.entry(id).or_default();
+        files.keep_draft(Draft { path: path.clone(), text: "old".into(), form, over: 0 });
+        files.keep_draft(Draft { path, text: "\tone\n\u{0}\u{1f40b}\n".into(), form, over: u64::MAX });
+
+        // When
+        let read = Ui::read(&serde_json::to_string(&ui).unwrap());
+
+        // Then
+        assert_eq!(read, ui);
+        assert_eq!(read.files.values().map(|files| files.drafts.len()).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn given_one_draft_of_another_version_when_reading_the_window_then_the_other_drafts_are_there() {
+        // Given
+        let (id, path) = (WorkspaceId::new("ws_1"), FileName("a.rs".into()));
+        let draft = Draft { path, text: "mine".into(), form: Form::default(), over: 1 };
+        let own = serde_json::to_string(&draft).unwrap();
+        let json = format!(
+            r#"{{"files":{{"ws_1":{{"recent":"all","drafts":[{{"hologram":1}},{own}]}}}},"side":"moon","edit":7}}"#
+        );
+
+        // When
+        let read = Ui::read(&json);
+
+        // Then
+        assert_eq!(read.files[&id].drafts, [draft]);
+        assert_eq!((read.side, read.edit.wraps), (None, true));
     }
 
     #[test]

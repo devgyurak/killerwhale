@@ -10,333 +10,31 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use gpui::{
-    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
-};
-use gpui_component::Root;
-use kw_app::api::{Failure, FailureKind, Reply, Request, State, StreamEvent};
+use gpui::MouseButton;
+use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
-use kw_core::id::SessionId;
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::{Content, Tab};
+use kw_core::notes::Note;
+use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
-use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
+use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
-use kw_core::ui::Ui;
+use kw_core::ui::{Draft, FilesUi, FirstSteps, TerminalLook, Ui};
 use kw_gui::faces::Faces;
-use kw_gui::ghostty::{Color, Settings};
+use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
+use kw_gui::links::Target;
+use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::pane::Link;
-use kw_gui::shell::{NextDecision, Shell, bindings};
-use kw_gui::store::{Connection, Store, now};
+use kw_gui::shell::NextDecision;
+use kw_gui::store::{Connection, now};
+use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::{FakeDaemon, application, shot, wait_for};
-
-struct Desk {
-    cx: HeadlessAppContext,
-    window: WindowHandle<Root>,
-    store: Entity<Store>,
-    shell: Entity<Shell>,
-    daemon: Arc<FakeDaemon>,
-    states: mpsc::Sender<State>,
-}
-
-fn session(id: &str, workspace: &str, dir: &str, title: &str) -> Value {
-    json!({
-        "id": id, "workspace": workspace, "start_dir": dir, "cwd": dir, "command": [], "name": null, "title": title,
-        "size": {"cols": 60, "rows": 12}, "started_at": now(), "state": "running",
-    })
-}
-
-fn state(value: Value) -> State {
-    serde_json::from_value(value).unwrap()
-}
-
-/// Two projects with worktrees, agents in several states, and an agent with subagents.
-fn busy() -> Value {
-    let agent = |id: &str, kind: &str, session: &str, workspace: &str, task: &str, activity: Value, crew: Value| {
-        json!({
-            "id": id, "kind": kind, "session": session, "workspace": workspace, "cwd": "/code/shop/packages/web",
-            "conversation": null, "pid": 1, "task": task, "started_at": now() - 600_000, "ended_at": null, "crew": crew,
-            "status": {"activity": activity, "source": "hook", "since": now() - 120_000, "seen": false, "updated": now()},
-        })
-    };
-    let member = |id: &str, parent: Value, kind: &str, task: &str| {
-        json!({
-            "id": id, "parent": parent, "kind": kind, "task": task, "workspace": null, "cwd": null,
-            "started_at": now() - 90_000, "ended_at": null,
-        })
-    };
-    let workspace = |id: &str, project: &str, path: &str, name: &str, is_main: bool| {
-        json!({
-            "id": id, "project": project, "path": path, "name": name, "branch": name, "head": null, "is_main": is_main,
-            "locked": false, "present": true, "ignores_case": true, "created_by_us": true, "base_ref": null,
-            "port_base": 41000, "pinned": false, "note": "", "created_at": now(),
-        })
-    };
-    json!({
-        "projects": [
-            {"id": "pr_1", "name": "shop", "root": "/code/shop", "kind": "git", "start_dir": null, "added_at": now()},
-            {"id": "pr_2", "name": "notes", "root": "/code/notes", "kind": "git", "start_dir": null, "added_at": now()},
-        ],
-        "workspaces": [
-            workspace("ws_1", "pr_1", "/code/shop", "main", true),
-            workspace("ws_2", "pr_1", "/code/shop-fix-login", "fix-login", false),
-            workspace("ws_3", "pr_1", "/code/shop-checkout", "checkout", false),
-            workspace("ws_4", "pr_2", "/code/notes", "main", true),
-        ],
-        "archives": [],
-        "sessions": [
-            session("se_1", "ws_2", "/code/shop-fix-login/packages/web", "zsh"),
-            session("se_2", "ws_2", "/code/shop-fix-login", "npm run dev"),
-            session("se_3", "ws_3", "/code/shop-checkout", "codex"),
-            session("se_4", "ws_4", "/code/notes", "claude"),
-        ],
-        "agents": [
-            agent("ag_1", "claude", "se_1", "ws_2", "Fix the login redirect", json!("working"), json!([
-                member("a", json!("agent"), "Explore", "Find the redirect"),
-                member("b", json!({"subagent": "a"}), "Explore", "Read the router"),
-                member("c", json!("unknown"), "code-reviewer", "Check the change"),
-            ])),
-            agent("ag_2", "codex", "se_3", "ws_3", "Port the checkout", json!({"needs_you": "permission"}), json!([])),
-            agent("ag_3", "claude", "se_4", "ws_4", "Sort the notes", json!({"done": "completed"}), json!([])),
-        ],
-    })
-}
-
-fn desk(ui: Ui, value: Value) -> Desk {
-    let reply = move |request: &Request| matches!(request, Request::Ui).then(|| Ok(Reply::Ui(Box::new(ui.clone()))));
-    let mut desk = opening(reply, value, |_| {});
-    let store = desk.store.clone();
-    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
-    desk
-}
-
-/// A window that may not know yet how it looked.
-fn opening(
-    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
-    value: Value,
-    before: impl FnOnce(&FakeDaemon),
-) -> Desk {
-    let (daemon, states) = FakeDaemon::new();
-    *daemon.answer.lock().unwrap() = Some(Box::new(answer));
-    before(&daemon);
-    let screen =
-        "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
-    daemon.screens.lock().unwrap().insert(SessionId::new("se_1"), screen.to_owned());
-    let mut cx = application();
-    let backend = daemon.clone();
-    let (mut store, mut own_shell) = (None, None);
-    let settings = Settings { background: Some(Color(23, 22, 20)), ..Settings::default() };
-    let window = cx.open_window(size(px(1180.0), px(720.0)), |window, cx| {
-        gpui_component::init(cx);
-        cx.bind_keys(bindings());
-        let own = cx.new(|cx| Store::new(backend, cx));
-        store = Some(own.clone());
-        let shell = cx.new(|cx| Shell::new(own, settings, window, cx));
-        own_shell = Some(shell.clone());
-        cx.new(|cx| Root::new(shell, window, cx))
-    });
-    let (window, store, shell) = (window.unwrap(), store.unwrap(), own_shell.unwrap());
-    states.send(state(value)).unwrap();
-    Desk { cx, window, store, shell, daemon, states }
-}
-
-impl Desk {
-    /// The keys differ between macOS and the others.
-    fn press(&mut self, mac: &'static str, other: &'static str) {
-        let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { mac } else { other }).unwrap();
-        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
-        self.cx.run_until_parked();
-    }
-
-    fn does(&mut self, action: impl Action) {
-        self.cx
-            .update_window(self.window.into(), |_, window, cx| window.dispatch_action(Box::new(action), cx))
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
-    /// The clock of a window without a screen stands still.
-    fn pass(&mut self, milliseconds: u64) {
-        self.cx.advance_clock(std::time::Duration::from_millis(milliseconds));
-        self.cx.run_until_parked();
-    }
-
-    /// From the top left corner of the window.
-    fn click(&mut self, button: MouseButton, x: f32, y: f32) {
-        self.cx
-            .update_window(self.window.into(), |_, window, cx| {
-                let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
-                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-                let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
-                window.dispatch_event(PlatformInput::MouseDown(down), cx);
-                window.dispatch_event(PlatformInput::MouseUp(up), cx);
-            })
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
-    /// Carries what is at one place to another one.
-    fn drag(&mut self, from: (f32, f32), to: (f32, f32), name: &str) {
-        let place = |(x, y): (f32, f32)| point(px(x), px(y));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        let moved =
-            |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
-        let position = place(from);
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
-        let near = place((from.0 + 6.0, from.1 + 6.0));
-        for event in [PlatformInput::MouseDown(down), moved(near), moved(place(to)), moved(place(to))] {
-            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
-            self.cx.run_until_parked();
-        }
-        shot(&mut self.cx, self.window.into(), name);
-        self.cx
-            .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
-    /// The projects of each group, as the sidebar shows them.
-    fn shelves(&self) -> Vec<(String, Vec<String>)> {
-        self.store.read_with(&self.cx, |store, _| {
-            let shelves = store.shelves().into_iter();
-            let names = |projects: Vec<&Project>| projects.into_iter().map(|p| p.name.clone()).collect();
-            shelves.map(|shelf| (shelf.name.unwrap_or_default().to_owned(), names(shelf.projects))).collect()
-        })
-    }
-
-    /// The tabs of each part of the window.
-    fn parts(&self) -> Vec<Vec<String>> {
-        let name = |tab: &Tab| match &tab.content {
-            Content::Terminal(session) => session.to_string(),
-            Content::Agents => "agents".to_owned(),
-        };
-        self.store.read_with(&self.cx, |store, _| {
-            store.layout().unwrap().groups().iter().map(|group| group.tabs.iter().map(name).collect()).collect()
-        })
-    }
-
-    /// Chooses the nth entry of the menu that a right click opens.
-    fn choose(&mut self, x: f32, y: f32, nth: usize) {
-        self.click(MouseButton::Right, x, y);
-        for _ in 0..nth {
-            self.press("down", "down");
-        }
-        self.press("enter", "enter");
-    }
-
-    fn write(&mut self, text: &str) {
-        for letter in text.chars() {
-            let text = letter.to_string();
-            let keystroke = Keystroke { key: text.clone(), key_char: Some(text), ..Keystroke::default() };
-            self.cx
-                .update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx))
-                .unwrap();
-        }
-        self.cx.run_until_parked();
-    }
-
-    fn opened(&mut self, session: &str) {
-        let daemon = self.daemon.clone();
-        wait_for(&mut self.cx, session, |_| daemon.times_opened(session) > 0);
-        self.cx.run_until_parked();
-    }
-
-    /// The daemon answers this way. What it does not say is done without an answer.
-    fn answers(&self, answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static) {
-        *self.daemon.answer.lock().unwrap() = Some(Box::new(answer));
-    }
-
-    /// The next terminal gets this id.
-    fn starts(&self, id: &'static str) {
-        let new: Session = serde_json::from_value(session(id, "ws_2", "/code/shop", id)).unwrap();
-        self.answers(move |request| {
-            matches!(request, Request::CreateSession(_)).then(|| Ok(Reply::Session(new.clone())))
-        });
-    }
-
-    /// The daemon tells its new state, and the window has it.
-    fn learns(&mut self, value: Value) {
-        let new = state(value);
-        self.states.send(new.clone()).unwrap();
-        let store = self.store.clone();
-        wait_for(&mut self.cx, "the new state", |cx| store.read_with(cx, |store, _| store.state == new));
-        self.cx.run_until_parked();
-    }
-
-    /// The window has heard that the program of a terminal is over.
-    fn ends(&mut self, session: &str) {
-        let (shell, session) = (self.shell.clone(), SessionId::new(session));
-        wait_for(&mut self.cx, "the end", |cx| {
-            shell.read_with(cx, |shell, cx| matches!(shell.link_of(&session, cx), Some(Link::Ended(_))))
-        });
-    }
-
-    /// A dialog has everything it shows.
-    fn is_asked(&mut self) {
-        let shell = self.shell.clone();
-        wait_for(&mut self.cx, "a dialog", |cx| shell.read_with(cx, |shell, _| shell.is_asking()));
-    }
-
-    /// Everything the window has asked for until now has arrived at the daemon, to see that something was not asked for.
-    fn settle(&mut self) {
-        let marks = |daemon: &FakeDaemon| {
-            let requests = daemon.requests.lock().unwrap();
-            requests.iter().filter(|request| matches!(request, Request::State)).count()
-        };
-        let before = marks(&self.daemon);
-        self.store.update(&mut self.cx, |store, cx| store.ask(Request::State, cx));
-        let daemon = self.daemon.clone();
-        wait_for(&mut self.cx, "the mark", |_| marks(&daemon) > before);
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
-        wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
-    }
-
-    fn selected(&self) -> String {
-        self.store.read_with(&self.cx, |store, _| store.selected().unwrap().id.to_string())
-    }
-
-    fn tabs(&self) -> Vec<String> {
-        let name = |tab: &Tab| match &tab.content {
-            Content::Terminal(session) => session.to_string(),
-            Content::Agents => "agents".to_owned(),
-        };
-        let mut tabs: Vec<_> =
-            self.store.read_with(&self.cx, |store, _| store.layout().unwrap().tabs().map(name).collect());
-        tabs.sort();
-        tabs
-    }
-
-    fn asked(&mut self, what: &str, wanted: impl Fn(&Request) -> bool) {
-        let daemon = self.daemon.clone();
-        wait_for(&mut self.cx, what, |_| daemon.asked(&wanted));
-    }
-}
-
-fn facts() -> RemovalFacts {
-    let (none, no) = (Known::Yes(0), Known::Yes(false));
-    RemovalFacts {
-        is_main: false,
-        is_folder_project: false,
-        locked: false,
-        missing: false,
-        contains_other_worktree: false,
-        live_sessions: Known::Yes(1),
-        outside_programs: none,
-        uncommitted: Known::Yes(4),
-        orphan_commits: none,
-        unpushed_commits: none,
-        ignored_files: none,
-        operation_in_progress: no,
-        submodules: no,
-        hidden_changes: no,
-    }
-}
+use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
+use support::{shot, wait_for};
 
 fn creates(request: &Request, wanted: &str, called: &str) -> bool {
     matches!(request, Request::CreateWorktree { name, project, base: None, .. }
@@ -448,7 +146,7 @@ fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
     picture
         .enumerate_pixels()
-        .any(|(x, y, color)| x < width / 5 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
+        .any(|(x, y, color)| x > width / 2 && y > height - 46 && color[0] > 165 && color[1] < 60 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -469,10 +167,6 @@ fn plan(request: &Request) -> Option<Result<Reply, Failure>> {
 
 fn removes(request: &Request, place: &str) -> bool {
     matches!(request, Request::RemoveWorktree { path, .. } if path == Path::new(place))
-}
-
-fn selected(id: &str) -> Ui {
-    Ui { selected: Some(kw_core::id::WorkspaceId::new(id)), ..Ui::default() }
 }
 
 #[test]
@@ -546,7 +240,7 @@ fn given_name_when_creating_a_worktree_then_it_is_shown_with_a_terminal() {
     desk.opened("se_9");
 
     // Then
-    assert!(desk.daemon.asked(|request| creates(request, "pr_1", "tidy up")));
+    desk.asked("a worktree", |request| creates(request, "pr_1", "tidy up"));
     assert_eq!(desk.selected(), "ws_9");
 }
 
@@ -626,7 +320,7 @@ fn given_agents_that_wait_when_pressing_the_key_for_the_next_then_the_question_c
 
     // Then
     assert_eq!([first, second, desk.selected()], ["ws_3", "ws_4", "ws_2"].map(str::to_owned));
-    assert!(desk.daemon.asked(|request| sees(request, "ag_3")));
+    desk.asked("has seen the agent", |request| sees(request, "ag_3"));
 }
 
 #[test]
@@ -972,7 +666,7 @@ fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
-    let shell = desk.shell.clone();
+    let shell = desk.shell().clone();
 
     // When
     desk.cx
@@ -990,7 +684,8 @@ fn given_notification_when_clicking_on_it_then_its_agent_is_shown() {
 fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status_bar() {
     // Given
     let mut value = busy();
-    let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now()});
+    let window =
+        |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now() + 178_000_000});
     value["limits"] = json!([
         {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
         {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
@@ -1008,6 +703,118 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
 
     // Then
     assert_eq!((warns(&with), warns(&without)), (true, false));
+}
+
+/// The button beside the limits.
+const REFRESH: (f32, f32) = (1045.0, 708.0);
+
+/// How often the limits were asked for, once a later request has arrived.
+fn questions(desk: &mut Desk) -> usize {
+    desk.click(MouseButton::Left, 1130.0, 708.0);
+    desk.asked("the later one", |request| matches!(request, Request::StayAwake { .. }));
+    desk.daemon.count(|request| matches!(request, Request::RefreshLimits))
+}
+
+#[test]
+fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_asked_once() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let before = shot(&mut desk.cx, desk.window.into(), "refresh");
+
+    // When
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
+
+    // Then
+    desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
+    assert_eq!(questions(&mut desk), 1);
+    let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
+    let button = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 2070, 1396, 40, 40).to_image();
+    assert!(button(&before) != button(&after), "it looks the same as before");
+}
+
+#[rstest]
+#[case::asked_by_another_window(20_000, 0)]
+#[case::long_ago(-1_000, 1)]
+#[case::clock_that_was_set_back(3_600_000, 1)]
+fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_after_that(
+    #[case] left: i64,
+    #[case] expected: usize,
+) {
+    // Given
+    let mut value = busy();
+    value["limits_held_until"] = json!(now().saturating_add_signed(left));
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+
+    // When
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
+
+    // Then
+    assert_eq!(questions(&mut desk), expected);
+}
+
+#[test]
+fn given_agent_that_does_not_tell_when_looking_then_its_icon_stands_in_the_status_bar() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let without = shot(&mut desk.cx, desk.window.into(), "untold-none");
+    let mut value = busy();
+    value["untold_limits"] = json!([{"kind": "gemini", "why": "it does not tell other programs"}]);
+
+    // When
+    desk.learns(value);
+
+    // Then
+    let with = shot(&mut desk.cx, desk.window.into(), "untold");
+    let beside_the_button =
+        |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 1800, 1396, 230, 40).to_image();
+    assert!(beside_the_button(with) != beside_the_button(without));
+}
+
+/// Nearly used up, until this time.
+fn used_until(resets_at: u64) -> Value {
+    let mut value = busy();
+    let window = json!({"minutes": 10_080, "used_percent": 92, "resets_at": resets_at});
+    value["limits"] = json!([{"kind": "claude", "windows": [window], "plan": null, "updated": now()}]);
+    value["agents"][1]["status"]["activity"] = json!("working");
+    value
+}
+
+#[test]
+fn given_plan_that_has_reset_since_the_last_report_when_looking_then_it_is_shown_as_unused() {
+    // Given
+    let values = [now() + 7_200_000, now()].map(used_until);
+
+    // When
+    let warned = values.map(|value| {
+        let mut desk = desk(selected("ws_2"), value);
+        desk.opened("se_1");
+        warns(&shot(&mut desk.cx, desk.window.into(), "limit-reset"))
+    });
+
+    // Then
+    assert_eq!(warned, [true, false]);
+}
+
+#[test]
+fn given_window_where_nothing_happens_when_a_minute_passes_then_it_is_drawn_again_for_the_times_in_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.settle();
+    let (shell, drawn) = (desk.shell(), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let count = drawn.clone();
+    let _watch = desk.cx.update(|cx| cx.observe(&shell, move |_, _| count.set(count.get() + 1)));
+
+    // When
+    desk.cx.advance_clock(std::time::Duration::from_secs(61));
+    desk.cx.run_until_parked();
+
+    // Then
+    assert_eq!(drawn.get(), 1);
 }
 
 #[test]
@@ -1100,7 +907,7 @@ fn given_running_session_when_renaming_it_with_a_right_click_then_the_daemon_hea
     // Then
     desk.asked("the new name", |request| renames(request, "se_1", Some("redirects")));
     desk.settle();
-    assert!(!desk.shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
 #[test]
@@ -1140,12 +947,77 @@ fn given_project_when_putting_it_into_a_group_with_a_right_click_then_the_daemon
     desk.opened("se_1");
 
     // When
-    desk.choose(80.0, 57.0, 2);
+    desk.choose(80.0, 57.0, 3);
     desk.write("Work");
     desk.press("enter", "enter");
 
     // Then
     desk.asked("the group", |request| groups(request, "pr_1", "Work"));
+}
+
+#[test]
+fn given_project_when_refreshing_it_with_a_right_click_then_the_daemon_looks_again() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.choose(80.0, 57.0, 2);
+
+    // Then
+    let shop = Request::RefreshProject { project: ProjectId::new("pr_1") };
+    desk.asked("a refresh", |request| *request == shop);
+}
+
+#[test]
+fn given_deleted_folders_when_looking_then_only_worktrees_with_something_in_them_are_left() {
+    // Given
+    let mut value = busy();
+    value["workspaces"][0]["present"] = json!(false);
+    value["workspaces"][1]["present"] = json!(false);
+    value["workspaces"][2]["present"] = json!(false);
+    value["sessions"][1]["workspace"] = json!("ws_1");
+    value["sessions"][2]["workspace"] = Value::Null;
+    value["agents"][1]["workspace"] = Value::Null;
+
+    // When
+    let desk = desk(selected("ws_3"), value);
+
+    // Then
+    let (shown, chosen) = desk.store.read_with(&desk.cx, |store, _| {
+        let own = store.workspaces_of(&ProjectId::new("pr_1")).map(|w| w.name.clone()).collect::<Vec<_>>();
+        (own, store.selected().map(|w| w.name.clone()))
+    });
+    // The main one is the project itself, and a terminal still runs in the other one.
+    assert_eq!((shown, chosen), (vec!["main".to_owned(), "fix-login".to_owned()], Some("main".to_owned())));
+}
+
+#[test]
+fn given_deleted_folders_when_text_or_notes_of_the_user_are_left_then_their_worktrees_stay() {
+    // Given
+    let mut value = busy();
+    value["workspaces"][1]["present"] = json!(false);
+    value["workspaces"][2]["present"] = json!(false);
+    value["sessions"] = json!([]);
+    value["agents"] = json!([]);
+    let draft =
+        Draft { path: FileName("a.md".into()), text: "mine".to_owned(), form: kw_core::text::Form::default(), over: 0 };
+    let files = FilesUi { drafts: vec![draft], ..FilesUi::default() };
+    let note = Note { path: "a.md".into(), first: 1, last: 1, text: "why?".to_owned() };
+    let ui = Ui {
+        files: [(WorkspaceId::new("ws_2"), files)].into(),
+        notes: [(WorkspaceId::new("ws_3"), vec![note])].into(),
+        ..selected("ws_1")
+    };
+
+    // When
+    let desk = desk(ui, value);
+
+    // Then
+    let shown = desk.store.read_with(&desk.cx, |store, _| {
+        store.workspaces_of(&ProjectId::new("pr_1")).map(|w| w.id.to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(shown, ["ws_1", "ws_2", "ws_3"]);
 }
 
 #[test]
@@ -1269,7 +1141,7 @@ fn given_empty_name_of_a_group_when_pressing_enter_then_the_dialog_still_works(
     desk.settle();
 
     // Then
-    let shell = desk.shell.clone();
+    let shell = desk.shell().clone();
     assert!(!shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
     let is_told = desk.daemon.asked(|request| matches!(request, Request::RenameGroup { .. }));
     assert_eq!((is_told, desk.shelves().iter().any(|(name, _)| name == "Paid")), (which == 1, true));
@@ -1306,7 +1178,7 @@ fn given_agent_in_a_terminal_of_no_workspace_when_looking_then_the_window_shows_
 
     // Then
     shot(&mut desk.cx, desk.window.into(), "no-project");
-    let own = |store: &Store| store.homeless().map(|agent| agent.id.to_string()).collect::<Vec<_>>();
+    let own = |store: &kw_gui::store::Store| store.homeless().map(|agent| agent.id.to_string()).collect::<Vec<_>>();
     assert_eq!(desk.store.read_with(&desk.cx, |store, _| own(store)), ["ag_2"]);
 }
 
@@ -1322,7 +1194,7 @@ fn given_open_syllable_when_the_terminal_is_opened_anew_then_it_is_sent_there() 
     desk.daemon.print("se_1", Output::Event(StreamEvent::Lagged));
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "a new view", |_| daemon.times_opened("se_1") > 1);
-    desk.cx.run_until_parked();
+    desk.is_live("se_1");
     desk.press("enter", "enter");
 
     // Then
@@ -1403,6 +1275,23 @@ fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is
 
     // Then
     assert_eq!(split, [vec!["se_2"], vec!["se_1"]]);
+    assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
+}
+
+/// Its ground is lower than the row, but nothing may go past it.
+#[rstest]
+#[case::middle(49.0)]
+#[case::above_its_ground(35.5)]
+#[case::below_its_ground(62.5)]
+fn given_two_tabs_when_dropping_the_second_anywhere_on_the_first_then_it_comes_before_it(#[case] y: f32) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.drag((540.0, 49.0), (330.0, y), "drag-tab-onto-tab");
+
+    // Then
     assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
 }
 
@@ -1512,7 +1401,7 @@ fn given_open_dialog_when_clicking_on_a_notification_then_the_dialog_stays_where
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
     desk.press("cmd-n", "ctrl-shift-n");
-    let (shell, window) = (desk.shell.clone(), desk.window.into());
+    let (shell, window) = (desk.shell(), desk.window.into());
 
     // When
     desk.cx
@@ -1522,7 +1411,7 @@ fn given_open_dialog_when_clicking_on_a_notification_then_the_dialog_stays_where
 
     // Then
     assert_eq!(desk.selected(), "ws_2");
-    assert!(desk.shell.read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
 fn saves(desk: &Desk) -> Vec<Option<String>> {
@@ -1585,6 +1474,334 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
 }
 
+fn wears(desk: &Desk) -> TerminalLook {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.terminal.clone())
+}
+
+/// The color of the terminal that is shown, beside its text.
+fn ground(desk: &mut Desk, name: &str) -> [u8; 3] {
+    let picture = shot(&mut desk.cx, desk.window.into(), name);
+    let [red, green, blue, _] = picture.get_pixel(1400, 1300).0;
+    [red, green, blue]
+}
+
+#[test]
+fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_once_and_undo_brings_the_old_back() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.does(kw_gui::shell::ChangeLook);
+    let before = ground(&mut desk, "look");
+
+    // When
+    desk.click(MouseButton::Left, 832.0, 195.0);
+    let changed = ground(&mut desk, "look-changed");
+    let look = wears(&desk);
+    desk.click(MouseButton::Left, 800.0, 254.0);
+    desk.press("cmd-a", "ctrl-a");
+    desk.write("#0d1b2a");
+    let typed = ground(&mut desk, "look-typed");
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((before, typed), ([23, 22, 20], [13, 27, 42]));
+    assert_eq!(look.background, Some(changed));
+    desk.asked("the look", |request| looks(request, |ui| ui.terminal.background == Some([13, 27, 42])));
+}
+
+#[test]
+fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_and_the_choice_is_kept() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-=", "ctrl-=");
+    desk.press("cmd-=", "ctrl-=");
+    desk.press("cmd--", "ctrl--");
+    let larger = wears(&desk).larger;
+    desk.pass(2_000);
+    desk.press("cmd-0", "ctrl-0");
+
+    // Then
+    assert_eq!((larger, wears(&desk).larger), (1, 0));
+    desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
+}
+
+#[test]
+fn given_largest_letters_when_making_them_larger_then_they_stay() {
+    // Given
+    let look = TerminalLook { larger: 40, ..TerminalLook::default() };
+    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-=", "ctrl-=");
+
+    // Then
+    assert_eq!(wears(&desk).larger, 40);
+}
+
+#[test]
+fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of_the_theme() {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("Seaweed"), "background = 102030\n").unwrap();
+    let look = TerminalLook { background: Some([1, 2, 3]), ..TerminalLook::default() };
+    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(kw_gui::shell::ChangeLook);
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, 800.0, 392.0);
+    desk.write("sea");
+    shot(&mut desk.cx, desk.window.into(), "look-theme");
+    desk.click(MouseButton::Left, 680.0, 428.0);
+
+    // Then
+    let look = wears(&desk);
+    assert_eq!((look.theme.as_deref(), look.background), (Some("Seaweed"), None));
+    assert_eq!(ground(&mut desk, "look-theme-chosen"), [16, 32, 48]);
+}
+
+fn nothing_yet() -> Value {
+    json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []})
+}
+
+/// Claude Code and Codex are installed. The folder that is added is in no repository unless it is called `shop`.
+fn newcomer(ui: Ui, value: Value) -> Desk {
+    let project: Project = serde_json::from_value(busy()["projects"][0].clone()).unwrap();
+    let new: Session = serde_json::from_value(session("se_9", "ws_1", "/code/shop", "claude")).unwrap();
+    desk_with(ui, value, move |request| match request {
+        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::AddProject { path, as_folder: false } if !path.ends_with("shop") => {
+            Some(Err(Failure::new(FailureKind::Invalid, "not in a git repository")))
+        }
+        Request::AddProject { .. } => Some(Ok(Reply::Project(Box::new(project.clone())))),
+        Request::StartAgent(_) | Request::CreateSession(_) => Some(Ok(Reply::Session(new.clone()))),
+        _ => None,
+    })
+}
+
+fn steps(desk: &Desk) -> FirstSteps {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.first_steps)
+}
+
+#[test]
+fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with_their_agent() {
+    // Given
+    let mut desk = newcomer(Ui::default(), nothing_yet());
+    desk.is_asked();
+    shot(&mut desk.cx, desk.window.into(), "welcome-agent");
+
+    // When
+    desk.press("enter", "enter");
+    shot(&mut desk.cx, desk.window.into(), "welcome-look");
+    desk.press("enter", "enter");
+    shot(&mut desk.cx, desk.window.into(), "welcome-project");
+    let done = steps(&desk);
+    desk.adds_first("/code/shop");
+    desk.asked("the project", |request| matches!(request, Request::AddProject { .. }));
+    let mut known = busy();
+    known["agents"] = json!([]);
+    known["sessions"] = json!([]);
+    desk.states.send(state(known)).unwrap();
+
+    // Then
+    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
+    assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_folder_outside_of_a_repository_when_adding_it_first_then_it_is_offered_as_a_plain_folder() {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+
+    // When
+    desk.adds_first("/code/letters");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "welcome-plain");
+
+    // Then
+    let is_open = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    assert_eq!((is_open, steps(&desk).are_over), (true, false));
+}
+
+#[rstest]
+#[case::in_no_repository(FailureKind::Invalid, true)]
+#[case::something_else(FailureKind::Unavailable, false)]
+fn given_first_project_that_fails_when_clicking_below_the_reason_then_only_one_without_git_is_added_as_a_folder(
+    #[case] kind: FailureKind,
+    #[case] expected: bool,
+) {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    // As long as the reason for a plain folder, so that a button would be at the same place.
+    let reason = "The daemon could not read what is in this folder, because the disk that it is on does not answer any more, and will not for a while.";
+    desk.answers(move |request| {
+        let is_first = matches!(request, Request::AddProject { as_folder: false, .. });
+        is_first.then(|| Err(Failure::new(kind, reason)))
+    });
+    desk.adds_first("/code/letters");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), &format!("welcome-failed-{expected}"));
+
+    // When
+    desk.click(MouseButton::Left, 350.0, 350.0);
+    desk.settle();
+
+    // Then
+    let is_added = desk.daemon.asked(|request| matches!(request, Request::AddProject { as_folder: true, .. }));
+    assert_eq!(is_added, expected);
+}
+
+#[test]
+fn given_last_question_when_a_project_came_from_elsewhere_then_going_on_ends_the_questions() {
+    // Given
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    desk.learns(busy());
+
+    // When
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(steps(&desk).are_over);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_first_questions_when_pressing_escape_then_they_are_left_only_after_another_question() {
+    // Given
+    let mut desk = newcomer(Ui::default(), nothing_yet());
+    desk.is_asked();
+
+    // When
+    desk.press("escape", "escape");
+    shot(&mut desk.cx, desk.window.into(), "welcome-leaving");
+    let is_open = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(is_open);
+    assert_eq!(steps(&desk), FirstSteps::default());
+}
+
+#[rstest]
+#[case::has_projects(Ui::default(), busy())]
+#[case::has_answered(Ui { first_steps: FirstSteps { done: 3, are_over: true }, ..Ui::default() }, nothing_yet())]
+fn given_user_who_knows_their_way_when_the_window_opens_then_nothing_is_asked(#[case] ui: Ui, #[case] value: Value) {
+    // Given
+
+    // When
+    let mut desk = newcomer(ui, value);
+    desk.settle();
+
+    // Then
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_terminal_when_looking_for_text_then_a_bar_opens_and_escape_gives_the_keys_back() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-f", "ctrl-shift-f");
+    desk.write("redirect");
+    desk.press("enter", "enter");
+    let picture = shot(&mut desk.cx, desk.window.into(), "terminal-find");
+    desk.press("escape", "escape");
+    desk.write("ls");
+
+    // Then
+    // The match on the third line has the color of the one that is chosen.
+    let color = picture.get_pixel(880, 235).0;
+    assert!(color[0] > 140 && color[1] < 120 && color[2] < 60, "{color:?}");
+    assert_eq!(desk.daemon.typed("se_1"), "ls");
+}
+
+/// A workspace in a real folder, with a terminal in `packages/web` that names a file.
+fn desk_in(folder: &Path) -> Desk {
+    let path = folder.to_str().unwrap();
+    let mut value = busy();
+    value["workspaces"][1]["path"] = json!(path);
+    value["sessions"][0]["cwd"] = json!(format!("{path}/packages/web"));
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk
+}
+
+fn follows(desk: &mut Desk, path: &str, line: Option<u32>) {
+    let shell = desk.shell();
+    let target = Target::File { path: path.into(), line, column: None };
+    desk.cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_target(&SessionId::new("se_1"), &target, window, cx));
+        })
+        .unwrap();
+}
+
+#[rstest]
+#[case::from_the_folder_of_the_terminal("src/app.ts", "file packages/web/src/app.ts")]
+#[case::from_the_root("docs/a.md", "file docs/a.md")]
+#[case::of_a_diff("b/docs/a.md", "file docs/a.md")]
+#[case::of_a_diff_when_both_have_one("b/package.json", "file package.json")]
+#[case::when_both_have_one("package.json", "file packages/web/package.json")]
+fn given_file_named_in_a_terminal_when_following_it_then_it_opens_from_where_it_is(
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("packages/web/src")).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("packages/web/src/app.ts"), "a\nb\n").unwrap();
+    std::fs::write(root.join("docs/a.md"), "a\n").unwrap();
+    std::fs::write(root.join("package.json"), "{}\n").unwrap();
+    std::fs::write(root.join("packages/web/package.json"), "{}\n").unwrap();
+    let mut desk = desk_in(&root);
+
+    // When
+    follows(&mut desk, path, Some(2));
+    let (store, wanted) = (desk.store.clone(), expected.to_owned());
+    let is_file = |tab: &Tab| matches!(tab.content, Content::File(_));
+    wait_for(&mut desk.cx, "the file", |cx| {
+        store.read_with(cx, |store, _| store.layout().unwrap().tabs().any(is_file))
+    });
+
+    // Then
+    assert!(desk.tabs().contains(&wanted), "{:?}", desk.tabs());
+}
+
+#[test]
+fn given_file_outside_of_the_workspace_when_following_it_then_it_is_told_and_not_opened() {
+    // Given
+    let (folder, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(other.path().join("secret"), "x").unwrap();
+    let mut desk = desk_in(&folder.path().canonicalize().unwrap());
+
+    // When
+    follows(&mut desk, other.path().join("secret").to_str().unwrap(), None);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "a message", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+
+    // Then
+    assert!(!desk.tabs().iter().any(|tab| tab.starts_with("file")), "{:?}", desk.tabs());
+}
+
 #[test]
 fn given_terminal_that_an_ending_daemon_did_not_start_again_when_the_next_one_answers_then_it_is_tried_there() {
     // Given
@@ -1643,4 +1860,209 @@ fn given_two_groups_when_another_client_puts_both_into_a_new_one_then_that_is_th
     // Then
     let shelves = desk.shelves();
     assert_eq!(shelves.iter().filter(|(name, _)| name == "Paid").count(), 1, "{shelves:?}");
+}
+
+fn has_rung(desk: &Desk, session: &str) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.has_rung(&SessionId::new(session)))
+}
+
+#[test]
+fn given_terminal_behind_another_when_it_rings_then_its_tab_has_a_bell_until_somebody_looks() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.is_live("se_1");
+    desk.press("ctrl-tab", "ctrl-tab");
+    desk.is_live("se_2");
+
+    // When
+    desk.daemon.print("se_1", Output::Bytes(b"\x07".to_vec()));
+    desk.daemon.print("se_2", Output::Bytes(b"\x07".to_vec()));
+    desk.settle();
+    let behind = [has_rung(&desk, "se_1"), has_rung(&desk, "se_2")];
+    shot(&mut desk.cx, desk.window.into(), "bell");
+    desk.press("ctrl-tab", "ctrl-tab");
+    desk.settle();
+
+    // Then
+    assert_eq!(behind, [true, false]);
+    assert!(!has_rung(&desk, "se_1"));
+}
+
+#[rstest]
+#[case::usual("", "")]
+#[case::follows_the_mouse("\u{1b}[?1000h\u{1b}[?1006h", "x")]
+fn given_program_when_right_clicking_then_a_menu_opens_unless_the_program_gets_the_mouse(
+    #[case] output: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.daemon.print("se_1", Output::Bytes(output.as_bytes().to_vec()));
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Right, 700.0, 300.0);
+    // An open menu has the keyboard.
+    desk.write("x");
+
+    // Then
+    let typed = desk.daemon.typed("se_1");
+    assert_eq!(typed.contains("\u{1b}[<2;"), !expected.is_empty(), "{typed:?}");
+    assert_eq!(&typed[typed.len() - expected.len()..], expected);
+    assert_eq!(typed.is_empty(), expected.is_empty());
+}
+
+/// The mark of the agent that works, and the row of the one that waits. Both in points.
+fn part(desk: &mut Desk, [x, y, width, height]: [u32; 4], name: &str) -> image::RgbaImage {
+    let picture = shot(&mut desk.cx, desk.window.into(), name);
+    image::imageops::crop_imm(&picture, 2 * x, 2 * y, 2 * width, 2 * height).to_image()
+}
+
+const WORKING: [u32; 4] = [35, 131, 12, 12];
+
+/// The mark is drawn anew at each of them.
+fn tick(desk: &mut Desk, times: u32) {
+    for _ in 0..times {
+        desk.cx.run_until_parked();
+        desk.cx.advance_clock(motion::STEP);
+    }
+    desk.cx.run_until_parked();
+}
+
+/// Pictures of the mark of an agent: now, half a breath later, and after a whole one.
+fn breaths(desk: &mut Desk) -> [image::RgbaImage; 3] {
+    let now = part(desk, WORKING, "breath-in");
+    tick(desk, 15);
+    let half = part(desk, WORKING, "breath-out");
+    tick(desk, 14);
+    [now, half, part(desk, WORKING, "breath-in-again")]
+}
+
+fn moving(is_unwanted: fn() -> bool, value: Value) -> Desk {
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    desk.cx.update_window(desk.window.into(), |_, window, _| window.activate_window()).unwrap();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_motion(is_unwanted, cx));
+    desk.settle();
+    desk
+}
+
+#[test]
+fn given_working_agent_when_time_goes_by_then_its_mark_breathes() {
+    // Given
+    let mut desk = moving(|| false, busy());
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now != half, "it stands still");
+    assert!(now == whole, "it does not come back");
+}
+
+#[rstest]
+#[case::less_motion(|| true, "working")]
+#[case::nobody_works(|| false, "idle")]
+fn given_nothing_that_may_move_when_time_goes_by_then_all_stands_still(
+    #[case] is_unwanted: fn() -> bool,
+    #[case] activity: &str,
+) {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!(activity);
+    let mut desk = moving(is_unwanted, value);
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now == half && half == whole, "something moves");
+    assert!(!is_moving(&desk), "the window is drawn anew for nothing");
+}
+
+fn is_moving(desk: &Desk) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.is_moving())
+}
+
+fn shine(desk: &mut Desk) -> f32 {
+    desk.cx.update(|cx| Palette::get(cx).breath)
+}
+
+/// Whoever starts to work later must not begin with a faint mark.
+#[test]
+fn given_mark_that_has_faded_when_the_agent_stops_then_nothing_is_drawn_any_more_and_marks_are_whole() {
+    // Given
+    let mut desk = moving(|| false, busy());
+    tick(&mut desk, 15);
+    let (faded, was_moving) = (shine(&mut desk), is_moving(&desk));
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!("idle");
+
+    // When
+    desk.learns(value);
+    tick(&mut desk, 2);
+
+    // Then
+    assert!(was_moving && faded < 0.5, "{faded}");
+    assert!(!is_moving(&desk));
+    assert!(shine(&mut desk) >= 1.0);
+}
+
+#[test]
+fn given_window_that_is_not_in_front_when_an_agent_works_then_nothing_moves() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.follow_motion(|| false, cx));
+    desk.settle();
+    tick(&mut desk, 5);
+
+    // Then
+    assert!(!is_moving(&desk));
+}
+
+/// Letters in the color of the signal, right of where names begin and above the line of the last half hour.
+fn has_word(picture: &image::RgbaImage) -> bool {
+    let is_signal = |[red, green, blue, _]: [u8; 4]| red > 140 && green < 110 && blue < 80;
+    picture.pixels().any(|pixel| is_signal(pixel.0))
+}
+
+/// A narrow sidebar has no room for what the ground of the row already says.
+#[rstest]
+#[case::narrow(180, 80, false)]
+#[case::usual(280, 200, true)]
+fn given_width_of_the_sidebar_when_an_agent_waits_then_its_name_goes_before_the_word_for_what(
+    #[case] width: u32,
+    #[case] x: u32,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut desk = desk(Ui { sidebar_width: Some(width), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    let end_of_row = part(&mut desk, [x, 178, width - x - 10, 16], "waits");
+
+    // Then
+    assert_eq!(has_word(&end_of_row), expected);
+}
+
+/// Its corners are covered, because what is on it is cut off only in straight lines.
+#[test]
+fn given_dark_terminal_when_looking_at_the_corner_of_the_sheet_then_the_terminal_does_not_reach_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "corner");
+    let [around, corner, inside] = [(557, 1300), (561, 1386), (600, 1340)].map(|(x, y)| *picture.get_pixel(x, y));
+
+    // Then
+    assert_eq!(corner, around);
+    assert_ne!(corner, inside);
 }

@@ -1,7 +1,7 @@
 //! Answers client requests. Holds everything the daemon knows.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -10,30 +10,35 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::limits::{Turns, leaves_a_service};
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
-use kw_core::removal::Blocker;
+use kw_core::removal::{Blocker, Known};
 use kw_core::session::{GridSize, Session};
+use kw_core::source_control::Exchange;
 
 use crate::agents::Owner;
 use crate::api::{
-    Caller, Candidate, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
+    Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
     WorkPlace,
 };
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
-use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
+use crate::files::{self as work_files, WorkFiles};
+use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
+use crate::working_trees::{self, PullWish, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the end of the daemon waits for a last look at the agents.
-const LAST_LOOK: Duration = Duration::from_secs(2);
+/// How long the end of the daemon waits for a last look at the agents. It takes milliseconds, except on a computer with
+/// far too much to do.
+const LAST_LOOK: Duration = Duration::from_secs(10);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -53,11 +58,14 @@ pub struct Parts {
     pub workspaces: Workspaces,
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
-    pub window: Window,
+    pub window: Arc<Window>,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
+    pub working_trees: WorkingTrees,
+    pub work_files: WorkFiles,
     pub programs: Arc<dyn AgentPrograms>,
+    pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
     pub version: String,
 }
@@ -69,13 +77,20 @@ pub struct Engine {
     sessions: Arc<Sessions>,
     prompts: Prompts,
     teams: Teams,
-    window: Window,
+    window: Arc<Window>,
     awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
+    working_trees: WorkingTrees,
+    work_files: WorkFiles,
     programs: Arc<dyn AgentPrograms>,
+    computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
+    /// When the agents are asked for their limits.
+    turns: Mutex<Turns>,
     ticks: AtomicU32,
+    /// What the repositories of the projects looked like when their worktrees were listed last.
+    stamps: Mutex<HashMap<ProjectId, u64>>,
     version: String,
 }
 
@@ -109,7 +124,21 @@ fn manner(unsure: bool) -> Manner {
 
 impl Engine {
     pub fn new(parts: Parts) -> Self {
-        let Parts { workspaces, sessions, teams, window, awake, files, git, programs, changes, version } = parts;
+        let Parts {
+            workspaces,
+            sessions,
+            teams,
+            window,
+            awake,
+            files,
+            git,
+            working_trees,
+            work_files,
+            programs,
+            computer,
+            changes,
+            version,
+        } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
@@ -122,9 +151,14 @@ impl Engine {
             awake,
             files,
             git,
+            working_trees,
+            work_files,
             programs,
+            computer,
             changes,
+            turns: Mutex::default(),
             ticks: AtomicU32::new(0),
+            stamps: Mutex::default(),
             version,
         };
         engine.look_again();
@@ -212,12 +246,12 @@ impl Engine {
         &self.changes
     }
 
-    /// Waits until no worktree is being created or removed, but not forever.
+    /// Waits until no worktree is being created, removed or committed from, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         let is_busy = || match self.workspaces.try_lock() {
-            Ok(workspaces) => workspaces.is_creating(),
-            Err(e) => matches!(e, TryLockError::WouldBlock),
+            Ok(workspaces) => workspaces.is_creating() || self.working_trees.is_busy(),
+            Err(e) => matches!(e, TryLockError::WouldBlock) || self.working_trees.is_busy(),
         };
         while is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -237,6 +271,8 @@ impl Engine {
             sessions: self.sessions.all(),
             agents: self.sessions.agents().all(),
             limits: self.sessions.agents().limits(),
+            untold_limits: self.sessions.agents().untold(),
+            limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
         }
@@ -361,6 +397,38 @@ impl Engine {
     fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, Failure> {
         let found = self.view().workspaces.iter().find(|w| w.id == *id).cloned();
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such workspace: {id}")))
+    }
+
+    /// Root of the working tree of a workspace.
+    fn working_tree(&self, id: &WorkspaceId) -> Result<(Workspace, Project), Failure> {
+        let workspace = self.workspace(id)?;
+        let project = self.view().projects.iter().find(|project| project.id == workspace.project).cloned();
+        // A plain folder may be a part of a repository whose other files are none of our business.
+        let project = project.filter(|project| project.kind == ProjectKind::Git).ok_or_else(|| {
+            Failure::new(FailureKind::Invalid, format!("{} is a folder without source control", workspace.name))
+        })?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        Ok((workspace, project))
+    }
+
+    /// Where the files of a workspace are, with or without git.
+    fn place_of(&self, id: &WorkspaceId) -> Result<work_files::Place, Failure> {
+        let workspace = self.workspace(id)?;
+        if !workspace.present {
+            let message = format!("the folder of {} is gone: {}", workspace.name, workspace.path);
+            return Err(Failure::new(FailureKind::NotFound, message));
+        }
+        let view = self.view();
+        let own = view.workspaces.iter().filter(|other| other.project == workspace.project);
+        Ok(work_files::Place {
+            skip: work_files::nested(&workspace.path, own.map(|other| &other.path)),
+            nested: work_files::nested(&workspace.path, view.workspaces.iter().map(|other| &other.path)),
+            workspace: workspace.id,
+            root: workspace.path,
+        })
     }
 
     /// Folder a terminal starts in when only the workspace is known.
@@ -570,8 +638,7 @@ impl Engine {
     /// would count as ended by themselves.
     pub fn shut(self: &Arc<Self>, force: bool) -> Result<(), usize> {
         if !self.sessions.is_shut() {
-            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting, and
-            // a computer that shuts down does not wait for long.
+            // An agent that has ended by itself since the last look was not cut off by us. Git can keep us waiting.
             let (tell, told) = mpsc::channel();
             let engine = self.clone();
             std::thread::spawn(move || {
@@ -593,7 +660,24 @@ impl Engine {
         if is_followed || count.is_multiple_of(RARELY) {
             self.find_agents();
         }
+        if self.changes.is_watched() {
+            self.follow_worktrees();
+        }
         self.stay_awake();
+    }
+
+    /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
+    fn follow_worktrees(&self) {
+        let view = self.view();
+        for project in view.projects.iter().filter(|project| project.kind == ProjectKind::Git) {
+            // Taken before git is asked, so that nothing that happens meanwhile is missed.
+            let Some(stamp) = self.git.stamp(&project.root) else { continue };
+            let known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner).insert(project.id.clone(), stamp);
+            if known != Some(stamp) {
+                // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
+                let _ = self.change(|w| w.refresh(&project.id));
+            }
+        }
     }
 
     fn stay_awake(&self) {
@@ -605,29 +689,74 @@ impl Engine {
     }
 
     /// Tells resting agents about their mail. Called often, because an agent may wait for it.
+    /// Whose element indexes a caller uses: those of its terminal, or of the workspace it is in.
+    fn scope_of(&self, caller: &Caller) -> String {
+        if let Some(session) = &caller.session {
+            return format!("session {session}");
+        }
+        let workspace = caller.cwd.as_ref().and_then(|dir| self.owner_of(dir).ok().flatten());
+        workspace.map_or_else(|| "default".to_owned(), |workspace| format!("workspace {}", workspace.id))
+    }
+
     pub fn deliver_mail(&self) {
         self.teams.deliver(&self.sessions, &self.prompts);
     }
 
-    /// Asks the given agents for their limits. Fails with the first reason when none could tell.
-    pub fn refresh_limits(&self, kinds: &[AgentKind]) -> Result<(), Failure> {
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the user. Refused when they have just asked.
+    pub fn refresh_limits(&self) -> Result<(), Failure> {
         let agents = self.sessions.agents();
-        let mut failure = None;
-        let mut found = false;
-        for kind in kinds {
-            match self.programs.limits(*kind, agents.now()) {
-                Ok(Some(limits)) => {
-                    found = true;
-                    agents.limit(limits);
-                }
-                Ok(None) => {}
-                Err(e) => failure = failure.or(Some(format!("{}: {e}", kind.label()))),
+        let now = agents.now();
+        // In a line of its own, because the announcement reads it.
+        let turn = self.turns().by_user(now);
+        turn.map_err(|until| {
+            let left = until.saturating_sub(now).div_ceil(1000);
+            Failure::new(FailureKind::Conflict, format!("the agents were asked just now; ask again in {left} s"))
+        })?;
+        self.changes.announce();
+        let running = agents.running();
+        let (wanted, resting): (Vec<_>, Vec<_>) =
+            self.programs.installed().into_iter().partition(|kind| running.contains(kind) || !leaves_a_service(*kind));
+        for kind in resting {
+            agents.not_told(kind, "it is asked only while it runs".into());
+        }
+        self.ask_for_limits(wanted);
+        Ok(())
+    }
+
+    /// Asks the agents that run, when it is time to.
+    pub fn follow_limits(&self) {
+        let agents = self.sessions.agents();
+        let (running, now) = (agents.running(), agents.now());
+        let due = {
+            let turns = self.turns();
+            running.into_iter().filter(|kind| turns.is_due(*kind, now)).collect()
+        };
+        self.ask_for_limits(due);
+    }
+
+    /// All at once, because each may take its time. One that is still being asked is left out.
+    fn ask_for_limits(&self, mut kinds: Vec<AgentKind>) {
+        let agents = self.sessions.agents();
+        {
+            let (mut turns, now) = (self.turns(), agents.now());
+            kinds.retain(|kind| turns.begin(*kind, now));
+        }
+        std::thread::scope(|scope| {
+            for kind in kinds {
+                scope.spawn(move || {
+                    let answer = self.programs.limits(kind, agents.now());
+                    self.turns().ended(kind);
+                    match answer {
+                        Ok(limits) => agents.answered(limits),
+                        Err(why) => agents.not_told(kind, why),
+                    }
+                });
             }
-        }
-        match failure {
-            Some(message) if !found => Err(Failure::new(FailureKind::Unavailable, message)),
-            _ => Ok(()),
-        }
+        });
     }
 
     pub fn attach(
@@ -636,6 +765,14 @@ impl Engine {
         size: Option<GridSize>,
     ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
         self.sessions.attach(session, size)
+    }
+
+    /// What a worktree was made from.
+    fn base_of(&self, workspace: &Workspace, project: &Project) -> Result<String, Failure> {
+        match &workspace.base_ref {
+            Some(base) => Ok(base.clone()),
+            None => Ok(self.git.default_base(&project.root)?),
+        }
     }
 
     pub fn handle(&self, caller: &Caller, request: Request) -> Result<Reply, Failure> {
@@ -647,9 +784,9 @@ impl Engine {
                 let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
                 Reply::Project(Box::new(self.change(added)?))
             }
-            Request::ForgetProject { project } => {
+            Request::ForgetProject { project, confirmed } => {
                 // Its terminals keep running and are shown as unregistered.
-                self.change(|w| w.forget_project(&project))?;
+                self.change(|w| w.forget_project(&project, &confirmed))?;
                 Reply::Done
             }
             Request::RefreshProject { project } => {
@@ -689,6 +826,9 @@ impl Engine {
                 Reply::Plan { facts: Box::new(plan.facts), blockers: plan.blockers }
             }
             Request::RemoveWorktree { workspace, path, mode, confirmed } => {
+                // Before any terminal is ended for it.
+                let lock = self.working_trees.lock_of(&workspace);
+                let _held = working_trees::hold(&lock)?;
                 let _closing = self.sessions.close(&workspace)?;
                 self.assign();
                 // An agent that somebody started there a moment ago must count.
@@ -698,18 +838,21 @@ impl Engine {
                 if confirmed.contains(&Blocker::LiveSessions) {
                     // As Orca does. Not before it is certain that nothing else is in the way.
                     let checked = self.change(|w| w.check_removal(&workspace, &path, mode, &confirmed));
-                    checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
-                    let target = self.workspace(&workspace)?;
-                    if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
-                        let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
-                                       from outside of the worktree";
-                        return Err(Failure::new(FailureKind::Conflict, message));
+                    let (_, plan) = checked.map_err(|failure| self.with_outsiders(&workspace, failure))?;
+                    // Also when another worktree is in the place of this one: the terminals there are not its own.
+                    if plan.facts.live_sessions != Known::Yes(0) {
+                        let target = self.workspace(&workspace)?;
+                        if caller.session.as_ref().is_some_and(|own| self.sessions.is_in(own, &target)) {
+                            let message = "nothing was removed: this terminal would end before it hears how it went. Run it \
+                                           from outside of the worktree";
+                            return Err(Failure::new(FailureKind::Conflict, message));
+                        }
+                        unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
+                            let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                                           still run in this worktree";
+                            Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
+                        })?;
                     }
-                    unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
-                        let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
-                                       still run in this worktree";
-                        Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
-                    })?;
                 }
                 // The agents of the terminals that were ended would still count.
                 self.find_agents();
@@ -734,6 +877,40 @@ impl Engine {
                 self.change(|w| w.discard_archive(&archive))?;
                 Reply::Done
             }
+            Request::Look { workspace, look } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let base = || self.base_of(&workspace, &project);
+                self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?
+            }
+            Request::Edit { workspace, edit } => {
+                let moves_branch =
+                    matches!(edit, Edit::Commit { .. } | Edit::MergeBase | Edit::Exchange { exchange: Exchange::Pull });
+                let place = || self.working_tree(&workspace).map(|(workspace, _)| workspace.path);
+                let base = || {
+                    let (workspace, project) = self.working_tree(&workspace)?;
+                    self.base_of(&workspace, &project)
+                };
+                let result = self.working_trees.edit(&workspace, place, edit, base);
+                if moves_branch && let Ok((_, project)) = self.working_tree(&workspace) {
+                    // Only what is shown about the branch. It is read again anyway.
+                    let _ = self.change(|w| w.refresh(&project.id));
+                }
+                result?;
+                Reply::Done
+            }
+            Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
+                let (workspace, project) = self.working_tree(&workspace)?;
+                let wish = PullWish { base, title, body, is_draft: draft, push, agreed };
+                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), wish)?)
+            }
+            Request::Files { workspace, ask } => {
+                let place = self.place_of(&workspace)?;
+                Reply::Files(self.work_files.answer(&place, ask)?)
+            }
+            Request::Computer { scope, ask } => {
+                let scope = scope.unwrap_or_else(|| self.scope_of(caller));
+                Reply::Computer(self.computer.ask(&scope, &ask))
+            }
             Request::CreateSession(new) => Reply::Session(self.create_session(caller, new, None, None)?),
             Request::RestartSession { session, size } => {
                 // Its worktree may have been moved, and something else may be in the old place. Without git the last known
@@ -746,6 +923,15 @@ impl Engine {
                     let _ = self.change(|w| w.refresh(&project));
                 }
                 let last = self.sessions.get(&session)?;
+                // Two would work on the same files and in the same conversation.
+                if let Some((kind, pid)) = self.sessions.agents().outlived_in(&session) {
+                    let message = format!(
+                        "{} of this terminal still runs without it (pid {pid}), since the daemon ended without warning. End \
+                         it first",
+                        kind.label()
+                    );
+                    return Err(Failure::new(FailureKind::Conflict, message));
+                }
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));
                 // Agents delete folders they once worked in.
@@ -824,7 +1010,7 @@ impl Engine {
                 Reply::Done
             }
             Request::RefreshLimits => {
-                self.refresh_limits(&self.programs.installed())?;
+                self.refresh_limits()?;
                 Reply::Done
             }
             Request::CreateRun { objective } => {

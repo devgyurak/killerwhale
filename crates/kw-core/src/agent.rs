@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
-pub use hook::{HookReport, read_hook, shorten};
+pub use hook::{HookReport, Origin, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
 pub use title::{read_title, title_shows_questions, title_shows_rest};
 
@@ -36,6 +36,9 @@ pub struct Agent {
     /// The agent's own id of the conversation, for resuming it.
     pub conversation: Option<String>,
     pub pid: Option<u32>,
+    /// When that process began, in a unit of the system. The number alone may belong to another agent by now.
+    #[serde(default)]
+    pub pid_since: Option<u64>,
     /// Beginning of the latest prompt. Never stored.
     #[serde(default)]
     pub task: Option<String>,

@@ -13,11 +13,14 @@ use gpui::{AnyWindowHandle, AppContext, Entity, HeadlessAppContext, Keystroke, M
 use gpui_component::Root;
 use kw_app::api::{NewSession, Reply, Request};
 use kw_core::id::SessionId;
+use kw_core::languages::Tool;
 use kw_gui::ghostty::Settings;
+use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::link::{Backend, Daemon};
 use kw_gui::shell::{Shell, bindings};
 use kw_gui::store::{Connection, Store};
 use kw_ipc::Endpoint;
+use kw_lsp::Client;
 
 const TERMINALS: usize = 20;
 /// More of them show whether memory keeps growing: `measure 40`.
@@ -32,6 +35,15 @@ fn in_a_turn<T>(does: impl FnOnce() -> T) -> T {
 #[cfg(not(target_os = "macos"))]
 fn in_a_turn<T>(does: impl FnOnce() -> T) -> T {
     does()
+}
+
+/// No language servers: they would be measured as well.
+struct NoTools;
+
+impl Starter for NoTools {
+    fn start(&self, _: &'static Tool, _: &Path, _: Hear) -> Result<Client, NotStarted> {
+        Err(NotStarted::NotInstalled)
+    }
 }
 
 struct Bench {
@@ -80,7 +92,7 @@ impl Bench {
             cx.bind_keys(bindings());
             let own = cx.new(|cx| Store::new(backend, cx));
             store = Some(own.clone());
-            let shell = cx.new(|cx| Shell::new(own, Settings::default(), window, cx));
+            let shell = cx.new(|cx| Shell::new(own, Settings::default(), Arc::new(NoTools), window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         });
         let (window, store) = (window.unwrap().into(), store.unwrap());

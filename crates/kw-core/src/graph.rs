@@ -266,6 +266,7 @@ mod tests {
             cwd: "/w".into(),
             conversation: None,
             pid: Some(1),
+            pid_since: None,
             task: None,
             status: Status::found(0),
             started_at: 0,
@@ -278,7 +279,7 @@ mod tests {
     fn started(crew: &mut Crew, by: Option<&str>, id: &str) {
         let kind = Some(format!("kind {id}"));
         crew.apply(CrewEvent::Called { by: by.map(str::to_owned), kind: kind.clone(), task: None }, 0);
-        crew.apply(CrewEvent::Started { id: id.into(), kind }, 0);
+        crew.apply(CrewEvent::Started { id: id.into(), kind, by: None, task: None }, 0);
     }
 
     fn fresh() -> String {
@@ -320,7 +321,7 @@ mod tests {
         started(&mut crew, None, "a");
         started(&mut crew, Some("a"), "b");
         started(&mut crew, Some("b"), "c");
-        crew.apply(CrewEvent::Started { id: "stray".into(), kind: None }, 0);
+        crew.apply(CrewEvent::Started { id: "stray".into(), kind: None, by: None, task: None }, 0);
 
         // When
         let trees = forest(&[agent("boss", crew)], &Overview::default());

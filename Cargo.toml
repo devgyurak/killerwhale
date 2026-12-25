@@ -10,30 +10,73 @@ license = "MIT"
 
 [workspace.dependencies]
 async-channel = "2.5"
+log = "0.4"
+lsp-types = "0.97"
 kw-core = { path = "crates/kw-core" }
 kw-agents = { path = "crates/kw-agents" }
 kw-app = { path = "crates/kw-app" }
+kw-classes = { path = "crates/kw-classes" }
+kw-desktop = { path = "crates/kw-desktop" }
 kw-git = { path = "crates/kw-git" }
 kw-host = { path = "crates/kw-host" }
 kw-ipc = { path = "crates/kw-ipc" }
+kw-lsp = { path = "crates/kw-lsp" }
 kw-store = { path = "crates/kw-store" }
 kw-term = { path = "crates/kw-term" }
 
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
+# The parts of ripgrep.
+grep-matcher = "0.1"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
 # gpui-component accepts only this version of gpui.
 gpui = "=0.3.0"
-gpui-component = "1.1.0"
+gpui-component = { version = "1.1.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-make",
+    "tree-sitter-markdown",
+    "tree-sitter-php",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 # Shaders are compiled when the window opens. Doing it earlier needs a part of Xcode that is a separate download.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui_platform_apple = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Compares lines, with the heuristics of git. Fast also where a simple comparison takes quadratic time.
+imara-diff = { version = "0.2", default-features = false }
 indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 # Not on crates.io with the vendored build yet. Pinned so an upstream change cannot alter the terminal.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored"] }
+# Computer use on macOS: elements of other applications, input, and pictures of windows.
+block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSFileManager", "NSLocale", "NSString", "NSURL"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "stdio", "system", "termios"] }
 serde = { version = "1", features = ["derive"] }
@@ -41,7 +84,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 signal-hook = "0.4"
 thiserror = "2"
+# The grammars have the versions that gpui-component uses, so that each is built once.
+tree-sitter = "0.27"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-kotlin-sg = "0.4"
+tree-sitter-python = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
 unicode-normalization = "0.1"
+# Computer use on Linux: the accessibility bus, and input and pictures through the X server.
+x11rb = { version = "0.13", features = ["xtest"] }
+zbus = "5"
 unicode-width = "0.2"
 
 rstest = "0.26"

@@ -1,9 +1,9 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
@@ -11,6 +11,7 @@ use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
+use kw_core::notes::Note;
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::ui::Ui;
@@ -22,8 +23,12 @@ pub const HISTORY: Millis = 30 * 60 * 1000;
 /// Changes of one agent that are kept. One that changes all the time would fill the memory.
 const MOST_CHANGES: usize = 500;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// Whoever never pauses would otherwise lose everything since the last pause when the window crashes.
+pub const LONGEST_UNSAVED: Duration = Duration::from_secs(3);
 /// How long the end of the application waits for the daemon to take the last changes.
 const LAST_SAVE: Duration = Duration::from_millis(300);
+/// The same while the window can still ask the user what to do.
+const LAST_QUESTION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 pub fn now() -> Millis {
@@ -57,7 +62,12 @@ pub struct Store {
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
-    is_unsaved: bool,
+    /// Counts the changes of the look.
+    revision: u64,
+    /// The newest change that the daemon has said to have.
+    kept: Arc<AtomicU64>,
+    /// Since when a change waits to be sent.
+    waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
     _release: Subscription,
     _following: Task<()>,
@@ -68,23 +78,33 @@ impl EventEmitter<Trouble> for Store {}
 /// How the window looks, on its way to the daemon.
 struct Look {
     ui: Box<Ui>,
+    revision: u64,
     done: mpsc::Sender<()>,
 }
 
 /// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
 /// sent.
-fn save_looks(backend: Shared) -> mpsc::Sender<Look> {
+fn save_looks(backend: Shared, kept: Arc<AtomicU64>) -> mpsc::Sender<Look> {
     let (saver, looks) = mpsc::channel::<Look>();
     std::thread::spawn(move || {
         while let Ok(first) = looks.recv() {
             let newest = looks.try_iter().last().unwrap_or(first);
-            // The next change saves it again.
-            drop(backend.request(Request::SaveUi { ui: newest.ui }));
+            // After a failure the store sends it again.
+            if backend.request(Request::SaveUi { ui: newest.ui }).is_ok() {
+                kept.store(newest.revision, Ordering::SeqCst);
+            }
             // Nobody waits for it, unless the application ends.
             let _ = newest.done.send(());
         }
     });
     saver
+}
+
+/// How long to wait for the end of a row of changes. `since` is when the first of them came.
+pub fn moment(since: &mut Option<Instant>, pause: Duration, cx: &App) -> Duration {
+    let now = cx.background_executor().now();
+    let waited = now.saturating_duration_since(*since.get_or_insert(now));
+    pause.min(LONGEST_UNSAVED.saturating_sub(waited))
 }
 
 /// Moves one to the place of another. Those in between make room.
@@ -140,7 +160,8 @@ impl Store {
                 std::thread::sleep(TRY_AGAIN);
             }
         });
-        let saver = save_looks(backend.clone());
+        let kept = Arc::new(AtomicU64::new(0));
+        let saver = save_looks(backend.clone(), kept.clone());
         let following = cx.spawn(async move |store, cx| {
             while woken.recv().await.is_ok() {
                 let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -160,9 +181,13 @@ impl Store {
             history: HashMap::new(),
             may_start,
             saving: None,
-            is_unsaved: false,
+            revision: 0,
+            kept,
+            waits_since: None,
             saver,
-            _release: cx.on_release(|store, _| store.save_now()),
+            _release: cx.on_release(|store, _| {
+                store.save_now();
+            }),
             _following: following,
         }
     }
@@ -266,9 +291,9 @@ impl Store {
         let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
         self.ui.keep(&known);
         self.ui.project_order.retain(|id| self.state.projects.iter().any(|project| project.id == *id));
-        let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id);
+        let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id && self.is_shown(w));
         if !self.ui.selected.as_ref().is_some_and(is_there) {
-            self.ui.selected = self.state.workspaces.first().map(|w| w.id.clone());
+            self.ui.selected = self.state.workspaces.iter().find(|w| self.is_shown(w)).map(|w| w.id.clone());
         }
         for id in self.state.workspaces.iter().map(|w| w.id.clone()).collect::<Vec<_>>() {
             let terminals = self.terminals(&id);
@@ -276,6 +301,23 @@ impl Store {
                 self.ui.layout(&id, &terminals);
             }
         }
+    }
+
+    /// A worktree whose folder was deleted is out of the way, unless something is left in it. The daemon still knows it,
+    /// because the folder may only be on a disk that is not there now.
+    pub fn is_shown(&self, workspace: &Workspace) -> bool {
+        let id = &workspace.id;
+        workspace.present
+            || workspace.is_main
+            || self.state.sessions.iter().any(|session| session.workspace.as_ref() == Some(id))
+            || self.state.agents.iter().any(|agent| agent.workspace.as_ref() == Some(id))
+            || self.ui.files.get(id).is_some_and(|files| !files.drafts.is_empty())
+            || !self.notes(id).is_empty()
+    }
+
+    /// The worktrees of a project that the window shows.
+    pub fn workspaces_of(&self, project: &ProjectId) -> impl Iterator<Item = &Workspace> {
+        self.state.workspaces.iter().filter(move |w| w.project == *project && self.is_shown(w))
     }
 
     fn terminals(&self, workspace: &WorkspaceId) -> Vec<SessionId> {
@@ -304,35 +346,82 @@ impl Store {
         self.save(cx);
     }
 
-    /// Stores how the window looks, once it has been left alone for a moment.
+    pub fn notes(&self, workspace: &WorkspaceId) -> &[Note] {
+        self.ui.notes.get(workspace).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn change_notes(
+        &mut self,
+        workspace: &WorkspaceId,
+        change: impl FnOnce(&mut Vec<Note>),
+        cx: &mut Context<Self>,
+    ) {
+        let notes = self.ui.notes.entry(workspace.clone()).or_default();
+        change(notes);
+        if notes.is_empty() {
+            self.ui.notes.remove(workspace);
+        }
+        self.save(cx);
+    }
+
+    /// Is there a commit message or a remark that the daemon does not have as it is now?
+    pub fn has_unkept_remarks(&self) -> bool {
+        !self.is_kept() && !(self.ui.messages.is_empty() && self.ui.notes.is_empty())
+    }
+
+    fn is_kept(&self) -> bool {
+        self.revision == self.kept.load(Ordering::SeqCst)
+    }
+
+    /// Stores how the window looks, once it has been left alone for a moment. Tries again until the daemon has it.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if !self.is_ready {
             return;
         }
-        self.is_unsaved = true;
+        self.revision += 1;
+        let wait = moment(&mut self.waits_since, SAVE_AFTER, cx);
         self.saving = Some(cx.spawn(async move |store, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            let _ = store.update(cx, |store, _| {
-                drop(store.send_ui());
-            });
+            cx.background_executor().timer(wait).await;
+            let mut on_its_way: Option<mpsc::Receiver<()>> = None;
+            // An error means that the window is gone, which has stored it itself.
+            while let Ok(true) = store.update(cx, |store, _| {
+                let is_waiting =
+                    on_its_way.as_ref().is_some_and(|sent| sent.try_recv() == Err(mpsc::TryRecvError::Empty));
+                if !is_waiting && !store.is_kept() && store.connection == Connection::Live {
+                    on_its_way = Some(store.send_ui());
+                }
+                !store.is_kept()
+            }) {
+                cx.background_executor().timer(TRY_AGAIN).await;
+            }
         }));
     }
 
     fn send_ui(&mut self) -> mpsc::Receiver<()> {
-        self.is_unsaved = false;
+        self.waits_since = None;
         let (done, is_done) = mpsc::channel();
         // The thread lives as long as the sender.
-        let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), done });
+        let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), revision: self.revision, done });
         is_done
     }
 
     /// Stores what has not been stored yet, before the application ends.
     pub fn save_now(&mut self) {
-        if self.is_ready && self.is_unsaved {
-            // The application ends in any case.
-            let _ = self.send_ui().recv_timeout(LAST_SAVE);
+        self.save_within(LAST_SAVE);
+    }
+
+    /// Does the daemon have everything? Waits for it a little, before the user is asked whether the window may go.
+    pub fn has_kept_all(&mut self) -> bool {
+        self.save_within(LAST_QUESTION)
+    }
+
+    fn save_within(&mut self, time: Duration) -> bool {
+        if self.is_ready && !self.is_kept() {
+            // Without an answer in time it is not kept, which is what counts.
+            let _ = self.send_ui().recv_timeout(time);
         }
+        self.is_kept()
     }
 
     /// Asks for something and tells the user when it fails.
@@ -356,12 +445,26 @@ impl Store {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
     ) {
+        self.ask_or(request, cx, then, |_| {});
+    }
+
+    /// The same, and `otherwise` comes after the failure was told.
+    pub fn ask_or(
+        &self,
+        request: Request,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+        otherwise: impl FnOnce(&mut Context<Self>) + 'static,
+    ) {
         let reply = self.request(request, cx);
         cx.spawn(async move |store, cx| {
             let reply = reply.await;
             store.update(cx, |store, cx| match reply {
                 Ok(reply) => then(store, reply, cx),
-                Err(failure) => cx.emit(Trouble(failure)),
+                Err(failure) => {
+                    cx.emit(Trouble(failure));
+                    otherwise(cx);
+                }
             })
         })
         .detach();
@@ -511,6 +614,14 @@ impl Store {
     fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
         let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// Agents of our terminals that are like this, the one that has been so for longest first.
+    pub fn agents_like(&self, is_like: impl Fn(&Agent) -> bool) -> Vec<&Agent> {
+        let all = self.state.agents.iter().filter(|agent| agent.is_alive() && agent.session.is_some());
+        let mut all: Vec<_> = all.filter(|agent| is_like(agent)).collect();
+        all.sort_by_key(|agent| (agent.status.since, agent.started_at));
+        all
     }
 
     /// The agent that has waited longest for the user, after the one that is shown now.

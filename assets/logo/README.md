@@ -17,11 +17,13 @@ A killer whale curls around the block cursor and keeps it safe, as the daemon ke
 
 Each file in `svg/` also comes as `-reversed` for dark backgrounds, and as pure `-black` and `-white`. The reversed and white shapes are slightly thinner, because light shapes look heavier on dark.
 
+`scripts/package.py` puts the app icon into the packages. When `app/app-icon-macos.svg` or its small drawing changes, `app/killerwhale.icns` has to be made anew from them.
+
 `board/` shows the logo in use. Those pictures are mockups.
 
 ## Colors
 
-The colors are those of the window. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
+Ink, Graphite, and Cream are colors of the window. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
 
 | Name | HEX | RGB | CMYK | Used for |
 | --- | --- | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -104,6 +104,7 @@ pub struct FakeProcesses(
     AtomicU64,
     Mutex<HashMap<u32, TerminalUse>>,
     Mutex<HashSet<u32>>,
+    Mutex<VecDeque<Hook>>,
 );
 
 impl FakeProcesses {
@@ -169,6 +170,11 @@ impl FakeProcesses {
         self.3.lock().unwrap().insert(pid, now);
     }
 
+    /// Runs after one of the next looks at the processes. Each look takes one of these.
+    pub fn after_listing(&self, hook: impl FnOnce() + Send + 'static) {
+        self.5.lock().unwrap().push_back(Box::new(hook));
+    }
+
     pub fn end(&self, pid: u32) {
         self.0.lock().unwrap().iter_mut().for_each(|all| all.retain(|made| made.process.pid != pid));
     }
@@ -188,9 +194,13 @@ impl FakeProcesses {
 impl Processes for FakeProcesses {
     fn list(&self) -> std::io::Result<Vec<Process>> {
         self.2.fetch_add(1, Ordering::SeqCst);
-        let all = self.0.lock().unwrap();
-        let all = all.as_ref().ok_or_else(|| std::io::Error::other("not told"))?;
-        Ok(all.iter().map(|made| made.process.clone()).collect())
+        let all: Option<Vec<_>> =
+            self.0.lock().unwrap().as_ref().map(|all| all.iter().map(|made| made.process.clone()).collect());
+        let hook = self.5.lock().unwrap().pop_front();
+        if let Some(hook) = hook {
+            hook();
+        }
+        all.ok_or_else(|| std::io::Error::other("not told"))
     }
 
     fn cwd(&self, pid: u32) -> Option<PathBuf> {

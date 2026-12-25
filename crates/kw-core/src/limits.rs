@@ -1,4 +1,7 @@
-//! How much of their plan's usage the agents have left. Read from what the agents themselves report.
+//! How much of their plan's usage the agents have left. Read from what the agents themselves report. Their tokens stay with
+//! them.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,6 +11,12 @@ use crate::project::Millis;
 
 const SESSION_MINUTES: u32 = 300;
 const WEEK_MINUTES: u32 = 10_080;
+/// Plans say "month", whatever its length is.
+const MONTH_MINUTES: u32 = 43_200;
+/// How long nobody asks again after the user did, so that no provider takes us for a flood.
+pub const HOLD: Millis = 30_000;
+/// How often an agent that runs is asked without the user.
+pub const INTERVAL: Millis = 300_000;
 /// Reports of the same window differ slightly in when it resets.
 const SAME_RESET: Millis = 60_000;
 
@@ -32,20 +41,158 @@ impl LimitWindow {
     pub fn label(&self) -> String {
         match self.minutes {
             WEEK_MINUTES => "week".into(),
+            MONTH_MINUTES => "month".into(),
             minutes if minutes % 1440 == 0 => format!("{}d", minutes / 1440),
             minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
             minutes => format!("{minutes}m"),
         }
     }
 
+    /// How long until it is empty again, such as `2d 1h`. Always in whole hours.
+    pub fn left(&self, now: Millis) -> Option<String> {
+        let hours = self.resets_at?.saturating_sub(now) / 3_600_000;
+        Some(match (hours / 24, hours % 24) {
+            (0, 0) => "<1h".to_owned(),
+            (0, hours) => format!("{hours}h"),
+            (days, 0) => format!("{days}d"),
+            (days, hours) => format!("{days}d {hours}h"),
+        })
+    }
+
     fn read(value: &Value, minutes: u32, percent: &str, reset: &str) -> Option<Self> {
-        let used = value.get(percent)?.as_f64().filter(|used| used.is_finite())?;
+        Self::used(value.get(percent)?.as_f64()?, minutes, value.get(reset))
+    }
+
+    fn used(percent: f64, minutes: u32, reset: Option<&Value>) -> Option<Self> {
+        let used = Some(percent).filter(|used| used.is_finite())?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=100")]
         let used_percent = used.clamp(0.0, 100.0).round() as u8;
-        let seconds = value.get(reset).and_then(Value::as_u64);
-        // Seconds, except where an agent already gives milliseconds.
-        let resets_at = seconds.map(|at| if at > 10_000_000_000 { at } else { at * 1000 });
-        Some(Self { minutes, used_percent, resets_at })
+        Some(Self { minutes, used_percent, resets_at: reset.and_then(moment) })
+    }
+}
+
+/// Seconds, except where an agent already gives milliseconds, or a date such as `2026-12-08T01:56:22.5Z`.
+fn moment(value: &Value) -> Option<Millis> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a part of a second does not matter")]
+    let whole = || value.as_f64().filter(|at| (0.0..1e15).contains(at)).map(|at| at as u64);
+    if let Some(at) = value.as_u64().or_else(whole) {
+        return if at > 10_000_000_000 { Some(at) } else { at.checked_mul(1000) };
+    }
+    let (date, time) = value.as_str()?.split_once(['T', ' '])?;
+    let number = |text: &str| {
+        let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
+        text.parse::<u32>().ok().filter(|_| is_number).map(i64::from)
+    };
+    let mut date = date.splitn(3, '-').map(number);
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    let zone = time.find(['Z', 'z', '+', '-']).unwrap_or(time.len());
+    let (time, zone) = time.split_at(zone);
+    let mut time = time.split('.').next()?.splitn(3, ':').map(number);
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next().unwrap_or(Some(0))?);
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let longest = match month {
+        2 => 28 + i64::from(is_leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let is_date = (1970..=9999).contains(&year) && (1..=12).contains(&month) && (1..=longest).contains(&day);
+    // 60 is a leap second.
+    if !is_date || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let east = match zone.split_at_checked(1) {
+        None | Some(("Z" | "z", "")) => 0,
+        Some((sign @ ("+" | "-"), offset)) => {
+            let (hours, minutes) = match offset.split_once(':') {
+                Some(parts) => parts,
+                // `+0900`
+                None => offset.split_at_checked(2)?,
+            };
+            let minutes = if minutes.is_empty() { 0 } else { number(minutes)? };
+            let hours = number(hours).filter(|hours| *hours <= 14 && minutes <= 59)?;
+            (hours * 60 + minutes) * if sign == "+" { 60 } else { -60 }
+        }
+        _ => return None,
+    };
+    // Days since 1970, with years that begin in March, so that the odd day is the last one.
+    let (years, months) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = years * 365 + years / 4 - years / 100 + years / 400 + (months * 153 + 2) / 5 + day - 1 - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - east;
+    Millis::try_from(seconds).ok()?.checked_mul(1000)
+}
+
+/// `PT5H`, `P1W`, `P1M`.
+fn minutes_of(duration: &str) -> Option<u32> {
+    let (length, is_time) = match duration.strip_prefix('P')? {
+        rest if rest.starts_with('T') => (&rest[1..], true),
+        rest => (rest, false),
+    };
+    let (count, unit) = length.split_at_checked(length.len().checked_sub(1)?)?;
+    let minutes = match (unit, is_time) {
+        ("M", true) => 1,
+        ("H", true) => 60,
+        ("D", false) => 1440,
+        ("W", false) => WEEK_MINUTES,
+        ("M", false) => MONTH_MINUTES,
+        _ => return None,
+    };
+    count.parse::<u32>().ok()?.checked_mul(minutes).filter(|minutes| *minutes > 0)
+}
+
+/// Why the limits of an agent are not known, or not anew.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Untold {
+    pub kind: AgentKind,
+    pub why: String,
+}
+
+/// Asking it starts a service that goes on when nobody uses the agent, so it is asked only while it runs.
+pub fn leaves_a_service(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Grok | AgentKind::Cursor | AgentKind::Opencode)
+}
+
+/// When the agents are asked. The user may ask at any time, but then nobody does for a while.
+#[derive(Debug, Default)]
+pub struct Turns {
+    held_until: Option<Millis>,
+    asked: BTreeMap<AgentKind, Millis>,
+    /// Those that have not answered yet. An answer can take longer than the user has to wait.
+    pending: BTreeSet<AgentKind>,
+}
+
+impl Turns {
+    /// Until when nobody may ask.
+    pub fn held_until(&self, now: Millis) -> Option<Millis> {
+        // The clock may have been set back.
+        self.held_until.filter(|until| (now + 1..=now + HOLD).contains(until))
+    }
+
+    /// The user asks. Fails with the time when they may again.
+    pub fn by_user(&mut self, now: Millis) -> Result<(), Millis> {
+        if let Some(until) = self.held_until(now) {
+            return Err(until);
+        }
+        self.held_until = Some(now + HOLD);
+        Ok(())
+    }
+
+    /// Is it time to ask this one, which runs, without the user?
+    pub fn is_due(&self, kind: AgentKind, now: Millis) -> bool {
+        let is_recent = self.asked.get(&kind).is_some_and(|asked| now.abs_diff(*asked) < INTERVAL);
+        !is_recent && self.held_until(now).is_none()
+    }
+
+    /// Whoever gets true asks this one, and calls `ended` afterwards. False while its last answer is still awaited.
+    pub fn begin(&mut self, kind: AgentKind, now: Millis) -> bool {
+        let is_free = self.pending.insert(kind);
+        if is_free {
+            self.asked.insert(kind, now);
+        }
+        is_free
+    }
+
+    pub fn ended(&mut self, kind: AgentKind) {
+        self.pending.remove(&kind);
     }
 }
 
@@ -79,6 +226,65 @@ impl Limits {
             plan: plan.map(str::to_owned),
             updated: now,
         })
+    }
+
+    /// From `grok usage --json`, which the CLI of Cursor has, too, since it became Grok. None when there is no plan.
+    pub fn from_grok(kind: AgentKind, answer: &Value, now: Millis) -> Option<Self> {
+        let minutes = match answer.get("period").and_then(Value::as_str) {
+            Some("monthly") => MONTH_MINUTES,
+            Some("daily") => 1440,
+            Some("weekly") | None => WEEK_MINUTES,
+            // Better nothing than another length than it has.
+            Some(_) => return None,
+        };
+        let is_plan = answer.get("status").and_then(Value::as_str) == Some("ok");
+        let window = LimitWindow::read(answer, minutes, "usedPercent", "resetsAt").filter(|_| is_plan)?;
+        let plan = answer.get("plan").and_then(Value::as_str).map(str::to_owned);
+        Some(Self { kind, windows: vec![window], plan, updated: now })
+    }
+
+    /// From `opencode api get /api/experimental/usage/limits`. Only the plan of OpenCode itself is in it.
+    pub fn from_opencode(answer: &Value, now: Millis) -> Option<Self> {
+        let plan = answer.get("data").unwrap_or(answer).get("go")?;
+        let window = |name: &str, minutes| LimitWindow::read(plan.get(name)?, minutes, "percent", "resetsAt");
+        let windows =
+            [window("rolling", SESSION_MINUTES), window("weekly", WEEK_MINUTES), window("monthly", MONTH_MINUTES)];
+        let windows: Vec<_> = windows.into_iter().flatten().collect();
+        let plan = Some("Go".to_owned());
+        (!windows.is_empty()).then_some(Self { kind: AgentKind::Opencode, windows, plan, updated: now })
+    }
+
+    /// From the answer of Copilot to `account.getQuota`. It counts several things in the same time, and the one that is
+    /// used up first matters. None when nothing is limited.
+    pub fn from_copilot(answer: &Value, now: Millis) -> Option<Self> {
+        let is = |value: &Value, name: &str| value.get(name).and_then(Value::as_bool) == Some(true);
+        let left = |value: &Value, name: &str| value.get(name).and_then(Value::as_f64);
+        let meters = answer.get("meters").and_then(Value::as_array).into_iter().flatten();
+        let meters = meters.filter(|meter| !is(meter, "unlimited")).filter_map(|meter| {
+            let minutes = minutes_of(meter.get("windowDuration")?.as_str()?)?;
+            LimitWindow::used(100.0 - left(meter, "percentRemaining")?, minutes, meter.get("resetsAt"))
+        });
+        let mut found: Vec<_> = meters.collect();
+        if found.is_empty() {
+            // Older versions.
+            let quotas =
+                answer.get("quotaSnapshots").and_then(Value::as_object).into_iter().flat_map(|all| all.values());
+            let quotas = quotas.filter(|quota| !is(quota, "isUnlimitedEntitlement"));
+            found.extend(quotas.filter_map(|quota| {
+                LimitWindow::used(100.0 - left(quota, "remainingPercentage")?, MONTH_MINUTES, quota.get("resetDate"))
+            }));
+        }
+        found.sort_by_key(|window| (window.minutes, std::cmp::Reverse(window.used_percent)));
+        found.dedup_by_key(|window| window.minutes);
+        (!found.is_empty()).then_some(Self { kind: AgentKind::Copilot, windows: found, plan: None, updated: now })
+    }
+
+    /// Takes the answer to a question, which is right even when it says less than before, as after a change of the
+    /// account. Tells whether anything is different.
+    pub fn replace(&mut self, answer: Self) -> bool {
+        let is_new = (&self.windows, &self.plan) != (&answer.windows, &answer.plan);
+        *self = answer;
+        is_new
     }
 
     /// Combines with a newer report. Several sessions report, and an idle one repeats what it saw long ago.
@@ -118,6 +324,7 @@ impl Limits {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -203,5 +410,223 @@ mod tests {
 
         // Then
         assert_eq!(shown, [80, 0]);
+    }
+
+    #[rstest]
+    #[case::soon(59, "<1h")]
+    #[case::one_hour(119, "1h")]
+    #[case::hours(23 * 60 + 59, "23h")]
+    #[case::one_day(24 * 60, "1d")]
+    #[case::days_and_hours(49 * 60 + 30, "2d 1h")]
+    #[case::whole_week(7 * 24 * 60 - 1, "6d 23h")]
+    fn given_time_until_a_reset_when_showing_it_then_long_ones_have_days(#[case] minutes: u64, #[case] expected: &str) {
+        // Given
+        let window = LimitWindow { minutes: 10_080, used_percent: 50, resets_at: Some(1_000_000 + minutes * 60_000) };
+
+        // When
+        let left = window.left(1_000_000);
+
+        // Then
+        assert_eq!(left.as_deref(), Some(expected));
+    }
+
+    #[rstest]
+    #[case::seconds(json!(1_800_000_000), Some(1_800_000_000_000))]
+    #[case::milliseconds(json!(1_800_000_000_000_u64), Some(1_800_000_000_000))]
+    #[case::date(json!("2026-12-08T01:56:22Z"), Some(1_796_694_982_000))]
+    #[case::parts_of_a_second(json!("2026-12-08T01:56:22.999Z"), Some(1_796_694_982_000))]
+    #[case::other_zone(json!("2026-12-08T10:56:22+09:00"), Some(1_796_694_982_000))]
+    #[case::zone_in_the_west(json!("2026-12-07T20:26:22-05:30"), Some(1_796_694_982_000))]
+    #[case::leap_day(json!("2028-02-29T00:00:00Z"), Some(1_835_395_200_000))]
+    #[case::first_day(json!("1970-01-01T00:00:00Z"), Some(0))]
+    #[case::before_that(json!("1969-01-01T00:00:00Z"), None)]
+    #[case::no_such_month(json!("2026-13-01T00:00:00Z"), None)]
+    #[case::no_such_day(json!("2026-02-29T00:00:00Z"), None)]
+    #[case::no_such_minute(json!("2026-12-08T01:99:00Z"), None)]
+    #[case::no_such_hour(json!("2026-12-08T24:59:59Z"), None)]
+    #[case::more_after_the_zone(json!("2026-12-08T01:56:22Zjunk"), None)]
+    #[case::signs(json!("+2026-+12-+08T+01:56:22Z"), None)]
+    #[case::zone_without_colon(json!("2026-12-08T10:56:22+0900"), Some(1_796_694_982_000))]
+    #[case::zone_of_hours(json!("2026-12-08T10:56:22+09"), Some(1_796_694_982_000))]
+    #[case::seconds_with_a_part(json!(1_796_694_982.5), Some(1_796_694_982_000))]
+    #[case::negative(json!(-5.0), None)]
+    #[case::words(json!("tomorrow"), None)]
+    #[case::letters_of_many_bytes(json!("2026-12-08T01:56:22+\u{ac00}"), None)]
+    #[case::huge(json!(u64::MAX), Some(u64::MAX))]
+    fn given_time_of_a_reset_when_reading_then_every_form_is_the_same_moment(
+        #[case] value: Value,
+        #[case] expected: Option<Millis>,
+    ) {
+        // Given
+        let value = &value;
+
+        // When
+        let moment = moment(value);
+
+        // Then
+        assert_eq!(moment, expected);
+    }
+
+    #[rstest]
+    #[case("PT5H", Some(300))]
+    #[case("P1W", Some(10_080))]
+    #[case("P1M", Some(43_200))]
+    #[case("PT30M", Some(30))]
+    #[case("P1D", Some(1440))]
+    #[case("P", None)]
+    #[case("PT0H", None)]
+    #[case("P99999999W", None)]
+    #[case("P1\u{ac00}", None)]
+    #[case("5h", None)]
+    fn given_length_of_a_window_when_reading_then_a_month_is_no_minute(
+        #[case] text: &str,
+        #[case] expected: Option<u32>,
+    ) {
+        // Given
+        let text = text.to_owned();
+
+        // When
+        let minutes = minutes_of(&text);
+
+        // Then
+        assert_eq!(minutes, expected);
+    }
+
+    #[test]
+    fn given_meters_of_copilot_when_reading_then_the_one_used_up_first_counts_for_each_time() {
+        // Given
+        let answer = json!({"meters": [
+            {"id": "a", "windowDuration": "P1W", "percentRemaining": 80, "resetsAt": "2026-12-08T01:56:22Z"},
+            {"id": "b", "windowDuration": "P1W", "percentRemaining": 15.5},
+            {"id": "c", "windowDuration": "PT5H", "percentRemaining": 100},
+            {"id": "d", "windowDuration": "P1M", "percentRemaining": null},
+            {"id": "e", "windowDuration": "P1M", "percentRemaining": 1, "unlimited": true},
+        ], "quotaSnapshots": {"chat": {"remainingPercentage": 1}}});
+
+        // When
+        let limits = Limits::from_copilot(&answer, 5).unwrap();
+
+        // Then
+        let used: Vec<_> = limits.windows.iter().map(|w| (w.label(), w.used_percent)).collect();
+        assert_eq!(used, [("5h".to_owned(), 0), ("week".to_owned(), 85)]);
+    }
+
+    #[rstest]
+    #[case::key_of_ones_own(json!({"status": "modelEndpoint"}))]
+    #[case::failure(json!({"status": "error", "usedPercent": 3}))]
+    #[case::nothing(json!({"status": "ok"}))]
+    fn given_grok_without_a_plan_when_reading_then_there_are_no_limits(#[case] answer: Value) {
+        // Given
+        let now = 5;
+
+        // When
+        let limits = Limits::from_grok(AgentKind::Grok, &answer, now);
+
+        // Then
+        assert_eq!(limits, None);
+    }
+
+    #[test]
+    fn given_user_who_asked_when_time_passes_then_nobody_asks_for_half_a_minute() {
+        // Given
+        let mut turns = Turns::default();
+        let before = turns.is_due(AgentKind::Codex, 1_000_000);
+
+        // When
+        let asked = turns.by_user(1_100_000);
+
+        // Then
+        assert_eq!((before, asked), (true, Ok(())));
+        assert_eq!(turns.by_user(1_129_999), Err(1_130_000));
+        assert!(!turns.is_due(AgentKind::Grok, 1_129_999), "another agent is not asked either");
+        assert_eq!(turns.held_until(1_130_000), None);
+        assert!(turns.is_due(AgentKind::Grok, 1_130_000));
+        assert_eq!(turns.by_user(1_130_000), Ok(()));
+    }
+
+    #[test]
+    fn given_agent_that_was_asked_when_asking_in_turn_then_the_interval_begins_with_the_last_question() {
+        // Given
+        let mut turns = Turns::default();
+        turns.by_user(1_200_000).unwrap();
+        turns.begin(AgentKind::Codex, 1_200_000);
+        turns.ended(AgentKind::Codex);
+
+        // When
+        let due = [1_231_000, 1_499_999, 1_500_000].map(|now| turns.is_due(AgentKind::Codex, now));
+
+        // Then
+        assert_eq!(due, [false, false, true]);
+    }
+
+    #[test]
+    fn given_agent_that_the_user_did_not_reach_when_it_runs_later_then_it_is_asked_after_the_pause() {
+        // Given
+        let mut turns = Turns::default();
+        turns.begin(AgentKind::Grok, 1_000_000);
+        turns.ended(AgentKind::Grok);
+
+        // When
+        turns.by_user(1_400_000).unwrap();
+
+        // Then
+        assert!(turns.is_due(AgentKind::Grok, 1_430_000));
+    }
+
+    #[test]
+    fn given_agent_that_has_not_answered_when_asking_again_then_it_is_left_out_until_it_has() {
+        // Given
+        let mut turns = Turns::default();
+        let first = turns.begin(AgentKind::Codex, 1_000_000);
+
+        // When
+        let second = turns.begin(AgentKind::Codex, 1_040_000);
+        turns.ended(AgentKind::Codex);
+        let third = turns.begin(AgentKind::Codex, 1_050_000);
+
+        // Then
+        assert_eq!([first, second, third], [true, false, true]);
+    }
+
+    #[test]
+    fn given_other_account_when_it_answers_then_nothing_of_the_old_one_stays() {
+        // Given
+        let answer = |used: u8, reset: &str| {
+            let answer = json!({"status": "ok", "usedPercent": used, "period": "weekly", "resetsAt": reset});
+            Limits::from_grok(AgentKind::Grok, &answer, 5).unwrap()
+        };
+        let mut known = answer(90, "2026-12-08T01:56:22Z");
+
+        // When
+        let changed = known.replace(answer(3, "2026-12-05T01:56:22Z"));
+        let changed_again = known.replace(answer(3, "2026-12-05T01:56:22Z"));
+
+        // Then
+        assert_eq!((known.windows[0].used_percent, changed, changed_again), (3, true, false));
+    }
+
+    #[test]
+    fn given_period_that_nobody_knows_when_reading_then_it_is_not_called_a_week() {
+        // Given
+        let answer = json!({"status": "ok", "usedPercent": 5, "period": "yearly"});
+
+        // When
+        let limits = Limits::from_grok(AgentKind::Grok, &answer, 5);
+
+        // Then
+        assert_eq!(limits, None);
+    }
+
+    #[test]
+    fn given_clock_that_was_set_back_when_the_user_asks_then_they_need_not_wait_until_it_was() {
+        // Given
+        let mut turns = Turns::default();
+        turns.by_user(9_000_000).unwrap();
+
+        // When
+        let asked = turns.by_user(1_000_000);
+
+        // Then
+        assert_eq!(asked, Ok(()));
     }
 }

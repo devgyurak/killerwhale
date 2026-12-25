@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Builds killerwhale and puts what a user needs in one place.
+
+macOS: killerwhale.app with the window, `kw`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local.
+Nothing is installed. Usage: package.py [--out <folder>] [--no-build]
+"""
+
+import argparse
+import json
+import os
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("Python 3.11 or later is needed. The one of macOS is older.")
+
+import tomllib
+
+ROOT = Path(__file__).resolve().parent.parent
+ICONS = ROOT / "assets/logo/app"
+# They look for each other in their own folder.
+PROGRAMS = ("killerwhale", "kw", "kw-computer")
+TEXTS = ("LICENSE", "NOTICE.md")
+# Of what the terminal library of Ghostty brings along. No list of cargo has it.
+MORE_LICENSES = ROOT / "assets/licenses"
+IDENTITY = "dev.killerwhale"
+ASKED = {
+    "AppleEvents": "other applications",
+    "BluetoothAlways": "Bluetooth",
+    "Calendars": "your calendar",
+    "CalendarsFullAccess": "your calendar",
+    "Camera": "the camera",
+    "Contacts": "your contacts",
+    "LocalNetwork": "the local network",
+    "Location": "your location",
+    "Microphone": "the microphone",
+    "PhotoLibrary": "your photos",
+    "Reminders": "your reminders",
+    "RemindersFullAccess": "your reminders",
+    "SpeechRecognition": "speech recognition",
+}
+LICENSE_FILE = re.compile(r"(licen[sc]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
+DESKTOP = """[Desktop Entry]
+Type=Application
+Name=killerwhale
+Comment=Work with coding agents in worktrees and terminals
+Exec=killerwhale
+Icon=killerwhale
+Terminal=false
+Categories=Development;
+StartupWMClass=killerwhale
+"""
+
+
+def run(*command: str | Path, **more: str) -> None:
+    subprocess.run([str(part) for part in command], cwd=ROOT, check=True, env={**os.environ, **more})
+
+
+def metadata(*options: str) -> dict:
+    command = ["cargo", "metadata", "--format-version", "1", "--locked", *options]
+    return json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+
+
+def build() -> None:
+    """Messages of a program name the file they come from. Its folder on this computer is nobody's business."""
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    # The last one that fits counts.
+    folders = {Path.home(): "home", cargo: "cargo", ROOT: "killerwhale"}
+    own = os.environ.get("RUSTFLAGS", "").split()
+    flags = [*own, *(f"--remap-path-prefix={folder}={name}" for folder, name in folders.items())]
+    packages = [part for name in ("kw", "kw-gui") for part in ("-p", name)]
+    run("cargo", "build", "--release", "--locked", *packages, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
+
+
+def version() -> str:
+    return tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+
+
+def host() -> str:
+    command = ["rustc", "--print", "host-tuple"]
+    return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def built_in(platform: str) -> list[dict]:
+    """The libraries of others that are linked into the programs for this kind of computer."""
+    told = metadata("--filter-platform", platform)
+    packages = {package["id"]: package for package in told["packages"]}
+    needs = {
+        node["id"]: [dep["pkg"] for dep in node["deps"] if any(kind["kind"] is None for kind in dep["dep_kinds"])]
+        for node in told["resolve"]["nodes"]
+    }
+    open_ones = [key for key, package in packages.items() if package["name"] in ("kw", "kw-gui")]
+    found = set()
+    while open_ones:
+        key = open_ones.pop()
+        if key not in found:
+            found.add(key)
+            open_ones.extend(needs[key])
+    others = [packages[key] for key in found if packages[key]["source"]]
+    return sorted(others, key=lambda package: (package["name"], package["version"]))
+
+
+def texts_of(package: dict) -> list[str]:
+    """Many libraries come without a text and only name a known license. MIT asks for a copy of itself, and of who made the
+    library."""
+    folder = Path(package["manifest_path"]).parent
+    # A library of a workspace may have its license only at the root of the repository.
+    for place in (folder, folder.parent.parent) if "git+" in package["source"] else (folder,):
+        files = sorted(file for file in place.iterdir() if file.is_file() and LICENSE_FILE.match(file.name))
+        if files:
+            return [file.read_text(errors="replace").strip() for file in files]
+    names = re.split(r"[\s/()]+", package["license"] or "")
+    if "MIT" not in names:
+        if "Apache-2.0" in names:
+            return [(MORE_LICENSES / "standard/Apache-2.0.txt").read_text().strip()]
+        sys.exit(f"{package['name']} has no text of its license, {package['license']}. Look for it and add it here.")
+    people = [re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"]]
+    makers = ", ".join(people) or f"the authors of {package['repository'] or package['name']}"
+    allowed = "Permission is hereby granted"
+    return [f"MIT License\n\nCopyright (c) {makers}\n\n{allowed}{(ROOT / 'LICENSE').read_text().split(allowed)[1].strip()}"]
+
+
+def licenses(platform: str) -> str:
+    """Which library has which license, then every text once."""
+    texts: dict[str, list[str]] = {}
+    lines = []
+    for package in built_in(platform):
+        name = f"{package['name']} {package['version']}"
+        lines.append(f"{name}: {package['license'] or 'see its text'}")
+        for text in texts_of(package):
+            texts.setdefault(text, []).append(name)
+    for file in sorted(MORE_LICENSES.glob("*.txt")):
+        lines.append(f"{file.stem}: see its text")
+        texts.setdefault(file.read_text().strip(), []).append(file.stem)
+    parts = [f"{', '.join(dict.fromkeys(names))}\n\n{text}" for text, names in texts.items()]
+    line = f"\n\n{'=' * 80}\n\n"
+    return "Libraries of others in killerwhale\n\n" + "\n".join(lines) + line + line.join(parts) + "\n"
+
+
+def made_name() -> str:
+    is_mac = sys.platform == "darwin"
+    return "killerwhale.app" if is_mac else f"killerwhale-{version()}-linux-{platform.machine()}.tar.gz"
+
+
+def app(built: Path, work: Path) -> Path:
+    bundle = work / made_name()
+    programs, resources = bundle / "Contents/MacOS", bundle / "Contents/Resources"
+    programs.mkdir(parents=True)
+    resources.mkdir()
+    for name in PROGRAMS:
+        shutil.copy2(built / name, programs / name)
+    shutil.copy2(ICONS / "killerwhale.icns", resources / "killerwhale.icns")
+    for name in TEXTS:
+        shutil.copy2(ROOT / name, resources / name)
+    (resources / "THIRD-PARTY.txt").write_text(licenses(host()))
+    info = {
+        "CFBundleIdentifier": IDENTITY,
+        "CFBundleName": "killerwhale",
+        "CFBundleDisplayName": "killerwhale",
+        "CFBundleExecutable": "killerwhale",
+        "CFBundleIconFile": "killerwhale",
+        "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleShortVersionString": version(),
+        "CFBundleVersion": version(),
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
+        "LSMinimumSystemVersion": "14.0",
+        "NSHighResolutionCapable": True,
+        "NSSupportsAutomaticGraphicsSwitching": True,
+        # macOS counts what programs in terminals do as done by us, and refuses it without asking when these are missing.
+        **{f"NS{key}UsageDescription": f"A program in a terminal wants to use {what}." for key, what in ASKED.items()},
+    }
+    (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    # Signed for this computer only. For others it needs a certificate of Apple, which nobody has set up.
+    for name in ("kw", "kw-computer"):
+        run("codesign", "--force", "--sign", "-", "--identifier", f"{IDENTITY}.{name}", programs / name)
+    run("codesign", "--force", "--sign", "-", bundle)
+    run("codesign", "--verify", "--strict", "--deep", bundle)
+    return bundle
+
+
+def archive(built: Path, work: Path) -> Path:
+    """It is unpacked right over ~/.local or /usr/local. So it has no folders, whose rights would replace those of the ones
+    that are there, and the files belong to whoever unpacks them."""
+    files = {
+        **{f"bin/{program}": built / program for program in PROGRAMS},
+        "share/icons/hicolor/scalable/apps/killerwhale.svg": ICONS / "app-icon.svg",
+        **{f"share/doc/killerwhale/{name}": ROOT / name for name in TEXTS},
+    }
+    for place, text in {
+        "share/doc/killerwhale/THIRD-PARTY.txt": licenses(host()),
+        "share/applications/killerwhale.desktop": DESKTOP,
+    }.items():
+        files[place] = work / Path(place).name
+        files[place].write_text(text)
+
+    def of_nobody(member: tarfile.TarInfo) -> tarfile.TarInfo:
+        member.uid = member.gid = 0
+        member.uname = member.gname = ""
+        member.mode = 0o755 if member.name.startswith("bin/") else 0o644
+        return member
+
+    made = work / made_name()
+    with tarfile.open(made, "w:gz") as tar:
+        for place, source in files.items():
+            tar.add(source.resolve(), arcname=place, filter=of_nobody)
+    return made
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=Path, default=ROOT / "target" / "package")
+    parser.add_argument("--no-build", action="store_true", help="take the release build that is there")
+    options = parser.parse_args()
+    out = options.out.resolve()
+    target = out / made_name()
+    if target.exists():
+        # It may be running or not be ours.
+        print(f"{target} exists. Move it away first.", file=sys.stderr)
+        return 1
+    if not options.no_build:
+        build()
+    built = Path(metadata("--no-deps")["target_directory"]) / "release"
+    telling = [name for name in PROGRAMS if str(Path.home()).encode() in (built / name).read_bytes()]
+    if telling:
+        print(f"{', '.join(telling)} would tell others the name of your home folder.", file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as work:
+        made = app(built, Path(work)) if sys.platform == "darwin" else archive(built, Path(work))
+        made.rename(target)
+    print(target)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -339,6 +339,32 @@ fn given_script_that_starts_the_agent_through_a_program_nobody_knows_when_it_rep
     assert_eq!(agent.crew, Crew::default());
 }
 
+/// Grok sends the events of a subagent from a session of its own.
+#[test]
+fn given_grok_with_nested_subagents_when_they_report_then_the_agent_keeps_its_conversation_and_each_its_parent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app/packages/web");
+    s.scan();
+    let starts = |by: &str, id: &str| json!({"hookEventName": "subagent_start", "sessionId": by, "subagentId": id, "subagentType": "explore", "description": id});
+
+    // When
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "talk-1", "prompt": "Fix it"}));
+    s.report(200, &starts("talk-1", "a1"));
+    s.report(200, &json!({"hookEventName": "pre_tool_use", "sessionId": "a1", "subagentType": "explore", "toolName": "read_file"}));
+    s.report(200, &starts("a1", "a2"));
+    s.report(200, &json!({"hookEventName": "session_end", "sessionId": "a2", "subagentType": "explore"}));
+    // The only event that does not say it is from a subagent.
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "agent_error", "sessionId": "a1", "message": "not allowed"}));
+
+    // Then
+    let agent = s.only();
+    let crew: Vec<_> = agent.crew.members().iter().map(|one| (one.id.as_str(), &one.parent, one.is_alive())).collect();
+    assert_eq!(agent.conversation.as_deref(), Some("talk-1"));
+    assert!(agent.ended_at.is_none() && agent.status.activity == Activity::Working, "{agent:?}");
+    assert_eq!(crew, [("a1", &Parent::Agent, true), ("a2", &Parent::Subagent("a1".into()), false)]);
+}
+
 /// Installed with npm it is a launcher and the program.
 #[rstest]
 #[case::reports_after_a_look(true)]
@@ -963,6 +989,58 @@ fn given_agent_in_the_background_when_the_daemon_died_then_the_one_started_last_
 
     // Then
     assert_eq!(agent.conversation.as_deref(), Some("c2"));
+}
+
+/// An agent whose daemon died, as the next daemon sees it.
+fn outlived(s: &Setup) -> Agents {
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "c1"}));
+    open(&s.ports)
+}
+
+#[test]
+fn given_agent_that_outlived_its_daemon_when_asking_then_it_is_named_until_it_ends() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+
+    // When
+    let going_on = agents.outlived_in(&session());
+    let processes = s.processes.clone();
+    *s.clock.1.lock().unwrap() = Some(Box::new(move || processes.end(200)));
+    let ended_meanwhile = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!((going_on, ended_meanwhile), (Some((AgentKind::Claude, 200)), None));
+}
+
+#[test]
+fn given_number_of_an_ended_agent_that_another_program_has_when_asking_then_nothing_is_left() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+    s.processes.become_program(200, "vim notes");
+
+    // When
+    let left = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!(left, None);
+}
+
+#[test]
+fn given_number_of_an_ended_agent_that_another_agent_has_when_asking_then_nothing_is_left() {
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+    s.processes.end(200);
+    s.processes.run(200, 1, 200, "claude", "/elsewhere");
+
+    // When
+    let left = agents.outlived_in(&session());
+
+    // Then
+    assert_eq!(left, None);
 }
 
 /// None when nobody can tell.
