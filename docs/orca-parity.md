@@ -52,6 +52,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
+| Subagents of Grok, Gemini, Copilot, and OpenCode are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |

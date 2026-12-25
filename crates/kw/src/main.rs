@@ -828,10 +828,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     // Agents call these. A usage error would exit with 2, which some take for "stop what you are doing".
-    let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
+    let arguments: Vec<_> = std::env::args_os().skip(1).take(3).collect();
     match arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect::<Vec<_>>()[..] {
-        ["hook", kind] => {
-            hook::report(AgentKind::from_id(kind));
+        ["hook", kind, ref event @ ..] => {
+            hook::report(AgentKind::from_id(kind), event.first().copied());
             return ExitCode::SUCCESS;
         }
         ["hook"] => return ExitCode::SUCCESS,

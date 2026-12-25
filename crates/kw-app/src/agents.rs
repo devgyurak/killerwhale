@@ -501,7 +501,7 @@ impl Agents {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
         if let Some(event) = report.crew {
-            changed |= agent.crew.apply(event, now);
+            changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
         }
         let update = record(agent).filter(|_| moved);
         self.save(update);

@@ -351,6 +351,8 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         codex: folder(Some("CODEX_HOME"), &home, ".codex"),
         grok: folder(Some("GROK_HOME"), &home, ".grok"),
         gemini: folder(None, &home, ".gemini"),
+        copilot: folder(Some("COPILOT_HOME"), &home, ".copilot"),
+        opencode: folder(Some("OPENCODE_CONFIG_DIR"), &folder(Some("XDG_CONFIG_HOME"), &home, ".config"), "opencode"),
         // Pi resolves this itself, for a variable no shell has looked at. The others do not.
         pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
         cli: cli.clone(),

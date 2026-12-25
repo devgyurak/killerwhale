@@ -1,7 +1,8 @@
 //! Subagents: what an agent starts to work for it, and what those start in turn.
 //!
-//! No event names the parent of a subagent. But the call that starts one is an event of whoever makes it, and the start
-//! follows, so the two are matched by the kind of the subagent and their order. Where that fails, the parent is unknown.
+//! Grok, OpenCode, and Pi say who started a subagent. Others do not. But the call that starts one is an event of whoever
+//! makes it, and the start follows, so the two are matched by the kind of the subagent and their order. Where that fails,
+//! the parent is unknown.
 //! Behavior: Orca src/shared/agent-hook-listener/providers/claude/lifecycle/claude-subagent-roster.ts
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ const ID_CHARS: usize = 64;
 const LATE: Millis = 2_000;
 /// Marks subagents that are programs of their own.
 const PROGRAM: &str = "pid:";
+/// Marks subagents that their agent gives no id. A number follows.
+const UNNAMED: &str = "nr:";
 /// What Claude Code starts when no kind is given.
 const DEFAULT_KIND: &str = "general-purpose";
 
@@ -79,6 +82,20 @@ pub enum CrewEvent {
     Started {
         id: String,
         kind: Option<String>,
+        /// Who started it, when the event says so.
+        by: Option<Parent>,
+        task: Option<String>,
+    },
+    /// The start of one that its agent gives no id.
+    StartedUnnamed {
+        kind: Option<String>,
+        by: Option<Parent>,
+        task: Option<String>,
+    },
+    /// The end of one like that. Without the task, it can be any of the same kind.
+    EndedUnnamed {
+        kind: Option<String>,
+        task: Option<String>,
     },
     /// It did something.
     Seen {
@@ -94,6 +111,24 @@ pub enum CrewEvent {
         teammates: bool,
     },
     NewTurn,
+    /// A new turn of an agent whose subagents never outlive one.
+    NewTurnAlone,
+}
+
+impl CrewEvent {
+    /// Some agents name the conversation somebody acts in. The one of the agent itself means the agent.
+    pub fn within(mut self, own: Option<&str>) -> Self {
+        match &mut self {
+            Self::Called { by, .. } if by.as_deref() == own => *by = None,
+            Self::Started { by: Some(by), .. } | Self::StartedUnnamed { by: Some(by), .. } => {
+                if matches!(&*by, Parent::Subagent(id) if Some(id.as_str()) == own) {
+                    *by = Parent::Agent;
+                }
+            }
+            _ => {}
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,14 +220,25 @@ impl Crew {
         true
     }
 
-    fn start(&mut self, id: &str, kind: Option<String>, now: Millis) -> bool {
+    fn start(&mut self, id: &str, kind: Option<String>, by: Option<Parent>, task: Option<String>, now: Millis) -> bool {
         if let Some(member) = self.find(id) {
             let was_over = member.ended_at.take().is_some();
             return was_over;
         }
         let call = self.take_call(kind.as_deref());
-        let (parent, task) = call.map_or((Parent::Unknown, None), |call| (call.by, call.task));
-        self.add(id, parent, kind, task, now)
+        let (caller, asked) = call.map_or((Parent::Unknown, None), |call| (call.by, call.task));
+        let parent = match by.unwrap_or(caller) {
+            // Its own start was missed.
+            Parent::Subagent(id) if self.find(&id).is_none() => Parent::Unknown,
+            parent => parent,
+        };
+        self.add(id, parent, kind, task.or(asked), now)
+    }
+
+    /// An id for one that has none.
+    fn next_unnamed(&self) -> String {
+        let numbers = self.members.iter().filter_map(|member| member.id.strip_prefix(UNNAMED)?.parse::<u64>().ok());
+        format!("{UNNAMED}{}", numbers.max().unwrap_or_default().saturating_add(1))
     }
 
     /// Is it, or somebody it works for, among these?
@@ -252,7 +298,16 @@ impl Crew {
                 self.calls.push(Call { by, kind, task });
                 false
             }
-            CrewEvent::Started { id, kind } => self.start(&id, kind, now),
+            CrewEvent::Started { id, kind, by, task } => self.start(&id, kind, by, task, now),
+            CrewEvent::StartedUnnamed { kind, by, task } => self.start(&self.next_unnamed(), kind, by, task, now),
+            CrewEvent::EndedUnnamed { kind, task } => {
+                let is_it = |member: &&mut Subagent| {
+                    let is_same = member.kind == kind && (task.is_none() || member.task == task);
+                    is_same && member.is_alive() && member.id.starts_with(UNNAMED)
+                };
+                let member = self.members.iter_mut().find(is_it);
+                member.is_some_and(|member| member.ended_at.replace(now).is_none())
+            }
             CrewEvent::Seen { id, kind } => match self.find(&id) {
                 Some(member) if member.ended_at.is_some_and(|end| now.saturating_sub(end) > LATE) => {
                     member.ended_at = None;
@@ -274,6 +329,11 @@ impl Crew {
                 running.is_some_and(|running| self.turn_ended(&running, teammates, now))
             }
             CrewEvent::NewTurn => self.forget_ended(),
+            CrewEvent::NewTurnAlone => {
+                self.calls.clear();
+                let changed = self.turn_ended(&[], false, now);
+                self.forget_ended() || changed
+            }
         }
     }
 
@@ -363,7 +423,7 @@ mod tests {
     }
 
     fn started(id: &str, kind: &str) -> CrewEvent {
-        CrewEvent::Started { id: id.into(), kind: text(kind) }
+        CrewEvent::Started { id: id.into(), kind: text(kind), by: None, task: None }
     }
 
     fn turn_ended(running: &[&str], teammates: bool) -> CrewEvent {
@@ -405,6 +465,72 @@ mod tests {
                 ("a3", Parent::Subagent("a2".into()), Some("look deeper")),
             ]
         );
+    }
+
+    #[test]
+    fn given_starts_that_name_a_conversation_when_applied_then_only_known_ones_become_the_parent() {
+        // Given
+        let by = |id: &str, by: &str| {
+            let by = Some(Parent::Subagent(by.into()));
+            CrewEvent::Started { id: id.into(), kind: None, by, task: text(id) }.within(Some("main"))
+        };
+
+        // When
+        let crew = after([by("a1", "main"), by("a2", "a1"), by("a3", "missed")]);
+
+        // Then
+        assert_eq!(
+            parents(&crew),
+            [
+                ("a1", Parent::Agent, Some("a1")),
+                ("a2", Parent::Subagent("a1".into()), Some("a2")),
+                ("a3", Parent::Unknown, Some("a3")),
+            ]
+        );
+    }
+
+    #[test]
+    fn given_call_from_another_conversation_when_one_starts_then_the_agent_is_not_taken_for_its_parent() {
+        // Given
+        let own = called(Some("main"), "Explore", "look").within(Some("main"));
+        let other = called(Some("child"), "Plan", "think").within(Some("main"));
+
+        // When
+        let crew = after([own, started("a1", "Explore"), other, started("a2", "Plan")]);
+
+        // Then
+        assert_eq!(parents(&crew), [("a1", Parent::Agent, Some("look")), ("a2", Parent::Unknown, Some("think"))]);
+    }
+
+    #[test]
+    fn given_subagents_without_ids_when_some_end_then_the_same_number_goes_on() {
+        // Given
+        let start = |kind: &str, task: &str| CrewEvent::StartedUnnamed { kind: text(kind), by: None, task: text(task) };
+        let end = |kind: &str, task: Option<&str>| CrewEvent::EndedUnnamed {
+            kind: text(kind),
+            task: task.map(str::to_owned),
+        };
+        let starts = [start("x", "1"), start("x", "2"), start("x", "2"), start("y", "3")];
+
+        // When
+        let crew = after(starts.into_iter().chain([end("x", Some("2")), end("y", None), end("y", None)]));
+
+        // Then
+        let going_on = crew.members().iter().filter(|member| member.is_alive());
+        assert_eq!(going_on.map(|member| member.task.as_deref()).collect::<Vec<_>>(), [Some("1"), Some("2")]);
+        assert_eq!(crew.members().len(), 4);
+    }
+
+    #[test]
+    fn given_agent_that_waits_for_its_subagents_when_a_turn_begins_then_none_is_left() {
+        // Given
+        let start = CrewEvent::StartedUnnamed { kind: text("x"), by: Some(Parent::Agent), task: None };
+
+        // When
+        let crew = after([start, CrewEvent::NewTurnAlone]);
+
+        // Then
+        assert_eq!(crew.members(), []);
     }
 
     #[test]
