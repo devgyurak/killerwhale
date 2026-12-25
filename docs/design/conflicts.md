@@ -128,6 +128,7 @@ The daemon keeps the files of a worktree before and after each turn of an agent.
 - New files above 5 MiB and changed ones above 32 MiB stay as they are, and are named when somebody goes back. <!-- sync: crates/kw-core/src/checkpoint.rs::Saved -->
 - With more than 256 MiB of new files nothing is kept.
 - The list of checkpoints says why the last turn is missing.
-- Other repositories inside of the worktree and submodules do too.
+- Other repositories inside of the worktree and submodules stay as they are, too. Nothing is done when a file would have to go into a folder that has become one.
+- A file that is closed to others comes back closed; when more than 200 are, all do. <!-- sync: crates/kw-core/src/checkpoint.rs::MOST_CLOSED=200 -->
 - Sparse checkouts have no checkpoints.
 - Files of git-lfs and git-annex are kept as they are on the disk, and nothing is put into the stores of these programs.

@@ -133,7 +133,7 @@ impl Aside<'_> {
         Ok(Capture { scratch, index, saved, is_fresh })
     }
 
-    /// The tree of a checkpoint, with `staying` as they are now.
+    /// The tree of a checkpoint, with `staying` as they are now, also when one of them is a folder by now.
     fn goal(
         &self,
         capture: &Capture,
@@ -149,24 +149,32 @@ impl Aside<'_> {
             self.call(&index, &[], command).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", other.join("objects"))
         };
         self.git.ok(call(&["read-tree", tree]))?;
+        let staying: HashSet<&Path> = staying.iter().map(|name| name.0.as_path()).collect();
+        let stays = |path: &Path| path.ancestors().any(|place| staying.contains(place));
+        let theirs = self.git.ok(call(&["ls-files", "-z"]))?;
         let own = self.git.ok(self.call(&capture.index, &[], &["ls-files", "--stage", "-z"]))?;
-        let mut left: BTreeSet<_> = staying.iter().map(|name| name.0.clone()).collect();
         let mut wanted = Vec::new();
-        for entry in records(&own) {
-            let Some(at) = entry.iter().position(|byte| *byte == b'\t') else { continue };
-            if left.remove(&record_path(&entry[at + 1..])) {
-                wanted.extend([entry, b"\0"].concat());
-            }
-        }
-        for path in left {
+        for path in records(&theirs).map(record_path).filter(|path| stays(path)) {
             // Without a mode it is taken out, whatever object is named.
             wanted.extend([format!("0 {tree}\t").as_bytes(), path.as_os_str().as_bytes(), b"\0"].concat());
+        }
+        for entry in records(&own) {
+            let Some(at) = entry.iter().position(|byte| *byte == b'\t') else { continue };
+            if stays(&record_path(&entry[at + 1..])) {
+                wanted.extend([entry, b"\0"].concat());
+            }
         }
         let mut change = call(&["update-index", "-z", "--index-info"]);
         change.input = Some(wanted);
         self.git.ok(change)?;
         self.git.ok(call(&["write-tree"])).map(|tree| text(&tree))
     }
+}
+
+/// The folder on the way to a file that has become a repository of its own, whose files are not ours to change.
+fn repository_above<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    let parents = path.ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty());
+    parents.filter(|parent| root.join(parent).join(".git").symlink_metadata().is_ok()).last()
 }
 
 /// The first thing at a place where a file has to go, or on the way to it, that is not in `kept`. Git would delete what it
@@ -256,6 +264,11 @@ impl Checkpoints for SystemGit {
         let changes = self.between(worktree, [stores[1], stores[0]], &now.tree, &goal)?;
         let kept = self.ok(aside.call(&capture.index, &[], &["ls-files", "-z"]))?;
         let kept: HashSet<_> = records(&kept).map(record_path).collect();
+        if let Some(folder) = changes.iter().find_map(|file| repository_above(place, &file.path.0)) {
+            let name = FileName(folder.to_owned()).shown();
+            let message = format!("{name} is another repository by now; move it away first");
+            return Err(GitError::Refused(message));
+        }
         for file in changes.iter().filter(|file| !file.is_gone) {
             if let Some(path) = in_the_way(place, &file.path.0, &kept)? {
                 let name = FileName(path).shown();

@@ -109,7 +109,10 @@ impl Rewinds {
     /// The same for the user, who may wonder why there is none.
     pub fn shown(&self, workspace: &WorkspaceId) -> History {
         let trouble = self.inner().troubles.get(workspace).cloned();
-        History { trouble, ..self.history(workspace) }
+        let mut history = History { trouble, ..self.history(workspace) };
+        // Only needed to go back, and long for a worktree that is closed to others.
+        history.checkpoints.iter_mut().for_each(|checkpoint| checkpoint.saved.closed.clear());
+        history
     }
 
     /// Drops those of worktrees that are gone.
