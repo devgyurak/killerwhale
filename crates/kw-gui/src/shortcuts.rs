@@ -6,11 +6,11 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers,
-    ScrollHandle, Subscription, Window, div,
+    Pixels, ScrollHandle, Subscription, Window, div,
 };
 use gpui_component::input::Input;
 use gpui_component::kbd::Kbd;
-use kw_core::keys::{Effective, Keyed, Scope, Shortcut, conflicts, effective};
+use kw_core::keys::{Effective, Keyboard, Keyed, Scope, Shortcut, allowed, conflicts, effective};
 
 use crate::commands::{COMMANDS, Command, Does, LOCAL, NUMBERED, PLACES, menus};
 use crate::dialogs::{Field, Modal};
@@ -37,6 +37,8 @@ pub fn table(is_mac: bool) -> Vec<Keyed> {
     all().map(keyed).collect()
 }
 
+const KEYBOARD: Keyboard = if cfg!(target_os = "macos") { Keyboard::Mac } else { Keyboard::Other };
+
 /// What counts now.
 pub(crate) struct Keys {
     table: Vec<Keyed>,
@@ -54,7 +56,7 @@ impl Default for Keys {
 impl Keys {
     fn of(chosen: BTreeMap<String, Vec<String>>) -> Self {
         let table = table(cfg!(target_os = "macos"));
-        let (now, problems) = effective(&table, &chosen);
+        let (now, problems) = effective(&table, &chosen, KEYBOARD);
         Self { table, now, chosen, problems }
     }
 
@@ -303,7 +305,8 @@ impl Shell {
             return true;
         }
         let Some(keyed) = self.keys.keyed(id) else { return true };
-        let read = shortcut.to_string().parse::<Shortcut>().and_then(|new| keyed.check(&new));
+        let read =
+            shortcut.to_string().parse::<Shortcut>().and_then(|new| allowed(&self.keys.table, keyed, &new, KEYBOARD));
         let error = match read {
             Err(why) => why.to_string(),
             Ok(new) => match self.keys.refusal(keyed, &new) {
@@ -377,7 +380,7 @@ impl Shell {
         self.store.update(cx, |store, cx| store.open_settings(cx));
     }
 
-    pub(crate) fn keys_sheet(&self, form: &KeysForm, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn keys_sheet(&self, form: &KeysForm, high: Pixels, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let mut lines = Vec::new();
         let mut group = None;
@@ -394,7 +397,7 @@ impl Shell {
             .id("keys")
             .flex()
             .flex_col()
-            .h(dp(420.0))
+            .h(high)
             .overflow_y_scroll()
             .track_scroll(&form.scroll)
             .children(lines)
@@ -506,7 +509,8 @@ mod tests {
         let as_chosen = table
             .iter()
             .map(|keyed| (keyed.id.to_owned(), keyed.usual.iter().map(ToString::to_string).collect::<Vec<_>>()));
-        let (now, problems) = effective(&table, &as_chosen.collect());
+        let keyboard = [Keyboard::Mac, Keyboard::Other][system];
+        let (now, problems) = effective(&table, &as_chosen.collect(), keyboard);
 
         // Then
         let written = all().map(|command| command.keys[system].len()).sum::<usize>();

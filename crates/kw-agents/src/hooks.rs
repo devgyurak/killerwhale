@@ -1,4 +1,5 @@
-//! Our entries in the user's own agent configuration. Changed only when the user runs `kw hooks install` or `remove`.
+//! Our entries in the user's own agent configuration. Changed only when the user says so, with `kw hooks` or in the
+//! window.
 //! Everything else in those files stays as it is.
 
 use std::ffi::OsString;

@@ -97,6 +97,37 @@ fn given_worktree_nobody_can_look_at_when_asking_from_another_one_then_the_answe
 }
 
 #[test]
+fn given_worktree_somebody_else_has_made_when_asking_then_its_conflicts_are_found_at_once() {
+    // Given
+    let world = world();
+    world.kw("app", &["conflicts"]);
+    world.git("app", &["worktree", "add", "-q", "-b", "late", "../late"]);
+    std::fs::write(world.path("late/packages/web/main.ts"), "late\n").unwrap();
+
+    // When
+    let answer = world.kw(&deep(&world, "one"), &["conflicts"]);
+
+    // Then
+    assert!(answer.contains("one and late conflict in\n    packages/web/main.ts"), "{answer}");
+}
+
+#[test]
+fn given_worktree_whose_folder_was_moved_away_when_asking_from_another_one_then_nothing_is_promised_about_it() {
+    // Given
+    let world = world();
+    let two = deep(&world, "two").replace("/packages/web", "");
+    std::fs::rename(&two, format!("{two}-away")).unwrap();
+
+    // When
+    let answer = world.kw(&deep(&world, "one"), &["conflicts"]);
+
+    // Then
+    let expected = "no conflicts in one with the worktrees that could be looked at\n\
+                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+    assert_eq!(answer, expected);
+}
+
+#[test]
 fn given_worktrees_when_asking_for_the_order_then_only_the_last_one_has_something_to_solve() {
     // Given
     let world = world();

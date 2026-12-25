@@ -42,7 +42,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing. Claude Code and Pi report without them when they are started from killerwhale |
+| Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing, and nothing is written when the shell of the user does not tell where the settings are. Claude Code and Pi report without them when they are started from killerwhale |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
 | Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, the older Cursor CLI, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
@@ -76,7 +76,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Merging the base | A merge, and not a rebase as in Orca: nothing here rewrites commits an agent or a pull request may already use |
 | Asking GitHub about pull requests | By itself, in the background, with the user's `gh`, because Orca does and the list would be old otherwise. Only while the window is in front, at most one question every ten seconds after the first round, except right after the user has done something with the branch. Who does not want it signs `gh` out or does not install it; a switch can follow |
 | Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `kw conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
-| Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree |
+| Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
 | Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
@@ -111,7 +111,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Clipboard | A program in a terminal may write the clipboard (OSC 52), as in Ghostty, but not read it. `clipboard-write = ask` counts as `deny` |
 | Option key on macOS | `macos-option-as-alt = left` or `right` are not told apart, because the toolkit does not say which Option key it was. Both count as the left one |
 | Shortcuts on Linux | Ctrl+Shift and Ctrl+Alt, because the terminal needs Ctrl alone |
-| Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search |
+| Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search, and the keys for editing stay with the fields. Orca only does the last for its chat |
 | Pictures of owners | Fetched from github.com, as in Orca, which tells GitHub that this computer has a repository of that owner. There is no switch for it yet |
 | Icons of harnesses | Shapes of the brands in the color of the text. Those of Gemini and Cursor are drawn by us after theirs, because Orca has only pixels for them |
 
@@ -135,7 +135,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 ## Ideas from other tools
 
-The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.
+These are no decisions, but where some of the above comes from. The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.
 
 | Idea | From | Here |
 | --- | --- | --- |

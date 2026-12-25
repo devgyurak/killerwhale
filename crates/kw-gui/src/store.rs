@@ -63,7 +63,8 @@ pub struct Store {
     /// The settings the daemon has told, or taken from us.
     settled: Settings,
     settings_revision: u64,
-    is_changing_settings: bool,
+    /// The change of settings that the daemon has not answered yet, from and to.
+    sent_settings: Option<(Settings, Settings)>,
     /// The stored look has arrived. Before that it must not be overwritten.
     is_ready: bool,
     is_loading: bool,
@@ -187,7 +188,7 @@ impl Store {
             settings: Settings::default(),
             settled: Settings::default(),
             settings_revision: 0,
-            is_changing_settings: false,
+            sent_settings: None,
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
@@ -448,7 +449,11 @@ impl Store {
         // An answer can be faster than the state that was made before it.
         if view.revision >= self.settings_revision {
             self.settings_revision = view.revision;
-            self.settings = view.settings.with_changes(&self.settled, &self.settings);
+            self.settings = match &self.sent_settings {
+                // The view may be from before that change, or from after it.
+                Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
+                None => view.settings.with_changes(&self.settled, &self.settings),
+            };
             self.settled = view.settings.clone();
             self.state.settings = view;
         }
@@ -463,17 +468,17 @@ impl Store {
 
     /// One change after the other, so that an older one never comes last.
     fn send_settings(&mut self, cx: &mut Context<Self>) {
-        if self.is_changing_settings || self.settings == self.settled {
+        if self.sent_settings.is_some() || self.settings == self.settled {
             return;
         }
-        self.is_changing_settings = true;
         let (from, to) = (self.settled.clone(), self.settings.clone());
+        self.sent_settings = Some((from.clone(), to.clone()));
         let reply = self.request(Request::ChangeSettings { from: from.clone().into(), to: to.clone().into() }, cx);
         cx.spawn(async move |store, cx| {
             let reply = reply.await;
             // An error means that the window is gone.
             let _ = store.update(cx, |store, cx| {
-                store.is_changing_settings = false;
+                store.sent_settings = None;
                 match reply {
                     Ok(Reply::Settings(view)) => {
                         store.settled = store.settled.with_changes(&from, &to);

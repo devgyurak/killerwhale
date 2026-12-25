@@ -97,6 +97,9 @@ impl Shell {
             for open in &self.reviews {
                 open.view.update(cx, |review, _| review.measure_again());
             }
+            for review in self.clash.iter().flat_map(crate::clash::Clash::reviews) {
+                review.update(cx, |review, _| review.measure_again());
+            }
         }
     }
 

@@ -28,6 +28,8 @@ const MOST_WORKTREES: usize = 40;
 pub struct Side {
     pub workspace: WorkspaceId,
     pub path: CanonicalPath,
+    /// Is its folder where it was? Its branch may still have work.
+    pub is_there: bool,
     /// An agent works in it.
     pub is_busy: bool,
     pub created_at: Millis,
@@ -102,7 +104,9 @@ fn gather(bench: &dyn Rehearsal, field: &Field) -> Result<Gathered, GitError> {
     let base = base.ok_or_else(|| GitError::Refused(format!("there is no {}", field.base)))?;
     let (mut works, mut blind) = (Vec::new(), Vec::new());
     for side in &field.sides {
-        let taken = if works.len() < MOST_WORKTREES {
+        let taken = if !side.is_there {
+            Err(GitError::Refused("its folder is not there".into()))
+        } else if works.len() < MOST_WORKTREES {
             bench.take(&side.path)
         } else {
             Err(GitError::Refused("there are too many worktrees".into()))

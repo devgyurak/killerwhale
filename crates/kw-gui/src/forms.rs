@@ -174,9 +174,15 @@ impl Shell {
                     self.kept.trees.insert(open.project.clone(), texts);
                 }
             }
-            Some(Modal::Agent { workspace, kinds, chosen, prompt, .. }) => {
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, offered, .. }) => {
                 let text = prompt.input.read(cx).value().to_string();
-                if !text.trim().is_empty() {
+                if let Some(offered) = offered {
+                    // Ours can be had again, and must not take the place of what the user has begun to write.
+                    if *offered != text && !text.trim().is_empty() {
+                        let kept = self.kept.prompts.entry(workspace.clone());
+                        kept.or_insert_with(|| (kinds.get(*chosen).copied(), text));
+                    }
+                } else if !text.trim().is_empty() {
                     self.kept.prompts.insert(workspace.clone(), (kinds.get(*chosen).copied(), text));
                 }
             }

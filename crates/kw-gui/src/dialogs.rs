@@ -48,6 +48,11 @@ const MOST_FOUND: usize = 12;
 /// Height of a line of the palette.
 const ENTRY: f32 = 30.0;
 /// So long it takes to see that a dialog has appeared.
+/// Room above most dialogs.
+const ABOVE: f32 = 96.0;
+/// A list in a dialog, and all that a dialog has around it. Below the least of a list the whole dialog scrolls.
+const LIST: (f32, f32) = (420.0, 200.0);
+const LEAST_LIST: f32 = 120.0;
 pub(crate) const NOTICED: Duration = Duration::from_millis(500);
 
 /// A line of text, and what happens when something is typed into it.
@@ -95,6 +100,8 @@ pub(crate) enum Modal {
         prompt: Text,
         /// What it is told as well.
         notes: Vec<Note>,
+        /// The task as we have written it, for an agent that puts two sides together.
+        offered: Option<String>,
     },
     Palette {
         query: Field,
@@ -115,7 +122,8 @@ pub(crate) enum Modal {
     Computer(Allowed),
     /// Whether agents report through their settings.
     Hooks {
-        chosen: usize,
+        /// None until the user has gone to one.
+        chosen: Option<usize>,
     },
     Decision(Question),
     /// Takes a project out of the list.
@@ -448,7 +456,7 @@ impl Shell {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
-        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
+        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes, offered: None }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
@@ -632,6 +640,12 @@ impl Shell {
 
     /// Enter, or the button that does it.
     pub(crate) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An agent may have begun there since the dialog was opened, which says so by now.
+        if let Some(Modal::Agent { workspace, offered: Some(_), .. }) = &self.modal
+            && self.hindrance(workspace, cx).is_some()
+        {
+            return;
+        }
         match &mut self.modal {
             Some(Modal::Worktree(_)) => self.accept_worktree(window, cx),
             Some(Modal::Pull(_)) => self.accept_pull(window, cx),
@@ -691,7 +705,7 @@ impl Shell {
                     }
                 }
             }
-            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes }) => {
+            Some(Modal::Agent { workspace, kinds, chosen, prompt, notes, .. }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
                 let briefing = Briefing { kind, workspace: workspace.clone(), prompt: text, notes: notes.clone() };
@@ -941,7 +955,11 @@ impl Shell {
         }
         let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
-            Some(Modal::Hooks { chosen }) => (chosen, hooks),
+            Some(Modal::Hooks { chosen }) => {
+                // The first step goes to one of the ends.
+                let ends = if step < 0 { 0 } else { hooks.saturating_sub(1) };
+                (chosen.get_or_insert(ends), hooks)
+            }
             Some(Modal::Palette { at, found, .. }) => (at, found.len()),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
@@ -978,6 +996,8 @@ impl Shell {
     pub(crate) fn modal(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let palette = Palette::get(cx);
         let modal = self.modal.as_ref()?;
+        let left = window.viewport_size().height - theme::pixels(ABOVE + LIST.1, cx);
+        let high = left.max(theme::pixels(LEAST_LIST, cx)).min(theme::pixels(LIST.0, cx));
         let content = match modal {
             Modal::Worktree(open) => self.worktree_question(open, cx),
             Modal::Pull(open) => self.pull_question(open, cx),
@@ -991,8 +1011,9 @@ impl Shell {
             Modal::Name { what, field, is_busy, error } => {
                 self.name_question(what, field, *is_busy, error.as_deref(), cx)
             }
-            Modal::Agent { workspace, kinds, chosen, prompt, notes } => {
-                self.agent_question(workspace, kinds, *chosen, prompt, notes.len(), cx)
+            Modal::Agent { workspace, kinds, chosen, prompt, notes, offered } => {
+                let hindrance = offered.as_ref().and_then(|_| self.hindrance(workspace, cx));
+                self.agent_question(workspace, (kinds, *chosen), prompt, notes.len(), hindrance, cx)
             }
             Modal::Palette { query, entries, found, at, scroll } => {
                 self.palette_list(query, entries, found, *at, scroll, cx)
@@ -1002,8 +1023,8 @@ impl Shell {
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Computer(open) => self.permissions_sheet(open, cx),
-            Modal::Hooks { chosen } => self.hooks_sheet(*chosen, cx),
-            Modal::Keys(form) => self.keys_sheet(form, cx),
+            Modal::Hooks { chosen } => self.hooks_sheet(*chosen, high, cx),
+            Modal::Keys(form) => self.keys_sheet(form, high, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1054,7 +1075,7 @@ impl Shell {
         // Whoever changes the look wants to see the terminals meanwhile.
         let is_look = matches!(modal, Modal::Look { .. });
         let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
-        let above = theme::pixels(if is_welcome { 64.0 } else { 96.0 }, cx);
+        let above = theme::pixels(if is_welcome { 64.0 } else { ABOVE }, cx);
         let sheet = div()
             .id("modal")
             .occlude()
@@ -1311,10 +1332,10 @@ impl Shell {
     fn agent_question(
         &self,
         workspace: &WorkspaceId,
-        kinds: &[AgentKind],
-        chosen: usize,
+        (kinds, chosen): (&[AgentKind], usize),
         prompt: &Text,
         notes: usize,
+        hindrance: Option<&'static str>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = Palette::get(cx);
@@ -1340,7 +1361,8 @@ impl Shell {
                 div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
             }))
             .children(kinds.get(chosen).and_then(|kind| self.hooks_remark(*kind, cx)))
-            .child(self.buttons("Start", !kinds.is_empty(), cx))
+            .children(hindrance.map(|why| div().text_color(palette.danger).child(why)))
+            .child(self.buttons("Start", !kinds.is_empty() && hindrance.is_none(), cx))
             .into_any_element()
     }
 

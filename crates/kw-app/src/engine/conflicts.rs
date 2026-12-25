@@ -10,32 +10,41 @@ use kw_core::radar::{Findings, Listener, RadarMode, tidings};
 
 use super::Engine;
 use crate::api::{Failure, FailureKind};
+use crate::engine::View;
 use crate::prompts::Manner;
 use crate::radar::{Field, Side};
 
 impl Engine {
-    /// A project with the worktrees that can be merged in it.
+    /// A project with the worktrees that can be merged in it, as git lists them now: nobody else may have asked since
+    /// somebody made one.
     pub(super) fn field(&self, id: &ProjectId) -> Result<Field, Failure> {
-        let view = self.view();
-        let project = view.projects.iter().find(|project| project.id == *id);
+        let find = |view: &View| view.projects.iter().find(|project| project.id == *id).cloned();
+        let project = find(&self.view());
         let project = project.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such project: {id}")))?;
         if project.kind != ProjectKind::Git {
             let message = format!("{} is a folder without source control", project.name);
             return Err(Failure::new(FailureKind::Invalid, message));
         }
+        let listed = self.follow_worktrees_of(&project).inspect_err(|_| {
+            // The next one who asks must not hear that nothing has changed.
+            self.stamps().remove(id);
+        });
+        let view = self.view();
+        let project = find(&view).unwrap_or(project);
         let agents = self.sessions.agents().all();
         let is_busy = |id: &WorkspaceId| {
             let own = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(id));
             own.into_iter().any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
         };
-        let own = view.workspaces.iter().filter(|w| w.project == *id && w.present);
+        let own = view.workspaces.iter().filter(|w| w.project == *id);
         let sides = own.map(|w| Side {
             workspace: w.id.clone(),
             path: w.path.clone(),
+            is_there: w.present,
             is_busy: is_busy(&w.id),
             created_at: w.created_at,
         });
-        let base = self.git.default_base(&project.root);
+        let base = listed.and_then(|()| Ok(self.git.default_base(&project.root)?));
         let field = Field {
             project: id.clone(),
             repo: project.root.clone(),
@@ -47,11 +56,11 @@ impl Engine {
             Ok(_) => Ok(field),
             Err(e) => {
                 let before = self.radar.findings();
-                self.radar.lose(&field, &e.to_string());
+                self.radar.lose(&field, &e.message);
                 if self.radar.findings() != before {
                     self.changes.announce();
                 }
-                Err(e.into())
+                Err(e)
             }
         }
     }

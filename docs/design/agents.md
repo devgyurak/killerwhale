@@ -101,8 +101,9 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 ## Hooks in the window
 
 - The dialog "Hooks of agents" shows for each agent whether it has them and in which file, installs them, and takes them out. <!-- sync: crates/kw-gui/src/hooks.rs::hooks_sheet -->
-- The daemon does it, and looks where the shell of the user says the agents have their settings.
-- Only the user can ask for it, not an agent. <!-- sync: crates/kw-agents/src/programs.rs::set_hooks -->
+- The daemon does it, and looks where the shell of the user says the agents have their settings. When that shell does not answer, nothing is written, because hooks in the wrong file would look as if they worked. <!-- sync: crates/kw-agents/src/programs.rs::set_hooks -->
+- Enter installs only for an agent the user has gone to in the list.
+- Only the user can ask for it, not an agent. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
 
 ## What a hook does
 
@@ -206,7 +207,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 - Agents that report such an end with their hook `StopFailure`: Claude Code, and by the same form Grok and the new Cursor, which nobody has tried with a real limit yet.
 - Codex and the others report no reason for the end of a turn, so they are not told. <!-- sync: crates/kw-core/src/agent/hook.rs::HookReport -->
 
-### When it looks
+### When it is told
 
 - One minute after the end of the last window that is used up. <!-- sync: crates/kw-core/src/comeback.rs::time_of -->
 - A provider that is only busy says the same as one with a limit, so without a window at 99 percent or more nothing is done.

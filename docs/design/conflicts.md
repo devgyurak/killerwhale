@@ -24,11 +24,12 @@ Which worktrees of a project would not go together, also with what nobody has co
 
 - A worktree without work of its own, new files above 5 MiB, repositories inside, and what git ignores. <!-- sync: crates/kw-git/src/rehearsal.rs::LARGEST_NEW -->
 - Of changed files above 32 MiB only the size and the time are taken, which is enough to see that two have changed the same one. One that was only touched counts as changed, too, because reading it each time would take too long. <!-- sync: crates/kw-git/src/rehearsal.rs::LARGEST_CHANGED -->
-- A worktree that could not be looked at is named with the reason, also in the sidebar, and never counts as one without conflicts.
+- A worktree that could not be looked at, or whose folder is gone, never counts as one without conflicts. The sidebar, the tab, and `kw conflicts --all` name it with the reason; for one worktree `kw conflicts` counts those elsewhere.
 - When one merge cannot be tried, only its two worktrees are unknown.
 
 ### When it looks
 
+- Whoever asks gets an answer about the worktrees there are now: git is asked for them again when somebody has made or removed one. <!-- sync: crates/kw-app/src/engine/conflicts.rs::field -->
 - A thread of its own looks at projects in which an agent runs, and at all while a client follows the daemon, one after the other and each at most every 15 seconds.
 - After a look it rests 20 times as long as that took. <!-- sync: crates/kw-app/src/pace.rs::REST=20 -->
 - Two worktrees that have not changed are not merged again.
@@ -37,24 +38,28 @@ Which worktrees of a project would not go together, also with what nobody has co
 
 - An agent that works gets one line, in which the worktree is named and the files are only counted: names of files come from others and could look like words of the user.
 - It is typed only into an empty input line of an agent that keeps prompts for later: Claude Code, Codex, Gemini, OpenCode, and Pi. <!-- sync: crates/kw-core/src/agent/catalog.rs::keeps_prompts -->
-- A clash is told when two looks have seen it with at least three seconds between, and again only when more files clash and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings -->
+- A conflict is told when two looks have seen it with at least three seconds between, and again only when more files conflict and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings -->
 - An agent that rests is not woken up for it.
 - Conflicts with the base are only shown.
 
 ### Merge order
 
-- `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed, at rest, and have passed the check of the project if it has one, of these the one that clashes with the fewest others, then the smaller one.
+- `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed, at rest, and have passed the check of the project if it has one, of these the one that conflicts with the fewest others, then the smaller one.
 - Every merge is tried out on top of the ones before it. One that conflicts goes behind those that do not, and is tried again after them. <!-- sync: crates/kw-core/src/radar.rs::order --> It is a proposal.
 - Nothing is merged.
 
 ### Looking at a conflict
 
 - A click on a file in the tab "Merge order" shows what each side has changed in it, next to each other, uncommitted work included. <!-- sync: crates/kw-gui/src/clash.rs::Clash -->
-- When the other side is the base, it shows what the base has got since the worktree left it. Both are as they were at the click.
+- When the other side is the base, it shows what the base has got since the worktree left it.
+- Which files there are is as it was at the click. When the two conflict in other files by now, or not any more, the comparison says so.
 
 ### Letting an agent solve it
 
-The button starts an agent in the worktree that comes later in the order, with a task the user can read and change first: the files, the worktrees they conflict with, and that nothing may be changed there. <!-- sync: crates/kw-core/src/radar.rs::task --> There is no button while an agent works in that worktree.
+- The button starts an agent in the worktree that comes later in the order, with a task the user can read and change first: the files, the worktrees they conflict with, and that nothing may be changed there. <!-- sync: crates/kw-core/src/radar.rs::task -->
+- There is no button while an agent works in that worktree, or while nobody can tell whether one does. This is looked at again when the task is sent. <!-- sync: crates/kw-gui/src/clash.rs::hindrance -->
+- Names of files, folders, and branches stand in quotes and on one line, because others have chosen them. At most ten files are named. <!-- sync: crates/kw-core/src/radar.rs::MOST_NAMED=10 -->
+- A task that was not sent does not take the place of a prompt the user has begun there.
 
 ## Checks
 

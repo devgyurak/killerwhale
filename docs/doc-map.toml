@@ -1,6 +1,6 @@
 # Code → doc mapping, read by scripts/agentic/doc_sync.py and the hooks (docs/agentic-workflow.md#doc-sync).
 # When a file matched by code changes, update every doc in docs or ack it in the same change.
-# A folder, written with a slash at the end, counts as updated when any doc in it was.
+# A folder, written with a slash at the end, counts as updated when a page right in it was.
 # A watched file that no rule covers is a violation. For a new crate, add the mapping here first.
 
 [settings]
@@ -111,6 +111,9 @@ code = [
     "crates/kw-app/src/engine/handover.rs",
     "crates/kw-app/src/engine/comebacks.rs",
     "crates/kw/src/hook.rs",
+    "crates/kw/src/agents.rs",
+    "crates/kw-gui/src/hooks.rs",
+    "crates/kw-gui/src/handover.rs",
 ]
 docs = ["docs/design/agents.md"]
 
@@ -124,6 +127,7 @@ code = [
     "crates/kw/src/team.rs",
     "crates/kw/src/guide.md",
     "crates/kw-gui/src/graph.rs",
+    "crates/kw-gui/src/questions.rs",
 ]
 docs = ["docs/design/orchestration.md"]
 
@@ -139,6 +143,7 @@ code = [
     "crates/kw-git/src/source_control.rs",
     "crates/kw-git/src/github.rs",
     "crates/kw/src/changes.rs",
+    "crates/kw-gui/src/changes.rs",
 ]
 docs = ["docs/design/source-control.md"]
 
@@ -207,6 +212,11 @@ code = [
     "crates/kw-gui/src/faces.rs",
     "crates/kw-gui/src/store.rs",
     "crates/kw-gui/src/motion.rs",
+    "crates/kw-gui/src/app.rs",
+    "crates/kw-gui/src/assets.rs",
+    "crates/kw-gui/src/sheet.rs",
+    "crates/kw-gui/src/palette.rs",
+    "crates/kw-gui/src/theme.rs",
     "crates/kw-core/src/ui.rs",
     "crates/kw-core/src/layout.rs",
     "crates/kw-core/src/settings.rs",
@@ -250,6 +260,7 @@ code = [
     "crates/kw-host/src/trash.rs",
     "crates/kw-gui/src/files.rs",
     "crates/kw-gui/src/explorer.rs",
+    "crates/kw-gui/src/finder.rs",
     "crates/kw-gui/src/open_files.rs",
     "crates/kw-gui/src/editor.rs",
     "crates/kw-gui/src/languages.rs",
@@ -266,6 +277,10 @@ code = [
     "crates/kw-desktop/**",
     "crates/kw-core/src/computer/**",
     "crates/kw-app/src/computer/**",
+    "crates/kw/src/computer.rs",
+    "crates/kw/src/computer-guide.md",
+    "crates/kw/src/bin/kw-computer.rs",
+    "crates/kw-gui/src/permissions.rs",
 ]
 docs = ["docs/design/computer-use.md", "docs/orca-parity.md"]
 

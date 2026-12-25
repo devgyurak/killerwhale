@@ -111,8 +111,15 @@ class DocMap:
 
 
 def is_part(path: str, doc: str) -> bool:
-    """Whether a changed file updates a mapped doc: itself, or any doc in it when it is a folder (`docs/design/`)."""
-    return path == doc or (doc.endswith("/") and path.startswith(doc) and path.endswith(".md"))
+    """Whether a changed file updates a mapped doc: itself, or a page right in it when it is a folder (`docs/design/`).
+
+    A page that is gone or empty says nothing about the code.
+    """
+    if path == doc:
+        return True
+    name = path.removeprefix(doc) if doc.endswith("/") and path.startswith(doc) else ""
+    page = ROOT / path
+    return name.endswith(".md") and "/" not in name and page.is_file() and page.stat().st_size > 0
 
 
 def load_map() -> DocMap:

@@ -103,7 +103,14 @@ impl FileName {
 /// An agent can give a file any name. In a list, or in what git says about it, that must not look like another line of
 /// ours.
 pub fn one_line(text: &str) -> String {
-    text.trim_end().replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), "\u{fffd}")
+    text.trim_end().replace(|c: char| c.is_control() || is_unseen(c), "\u{fffd}")
+}
+
+/// Letters that break a line, change the order of others, or cannot be seen, so that a name would not be what it seems to
+/// be. The two that join letters (U+200C and U+200D) are left: some languages and emoji are written with them.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}')
+        || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// To find one by a path without copying it.

@@ -68,7 +68,8 @@ fn told(state: &State, findings: &Findings, own: Option<&WorkspaceId>) -> String
             Some(own) if is_quiet => {
                 format!("no conflicts in {}, and none elsewhere in this project", name(state, own))
             }
-            Some(own) => format!("no conflicts in {}", name(state, own)),
+            Some(own) if unseen_others.is_empty() => format!("no conflicts in {}", name(state, own)),
+            Some(own) => format!("no conflicts in {} with the worktrees that could be looked at", name(state, own)),
         });
     }
     lines.extend(unseen(state, &blind));

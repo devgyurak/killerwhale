@@ -34,9 +34,9 @@ killerwhale is a development environment for working with several coding agents 
 
 ## What sets killerwhale apart
 
-- **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and the agents that work there are told. An agent can solve it.
-- **Proposes the order to merge.** The worktree that is in the way of the fewest others goes first, so that there is least to solve.
-- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. It also tries new tests with the old code, where they have to fail.
+- **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and agents at work there can be told (Claude Code, Codex, Gemini, OpenCode, and Pi). An agent can solve it.
+- **Proposes the order to merge.** Worktrees that are ready go first, and of these the one that is in the way of the fewest others, so that there is least to solve.
+- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. With `--swap` it also tries new tests with the old code, where they have to fail.
 - **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
 
 You have to agree to a check for each project, because it runs the code of the repository.
@@ -99,7 +99,7 @@ The window asks which agent you use most, how terminals should look, and for you
 
 ### Conflicts and the order to merge
 
-The Merges tab tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
+The view "Merges" tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
 
 Each worktree also shows whether its tests have passed with exactly these files.
 

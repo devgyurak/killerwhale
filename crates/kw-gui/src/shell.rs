@@ -144,6 +144,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// What a terminal needs to be of use. The usual sidebar still fits beside it in the smallest window.
 const LEAST_CONTENT: f32 = 354.0;
 
+/// Of what lies over the content, so that its edge can be seen and moved also with large text.
+const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
+/// In a narrower window the numbers in the status bar stand without words.
+const ROOM_FOR_WORDS: f32 = 480.0;
+
 /// Widths are kept as they are at the usual size of the text, and grow with it.
 fn pixels(width: u32, cx: &App) -> Pixels {
     #[expect(clippy::cast_precision_loss, reason = "at most a few hundred")]
@@ -1261,7 +1266,7 @@ impl Shell {
             Side::Changes => self.changes.clone().into_any_element(),
         };
         let panel = div().flex_none().w(width).h_full().flex().flex_col().bg(palette.panel).border_l_1().occlude();
-        let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().shadow_lg() };
+        let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().max_w(OVER).shadow_lg() };
         let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
         Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
     }
@@ -1324,7 +1329,7 @@ impl Shell {
         }));
     }
 
-    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn status_bar(&self, has_words: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let kinds = STANDINGS.iter().map(|standing| (standing, store.agents_like(standing.is_like).len()));
@@ -1360,7 +1365,11 @@ impl Shell {
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.next_like(standing.is_like, window, cx)))
                     .child(palette.mark(state))
-                    .child(format!("{count} {}", if count == 1 { one } else { several }))
+                    .child(match (has_words, count) {
+                        (false, count) => count.to_string(),
+                        (true, 1) => format!("1 {one}"),
+                        (true, count) => format!("{count} {several}"),
+                    })
             }))
             .children((questions > 0).then(|| {
                 let text = if questions == 1 { "1 decision".to_owned() } else { format!("{questions} decisions") };
@@ -1465,8 +1474,11 @@ impl Render for Shell {
                 .cursor_col_resize()
                 .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
             let sidebar = div().flex_none().w(width).h_full().bg(palette.sunken);
-            let sidebar =
-                if fits.sidebar { sidebar.relative() } else { sidebar.absolute().left_0().top_0().shadow_lg() };
+            let sidebar = if fits.sidebar {
+                sidebar.relative()
+            } else {
+                sidebar.absolute().left_0().top_0().max_w(OVER).shadow_lg()
+            };
             sidebar.occlude().child(self.sidebar(cx)).child(edge)
         });
         let (beside, over) = if fits.sidebar { (sidebar, None) } else { (None, sidebar) };
@@ -1671,7 +1683,7 @@ impl Render for Shell {
                     )
                     .children(over),
             )
-            .child(self.status_bar(cx))
+            .child(self.status_bar(window.viewport_size().width >= theme::pixels(ROOM_FOR_WORDS, cx), cx))
             .children(self.modal(window, cx))
     }
 }

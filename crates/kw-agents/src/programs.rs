@@ -36,16 +36,17 @@ pub struct Theirs(Mutex<Option<(Instant, Option<Arc<Variables>>)>>);
 type Variables = HashMap<OsString, OsString>;
 
 impl Theirs {
-    fn get(&self, ask: impl FnOnce() -> std::io::Result<Vec<(OsString, OsString)>>) -> Arc<Variables> {
+    /// None when the shell did not tell.
+    fn get(&self, ask: impl FnOnce() -> std::io::Result<Vec<(OsString, OsString)>>) -> Option<Arc<Variables>> {
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &*known {
-            Some((_, Some(told))) => return told.clone(),
-            Some((at, None)) if at.elapsed() < SILENT => return Arc::default(),
+            Some((_, Some(told))) => return Some(told.clone()),
+            Some((at, None)) if at.elapsed() < SILENT => return None,
             _ => {}
         }
         let told = ask().ok().map(|all| Arc::new(all.into_iter().collect::<Variables>()));
         *known = Some((Instant::now(), told.clone()));
-        told.unwrap_or_default()
+        told
     }
 }
 
@@ -60,15 +61,26 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// Where agents that were started from here look for their settings.
-    fn hooks_of_the_user(&self) -> Hooks {
+    /// Where agents that were started from here look for their settings, and whether that is certain.
+    fn hooks_of_the_user(&self) -> (Hooks, bool) {
+        let is_certain = self.theirs.get(|| self.shell.variables()).is_some();
         let theirs = self.theirs();
-        Hooks::of(|name| theirs(name).or_else(|| std::env::var_os(name)), self.shell.home(), &self.cli, &self.home)
+        let variable = |name: &str| theirs(name).or_else(|| std::env::var_os(name));
+        (Hooks::of(variable, self.shell.home(), &self.cli, &self.home), is_certain)
+    }
+
+    /// Their files may be somewhere else, and hooks in the wrong one would look as if they worked.
+    fn uncertain(hooks: AgentHooks) -> AgentHooks {
+        let kind = hooks.kind.id();
+        let why = format!(
+            "your shell did not tell where its settings are; run `kw hooks install {kind}` in a terminal instead"
+        );
+        AgentHooks { state: Err(why), ..hooks }
     }
 
     /// An application does not get what the user has set for their terminals. To ask starts a shell, so it is done once.
     fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + use<> {
-        let theirs = self.theirs.get(|| self.shell.variables());
+        let theirs = self.theirs.get(|| self.shell.variables()).unwrap_or_default();
         move |name| theirs.get(OsStr::new(name)).cloned()
     }
 
@@ -100,12 +112,16 @@ impl AgentPrograms for Programs {
     }
 
     fn hooks(&self) -> Vec<AgentHooks> {
-        let hooks = self.hooks_of_the_user();
-        Hooks::SUPPORTED.into_iter().filter_map(|kind| hooks.told(kind)).collect()
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        let all = Hooks::SUPPORTED.into_iter().filter_map(|kind| hooks.told(kind));
+        all.map(|told| if is_certain { told } else { Self::uncertain(told) }).collect()
     }
 
     fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks> {
-        let hooks = self.hooks_of_the_user();
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        if !is_certain {
+            return hooks.told(kind).map(Self::uncertain);
+        }
         let result = hooks.set(kind, installed);
         let told = hooks.told(kind)?;
         Some(match result {
@@ -210,10 +226,10 @@ mod tests {
         let (just_now, before) = (silent(Duration::ZERO), silent(SILENT));
 
         // When
-        let found = [&just_now, &before].map(|theirs| theirs.get(told).len());
-        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).len();
+        let found = [&just_now, &before].map(|theirs| theirs.get(told).map(|told| told.len()));
+        let later = before.get(|| Err(std::io::ErrorKind::TimedOut.into())).map(|told| told.len());
 
         // Then
-        assert_eq!((found, later), ([0, 1], 1));
+        assert_eq!((found, later), ([None, Some(1)], Some(1)));
     }
 }

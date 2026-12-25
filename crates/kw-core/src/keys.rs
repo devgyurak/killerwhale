@@ -28,6 +28,15 @@ pub enum Refusal {
     NoModifier,
     #[error("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1")]
     NoNumber,
+    #[error("fields for text need it themselves")]
+    ForText,
+}
+
+/// The system the shortcuts are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keyboard {
+    Mac,
+    Other,
 }
 
 const NAMES: [&str; 14] = [
@@ -121,12 +130,29 @@ impl Shortcut {
         matches!(self.key.as_bytes(), [b'1'..=b'9'])
     }
 
+    /// Does it write or change text in a field? After `text-input-shortcut-policy.ts` of Orca.
+    fn is_for_text(&self, keyboard: Keyboard) -> bool {
+        let Self { cmd, ctrl, alt, shift, key } = self;
+        let is_mac = keyboard == Keyboard::Mac;
+        let main = if is_mac { *cmd } else { *ctrl };
+        // Option writes a sign with nearly every key, and on some keyboards such as `@` or `{` only that way.
+        let writes = is_mac && *alt && !cmd && !ctrl && key.chars().count() == 1;
+        let moves = ["left", "right", "up", "down", "home", "end", "backspace", "delete"].contains(&key.as_str());
+        let edits = main && !alt && (["a", "c", "v", "x", "z"].contains(&key.as_str()) || key == "y" && !shift);
+        // Those of Emacs, which every field of macOS has.
+        let is_old = is_mac && *ctrl && !cmd && !alt && key.len() == 1 && "abdefhknoptvy".contains(key.as_str());
+        writes || moves || edits || is_old || !is_mac && key == "insert"
+    }
+
     /// The same keys for the number of a worktree or tab.
     #[must_use]
     pub fn with_number(&self, number: usize) -> Self {
         Self { key: number.to_string(), ..self.clone() }
     }
 }
+
+/// Problems that are named.
+const MOST_PROBLEMS: usize = 20;
 
 /// Where a shortcut counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +222,17 @@ impl Keyed {
     }
 }
 
+/// May the user give this shortcut to a command? What a command has from the beginning was looked at before.
+pub fn allowed(all: &[Keyed], command: &Keyed, new: &Shortcut, keyboard: Keyboard) -> Result<Shortcut, Refusal> {
+    let new = command.check(new)?;
+    let is_usual = all.iter().any(|known| known.usual.contains(&new));
+    // A terminal has no fields, and gives its keys to the programs in it.
+    if command.scope != Scope::Terminal && !is_usual && new.is_for_text(keyboard) {
+        return Err(Refusal::ForText);
+    }
+    Ok(new)
+}
+
 pub type Effective = BTreeMap<&'static str, Vec<Shortcut>>;
 
 /// Other commands that this shortcut would get in the way of.
@@ -211,7 +248,11 @@ pub fn conflicts<'a>(all: &'a [Keyed], now: &Effective, command: &Keyed, shortcu
 }
 
 /// The shortcuts that count, and what is wrong with those the user has chosen.
-pub fn effective(all: &[Keyed], chosen: &BTreeMap<String, Vec<String>>) -> (Effective, Vec<String>) {
+pub fn effective(
+    all: &[Keyed],
+    chosen: &BTreeMap<String, Vec<String>>,
+    keyboard: Keyboard,
+) -> (Effective, Vec<String>) {
     let mut now: Effective = all.iter().map(|command| (command.id, command.usual.clone())).collect();
     let (mut own, mut problems) = (BTreeSet::new(), Vec::new());
     for (id, wanted) in chosen {
@@ -220,7 +261,9 @@ pub fn effective(all: &[Keyed], chosen: &BTreeMap<String, Vec<String>>) -> (Effe
             continue;
         };
         let read = |text: &String| {
-            text.parse().and_then(|new| command.check(&new)).map_err(|why| format!("{id} cannot have {text}: {why}"))
+            text.parse()
+                .and_then(|new| allowed(all, command, &new, keyboard))
+                .map_err(|why| format!("{id} cannot have {text}: {why}"))
         };
         match wanted.iter().map(read).collect::<Result<Vec<_>, _>>() {
             Ok(mut new) => {
@@ -232,6 +275,7 @@ pub fn effective(all: &[Keyed], chosen: &BTreeMap<String, Vec<String>>) -> (Effe
             Err(why) => problems.push(why),
         }
     }
+    problems.truncate(MOST_PROBLEMS);
     // One that gets its usual shortcuts back can be in the way of the next.
     loop {
         let is_in_the_way = |command: &&Keyed| {
@@ -326,7 +370,7 @@ mod tests {
         let chosen = chosen(&[(id, &format!("cmd+7 {text}")), ("new", "cmd+n")]);
 
         // When
-        let (now, problems) = effective(&all(), &chosen);
+        let (now, problems) = effective(&all(), &chosen, Keyboard::Mac);
 
         // Then
         let text = |id: &str| now[id].iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -341,21 +385,21 @@ mod tests {
     fn given_shortcuts_of_the_user_when_reading_then_they_take_the_place_of_the_usual_ones() {
         // Given
         let chosen =
-            chosen(&[("split", ""), ("new", "Cmd+D cmd+n cmd+d"), ("next-change", "shift+f7"), ("worktree", "alt+4")]);
+            chosen(&[("split", ""), ("new", "Cmd+D cmd+n cmd+d"), ("next-change", "shift+f7"), ("worktree", "ctrl+4")]);
 
         // When
-        let (now, problems) = effective(&all(), &chosen);
+        let (now, problems) = effective(&all(), &chosen, Keyboard::Mac);
 
         // Then
         let text = |id: &str| now[id].iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
-        assert_eq!(["split", "new", "next-change", "worktree"].map(text), ["", "cmd+d cmd+n", "shift+f7", "alt+1"]);
+        assert_eq!(["split", "new", "next-change", "worktree"].map(text), ["", "cmd+d cmd+n", "shift+f7", "ctrl+1"]);
         assert_eq!(problems, Vec::<String>::new());
     }
 
     #[rstest]
     #[case::with_a_usual_one(&[("new", "cmd+d")], "these shortcuts conflict and do not count: new")]
     #[case::with_each_other(
-        &[("new", "cmd+y"), ("split", "cmd+y")],
+        &[("new", "cmd+e"), ("split", "cmd+e")],
         "these shortcuts conflict and do not count: split, new"
     )]
     #[case::with_a_number(&[("new", "cmd+7")], "these shortcuts conflict and do not count: new")]
@@ -368,10 +412,10 @@ mod tests {
         let chosen = chosen(entries);
 
         // When
-        let (now, problems) = effective(&all(), &chosen);
+        let (now, problems) = effective(&all(), &chosen, Keyboard::Mac);
 
         // Then
-        assert_eq!(now, effective(&all(), &BTreeMap::new()).0);
+        assert_eq!(now, effective(&all(), &BTreeMap::new(), Keyboard::Mac).0);
         assert_eq!(problems, [expected]);
     }
 
@@ -389,7 +433,7 @@ mod tests {
         let all = [keyed("one", one, &["cmd+j"]), keyed("other", other, &["cmd+k"])];
 
         // When
-        let (_, problems) = effective(&all, &chosen(&[("one", "cmd+k")]));
+        let (_, problems) = effective(&all, &chosen(&[("one", "cmd+k")]), Keyboard::Mac);
 
         // Then
         assert_eq!(problems.len(), expected);
@@ -401,7 +445,7 @@ mod tests {
         let chosen = chosen(&[("larger", "cmd+= cmd+l")]);
 
         // When
-        let (now, problems) = effective(&all(), &chosen);
+        let (now, problems) = effective(&all(), &chosen, Keyboard::Mac);
 
         // Then
         assert_eq!((now["larger"].len(), problems.len()), (2, 0));
@@ -414,11 +458,49 @@ mod tests {
         let chosen = chosen(&[("new", "cmd+d"), ("split", "cmd+=")]);
 
         // When
-        let (now, problems) = effective(&all(), &chosen);
+        let (now, problems) = effective(&all(), &chosen, Keyboard::Mac);
 
         // Then
         assert_eq!(now["split"], ["cmd+d".parse().unwrap()]);
         assert_eq!(now["new"], ["cmd+t".parse().unwrap()]);
         assert_eq!(problems.len(), 2);
+    }
+
+    #[rstest]
+    #[case::undo("cmd+z", Keyboard::Mac, false)]
+    #[case::undo_elsewhere("ctrl+z", Keyboard::Other, false)]
+    #[case::no_undo_elsewhere("cmd+z", Keyboard::Other, true)]
+    #[case::sign_of_a_german_keyboard("alt+l", Keyboard::Mac, false)]
+    #[case::sign_with_shift("alt+shift+7", Keyboard::Mac, false)]
+    #[case::alt_elsewhere("alt+l", Keyboard::Other, true)]
+    #[case::begin_of_the_line("ctrl+a", Keyboard::Mac, false)]
+    #[case::word_to_the_left("alt+left", Keyboard::Mac, false)]
+    #[case::own_ones("cmd+shift+l", Keyboard::Mac, true)]
+    fn given_keys_that_write_or_edit_when_choosing_them_then_fields_keep_them_and_terminals_do_not(
+        #[case] text: &str,
+        #[case] keyboard: Keyboard,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let all = [keyed("one", Scope::Everywhere, &["cmd+k"]), keyed("two", Scope::Terminal, &["cmd+j"])];
+        let shortcut: Shortcut = text.parse().unwrap();
+
+        // When
+        let may = [&all[0], &all[1]].map(|command| allowed(&all, command, &shortcut, keyboard).is_ok());
+
+        // Then
+        assert_eq!(may, [expected, true]);
+    }
+
+    #[test]
+    fn given_keys_for_text_that_a_command_has_from_the_beginning_when_giving_them_to_another_then_it_can_have_them() {
+        // Given
+        let all = [keyed("one", Scope::Everywhere, &["cmd+shift+down"]), keyed("two", Scope::Everywhere, &[])];
+
+        // When
+        let may = allowed(&all, &all[1], &"cmd+shift+down".parse().unwrap(), Keyboard::Mac);
+
+        // Then
+        assert!(may.is_ok());
     }
 }

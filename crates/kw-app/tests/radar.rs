@@ -62,6 +62,7 @@ fn field(project: &str) -> Field {
     let side = |name: &str| Side {
         workspace: WorkspaceId::new(format!("{project}-{name}")),
         path: CanonicalPath::new(format!("/{project}/{name}")).unwrap(),
+        is_there: true,
         is_busy: true,
         created_at: 0,
     };

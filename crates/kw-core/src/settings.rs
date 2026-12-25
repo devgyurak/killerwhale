@@ -13,6 +13,8 @@ use crate::ui::{EditStyle, ReviewStyle, StartsWith, TerminalLook, or_none};
 pub const FILE: &str = "settings.toml";
 const HEAD: &str = "# Settings of killerwhale. A change counts as soon as the file is saved.\n";
 const KEYS: &str = "keys";
+/// Problems that are named. Whoever has more has another file there.
+const MOST_PROBLEMS: usize = 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -200,6 +202,12 @@ impl Settings {
 
     fn take(&mut self, table: Option<&str>, items: &dyn TableLike, text: &str, problems: &mut Vec<Problem>) {
         for (name, item) in items.iter() {
+            if problems.len() == MOST_PROBLEMS {
+                return problems.push(Problem { line: None, why: "there is more that does not count".into() });
+            }
+            if problems.len() > MOST_PROBLEMS {
+                return;
+            }
             let at = items.key(name).and_then(|key| key.span()).or(item.span()).map(|span| span.start);
             let mut wrong = |why: String| problems.push(Problem { line: line_of(text, at), why });
             let full = table.map_or(name.to_owned(), |table| format!("{table}.{name}"));
@@ -258,6 +266,9 @@ impl Settings {
     }
 }
 
+/// What some editors on Windows begin a file with.
+const BYTE_ORDER: &str = "\u{feff}";
+
 fn is_same(one: Option<&Value>, other: Option<&Value>) -> bool {
     one.map(ToString::to_string) == other.map(ToString::to_string)
 }
@@ -267,13 +278,25 @@ fn changed_keys<'a>(from: &'a Settings, to: &'a Settings) -> impl Iterator<Item 
     names.map(|name| (name.as_str(), to.keys.get(name))).filter(|(name, own)| from.keys.get(*name) != *own)
 }
 
-/// The text of the file with what differs between two settings. Everything else in it stays.
+/// The text of the file with what differs between two settings. Everything else in it stays, also how its lines end.
 pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
+    let (mark, text) = text.strip_prefix(BYTE_ORDER).map_or(("", text), |rest| (BYTE_ORDER, rest));
+    let new = changed(text, from, to)?;
+    let is_windows = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
+    let new = if is_windows { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
+    Ok(format!("{mark}{new}"))
+}
+
+fn changed(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
     let mut document: DocumentMut = text.parse().map_err(|e| unreadable(text, &e))?;
+    let mut gone = Vec::new();
     for entry in &ENTRIES {
         let value = (entry.get)(to);
         if !is_same((entry.get)(from).as_ref(), value.as_ref()) {
-            put(document.as_table_mut(), entry.table, entry.name, value)?;
+            match value {
+                Some(value) => put(document.as_table_mut(), entry.table, entry.name, value)?,
+                None => gone.push((entry.table, entry.name)),
+            }
         }
     }
     for (name, own) in changed_keys(from, to) {
@@ -281,26 +304,46 @@ pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Prob
             [one] => one.as_str().into(),
             several => Value::Array(several.iter().map(String::as_str).collect::<Array>()),
         });
-        put(document.as_table_mut(), Some(KEYS), name, value)?;
+        match value {
+            Some(value) => put(document.as_table_mut(), Some(KEYS), name, value)?,
+            None => gone.push((Some(KEYS), name)),
+        }
     }
-    let new = document.to_string();
+    let mut new = document.to_string();
+    for (table, name) in gone {
+        new = without(new, table, name)?;
+    }
     Ok(if text.trim().is_empty() && !new.trim().is_empty() { format!("{HEAD}\n{}", new.trim_start()) } else { new })
 }
 
-fn put(root: &mut Table, table: Option<&str>, name: &str, value: Option<Value>) -> Result<(), Problem> {
+/// Takes the lines of an entry out. What is written above them may be about more than this entry, so it stays.
+fn without(text: String, table: Option<&str>, name: &str) -> Result<String, Problem> {
+    let document = Document::parse(text.as_str()).map_err(|e| unreadable(&text, &e))?;
+    let place = table.map_or(Some(document.as_item()), |table| document.get(table));
+    let Some(items) = place.and_then(Item::as_table_like) else { return Ok(text) };
+    let Some((key, item)) = items.get_key_value(name) else { return Ok(text) };
+    let lines = || {
+        let (key, item) = (key.span()?, item.span()?);
+        let begin = text.get(..key.start)?.rfind('\n').map_or(0, |at| at + 1);
+        let end = text.get(item.end..)?.find('\n').map_or(text.len(), |at| item.end + at + 1);
+        Some((begin, end))
+    };
+    // Those of an inline table have no lines of their own.
+    if place.is_some_and(Item::is_inline_table) {
+        let mut document: DocumentMut = text.parse().map_err(|e| unreadable(&text, &e))?;
+        table.and_then(|table| document.get_mut(table)?.as_table_like_mut()?.remove(name));
+        return Ok(document.to_string());
+    }
+    Ok(lines().map_or(text.clone(), |(begin, end)| format!("{}{}", &text[..begin], &text[end..])))
+}
+
+fn put(root: &mut Table, table: Option<&str>, name: &str, mut value: Value) -> Result<(), Problem> {
     let place: &mut dyn TableLike = match table {
         None => root,
         Some(table) => {
-            if value.is_none() && !root.contains_key(table) {
-                return Ok(());
-            }
             let item = root.entry(table).or_insert_with(|| Item::Table(Table::new()));
             item.as_table_like_mut().ok_or(Problem { line: None, why: format!("{table} must be a table") })?
         }
-    };
-    let Some(mut value) = value else {
-        place.remove(name);
-        return Ok(());
     };
     match place.get_mut(name).and_then(Item::as_value_mut) {
         Some(old) => {
@@ -390,6 +433,49 @@ toggle-panel = []
         assert_eq!(problems.iter().map(ToString::to_string).collect::<Vec<_>>(), [expected]);
         let review = ReviewStyle { wraps: true, ..ReviewStyle::default() };
         assert_eq!(settings, Settings { review, ..Settings::default() });
+    }
+
+    #[rstest]
+    #[case::first_with_the_head_of_the_file(
+        "# top\n\n# because of my eyes\ntext_size = 130 # large\nstart_with = \"codex\"\n",
+        "# top\n\n# because of my eyes\nstart_with = \"codex\"\n"
+    )]
+    #[case::last_of_the_file("# mine\ntext_size = 130", "# mine\n")]
+    #[case::only_one_of_a_table("[terminal]\n# blue\ntheme = \"Nord\"\n\n[x]\n", "[terminal]\n# blue\n\n[x]\n")]
+    #[case::with_the_name_of_its_table("# blue\nterminal.theme = \"Nord\"\n", "# blue\n")]
+    #[case::between_others_on_a_line("terminal = { larger = 2, theme = \"Nord\" }\n", "terminal = { larger = 2}\n")]
+    #[case::several_lines("[keys]\n# mine\nzoom = [\n  \"f11\", # one\n]\n# end\n", "[keys]\n# mine\n# end\n")]
+    #[case::lines_of_windows(
+        "\u{feff}# a\r\ntext_size = 130\r\n[editor]\r\nwrap = false\r\n",
+        "\u{feff}# a\r\n[editor]\r\nwrap = false\r\n"
+    )]
+    fn given_entry_with_remarks_when_nobody_wants_it_any_more_then_only_its_own_lines_go(
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let from = Settings::read(text.trim_start_matches(BYTE_ORDER)).unwrap().0;
+        let mut to = Settings { text: None, keys: BTreeMap::new(), ..from.clone() };
+        to.terminal.theme = None;
+
+        // When
+        let new = edited(text, &from, &to).unwrap();
+
+        // Then
+        assert_eq!(new, expected);
+    }
+
+    #[test]
+    fn given_file_that_is_something_else_when_reading_it_then_only_the_first_problems_are_named() {
+        // Given
+        let text: String = (0..5000).map(|at| format!("entry{at} = 1\n")).collect();
+
+        // When
+        let (_, problems) = Settings::read(&text).unwrap();
+
+        // Then
+        assert_eq!(problems.len(), 21);
+        assert_eq!(problems[20].to_string(), "there is more that does not count");
     }
 
     #[test]

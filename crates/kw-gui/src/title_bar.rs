@@ -13,8 +13,8 @@ use kw_core::layout::{Content, Edge, Layout};
 
 use crate::assets::{self, CLASSES, CREW, MERGES, PANEL, PLUS, SIDEBAR, arrow, icon};
 use crate::shell::{
-    BAR, BUTTONS, NewTerminal, NewWorktree, ReviewClasses, Shell, ShowAgents, ShowMerges, SplitDown, SplitRight,
-    StartAgent, TogglePanel, ToggleSidebar, gives_way,
+    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowKeys, ShowMerges,
+    SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
 
@@ -133,7 +133,7 @@ impl Shell {
         let half = |id, about, action| hinted(id, about, action).h_full().hover(|style| style.bg(palette.hover));
         let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(dp(8.0));
         let agent = agent.child(icon(PLUS, dp(12.0), palette.dim)).child("Agent");
-        let more = half("make-more", "Terminal, split, or worktree", None).w(dp(22.0));
+        let more = half("make-more", "More to make, and all commands", None).w(dp(22.0));
         let shell = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let make = |label,
@@ -153,12 +153,20 @@ impl Shell {
                 shell.new_terminal(Some(Edge::Down), window, cx);
             }))
             .separator()
+            .item(make("New worktree\u{2026}", assets::FOLDER, Box::new(NewWorktree), |shell, window, cx| {
+                shell.new_worktree(None, window, cx);
+            }))
+            // On Linux there is no menu bar, and the user may have taken the keys away.
+            .separator()
+            .item(make("Go to anything\u{2026}", assets::SEARCH, Box::new(OpenPalette), |shell, window, cx| {
+                shell.open_palette(window, cx);
+            }))
             .item(make(
-                "New worktree\u{2026}",
-                assets::FOLDER,
-                Box::new(NewWorktree),
+                "Keyboard shortcuts\u{2026}",
+                assets::KEYS,
+                Box::new(ShowKeys),
                 |shell, window, cx| {
-                    shell.new_worktree(None, window, cx);
+                    shell.show_keys(window, cx);
                 },
             ))
         };

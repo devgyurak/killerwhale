@@ -29,8 +29,12 @@ impl TextFile {
         let folder = target.parent().ok_or("it has no folder")?;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(failed)?;
         let mode = std::fs::metadata(&target).map_or(0o600, |meta| meta.permissions().mode() & 0o777);
+        if mode & 0o200 == 0 {
+            return Err("it is read-only".into());
+        }
         // Only one daemon runs for a folder, and it changes one file at a time.
-        let temporary = target.with_extension("toml.new");
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        let temporary = target.with_file_name(format!(".{name}.killerwhale-new"));
         // Left behind by one that died.
         let _ = std::fs::remove_file(&temporary);
         let write = || {

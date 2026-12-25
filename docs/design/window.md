@@ -43,7 +43,7 @@ One window for each data folder, because two would undo what the other one has c
 - An agent that has not told it would start anew, so it waits.
 - When several agents ran side by side in a terminal, the one started last goes on. <!-- sync: crates/kw-core/src/agent.rs::cut_off_in --> It is tried once for each connection to a daemon; after that, and for every other command, there is a button.
 - What had ended before the daemon was stopped, or was told to end, is not started again: a daemon that somebody stops looks once more before.
-- One that ends with the computer does not, because its agents end at the same moment. <!-- sync: crates/kw-app/src/engine.rs::LAST_LOOK=10 --> <!-- sync: crates/kw-gui/src/shell.rs::bring_back -->
+- A daemon that ends with the computer does not look again, because its agents end at the same moment. So these do go on. <!-- sync: crates/kw-app/src/engine.rs::LAST_LOOK=10 --> <!-- sync: crates/kw-gui/src/shell.rs::bring_back -->
 
 ## Settings and shortcuts
 
@@ -52,8 +52,8 @@ One window for each data folder, because two would undo what the other one has c
 What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
 
 - The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
-- The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay. <!-- sync: crates/kw-core/src/settings.rs::edited -->
-- An entry that cannot be read is named with its line, and the others count. A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
+- The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone. <!-- sync: crates/kw-core/src/settings.rs::edited -->
+- An entry that cannot be read is named with its line, and the others count. After 20 of them the rest is not read. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
 - What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window -->
 
 ### Shortcuts
@@ -62,7 +62,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - The palette, the menus, and the dialog "Keyboard shortcuts" are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
 - The dialog refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so.
-- Tab, the arrows, Enter, and Escape in dialogs are fixed, so nobody is locked in.
+- Keys that write or edit text in a field, such as Cmd+Z or on macOS Option with a letter, can be chosen only for commands of terminals. The usual keys were looked at before and may go to any command. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
+- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and this dialog, so nobody is locked in.
 
 ### Commands
 
@@ -72,7 +73,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Size of the text
 
 - The text of the window has six sizes from 85 to 175 %, chosen in the dialog for the look or with Cmd and `=`, `-`, or `0` where no terminal has the keyboard. <!-- sync: crates/kw-core/src/settings.rs::text_size -->
-- Rows, signs, buttons, and panels grow with it. <!-- sync: crates/kw-gui/src/theme.rs::dp -->
+- Rows, signs, buttons, and panels grow with it. In a window that is narrow for its text, a panel that lies over the content leaves some of it free, and the status bar has numbers without words. <!-- sync: crates/kw-gui/src/theme.rs::dp -->
 - In a terminal the same keys change only the letters of terminals, which have a size of their own.
 
 ### First questions
@@ -86,7 +87,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Title bar
 
-- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
 

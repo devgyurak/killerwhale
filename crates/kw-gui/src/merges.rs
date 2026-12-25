@@ -102,7 +102,7 @@ impl Merges {
     }
 
     /// None while nothing is known about this project.
-    fn answer(&self, project: &ProjectId) -> Option<&Result<MergeOrder, String>> {
+    pub(crate) fn answer(&self, project: &ProjectId) -> Option<&Result<MergeOrder, String>> {
         self.known.as_ref().filter(|(basis, _)| basis.project == *project).map(|(_, answer)| answer)
     }
 }

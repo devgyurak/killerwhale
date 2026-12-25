@@ -49,6 +49,26 @@ fn given_file_somebody_else_has_just_changed_when_writing_then_theirs_stays(
 }
 
 #[test]
+fn given_read_only_file_with_a_neighbor_when_writing_then_both_stay() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (path, neighbor) = (dir.path().join("settings.toml"), dir.path().join("settings.toml.new"));
+    std::fs::write(&path, "mine").unwrap();
+    std::fs::write(&neighbor, "mine, too").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let file = TextFile::new(path.clone());
+
+    // When
+    let refused = file.write(Some("mine"), "new");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let written = file.write(Some("mine"), "new");
+
+    // Then
+    assert_eq!((refused, written), (Err("it is read-only".into()), Ok(())));
+    assert_eq!(std::fs::read_to_string(neighbor).unwrap(), "mine, too");
+}
+
+#[test]
 fn given_places_without_readable_text_when_reading_then_each_says_why_and_no_file_is_no_error() {
     // Given
     let dir = tempfile::tempdir().unwrap();

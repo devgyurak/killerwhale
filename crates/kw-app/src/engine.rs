@@ -731,14 +731,20 @@ impl Engine {
     fn follow_worktrees(&self) {
         let view = self.view();
         for project in view.projects.iter().filter(|project| project.kind == ProjectKind::Git) {
-            // Taken before git is asked, so that nothing that happens meanwhile is missed.
-            let Some(stamp) = self.git.stamp(&project.root) else { continue };
-            let known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner).insert(project.id.clone(), stamp);
-            if known != Some(stamp) {
-                // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
-                let _ = self.change(|w| w.refresh(&project.id));
-            }
+            // When git fails, what is known stays, and there is nothing to be gained from asking again and again.
+            let _ = self.follow_worktrees_of(project);
         }
+    }
+
+    fn follow_worktrees_of(&self, project: &Project) -> Result<(), Failure> {
+        // Taken before git is asked, so that nothing that happens meanwhile is missed.
+        let Some(stamp) = self.git.stamp(&project.root) else { return Ok(()) };
+        let known = self.stamps().insert(project.id.clone(), stamp);
+        if known == Some(stamp) { Ok(()) } else { self.change(|w| w.refresh(&project.id)) }
+    }
+
+    fn stamps(&self) -> MutexGuard<'_, HashMap<ProjectId, u64>> {
+        self.stamps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stay_awake(&self) {

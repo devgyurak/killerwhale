@@ -78,6 +78,23 @@ fn given_folder_of_an_agent_set_in_the_profile_when_installing_hooks_then_they_g
     assert!(!home.path(".codex").exists());
 }
 
+#[test]
+fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_is_guessed() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
+    let programs = home.programs("/bin/sh");
+
+    // When
+    let told = programs.set_hooks(AgentKind::Codex, true).unwrap();
+    let listed = programs.hooks();
+
+    // Then
+    assert!(told.state.unwrap_err().contains("run `kw hooks install codex` in a terminal"));
+    assert!(listed.iter().all(|hooks| hooks.state.is_err()));
+    assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
+}
+
 #[rstest]
 #[case::unreadable(AgentKind::Codex, Some(false))]
 #[case::has_none(AgentKind::Cursor, None)]

@@ -8,12 +8,14 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Subscription, Window, div,
 };
+use kw_core::agent::Activity;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::FileName;
-use kw_core::radar::{Missing, Opponent, Step, task};
+use kw_core::radar::{Conflict, Missing, Opponent, Step, task};
 use kw_core::source_control::{Scope, short_ref};
 use kw_core::ui::ReviewStyle;
 
+use crate::dialogs::Modal;
 use crate::review::{Review, ReviewSignal};
 use crate::shell::Shell;
 use crate::terminal;
@@ -25,6 +27,8 @@ pub(crate) struct Clash {
     pub(crate) own: WorkspaceId,
     /// Each with its name.
     sides: Vec<(String, Entity<Review>)>,
+    /// What the two conflicted in when the comparison was opened, which shows that moment.
+    then: Option<Conflict>,
     _signals: Vec<Subscription>,
 }
 
@@ -80,7 +84,10 @@ impl Shell {
             (name, review)
         });
         let sides = sides.collect();
-        self.clash = Some(Clash { project, own: own.clone(), sides, _signals: signals });
+        let order = self.merges.read(cx).answer(&project).and_then(|answer| answer.as_ref().ok());
+        let step = order.and_then(|order| order.steps.iter().find(|step| step.workspace == *own));
+        let then = step.and_then(|step| step.conflict.clone());
+        self.clash = Some(Clash { project, then, own: own.clone(), sides, _signals: signals });
         cx.notify();
     }
 
@@ -99,6 +106,11 @@ impl Shell {
         }));
         let names = clash.sides.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" and ");
         let step = steps.iter().find(|step| step.workspace == clash.own);
+        let is_old = step.is_some_and(|step| step.conflict.is_some() && step.conflict != clash.then);
+        let is_old = is_old.then(|| {
+            let text = "They conflict in other files by now. Go back to see which.";
+            div().flex_none().text_size(theme::SMALL).text_color(palette.danger).child(text)
+        });
         let head = div()
             .flex()
             .flex_none()
@@ -110,6 +122,7 @@ impl Shell {
             .border_color(palette.line)
             .child(back)
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(names))
+            .children(is_old)
             .children(step.map(|step| self.solve_button(step, steps, base, cx)));
         let sides = clash.sides.iter().enumerate().map(|(nth, (name, review))| {
             let title = div().flex_none().px(dp(12.0)).py(dp(5.0)).text_size(theme::SMALL).text_color(palette.dim);
@@ -127,12 +140,33 @@ impl Shell {
         div().size_full().flex().flex_col().child(head).child(sides).into_any_element()
     }
 
-    /// Nobody can work at the same files as an agent that is not done.
+    /// Why no other agent can begin in a worktree now: two at the same files would undo each other's work.
+    pub(crate) fn hindrance(&self, workspace: &WorkspaceId, cx: &Context<Self>) -> Option<&'static str> {
+        let agents = &self.store.read(cx).state.agents;
+        let there = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace));
+        let states: Vec<_> = there.map(|agent| &agent.status.activity).collect();
+        if states.iter().any(|state| matches!(state, Activity::Working | Activity::NeedsYou(_))) {
+            return Some("An agent can solve it once the one at work there is done.");
+        }
+        let is_unknown = states.contains(&&Activity::Unknown);
+        is_unknown.then_some(
+            "Nobody can tell whether the agent there is at work. Another one can solve it once it has ended.",
+        )
+    }
+
     pub(crate) fn solve_button(&self, step: &Step, steps: &[Step], base: &str, cx: &Context<Self>) -> AnyElement {
-        if step.missing.contains(&Missing::Rest) {
+        let workspaces = &self.store.read(cx).state.workspaces;
+        let is_known = |id: &WorkspaceId| workspaces.iter().any(|known| known.id == *id && known.present);
+        let hindrance = if step.conflict.is_none() {
+            Some("This conflict is gone.")
+        } else if !step.with.iter().filter_map(|rival| rival.workspace.as_ref()).all(is_known) {
+            Some("The other worktree is gone.")
+        } else {
+            self.hindrance(&step.workspace, cx)
+        };
+        if let Some(why) = hindrance {
             let palette = Palette::get(cx);
-            let text = "An agent can solve it once the one at work there is done.";
-            return div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(text).into_any_element();
+            return div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(why).into_any_element();
         }
         let (step, base) = (step.clone(), base.to_owned());
         let open = |id: &WorkspaceId| {
@@ -157,7 +191,11 @@ impl Shell {
                 branch: own.branch.clone().filter(|_| !is_open),
             })
         });
-        let text = task(step, base, &opponents.collect::<Vec<_>>());
-        self.brief(step.workspace.clone(), Some((None, text)), Vec::new(), window, cx);
+        let own = workspaces.iter().find(|known| known.id == step.workspace).and_then(|own| own.branch.clone());
+        let text = task(step, base, own.as_deref(), &opponents.collect::<Vec<_>>());
+        self.brief(step.workspace.clone(), Some((None, text.clone())), Vec::new(), window, cx);
+        if let Some(Modal::Agent { offered, .. }) = &mut self.modal {
+            *offered = Some(text);
+        }
     }
 }

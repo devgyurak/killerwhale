@@ -4,8 +4,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled, Window, div,
 };
 use kw_app::api::{Reply, Request};
 use kw_core::agent::{AgentHooks, AgentKind, HookState};
@@ -67,7 +67,7 @@ impl Reports {
 
 impl Shell {
     pub(crate) fn show_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_plain(Modal::Hooks { chosen: 0 }, window, cx);
+        self.ask_plain(Modal::Hooks { chosen: None }, window, cx);
         self.look_at_hooks(window, cx);
     }
 
@@ -125,9 +125,10 @@ impl Shell {
         .detach();
     }
 
-    /// Enter only installs. What takes something away wants a click.
+    /// Enter only installs, and only for an agent the user has gone to: one press too many must change no settings. What
+    /// takes something away wants a click.
     pub(crate) fn accept_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::Hooks { chosen }) = self.modal else { return };
+        let Some(Modal::Hooks { chosen: Some(chosen) }) = self.modal else { return };
         let hooks = self.reports.known.as_ref().and_then(|known| known.get(chosen));
         if let Some(kind) = hooks.filter(|hooks| hooks.state != Ok(HookState::Installed)).map(|hooks| hooks.kind) {
             self.set_hooks(kind, true, window, cx);
@@ -185,7 +186,7 @@ impl Shell {
         )
     }
 
-    pub(crate) fn hooks_sheet(&self, chosen: usize, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn hooks_sheet(&self, chosen: Option<usize>, high: Pixels, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let rows = self.reports.known.iter().flatten().enumerate().map(|(at, hooks)| {
             let kind = hooks.kind;
@@ -203,11 +204,11 @@ impl Shell {
                 _ => "Install",
             };
             let is_busy = self.reports.is_changing();
-            let button = self.button("change", label, at == chosen && !is_there, cx);
+            let button = self.button("change", label, Some(at) == chosen && !is_there, cx);
             let button = button.when(is_busy, |button| button.opacity(0.4)).on_click(cx.listener(
                 move |shell, _, window, cx| {
                     if let Some(Modal::Hooks { chosen }) = &mut shell.modal {
-                        *chosen = at;
+                        *chosen = Some(at);
                     }
                     shell.set_hooks(kind, !is_there, window, cx);
                 },
@@ -228,7 +229,7 @@ impl Shell {
                 .px(dp(8.0))
                 .py(dp(6.0))
                 .rounded(theme::ROUND)
-                .when(at == chosen, |row| row.bg(palette.selected))
+                .when(Some(at) == chosen, |row| row.bg(palette.selected))
                 .child(icon(icon_of(kind), dp(16.0), palette.text))
                 .child(about)
                 .child(button)
@@ -245,7 +246,7 @@ impl Shell {
                 "Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays.",
             ))
             .children(remark.map(|text| div().text_color(palette.faint).child(text)))
-            .child(div().id("hooks-list").flex().flex_col().max_h(dp(420.0)).overflow_y_scroll().children(rows))
+            .child(div().id("hooks-list").flex().flex_col().max_h(high).overflow_y_scroll().children(rows))
             .child(div().flex().justify_end().pt(dp(6.0)).child(close))
             .into_any_element()
     }

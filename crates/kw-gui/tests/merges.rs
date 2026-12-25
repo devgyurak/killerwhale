@@ -11,6 +11,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::radar::{MergeOrder, RadarMode};
 use kw_core::source_control::{ChangeSet, Comparison, Content, Versions};
 use kw_gui::merges::conflicts;
+use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
@@ -62,6 +63,11 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
 
 fn times_asked(desk: &Desk) -> usize {
     desk.daemon.count(|request| matches!(request, Request::OrderMerges { project } if project.as_str() == "pr_1"))
+}
+
+/// An agent with the prompt the user has begun.
+fn starts_with_mine(request: &Request) -> bool {
+    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some("mine"))
 }
 
 #[test]
@@ -147,6 +153,17 @@ fn rests(request: &Request) -> Option<Result<Reply, Failure>> {
     }
 }
 
+/// The state in which the agents of the second worktree are in this activity.
+fn clashing_with(activity: &str) -> Value {
+    let mut value = clashing(1);
+    value["agents"][0]["status"]["activity"] = json!(activity);
+    value
+}
+
+fn times_started(desk: &Desk) -> usize {
+    desk.daemon.count(|request| matches!(request, Request::StartAgent(_)))
+}
+
 /// Who was asked what they have changed, in this order.
 fn compared(desk: &Desk) -> Vec<String> {
     let requests = desk.daemon.requests.lock().unwrap();
@@ -197,7 +214,7 @@ fn given_file_that_conflicts_with_the_base_when_clicking_it_then_the_news_of_the
 #[test]
 fn given_worktree_with_a_conflict_when_asking_an_agent_then_the_user_reads_the_task_before_it_starts() {
     // Given
-    let mut desk = desk_with(selected("ws_2"), clashing(1), rests);
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
     desk.press("cmd-shift-m", "ctrl-shift-m");
     desk.settle();
 
@@ -205,7 +222,7 @@ fn given_worktree_with_a_conflict_when_asking_an_agent_then_the_user_reads_the_t
     desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
     desk.settle();
     shot(&mut desk.cx, desk.window.into(), "merges-task");
-    let has_started = desk.daemon.count(|request| matches!(request, Request::StartAgent(_)));
+    let has_started = times_started(&desk);
     desk.press("enter", "enter");
 
     // Then
@@ -214,7 +231,71 @@ fn given_worktree_with_a_conflict_when_asking_an_agent_then_the_user_reads_the_t
         let Request::StartAgent(new) = request else { return false };
         let prompt = new.prompt.clone().unwrap_or_default();
         new.workspace == Some(WorkspaceId::new("ws_2"))
-            && prompt.contains("- packages/web/login.ts\n")
-            && prompt.contains("origin/main: merge it")
+            && prompt.contains("- \"packages/web/login.ts\"\n")
+            && prompt.contains("\"origin/main\": merge it")
     });
+}
+
+#[rstest]
+#[case::works("working")]
+#[case::nobody_can_tell("unknown")]
+fn given_agent_in_the_worktree_when_clicking_where_the_button_would_be_then_no_other_one_is_offered(
+    #[case] activity: &str,
+) {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with(activity), rests);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(times_started(&desk), 0);
+}
+
+#[test]
+fn given_open_task_when_an_agent_begins_to_work_there_then_no_second_one_is_started() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+
+    // When
+    desk.learns(clashing_with("working"));
+    desk.press("enter", "enter");
+    let meanwhile = times_started(&desk);
+    shot(&mut desk.cx, desk.window.into(), "merges-task-busy");
+    desk.learns(clashing_with("idle"));
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!([meanwhile, times_started(&desk)], [0, 1]);
+}
+
+#[test]
+fn given_prompt_the_user_has_begun_when_a_task_is_looked_at_and_dismissed_then_the_prompt_is_still_there() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing_with("idle"), rests);
+    desk.press("cmd-alt-t", "ctrl-alt-t");
+    desk.settle();
+    desk.write("mine");
+    desk.press("escape", "escape");
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, SOLVE.0, SOLVE.1);
+    desk.settle();
+    desk.press("escape", "escape");
+    desk.press("cmd-alt-t", "ctrl-alt-t");
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the agent", starts_with_mine);
 }

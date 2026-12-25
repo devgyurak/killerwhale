@@ -23,8 +23,8 @@ fn hooks(kind: AgentKind, state: Result<HookState, String>) -> AgentHooks {
 /// Claude Code has them, the others do not. What is installed stays, unless it cannot be.
 fn desk_of(ui: Ui, value: serde_json::Value, refusal: Option<&'static str>) -> Desk {
     let known = Arc::new(Mutex::new(vec![
-        hooks(AgentKind::Claude, Ok(HookState::Installed)),
         hooks(AgentKind::Codex, Ok(HookState::Missing)),
+        hooks(AgentKind::Claude, Ok(HookState::Installed)),
         hooks(AgentKind::Gemini, Ok(HookState::Outdated)),
     ]));
     desk_with(ui, value, move |request| match request {
@@ -143,10 +143,11 @@ fn given_offered_hooks_when_accepting_them_then_the_next_question_comes_only_whe
 }
 
 #[rstest]
-#[case::has_them(0, None)]
+#[case::went_to_none(0, None)]
 #[case::has_none(1, Some(AgentKind::Codex))]
-#[case::has_old_ones(2, Some(AgentKind::Gemini))]
-fn given_list_of_hooks_when_pressing_enter_then_only_missing_ones_are_installed(
+#[case::has_them(2, None)]
+#[case::has_old_ones(3, Some(AgentKind::Gemini))]
+fn given_list_of_hooks_when_pressing_enter_then_only_missing_ones_the_user_went_to_are_installed(
     #[case] down: usize,
     #[case] expected: Option<AgentKind>,
 ) {
