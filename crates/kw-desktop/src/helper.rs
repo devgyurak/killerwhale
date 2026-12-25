@@ -124,7 +124,7 @@ impl ComputerUse for Helper {
             Some(running) => running,
             None => Running::start(&self.program, &self.folder).map_err(|e| {
                 let message = format!("computer use needs {}, which does not start: {e}", self.program.display());
-                Refusal::new(Code::UnsupportedCapability, message)
+                Refusal::new(Code::NotReady, message)
             })?,
         };
         // A process that has ended takes no question, which shows in the missing answer.

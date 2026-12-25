@@ -133,7 +133,7 @@ impl Refusal {
                 "Run `kw computer capabilities --json` to see whether this desktop can be used.",
                 "Do not repeat the same action while nothing has changed.",
             ],
-            Code::NotReady => &["Tell the user what the message says. It works again once that is done."],
+            Code::NotReady => &["Stop and tell the user what the message says. Do not retry before the user has set it right."],
             Code::WaitTimeout => &[
                 "Run `kw computer get-app-state --app <app> --json` to see what the app shows now.",
                 "Wait again only if it is still working. Otherwise wait for text that the tree really shows.",

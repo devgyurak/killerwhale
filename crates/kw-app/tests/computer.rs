@@ -789,24 +789,64 @@ fn slow(clock: Arc<Waits>, takes: u64, quick: u32) -> Box<dyn Fn() + Send> {
 
 /// The daemon ends everything after a minute, and then nobody knows what has happened.
 #[rstest]
-#[case::always(15_000, 0, 30_000)]
-#[case::since_it_was_clicked(3_000, 1, 11_000)]
-fn given_application_that_answers_slowly_when_clicked_then_it_is_not_asked_again_and_again(
+#[case::click_that_is_always_slow(click(1), 15_000, 0, 30_000)]
+#[case::click_that_becomes_slow(click(1), 15_000, 1, 30_000)]
+#[case::action_that_is_always_slow(Act::Perform { element: 2, action: "Copy".to_owned() }, 15_000, 0, 30_000)]
+fn given_application_that_answers_slowly_when_acting_then_it_is_not_asked_again_and_again(
+    #[case] act: Act,
     #[case] takes: u64,
     #[case] quick: u32,
     #[case] longest: u64,
 ) {
     // Given
-    let mut bench = Bench::seen(|_| {});
+    let mut bench = Bench::seen(|world| world.node(3).actions = vec!["Copy".to_owned()]);
     bench.world.lock().unwrap().reading = Some(slow(bench.clock.clone(), takes, quick));
+    let before = bench.clock.now();
+
+    // When
+    let (_, verification) = told(bench.act(act));
+
+    // Then
+    assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
+    assert!(bench.clock.now() - before <= longest, "it took {} ms", bench.clock.now() - before);
+}
+
+/// Orca watches for a second, too, and says so however long a look takes: `observeLateChange` in
+/// `native/computer-use-macos/Sources/OrcaComputerUseMacOS/main.swift`.
+#[rstest]
+#[case::quick(0)]
+#[case::large_window(400)]
+#[case::slow_window(3_000)]
+fn given_click_without_effect_when_each_look_takes_its_time_then_the_agent_hears_that_nothing_has_happened(
+    #[case] takes: u64,
+) {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    bench.world.lock().unwrap().reading = Some(slow(bench.clock.clone(), takes, 0));
     let before = bench.clock.now();
 
     // When
     let (_, verification) = told(bench.act(click(1)));
 
     // Then
+    assert_eq!(verification, DOUBT(Doubt::SuspectedNoop));
+    assert!(bench.clock.now() - before <= 15_000, "it took {} ms", bench.clock.now() - before);
+}
+
+/// It comes a moment after the first look has shown nothing.
+#[test]
+fn given_effect_that_comes_late_when_clicked_then_it_is_seen() {
+    // Given
+    let mut bench = Bench::seen(|_| {});
+    let world = bench.world.clone();
+    let saves = move || world.lock().unwrap().node(2).title = Some("Saved".to_owned());
+    *bench.clock.1.lock().unwrap() = Some(Box::new(saves));
+
+    // When
+    let (_, verification) = told(bench.act(click(1)));
+
+    // Then
     assert_eq!(verification, DOUBT(Doubt::AccessibilityActionUnasserted));
-    assert!(bench.clock.now() - before <= longest, "it took {} ms", bench.clock.now() - before);
 }
 
 #[test]

@@ -25,6 +25,11 @@ use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
 
+    /// Only to measure how long something takes. It goes on evenly, also when somebody sets the clock.
+    fn ticks(&self) -> Millis {
+        self.now()
+    }
+
     fn wait(&self, time: Duration) {
         std::thread::sleep(time);
     }

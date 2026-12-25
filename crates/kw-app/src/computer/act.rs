@@ -16,12 +16,14 @@ use kw_core::project::Millis;
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// How often to look whether something has happened: for a value, for an effect anywhere, and for typed text.
 const VALUE_POLLS: u32 = 5;
-const EFFECT_POLLS: u32 = 10;
+const EFFECT_POLLS: u32 = 11;
 const TEXT_POLLS: u32 = 20;
 /// In milliseconds. An application can take many seconds for one answer, and the whole action has a minute.
 const LONGEST_POLLING: Millis = 5_000;
-/// Reading a window that takes longer than this is not done again and again.
-const SLOW: Millis = 2_000;
+/// A window whose reading takes longer than this is not compared with how it was before.
+const SLOW: Millis = 4_000;
+/// What an action does shows within this time.
+const SETTLED: Millis = 1_000;
 const MOST_CLICKS: u8 = 3;
 const MOST_PAGES: f64 = 100.0;
 /// Of text for one action.
@@ -176,18 +178,22 @@ impl<D: Desktop> Doing<'_, D> {
         Aim { pid: self.aimed.app.pid, window: &self.aimed.window, is_in_front: self.aimed.was_restored }
     }
 
-    fn now(&self) -> Millis {
-        self.computer.clock.now()
+    fn ticks(&self) -> Millis {
+        self.computer.clock.ticks()
+    }
+
+    fn since(&self, started: Millis) -> Millis {
+        self.ticks().saturating_sub(started)
     }
 
     /// Asks again and again until there is an answer.
     fn poll<T>(&self, times: u32, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
-        let started = self.now();
+        let started = self.ticks();
         for _ in 0..times {
             if let Some(answer) = ask() {
                 return Some(answer);
             }
-            if self.now().saturating_sub(started) > LONGEST_POLLING {
+            if self.since(started) > LONGEST_POLLING {
                 return None;
             }
             self.computer.clock.wait(POLL);
@@ -283,8 +289,7 @@ impl<D: Desktop> Doing<'_, D> {
         if !node.can_press {
             return Ok(None);
         }
-        let started = self.now();
-        let before = self.look_of_app().filter(|_| self.now().saturating_sub(started) <= SLOW);
+        let before = self.look_before();
         self.desktop().press(node.element)?;
         if node.kind.is_toggle() {
             let state = |node: &Node| (node.value.clone(), node.is_selected, node.is_expanded);
@@ -298,6 +303,12 @@ impl<D: Desktop> Doing<'_, D> {
         Ok(Some(Done::new(Way::Accessibility, "press", self.effect_since(before.as_ref()))))
     }
 
+    /// None when it cannot be compared with later ones.
+    fn look_before(&self) -> Option<(Vec<Node>, Option<u64>, Vec<String>)> {
+        let started = self.ticks();
+        self.look_of_app().filter(|_| self.since(started) <= SLOW)
+    }
+
     /// Everything an action could change that we can see.
     fn look_of_app(&self) -> Option<(Vec<Node>, Option<u64>, Vec<String>)> {
         let Aim { pid, window, .. } = self.aim();
@@ -308,12 +319,23 @@ impl<D: Desktop> Doing<'_, D> {
 
     fn effect_since(&self, before: Option<&(Vec<Node>, Option<u64>, Vec<String>)>) -> Verification {
         let Some(before) = before else { return doubt(Doubt::AccessibilityActionUnasserted) };
-        // A window that cannot be read any more was closed, which is an effect as well.
-        let has_changed = || (self.look_of_app().as_ref() != Some(before)).then_some(());
-        let started = self.now();
-        let is_seen = self.poll(EFFECT_POLLS, has_changed).is_some();
-        let is_cut_short = self.now().saturating_sub(started) > LONGEST_POLLING;
-        doubt(if is_seen || is_cut_short { Doubt::AccessibilityActionUnasserted } else { Doubt::SuspectedNoop })
+        let started = self.ticks();
+        for _ in 0..EFFECT_POLLS {
+            let is_settled = self.since(started) >= SETTLED;
+            // A window that cannot be read any more was closed, which is an effect as well.
+            if self.look_of_app().as_ref() != Some(before) {
+                return doubt(Doubt::AccessibilityActionUnasserted);
+            }
+            if is_settled {
+                return doubt(Doubt::SuspectedNoop);
+            }
+            // Only looks that began too early were possible.
+            if self.since(started) > LONGEST_POLLING {
+                return doubt(Doubt::AccessibilityActionUnasserted);
+            }
+            self.computer.clock.wait(POLL);
+        }
+        doubt(Doubt::SuspectedNoop)
     }
 
     fn on_screen(&self, point: Point) -> Result<Point, Refusal> {
@@ -353,7 +375,7 @@ impl<D: Desktop> Doing<'_, D> {
             let message = format!("element {index} has no action `{wanted}`; it has: {}", plain(&known));
             return Err(Refusal::new(Code::ActionNotSupported, message));
         };
-        let before = self.look_of_app();
+        let before = self.look_before();
         self.desktop().perform(node.element, action)?;
         Ok(Done::new(Way::Accessibility, action, self.effect_since(before.as_ref())))
     }

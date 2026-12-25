@@ -18,8 +18,9 @@ const TEXTS: &[&str] = &[
     "text/plain;charset=utf-8",
     "text/plain;charset=UTF-8",
 ];
-/// These say nothing about the content, and most are from the conventions for X clients (ICCCM). The last one is what GTK
-/// offers with every text for use inside of a program.
+/// These say nothing about the content, and most are from the conventions for X clients (ICCCM). Emacs offers everything
+/// it can answer, also what is only there for files. The last one is what GTK offers with every text for use inside of a
+/// program.
 const ABOUT: &[&str] = &[
     "TARGETS",
     "TIMESTAMP",
@@ -40,6 +41,13 @@ const ABOUT: &[&str] = &[
     "OWNER_OS",
     "PROCESS",
     "TASK",
+    "FILE_NAME",
+    "CHARACTER_POSITION",
+    "LINE_NUMBER",
+    "COLUMN_NUMBER",
+    "ATOM",
+    "INTEGER",
+    "_EMACS_INTERNAL",
     "GTK_TEXT_BUFFER_CONTENTS",
 ];
 /// Whoever holds the clipboard may hang, and `xclip` waits for it.
@@ -151,6 +159,11 @@ mod tests {
     // What xterm offers: button.c of xterm and CvtStdSel.c of libXmu.
     #[case::text_of_an_old_program(
         "UTF8_STRING\nTEXT\nCOMPOUND_TEXT\nSTRING\nLENGTH\nLIST_LENGTH\nTIMESTAMP\nHOSTNAME\nIP_ADDRESS\nUSER\nCLASS\nNAME\nCLIENT_WINDOW\nOWNER_OS\nTARGETS\n",
+        true
+    )]
+    // `selection-converter-alist` of Emacs, in select.el.
+    #[case::text_of_emacs(
+        "TIMESTAMP\nTEXT\nCOMPOUND_TEXT\nSTRING\nUTF8_STRING\ntext/plain\ntext/plain;charset=utf-8\nTARGETS\nMULTIPLE\nDELETE\nLENGTH\nFILE_NAME\nCHARACTER_POSITION\nLINE_NUMBER\nCOLUMN_NUMBER\nOWNER_OS\nHOST_NAME\nUSER\nCLASS\nNAME\nATOM\nINTEGER\nSAVE_TARGETS\n_EMACS_INTERNAL\n",
         true
     )]
     #[case::picture("TARGETS\nimage/png\n", false)]

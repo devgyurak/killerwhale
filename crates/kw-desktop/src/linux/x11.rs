@@ -298,7 +298,8 @@ impl X11 {
     /// A menu, a locked screen, or a question for a password takes all keys, whichever window is in front.
     fn check_keyboard(&self) -> Result<(), Refusal> {
         // Taking it, even for a moment, would tell the window that it has lost the focus, and some fields end when they
-        // do. The server refuses a time that has not come yet, but says first when somebody else has the keyboard.
+        // do. The server refuses a time that has not come yet, but says first when somebody else has the keyboard. It does
+        // not say that a window manager holds the keys back for a moment, while the user clicks on another window.
         let later = self.time()?.wrapping_add(NOT_YET).max(1);
         let grab = self.server.grab_keyboard(false, self.root, later, GrabMode::ASYNC, GrabMode::ASYNC);
         match grab.map_err(failed)?.reply().map_err(failed)?.status {

@@ -142,6 +142,6 @@ fn given_no_such_program_when_asked_then_it_is_named() {
     // When
     let refusal: Refusal = helper.ask("a", &Ask::Capabilities).unwrap_err();
     // Then
-    assert_eq!(refusal.code, Code::UnsupportedCapability);
+    assert_eq!(refusal.code, Code::NotReady);
     assert!(refusal.message.contains("/nowhere/kw-computer"), "{refusal}");
 }
