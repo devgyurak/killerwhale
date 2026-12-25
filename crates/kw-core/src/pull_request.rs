@@ -126,9 +126,8 @@ pub fn base_names<'a>(written: &'a str, remote: &str) -> Vec<&'a str> {
         (_, Some(name)) => [of_remote(name), None],
         _ => [Some(written), of_remote(written)],
     };
-    // git lets nobody call a branch `HEAD`: it only stands for another one.
-    let is_branch = |name: &&str| name.rsplit('/').next().is_some_and(|last| !last.eq_ignore_ascii_case("HEAD"));
-    let is_branch = |name: &&str| !name.is_empty() && is_branch(name);
+    // git lets nobody call a branch `HEAD`. That of a remote only stands for another one. `feature/HEAD` is a branch.
+    let is_branch = |name: &&'a str| !name.is_empty() && *name != "HEAD" && of_remote(name) != Some("HEAD");
     names.into_iter().flatten().filter(is_branch).collect()
 }
 
@@ -354,6 +353,9 @@ mod tests {
     #[case::no_branch("HEAD", &[])]
     #[case::no_branch_of_the_usual_remote("origin/HEAD", &[])]
     #[case::no_branch_of_the_remote("refs/remotes/mine/HEAD", &[])]
+    #[case::branch_that_only_ends_so("feature/HEAD", &["feature/HEAD"])]
+    #[case::the_same_in_full("refs/heads/release/head", &["release/head"])]
+    #[case::other_letter_case("head", &["head"])]
     #[case::nothing(" ", &[])]
     fn given_branch_as_somebody_writes_it_when_reading_it_then_the_names_it_can_have_there_are_known(
         #[case] written: &str,

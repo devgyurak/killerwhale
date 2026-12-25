@@ -149,9 +149,8 @@ fn list() -> Result<Vec<Process>> {
     let (mut all, mut secret) = (Vec::new(), Vec::new());
     let own = rustix::process::geteuid().as_raw();
     for pid in pids()? {
-        // One that is not there has ended since.
-        let Some(info) = about(pid).filter(|info| info.pbsi_status != libc::SZOMB) else { continue };
-        let interactive = info.pbsi_flags & CONTROLT != 0;
+        let Some(info) = about(pid)? else { continue };
+        let interactive = info.pbsi_flags & CONTROLT != 0 && !has_lost_terminal(pid);
         let arguments = arguments(pid, &mut buffer).unwrap_or_else(|| {
             let program = program_of(pid, &info);
             if info.pbsi_uid == own {
@@ -176,7 +175,7 @@ fn list() -> Result<Vec<Process>> {
     Ok(all)
 }
 
-/// "Has a controlling terminal", from `sys/proc_info.h`.
+/// "Has a controlling terminal", from `sys/proc_info.h`. It stays when that terminal is closed.
 #[cfg(target_os = "macos")]
 const CONTROLT: u32 = 0x80;
 
@@ -191,10 +190,15 @@ struct Foreign {
     program: String,
 }
 
-/// What `ps` has said about them. It is not asked twice.
+/// What `ps` has said about them. It is asked again only after many looks, because a program can become another one that
+/// has the same path.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
-struct Known(HashMap<Foreign, Vec<String>>);
+struct Known(HashMap<Foreign, Vec<String>>, u32);
+
+/// About a minute for somebody who looks every two seconds.
+#[cfg(target_os = "macos")]
+const TRUSTED_LOOKS: u32 = 30;
 
 #[cfg(target_os = "macos")]
 static FOREIGN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
@@ -207,6 +211,10 @@ impl Known {
         now: impl Iterator<Item = &'a Foreign>,
         ask: impl FnOnce(&[u32]) -> Vec<(u32, Vec<String>)>,
     ) {
+        self.1 += 1;
+        if self.1 > TRUSTED_LOOKS {
+            *self = Self::default();
+        }
         let now: HashSet<_> = now.collect();
         self.0.retain(|foreign, _| now.contains(foreign));
         let new: HashMap<_, _> =
@@ -235,11 +243,12 @@ fn pids() -> Result<Vec<u32>> {
     Ok(pids.into_iter().filter_map(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0).collect())
 }
 
-/// Also for programs of other users.
+/// Also for programs of other users. None when it has ended, also when nobody has asked how. Anything else must not look like that: agents would count as
+/// gone, and folders as free.
 #[cfg(target_os = "macos")]
-fn about(pid: u32) -> Option<libc::proc_bsdshortinfo> {
-    let size = libc::c_int::try_from(size_of::<libc::proc_bsdshortinfo>()).ok()?;
-    let pid = libc::c_int::try_from(pid).ok()?;
+fn about(pid: u32) -> Result<Option<libc::proc_bsdshortinfo>> {
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdshortinfo>()).map_err(Error::other)?;
+    let pid = libc::c_int::try_from(pid).map_err(Error::other)?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
     // SAFETY: The kernel writes at most `size` bytes to `info`, which has that size. The struct holds only numbers, for
     // which zeros are valid, so it is initialized also after a shorter write.
@@ -247,7 +256,18 @@ fn about(pid: u32) -> Option<libc::proc_bsdshortinfo> {
         let written = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size);
         (written, info.assume_init())
     };
-    (written == size).then_some(info)
+    if written == size {
+        return Ok(Some(info));
+    }
+    let why = Error::last_os_error();
+    if why.raw_os_error() == Some(libc::ESRCH) { Ok(None) } else { Err(why) }
+}
+
+/// Only for programs of our own user. The others are believed.
+#[cfg(target_os = "macos")]
+fn has_lost_terminal(pid: u32) -> bool {
+    const NO_DEVICE: u32 = u32::MAX;
+    details(pid).is_some_and(|info| info.e_tdev == NO_DEVICE)
 }
 
 /// What to call a program of our own user whose arguments cannot be read, because it begins or ends just now. As `ps` does.
@@ -311,9 +331,14 @@ fn arguments(pid: u32, buffer: &mut [u8]) -> Option<Vec<String>> {
     (!arguments.is_empty()).then_some(arguments)
 }
 
-/// None for programs of other users.
 #[cfg(target_os = "macos")]
 fn started(pid: u32) -> Option<u64> {
+    details(pid).map(|info| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// None for programs of other users.
+#[cfg(target_os = "macos")]
+fn details(pid: u32) -> Option<libc::proc_bsdinfo> {
     let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
@@ -323,7 +348,7 @@ fn started(pid: u32) -> Option<u64> {
         let written = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size);
         (written, info.assume_init())
     };
-    (written == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    (written == size).then_some(info)
 }
 
 /// What a program prints that ends in time and succeeds.
@@ -379,6 +404,7 @@ fn cwd(pid: u32) -> Option<PathBuf> {
 }
 
 #[cfg(all(test, target_os = "macos"))]
+#[allow(clippy::unwrap_used, reason = "helpers of tests")]
 mod tests {
     use super::*;
 
@@ -459,24 +485,107 @@ mod tests {
     #[test]
     fn given_running_programs_when_listing_them_then_ps_knows_the_same_ones() {
         // Given
-        let mut ps = std::process::Command::new("/bin/ps");
-        let of_ps = |line: &str| {
-            let numbers: Vec<u32> = line.split_whitespace().filter_map(|word| word.parse().ok()).collect();
-            (numbers[0], numbers[1])
-        };
+        let ours = || list().unwrap().into_iter().map(|one| (one.pid, (one.parent, one.interactive))).collect();
 
         // When
-        let listed: HashMap<_, _> = list().unwrap().into_iter().map(|one| (one.pid, one.parent)).collect();
-        let output = output_of(ps.args(["-Ao", "pid=,ppid="]), std::time::Duration::from_secs(60)).unwrap();
-        let again: HashMap<_, _> = list().unwrap().into_iter().map(|one| (one.pid, one.parent)).collect();
+        let looks: [HashMap<_, _>; 4] = [ours(), of_ps(), ours(), of_ps()];
 
         // Then
-        let known: HashMap<_, _> = String::from_utf8_lossy(&output).lines().map(of_ps).collect();
-        // Those that ran all the time, also when many others come and go.
-        let steady = |(pid, parent): (&u32, &u32)| again.get(pid) == Some(parent);
-        let missing: Vec<_> = listed.iter().filter(|one| steady(*one) && known.get(one.0) != Some(one.1)).collect();
-        assert_eq!(missing, Vec::<(&u32, &u32)>::new());
+        // Only those that ran all the time, because many others come and go.
+        assert_eq!(missing([&looks[0], &looks[2]], &looks[1]), Vec::<u32>::new());
+        assert_eq!(missing([&looks[1], &looks[3]], &looks[2]), Vec::<u32>::new());
         // This one, whoever has started it, and the first of all.
-        assert!(listed.contains_key(&std::process::id()) && listed.contains_key(&1), "{}", listed.len());
+        assert!(looks[0].contains_key(&std::process::id()) && looks[0].contains_key(&1), "{}", looks[0].len());
+    }
+
+    #[test]
+    fn given_program_that_ended_when_nobody_has_asked_how_then_it_is_not_listed() {
+        // Given
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = rustix::process::Pid::from_child(&child);
+        let ended = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+        rustix::process::waitid(rustix::process::WaitId::Pid(pid), ended).unwrap();
+
+        // When
+        let is_listed = list().unwrap().iter().any(|one| one.pid == child.id());
+        child.wait().unwrap();
+
+        // Then
+        assert!(!is_listed);
+    }
+
+    #[test]
+    fn given_program_in_a_terminal_when_the_terminal_is_gone_then_it_is_not_interactive_any_more() {
+        // Given
+        let mut terminal = std::process::Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null", "/bin/sh", "-c", "trap '' HUP; sleep 60 & read -r line"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let shell = eventually(|| child_of(terminal.id()));
+        let program = eventually(|| child_of(shell.pid));
+
+        // When
+        terminal.kill().unwrap();
+        terminal.wait().unwrap();
+        let left = eventually(|| list().unwrap().into_iter().find(|one| one.pid == program.pid && one.parent == 1));
+        let end = rustix::process::Pid::from_raw(i32::try_from(program.pid).unwrap()).unwrap();
+        rustix::process::kill_process(end, rustix::process::Signal::KILL).unwrap();
+
+        // Then
+        assert_eq!([shell.interactive, program.interactive, left.interactive], [true, true, false]);
+    }
+
+    #[test]
+    fn given_program_of_another_user_when_looking_for_long_then_it_is_asked_about_again() {
+        // Given
+        let mut known = Known::default();
+        let login = [foreign(7, "/usr/bin/login")];
+
+        // When
+        let looks = [(); 32].map(|()| asked(&mut known, &login).len());
+
+        // Then
+        assert_eq!((looks[0], looks[30], looks.iter().sum::<usize>()), (1, 1, 2));
+    }
+
+    fn child_of(parent: u32) -> Option<Process> {
+        list().unwrap().into_iter().find(|one| one.parent == parent)
+    }
+
+    fn eventually<T>(look: impl Fn() -> Option<T>) -> T {
+        let began = std::time::Instant::now();
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(20), "it did not happen in time");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Parent and terminal of every program. `ps` also lists those that have ended.
+    fn of_ps() -> HashMap<u32, (u32, bool)> {
+        let mut ps = std::process::Command::new("/bin/ps");
+        let ps = ps.args(["-Ao", "pid=,ppid=,tty=,stat="]);
+        let output = output_of(ps, std::time::Duration::from_secs(60)).unwrap();
+        let read = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            let has_ended = words[3].starts_with('Z');
+            (!has_ended).then(|| (words[0].parse().unwrap(), (words[1].parse().unwrap(), words[2] != "??")))
+        };
+        String::from_utf8_lossy(&output).lines().filter_map(read).collect()
+    }
+
+    /// Programs that are the same in both of `around` and not in `between`. Whether one of another user has lost its
+    /// terminal cannot be seen.
+    fn missing(around: [&HashMap<u32, (u32, bool)>; 2], between: &HashMap<u32, (u32, bool)>) -> Vec<u32> {
+        let is_same = |pid: &u32, one: Option<&(u32, bool)>, other: &(u32, bool)| {
+            one.is_some_and(|one| one.0 == other.0 && (one.1 == other.1 || details(*pid).is_none()))
+        };
+        let [first, last] = around;
+        let steady = first.iter().filter(|(pid, one)| last.get(pid) == Some(one));
+        steady.filter(|(pid, one)| !is_same(pid, between.get(pid), one)).map(|(pid, _)| *pid).collect()
     }
 }

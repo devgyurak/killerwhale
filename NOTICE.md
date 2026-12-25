@@ -5,6 +5,8 @@
 - **draftsman** (Apache-2.0, Copyright 2026 its author). The class diagram is a port of it to Rust, with changes.
 - **GPUI** (Apache-2.0) and **gpui-component** (Apache-2.0) draw the window.
 
+- **simdutf** (MIT), **Highway** (BSD-3-Clause), **Wuffs** (MIT), **uucode** (MIT) with data of Unicode, and parts of **Zig** (MIT) come with the terminal library. Their licenses are in `assets/licenses`.
+
 The other libraries are listed in `Cargo.lock`. `scripts/package.py` puts the licenses of all that are built in into `THIRD-PARTY.txt` of the package.
 
 The icons of agents show the marks of their owners, only to tell which agent runs in a terminal. killerwhale is not made or endorsed by any of them.

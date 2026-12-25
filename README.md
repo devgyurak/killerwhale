@@ -17,7 +17,7 @@ killerwhale follows the features of [Orca](https://github.com/stablyai/orca), bu
 
 ## Build and start
 
-You need Rust, which `rust-toolchain.toml` selects, and git. On macOS also the command line tools of Xcode. On Debian and Ubuntu:
+You need Rust, which `rust-toolchain.toml` selects, git, and Python 3.11 or later. On macOS also the command line tools of Xcode. On Debian and Ubuntu:
 
 ```bash
 sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers
@@ -33,7 +33,7 @@ scripts/setup_zig.sh          # once: downloads the compiler of the terminal int
 python3 scripts/package.py    # makes target/package/killerwhale.app, or an archive on Linux
 ```
 
-Move the app to where you keep yours, or unpack the archive over `~/.local`. While developing, `cargo run -p kw-gui` opens the window after `cargo build -p kw`.
+Move the app to where you keep yours, or unpack the archive with `tar -xzf <archive> -C ~/.local`. While developing, `cargo run -p kw-gui` opens the window after `cargo build -p kw`.
 
 The app is signed only for the computer that built it. macOS stops it on others until somebody signs it with a certificate of Apple.
 

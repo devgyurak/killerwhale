@@ -23,7 +23,7 @@ Each file in `svg/` also comes as `-reversed` for dark backgrounds, and as pure 
 
 ## Colors
 
-The colors are those of the window. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
+Ink, Graphite, and Cream are colors of the window. <!-- sync: crates/kw-gui/src/theme.rs::Palette -->
 
 | Name | HEX | RGB | CMYK | Used for |
 | --- | --- | --- | --- | --- |
