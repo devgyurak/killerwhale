@@ -631,7 +631,7 @@ impl Board {
             self.change_worker(&id, |worker| {
                 worker.kind = kind;
                 // The one before it has ended by now, and must not be taken for this one.
-                (worker.started_at, worker.opened_at) = (now.time + 1, Some(now.time + 1));
+                worker.opened_at = Some(now.time + 1);
                 if worker.state != WorkerState::Stopping {
                     (worker.state, worker.stalled) = (WorkerState::Starting, false);
                 }

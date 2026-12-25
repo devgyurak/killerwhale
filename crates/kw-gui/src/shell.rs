@@ -94,6 +94,7 @@ actions!(
         ShowMerges,
         CheckWorktree,
         ShowTurns,
+        ShowCosts,
         HandOver,
         SetCheck,
         AddProject,
@@ -1688,6 +1689,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowTurns, window, cx| shell.show_turns(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {

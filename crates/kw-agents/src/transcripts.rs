@@ -383,6 +383,7 @@ mod tests {
             model: Some("m".into()),
             tokens,
             micros: Some(500_000),
+            mode: kw_core::transcript::Mode::Usual,
         };
         let said = Record::Said { id: None, text: "done".into() };
         assert_eq!(records, [Record::Asked("mend it".into()), said, Record::Spent(spend)]);

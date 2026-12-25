@@ -87,6 +87,9 @@ pub enum AgentCommand {
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]
         unsure: bool,
+        /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
+        #[arg(long)]
+        review: bool,
         /// Wait until the agent is done with it or needs you.
         #[arg(long)]
         wait: bool,
@@ -284,13 +287,13 @@ impl App {
                 self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
             }
-            AgentCommand::Send { agent, text, unsure, wait, timeout } => {
+            AgentCommand::Send { agent, text, unsure, review, wait, timeout } => {
                 let agent = self.agent_named(&agent)?;
                 let text = piped(text.or_else(|| Some("-".into())))?.unwrap_or_default();
                 if text.trim().is_empty() {
                     return Err("nothing to send: the text is empty".into());
                 }
-                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure })?;
+                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: review })?;
                 if wait {
                     return self.await_agent(Awaited::Agent(agent.id, Some(agent.status.since)), timeout);
                 }

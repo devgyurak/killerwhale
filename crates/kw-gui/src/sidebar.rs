@@ -579,6 +579,8 @@ impl Shell {
         let clash = clash.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
         let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
         about.extend(card.into_iter().flat_map(in_words));
+        let cost = store.state.costs.iter().find(|cost| cost.workspace == id);
+        about.extend(cost.map(|cost| format!("Agents have used {} here", cost.bill.label())));
         let about: SharedString = about.join("\n").into();
         let outcome = Self::outcome_line(digest, pull, clash, card.and_then(part), palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));

@@ -394,5 +394,5 @@ fn starts(request: &Request, wanted: &str) -> bool {
 }
 
 fn says(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::PromptAgent { agent, text, unsure: false } if agent.as_str() == "ag_1" && text == wanted)
+    matches!(request, Request::PromptAgent { agent, text, unsure: false, is_review: true } if agent.as_str() == "ag_1" && text == wanted)
 }

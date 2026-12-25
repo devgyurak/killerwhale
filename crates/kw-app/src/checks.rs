@@ -122,6 +122,10 @@ impl Checks {
         all.into_iter().map(|id| inner.card(id)).collect()
     }
 
+    pub fn finished(&self) -> Vec<Evidence> {
+        self.inner().evidence.values().cloned().collect()
+    }
+
     pub fn card(&self, workspace: &WorkspaceId) -> Card {
         self.inner().card(workspace)
     }

@@ -104,6 +104,7 @@ pub const COMMANDS: &[Command] = commands! {
     Agents: "Next agent that needs you" => shell::NextWaiting;
     Agents: "Answer the next question of a run" => shell::NextDecision;
     Agents: "Continue with another agent\u{2026}" => shell::HandOver;
+    Agents: "Costs and scores of the agents" => shell::ShowCosts;
     Agents: "Let agents go on after a usage limit" => shell::ToggleComebacks, on if |on| on.has_comebacks;
     Changes: "Review changes" => shell::ReviewChanges;
     Changes: "Review the whole branch" => shell::ReviewBranch;

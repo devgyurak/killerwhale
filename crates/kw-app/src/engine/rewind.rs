@@ -1,6 +1,6 @@
 //! Checkpoints at the turns of agents, and going back to one.
 
-use kw_core::agent::Activity;
+use kw_core::agent::{Activity, Agent, Status};
 use kw_core::checkpoint::{Glance, History};
 use kw_core::evidence::{Changed, Stage};
 use kw_core::id::WorkspaceId;
@@ -16,9 +16,16 @@ impl Engine {
     pub fn follow_turns(&self, since: Millis) {
         let view = self.view();
         self.rewinds.keep_only(&view.workspaces.iter().map(|w| w.id.clone()).collect());
-        let agents: Vec<_> = self.sessions.agents().all().into_iter().filter(kw_core::agent::Agent::is_alive).collect();
-        let glance = |agent: &kw_core::agent::Agent| {
-            (agent.id.clone(), Glance { activity: agent.status.activity, since: agent.status.since })
+        let agents = self.sessions.agents().all();
+        // The turn of one that has ended is over, whatever it did last.
+        let glance = |agent: &Agent| {
+            let Status { activity, since, .. } = agent.status;
+            let is_cut = matches!(activity, Activity::Working | Activity::NeedsYou(_));
+            let ended = agent.ended_at.filter(|_| is_cut);
+            (
+                agent.id.clone(),
+                ended.map_or(Glance { activity, since }, |since| Glance { activity: Activity::Idle, since }),
+            )
         };
         let is_new = |id: &_| agents.iter().any(|agent| agent.id == *id && agent.started_at >= since);
         let mut done = Vec::new();
@@ -35,8 +42,12 @@ impl Engine {
             if !done.contains(&(&workspace.id, moment)) {
                 done.push((&workspace.id, moment));
                 let now = self.sessions.agents().now();
+                let kind = agent.map(|agent| agent.kind);
+                let lines = self.rewinds.save(&workspace.id, &workspace.path, moment, kind, now);
                 // Some worktrees cannot be kept, such as sparse ones, and going back says so.
-                let _ = self.rewinds.save(&workspace.id, &workspace.path, moment, agent.map(|agent| agent.kind), now);
+                if let (Some(agent), Ok(lines @ 1..)) = (agent, lines) {
+                    self.note_turn(agent, workspace, lines);
+                }
             }
         }
     }

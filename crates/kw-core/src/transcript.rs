@@ -50,6 +50,11 @@ impl Tokens {
         self.with(other, u64::max)
     }
 
+    #[must_use]
+    pub fn minus(self, other: Self) -> Self {
+        self.with(other, u64::saturating_sub)
+    }
+
     pub fn sum(self) -> u64 {
         self.parts().into_iter().fold(0, u64::saturating_add)
     }
@@ -69,6 +74,18 @@ pub struct Spend {
     pub tokens: Tokens,
     /// Millionths of a dollar, when the agent itself says what it was.
     pub micros: Option<u64>,
+    pub mode: Mode,
+}
+
+/// What else decides the price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Usual,
+    /// Answered sooner, for more money.
+    Fast,
+    /// Many requests in one number, so nobody knows how long they were.
+    Sum,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,7 +347,7 @@ impl Reader {
         let tokens = Tokens { input: input - cached, cached, output, ..Tokens::default() };
         let turn = self.turn.clone().filter(|_| total.is_some()).or_else(|| at.map(|at| at.to_string()));
         let key = turn.map(|turn| format!("{turn} {total:?} {last:?}"));
-        Some(Record::Spent(Spend { key, at, model, tokens, micros: None }))
+        Some(Record::Spent(Spend { key, at, model, tokens, micros: None, mode: Mode::Usual }))
     }
 
     fn pi(&mut self, record: &Value) -> Vec<Record> {
@@ -357,6 +374,7 @@ impl Reader {
                     model: text(message, "/model").map(str::to_owned).or_else(|| self.model.clone()),
                     tokens,
                     micros: dollars(usage.pointer("/cost/total")),
+                    mode: Mode::Usual,
                 };
                 let said = said(None, &blocks(message.get("content"), &["text"]));
                 said.into_iter().chain([Record::Spent(spend)]).collect()
@@ -387,7 +405,14 @@ impl Reader {
                     let tokens = Tokens { input, cached, output: number(usage, "/outputTokens"), ..Tokens::default() };
                     let one = text(record, "/id").filter(|_| !is_whole).unwrap_or("all");
                     let key = Some(format!("{one} {model}"));
-                    Record::Spent(Spend { key, at: time(record), model: Some(model.clone()), tokens, micros: None })
+                    Record::Spent(Spend {
+                        key,
+                        at: time(record),
+                        model: Some(model.clone()),
+                        tokens,
+                        micros: None,
+                        mode: Mode::Sum,
+                    })
                 };
                 models.map(spend).collect()
             }
@@ -436,7 +461,8 @@ fn claude(record: &Value) -> Vec<Record> {
                 (None, _) => text(record, "/uuid").map(str::to_owned),
             };
             let model = text(message, "/model").map(str::to_owned);
-            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None });
+            let mode = if text(usage, "/speed") == Some("fast") { Mode::Fast } else { Mode::Usual };
+            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None, mode });
             // What a subagent says is not said to the user.
             let words = blocks(message.get("content").filter(|_| !is("isSidechain")), &["text"]);
             said(None, &words).into_iter().chain([spend]).collect()
@@ -461,7 +487,7 @@ fn gemini(record: &Value) -> Vec<Record> {
             };
             let model = text(record, "/model").map(str::to_owned);
             let key = id.map(str::to_owned);
-            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None });
+            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None, mode: Mode::Usual });
             said(id, &words).into_iter().chain([spend]).collect()
         }
         _ => Vec::new(),
@@ -502,6 +528,7 @@ fn opencode(record: &Value) -> Vec<Record> {
                 model: model.iter().find_map(|path| text(data, path)).map(str::to_owned),
                 tokens,
                 micros: dollars(data.get("cost")),
+                mode: Mode::Usual,
             };
             said(None, words).into_iter().chain([Record::Spent(spend)]).collect()
         }
@@ -673,7 +700,10 @@ mod tests {
         // Then
         let tokens = Tokens { input: 1, cached: 3, written: 6, written_long: 4, output: 2 };
         let (key, model) = (Some("m:r".to_owned()), Some("claude-x".to_owned()));
-        assert_eq!(records, [Record::Spent(Spend { key, at: Some(1_798_192_800_123), model, tokens, micros: None })]);
+        assert_eq!(
+            records,
+            [Record::Spent(Spend { key, at: Some(1_798_192_800_123), model, tokens, micros: None, mode: Mode::Usual })]
+        );
     }
 
     #[test]
@@ -687,7 +717,8 @@ mod tests {
 
         // Then
         let tokens = Tokens { input: 5, cached: 7, written: 8, written_long: 0, output: 6 };
-        let spend = Spend { key: None, at: None, model: Some("m".into()), tokens, micros: Some(12_500) };
+        let spend =
+            Spend { key: None, at: None, model: Some("m".into()), tokens, micros: Some(12_500), mode: Mode::Usual };
         assert_eq!(records, [Record::Spent(spend)]);
     }
 

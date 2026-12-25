@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::AgentKind;
-use kw_core::checkpoint::{Glance, History, Moment, Saved};
+use kw_core::checkpoint::{BATCH, Glance, History, Moment, Saved};
 use kw_core::evidence::Changed;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -124,7 +124,8 @@ impl Rewinds {
         turned
     }
 
-    /// Keeps the files as they are now. None when they are the same as in the last checkpoint.
+    /// Keeps the files as they are now. Tells how many lines are different from the last checkpoint after a turn, and none
+    /// when nobody can tell.
     pub fn save(
         &self,
         workspace: &WorkspaceId,
@@ -132,14 +133,17 @@ impl Rewinds {
         moment: Moment,
         agent: Option<AgentKind>,
         now: Millis,
-    ) -> Result<Option<u32>, Failure> {
+    ) -> Result<u32, Failure> {
         let _one = self.one_at_a_time();
         if !self.is_on() {
-            return Ok(None);
+            return Ok(0);
         }
-        let before = self.history(workspace).checkpoints.last().map(|last| last.number);
-        let (number, _) = self.keep(workspace, path, moment, agent, now)?;
-        Ok((before != Some(number)).then_some(number))
+        let before = self.history(workspace).checkpoints.last().cloned();
+        let (number, saved) = self.keep(workspace, path, moment, agent, now)?;
+        let before = before.filter(|before| moment == Moment::After && before.number != number);
+        let Some(before) = before else { return Ok(0) };
+        let stores = [before.batch(), number / BATCH].map(|batch| self.folder(workspace, batch));
+        Ok(self.git.lines(path, [&stores[0], &stores[1]], &before.saved.tree, &saved.tree)?)
     }
 
     /// The number of the checkpoint that has the files as they are now, a new one if need be.

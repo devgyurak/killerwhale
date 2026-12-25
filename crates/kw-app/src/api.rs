@@ -12,6 +12,7 @@ use kw_core::computer;
 use kw_core::evidence::{Card, CheckPlan};
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::ledger::{Report, TaskCost, WorktreeCost};
 use kw_core::limits::{Limits, Untold};
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
 pub use kw_core::path::FileName;
@@ -419,6 +420,10 @@ pub enum Request {
     TurnComebacks {
         is_on: bool,
     },
+    /// What the work of agents has cost, and how it went. None for all projects.
+    ShowLedger {
+        project: Option<ProjectId>,
+    },
     /// Whether files are kept at the turns of agents. Off deletes what there is. Only for the user.
     KeepTurns {
         is_on: bool,
@@ -511,6 +516,9 @@ pub enum Request {
         /// Also when the agent has not told what it is doing.
         #[serde(default)]
         unsure: bool,
+        /// It has remarks of the user about what the agent has changed.
+        #[serde(default)]
+        is_review: bool,
     },
     /// The user has looked at what the agent finished.
     SeeAgent {
@@ -675,6 +683,11 @@ pub struct State {
     pub comebacks: Vec<Comeback>,
     #[serde(default)]
     pub has_comebacks: bool,
+    /// Of the worktrees that are there.
+    #[serde(default)]
+    pub costs: Vec<WorktreeCost>,
+    #[serde(default)]
+    pub task_costs: Vec<TaskCost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -692,6 +705,7 @@ pub enum Reply {
     Workspace(Workspace),
     Session(Session),
     Installed(Vec<AgentKind>),
+    Ledger(Report),
     Plan {
         facts: Box<RemovalFacts>,
         blockers: Vec<Blocker>,

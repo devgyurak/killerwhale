@@ -144,6 +144,10 @@ impl Shell {
             let store = self.store.read(cx);
             store.state.workspaces.iter().find(|w| w.id == *id).map(|w| w.name.clone())
         });
+        let state = &self.store.read(cx).state;
+        let worker = state.teams.workers.iter().find(|worker| worker.id.as_str() == node.id);
+        let cost = worker.and_then(|worker| state.task_costs.iter().find(|cost| cost.task == worker.task));
+        let cost = cost.map(|cost| div().flex_none().child(cost.bill.label()));
         let detail = node.task.clone().or(workspace).unwrap_or_default();
         let session = node.session.clone();
         let border = if node.state == NodeState::NeedsYou { palette.signal } else { palette.line };
@@ -182,7 +186,15 @@ impl Shell {
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
                     .child(div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(took(node, now))),
             )
-            .child(div().truncate().text_size(theme::SMALL).text_color(palette.dim).child(detail))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .text_size(theme::SMALL)
+                    .text_color(palette.dim)
+                    .child(div().flex_1().min_w_0().truncate().child(detail))
+                    .children(cost),
+            )
     }
 }
 

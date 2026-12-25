@@ -133,9 +133,10 @@ enum Seen {
 fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
     let session = &worker.session;
     // Agents that ended before belong to an earlier use of the terminal.
-    let own = agents.iter().filter(|agent| {
-        agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= worker.started_at)
-    });
+    let since = worker.opened_at.unwrap_or(worker.started_at);
+    let own = agents
+        .iter()
+        .filter(|agent| agent.session.as_ref() == Some(session) && agent.ended_at.is_none_or(|end| end >= since));
     let (own, others): (Vec<_>, Vec<_>) = own.partition(|agent| agent.kind == worker.kind);
     match sessions.get(session) {
         Ok(session) if session.is_running() => {}

@@ -205,7 +205,7 @@ impl Notes {
         self.error = None;
         self.sending.extend(notes.iter().cloned());
         let backend = self.store.read(cx).backend().clone();
-        let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false };
+        let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false, is_review: true };
         let reply = off_thread(move || backend.request(request));
         cx.spawn(async move |view, cx| {
             let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
