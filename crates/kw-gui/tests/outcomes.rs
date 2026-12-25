@@ -298,6 +298,47 @@ fn given_name_branch_agent_and_prompt_when_creating_a_worktree_then_the_agent_st
     desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one\ntwo")));
 }
 
+fn refuses_agents(request: &Request) -> Answer {
+    let refused = || Err(Failure::new(FailureKind::Unavailable, "codex is not installed"));
+    if matches!(request, Request::StartAgent(_)) { Some(refused()) } else { makes(request) }
+}
+
+fn agents_asked_for(desk: &Desk) -> usize {
+    desk.daemon.count(|request| is_agent(request, AgentKind::Codex, "ws_9", Some("one")))
+}
+
+/// A new worktree is there, and its agent, which was to do "one", did not start.
+fn agent_that_did_not_start() -> Desk {
+    let mut desk = opens_form(None);
+    desk.answers(refuses_agents);
+    desk.write("tidy");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("down", "down");
+    desk.press("down", "down");
+    desk.press("tab", "tab");
+    desk.write("one");
+    desk.press("enter", "enter");
+    desk.asked("the agent", |request| is_agent(request, AgentKind::Codex, "ws_9", Some("one")));
+    desk
+}
+
+#[test]
+fn given_agent_that_does_not_start_in_a_new_worktree_when_trying_again_then_it_gets_the_same_prompt() {
+    // Given
+    let mut desk = agent_that_did_not_start();
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "agent-did-not-start");
+
+    // When
+    desk.answers(makes);
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(agents_asked_for(&desk), 2);
+}
+
 #[test]
 fn given_usual_terminal_when_choosing_an_agent_with_the_keyboard_then_that_one_starts() {
     // Given

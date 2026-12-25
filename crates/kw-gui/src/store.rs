@@ -445,12 +445,26 @@ impl Store {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
     ) {
+        self.ask_or(request, cx, then, |_| {});
+    }
+
+    /// The same, and `otherwise` comes after the failure was told.
+    pub fn ask_or(
+        &self,
+        request: Request,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+        otherwise: impl FnOnce(&mut Context<Self>) + 'static,
+    ) {
         let reply = self.request(request, cx);
         cx.spawn(async move |store, cx| {
             let reply = reply.await;
             store.update(cx, |store, cx| match reply {
                 Ok(reply) => then(store, reply, cx),
-                Err(failure) => cx.emit(Trouble(failure)),
+                Err(failure) => {
+                    cx.emit(Trouble(failure));
+                    otherwise(cx);
+                }
             })
         })
         .detach();

@@ -15,7 +15,7 @@ use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::ui::{FirstSteps, StartsWith};
 
 use crate::assets::{icon, icon_of};
-use crate::dialogs::Modal;
+use crate::dialogs::{Briefing, Modal};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::{Shell, no_dialog};
@@ -257,7 +257,10 @@ impl Shell {
     /// Starts what the user has chosen for new worktrees.
     pub(crate) fn start_usual(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.read(cx).ui.starts_with {
-            Some(StartsWith::Agent(kind)) => self.start_agent(kind, workspace, None, Vec::new(), window, cx),
+            Some(StartsWith::Agent(kind)) => {
+                let briefing = Briefing { kind, workspace, prompt: String::new(), notes: Vec::new() };
+                self.start_agent(briefing, window, cx);
+            }
             Some(StartsWith::Terminal) | None => self.new_terminal(None, window, cx),
         }
     }

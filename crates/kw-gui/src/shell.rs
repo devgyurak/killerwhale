@@ -15,20 +15,20 @@ use gpui::{
 use gpui_component::input::{GoToDefinition, ShowCompletions};
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
-use kw_core::agent::{Activity, Agent, AgentKind, Need};
+use kw_core::agent::{Activity, Agent, Need};
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
-use kw_core::notes::{Note, describe};
+use kw_core::notes::describe;
 use kw_core::project::Millis;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
 
 use crate::assets::{self, PLUS, icon};
 use crate::changes::{ChangesPanel, ChangesSignal};
-use crate::dialogs::Modal;
+use crate::dialogs::{Briefing, Modal};
 use crate::editor::{self, FileView};
 use crate::explorer::Explorer;
 use crate::faces::{Faces, owner_of, picture};
@@ -367,6 +367,8 @@ pub struct Shell {
     /// Terminals that rang while they were behind others, until somebody looks.
     pub(crate) rang: HashSet<SessionId>,
     pub(crate) modal: Option<Modal>,
+    /// What an agent was to do that did not start.
+    pub(crate) unsent: Option<Briefing>,
     /// How many dialogs were opened, and when the last one was. Late answers belong to an earlier one.
     pub(crate) asked: u64,
     pub(crate) asked_at: Instant,
@@ -533,6 +535,7 @@ impl Shell {
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
+            unsent: None,
             asked: 0,
             asked_at: Instant::now(),
             faces: HashMap::new(),
@@ -1071,46 +1074,41 @@ impl Shell {
 
     pub(crate) fn new_terminal(&mut self, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.place(cx) else { return };
-        self.open_new(Request::CreateSession(new), edge, Vec::new(), window, cx);
+        self.open_new(Request::CreateSession(new), edge, None, window, cx);
     }
 
-    pub(crate) fn start_agent(
-        &mut self,
-        kind: AgentKind,
-        workspace: WorkspaceId,
-        prompt: Option<String>,
-        notes: Vec<Note>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let said = (!notes.is_empty()).then(|| describe(&notes));
-        let prompt =
-            Some(prompt.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
+    pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
+        let said = (!briefing.notes.is_empty()).then(|| describe(&briefing.notes));
+        let own = Some(briefing.prompt.clone()).filter(|text| !text.is_empty());
+        let prompt = Some(own.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
         let new = NewAgent {
-            kind,
+            kind: briefing.kind,
             dir: None,
-            workspace: Some(workspace),
+            workspace: Some(briefing.workspace.clone()),
             prompt,
             model: None,
             resume: None,
             name: None,
             size: None,
         };
-        self.open_new(Request::StartAgent(new), None, notes, window, cx);
+        self.open_new(Request::StartAgent(new), None, Some(briefing), window, cx);
     }
 
-    /// `notes` are forgotten once somebody has them.
+    /// The notes of `briefing` are forgotten once somebody has them. When nobody starts, its text comes back.
     pub(crate) fn open_new(
         &mut self,
         request: Request,
         edge: Option<Edge>,
-        notes: Vec<Note>,
+        briefing: Option<Briefing>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
+        let notes = briefing.as_ref().map(|briefing| briefing.notes.clone()).unwrap_or_default();
+        let unsent = briefing.filter(|briefing| !briefing.prompt.is_empty());
+        let owner = shell.clone();
         self.store.update(cx, |store, cx| {
-            store.ask_then(request, cx, move |store, reply, cx| {
+            let then = move |store: &mut Store, reply, cx: &mut Context<Store>| {
                 let Reply::Session(session) = reply else { return };
                 let (id, workspace) = (session.id.clone(), session.workspace.clone());
                 // The state with the new terminal may arrive after this answer.
@@ -1139,6 +1137,15 @@ impl Shell {
                 cx.defer(move |cx| {
                     let _ =
                         window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
+                });
+            };
+            store.ask_or(request, cx, then, move |cx| {
+                let Some(unsent) = unsent else { return };
+                cx.defer(move |cx| {
+                    // Nothing is left to keep the text for when the window is gone.
+                    let _ = window.update(cx, |_, window, cx| {
+                        owner.update(cx, |shell, cx| shell.offer_again(unsent, window, cx))
+                    });
                 });
             });
         });

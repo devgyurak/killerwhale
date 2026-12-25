@@ -141,6 +141,16 @@ pub(crate) enum Modal {
     Discard(WorkspaceId, Vec<Discard>),
 }
 
+/// What an agent that is to start will be told.
+#[derive(Clone, Debug)]
+pub(crate) struct Briefing {
+    pub(crate) kind: AgentKind,
+    /// Where it starts, whatever happens to the selection meanwhile.
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) prompt: String,
+    pub(crate) notes: Vec<Note>,
+}
+
 impl Modal {
     pub(crate) fn look_form(&self) -> Option<&LookForm> {
         match self {
@@ -390,8 +400,36 @@ impl Shell {
 
     pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
+        let unsent = self.unsent.take_if(|unsent| unsent.workspace == workspace);
+        self.brief(workspace, unsent, notes, window, cx);
+    }
+
+    /// An agent has not started. What it was to do can be sent again, now or with the next one there.
+    pub(crate) fn offer_again(&mut self, unsent: Briefing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            self.unsent = Some(unsent);
+            return;
+        }
+        let (workspace, notes) = (unsent.workspace.clone(), unsent.notes.clone());
+        self.brief(workspace, Some(unsent), notes, window, cx);
+    }
+
+    fn brief(
+        &mut self,
+        workspace: WorkspaceId,
+        unsent: Option<Briefing>,
+        notes: Vec<Note>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let prompt = self.text("What should it do? (optional)", (3, 12), OnEnter::Accept, window, cx);
-        prompt.input.update(cx, |input, cx| input.focus(window, cx));
+        let (before, text) = unsent.map(|unsent| (unsent.kind, unsent.prompt)).unzip();
+        prompt.input.update(cx, |input, cx| {
+            if let Some(text) = text {
+                input.set_value(text, window, cx);
+            }
+            input.focus(window, cx);
+        });
         self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes }, window, cx);
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         let backend = self.store.read(cx).backend().clone();
@@ -399,7 +437,7 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                let usual = shell.store.read(cx).ui.starts_with;
+                let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).ui.starts_with);
                 if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
                     // Whoever was quicker with the arrows has nothing to choose from yet.
                     *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);
@@ -634,10 +672,9 @@ impl Shell {
             Some(Modal::Agent { workspace, kinds, chosen, prompt, notes }) => {
                 let Some(kind) = kinds.get(*chosen).copied() else { return };
                 let text = prompt.input.read(cx).value().trim().to_owned();
-                let notes = notes.clone();
-                let workspace = workspace.clone();
+                let briefing = Briefing { kind, workspace: workspace.clone(), prompt: text, notes: notes.clone() };
                 self.modal = None;
-                self.start_agent(kind, workspace, Some(text).filter(|text| !text.is_empty()), notes, window, cx);
+                self.start_agent(briefing, window, cx);
             }
             Some(Modal::Palette { entries, found, at, .. }) => {
                 let Some(does) = found.get(*at).and_then(|at| entries.get(*at)).map(|entry| entry.does.clone()) else {

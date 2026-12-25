@@ -394,7 +394,7 @@ impl Shell {
             ExplorerSignal::Terminal(folder) => {
                 let dir = Some(workspace.path.as_path().join(folder));
                 let new = NewSession { dir, workspace: None, command: Vec::new(), name: None, size: None };
-                self.open_new(Request::CreateSession(new), None, Vec::new(), window, cx);
+                self.open_new(Request::CreateSession(new), None, None, window, cx);
             }
             ExplorerSignal::Leave => self.focus_tab(window, cx),
             ExplorerSignal::Failed(why) => {

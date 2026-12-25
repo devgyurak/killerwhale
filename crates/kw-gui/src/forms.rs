@@ -16,7 +16,7 @@ use kw_core::source_control::{Branch, Digest, Exchange};
 use kw_core::ui::StartsWith;
 
 use crate::assets::{icon, icon_of};
-use crate::dialogs::{Field, Modal};
+use crate::dialogs::{Briefing, Field, Modal};
 use crate::palette::search;
 use crate::shell::Shell;
 use crate::sidebar::ago;
@@ -274,7 +274,7 @@ impl Shell {
         (open.is_busy, open.error) = (true, None);
         let base = open.base(&open.base.input.read(cx).value());
         let starts = open.starts;
-        let prompt = Some(open.prompt.input.read(cx).value().trim().to_owned()).filter(|text| !text.is_empty());
+        let prompt = open.prompt.input.read(cx).value().trim().to_owned();
         let request = Request::CreateWorktree { project: open.project.clone(), name, base, exact: false };
         self.run_modal(request, window, cx, move |shell, reply, is_open, window, cx| {
             // Whoever has closed the dialog is somewhere else now.
@@ -291,7 +291,10 @@ impl Shell {
                 store.select(&id, cx);
             });
             match starts {
-                StartsWith::Agent(kind) => shell.start_agent(kind, id, prompt, Vec::new(), window, cx),
+                StartsWith::Agent(kind) => {
+                    let briefing = Briefing { kind, workspace: id, prompt, notes: Vec::new() };
+                    shell.start_agent(briefing, window, cx);
+                }
                 StartsWith::Terminal => shell.new_terminal(None, window, cx),
             }
         });
