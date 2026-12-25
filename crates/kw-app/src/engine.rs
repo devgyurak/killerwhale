@@ -26,12 +26,12 @@ use crate::api::{
 use crate::awake::{Wakefulness, is_at_work};
 use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
-use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError, NewPull};
+use crate::ports::{AgentPrograms, Attachment, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
-use crate::working_trees::{self, WorkingTrees};
+use crate::working_trees::{self, PullWish, WorkingTrees};
 use crate::workspaces::{CreateWorktree, WorkspaceError, Workspaces, project_of};
 
 /// Longer than it takes to end a program by force.
@@ -885,10 +885,10 @@ impl Engine {
                 result?;
                 Reply::Done
             }
-            Request::CreatePullRequest { workspace, base, title, body, draft, push } => {
+            Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
                 let (workspace, project) = self.working_tree(&workspace)?;
-                let new = NewPull { owner: String::new(), branch: String::new(), base, title, body, is_draft: draft };
-                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), new, push)?)
+                let wish = PullWish { base, title, body, is_draft: draft, push, agreed };
+                Reply::Text(self.working_trees.create_pull(&workspace.path, project.forge.as_ref(), wish)?)
             }
             Request::Files { workspace, ask } => {
                 let place = self.place_of(&workspace)?;

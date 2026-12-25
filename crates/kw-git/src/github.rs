@@ -10,7 +10,7 @@ use kw_app::ports::{GitError, NewPull, PullError, PullRequests};
 use kw_core::environment::is_for_git;
 use kw_core::forge::Forge;
 use kw_core::path::CanonicalPath;
-use kw_core::pull_request::{FIELDS, From, PullRequest, choose};
+use kw_core::pull_request::{FIELDS, From, PullRequest, choose, choose_number, read_one};
 
 use crate::run::{Invocation, Output, run};
 
@@ -142,6 +142,10 @@ impl GitHub {
     }
 }
 
+fn unreadable(error: impl std::fmt::Display) -> PullError {
+    PullError::Failed(format!("the answer of gh is unreadable: {error}"))
+}
+
 fn repo(forge: &Forge) -> String {
     format!("--repo={}/{}/{}", forge.host, forge.owner, forge.repo)
 }
@@ -164,19 +168,28 @@ impl PullRequests for GitHub {
             let limit = format!("--limit={most}");
             let args = ["pr", "list", &repo, &head_name, "--state=all", &limit, "--json", FIELDS];
             let output = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT)?;
-            let chosen = choose(&output.stdout, from, head)
-                .map_err(|e| PullError::Failed(format!("the answer of gh is unreadable: {e}")))?;
+            let chosen = choose(&output.stdout, from, head).map_err(unreadable)?;
             if chosen.pull.is_some() || chosen.count < most {
                 return Ok(chosen.pull);
             }
         }
-        Err(PullError::Failed(format!("too many pull requests have a branch called {branch}")))
+        // Many people call a branch `patch-1`. Only this way of asking takes the owner, but it tells less.
+        let owner = if let From::Fork { owner } = from { owner } else { &forge.owner };
+        let (host, path) =
+            (format!("--hostname={}", forge.host), format!("repos/{}/{}/pulls", forge.owner, forge.repo));
+        let own = format!("--raw-field=head={owner}:{branch}");
+        let args = ["api", "--method=GET", &host, &path, &own, "--raw-field=state=all", "--raw-field=per_page=100"];
+        let output = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT)?;
+        let Some(number) = choose_number(&output.stdout, head).map_err(unreadable)? else { return Ok(None) };
+        let args = ["pr", "view", &number.to_string(), &repo, "--json", FIELDS];
+        let output = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT)?;
+        read_one(&output.stdout).map(Some).map_err(unreadable)
     }
 
     /// Never tried again: a second try could make a second one.
     fn create(&self, worktree: &CanonicalPath, forge: &Forge, new: &NewPull) -> Result<String, PullError> {
-        let is_own = new.owner.eq_ignore_ascii_case(&forge.owner);
-        let head = if is_own { new.branch.clone() } else { format!("{}:{}", new.owner, new.branch) };
+        let is_own = new.from.is_same(forge);
+        let head = if is_own { new.branch.clone() } else { format!("{}:{}", new.from.owner, new.branch) };
         let args =
             [repo(forge), format!("--head={head}"), format!("--base={}", new.base), format!("--title={}", new.title)];
         let mut all = arguments(&["pr", "create", "--body-file=-"].map(OsStr::new));

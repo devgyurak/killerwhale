@@ -289,6 +289,15 @@ fn found(emulator: &mut Emulator, text: &str) -> Matches {
     emulator.matches()
 }
 
+/// A full history loses many lines at once, how many depends on the system, and then grows again.
+fn fill(emulator: &mut Emulator, rows: u64) {
+    let is_filled = (0..50_000).any(|_| {
+        emulator.feed(b"no\r\n");
+        emulator.position().unwrap().total >= rows
+    });
+    assert!(is_filled, "the history never had {rows} rows again");
+}
+
 fn mark(row: u16, columns: std::ops::Range<u16>, is_chosen: bool) -> Mark {
     Mark { cells: (row, columns), is_chosen }
 }
@@ -358,6 +367,7 @@ fn given_search_that_gave_up_when_what_it_found_has_left_the_full_history_then_i
 
     // When
     emulator.feed("no\r\n".repeat(55_000).as_bytes());
+    fill(&mut emulator, rows);
     emulator.feed(b"one");
     let is_shorter = emulator.position().unwrap().total < rows;
     emulator.look(Duration::from_secs(20)).unwrap();

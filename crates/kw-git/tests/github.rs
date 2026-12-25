@@ -61,7 +61,7 @@ fn fork() -> Forge {
 
 fn new_pull() -> NewPull {
     NewPull {
-        owner: "me".into(),
+        from: fork(),
         branch: "fix".into(),
         base: "main".into(),
         title: "--web".into(),
@@ -88,9 +88,13 @@ fn given_pull_request_from_a_fork_when_asking_for_the_branch_then_it_is_found_wi
 
 /// `gh` that knows this many pull requests of others from branches with this name, and in a long list also ours.
 fn crowded(others: usize) -> Place {
-    let place = place("cat -- \"$6\"\n");
+    let place =
+        place("[ \"$1 $2\" = 'pr view' ] && exec cat \"view-$3\"\n[ \"$1\" = api ] && exec cat api\ncat -- \"$6\"\n");
     let other = r#"{"number": 1, "title": "x", "url": "u", "state": "OPEN", "baseRefName": "main", "headRefOid": "c0", "headRepositoryOwner": {"login": "you"}, "isCrossRepository": true}"#;
     let own = other.replace("you", "me").replace(": 1,", ": 7,");
+    let web = r#"[{"number": 9, "state": "closed", "head": {"sha": "c9"}}, {"number": 7, "state": "open", "head": {"sha": "c0"}}]"#;
+    std::fs::write(place.path("api"), web).unwrap();
+    std::fs::write(place.path("view-7"), &own).unwrap();
     let all: Vec<_> = std::iter::repeat_n(other, others).chain([own.as_str()]).collect();
     for most in [10, 100] {
         let list = format!("[{}]", all[..most.min(all.len())].join(","));
@@ -102,7 +106,7 @@ fn crowded(others: usize) -> Place {
 #[rstest]
 #[case::few(3, Ok(Some(7)))]
 #[case::more_than_a_short_list(10, Ok(Some(7)))]
-#[case::more_than_any_list(100, Err(PullError::Failed("too many pull requests have a branch called fix".into())))]
+#[case::more_than_any_list(100, Ok(Some(7)))]
 fn given_requests_of_others_from_branches_of_the_same_name_when_asking_then_ours_is_never_said_to_be_missing(
     #[case] others: usize,
     #[case] expected: Result<Option<u64>, PullError>,
@@ -115,6 +119,41 @@ fn given_requests_of_others_from_branches_of_the_same_name_when_asking_then_ours
 
     // Then
     assert_eq!(found.map(|one| one.map(|one| one.number)), expected);
+}
+
+#[test]
+fn given_more_requests_than_a_list_shows_when_asking_then_the_owner_is_a_part_of_the_question() {
+    // Given
+    let place = crowded(100);
+
+    // When
+    place.github().of_branch(&forge(), &fork(), "@fix", None).unwrap();
+
+    // Then
+    let args = place.args();
+    let asked = args.iter().position(|arg| arg == "api").unwrap();
+    let expected =
+        ["api", "--method=GET", "--hostname=github.com", "repos/acme/shop/pulls", "--raw-field=head=me:@fix"];
+    assert_eq!(args[asked..asked + 5], expected);
+    assert_eq!(args[asked + 7..asked + 10], ["pr", "view", "7"]);
+}
+
+#[rstest]
+#[case::project(Forge { owner: "Acme".into(), ..forge() }, "--head=fix")]
+#[case::other_project_of_the_owner(Forge { repo: "shop-fork".into(), ..forge() }, "--head=acme:fix")]
+fn given_branch_when_creating_then_only_one_of_the_project_itself_goes_without_an_owner(
+    #[case] from: Forge,
+    #[case] expected: &str,
+) {
+    // Given
+    let place = place("echo https://github.com/acme/shop/pull/8\n");
+    let worktree = CanonicalPath::new(place.path("")).unwrap();
+
+    // When
+    place.github().create(&worktree, &forge(), &NewPull { from, ..new_pull() }).unwrap();
+
+    // Then
+    assert_eq!(place.args()[4], expected);
 }
 
 #[rstest]

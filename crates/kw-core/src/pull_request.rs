@@ -99,7 +99,40 @@ pub enum PullPlan {
         from: String,
         /// Has the remote less than this computer?
         needs_push: bool,
+        /// Last commit of the branch here.
+        #[serde(default)]
+        head: Option<String>,
     },
+}
+
+/// What the user saw when they agreed. An agent may have changed the branch or committed since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreed {
+    /// As in the plan.
+    pub from: String,
+    pub head: Option<String>,
+}
+
+/// Names of the branch somebody may mean, the most literal one first. `remote` is what the remote of the project is called
+/// here. Orca: src/shared/source-control/hosted-review/hosted-review-refs.ts
+pub fn base_names<'a>(written: &'a str, remote: &str) -> Vec<&'a str> {
+    let written = written.trim();
+    let of_remote = |name: &'a str| {
+        let mut remotes = [remote, "origin", "upstream"].into_iter().filter(|remote| !remote.is_empty());
+        remotes.find_map(|remote| name.strip_prefix(remote)?.strip_prefix('/'))
+    };
+    let names = match (written.strip_prefix("refs/heads/"), written.strip_prefix("refs/remotes/")) {
+        (Some(name), _) => [Some(name), None],
+        (_, Some(name)) => [of_remote(name), None],
+        _ => [Some(written), of_remote(written)],
+    };
+    names.into_iter().flatten().filter(|name| !name.is_empty()).collect()
+}
+
+/// Would a pull request into `written` go from a branch into itself? Letter case makes no difference, because it makes none
+/// for the files of macOS that git keeps branches in.
+pub fn is_into_itself(written: &str, remote: &str, branch: &str) -> bool {
+    base_names(written, remote).iter().any(|name| name.eq_ignore_ascii_case(branch))
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +282,31 @@ pub fn choose(json: &[u8], from: From<'_>, head: Option<&str>) -> Result<Chosen,
     Ok(Chosen { pull, count })
 }
 
+#[derive(Debug, Deserialize)]
+struct Brief {
+    number: u64,
+    state: String,
+    head: BriefHead,
+}
+
+#[derive(Debug, Deserialize)]
+struct BriefHead {
+    sha: String,
+}
+
+/// The number of the one `choose` would take, from what the web interface of GitHub answers for exactly one branch.
+pub fn choose_number(json: &[u8], head: Option<&str>) -> Result<Option<u64>, serde_json::Error> {
+    let mut all: Vec<Brief> = serde_json::from_slice(json)?;
+    let is_open = |one: &Brief| one.state.eq_ignore_ascii_case("open");
+    all.sort_by_key(|one| (!is_open(one), std::cmp::Reverse(one.number)));
+    Ok(all.iter().find(|one| is_open(one) || Some(one.head.sha.as_str()) == head).map(|one| one.number))
+}
+
+/// A single one, with the same fields as those of a list.
+pub fn read_one(json: &[u8]) -> Result<PullRequest, serde_json::Error> {
+    serde_json::from_slice(json).map(Listed::read)
+}
+
 /// `feature/fix-login` as somebody would write it.
 fn readable(branch: &str) -> String {
     let name = branch.rsplit('/').next().unwrap_or_default().replace(['-', '_'], " ");
@@ -280,6 +338,30 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[rstest]
+    #[case::plain("main", &["main"])]
+    #[case::of_the_remote("mine/main", &["mine/main", "main"])]
+    #[case::of_the_usual_remote(" origin/main ", &["origin/main", "main"])]
+    #[case::full("refs/heads/origin/main", &["origin/main"])]
+    #[case::full_of_the_remote("refs/remotes/mine/fix/login", &["fix/login"])]
+    #[case::of_somebody_else("refs/remotes/theirs/main", &[])]
+    #[case::folder_like_a_remote("originals/main", &["originals/main"])]
+    #[case::only_a_remote("origin/", &["origin/"])]
+    #[case::nothing(" ", &[])]
+    fn given_branch_as_somebody_writes_it_when_reading_it_then_the_names_it_can_have_there_are_known(
+        #[case] written: &str,
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let remote = "mine";
+
+        // When
+        let names = base_names(written, remote);
+
+        // Then
+        assert_eq!(names, expected);
+    }
 
     const PLAN: fn() -> PullPlan = || PullPlan::Blocked { why: String::new() };
 

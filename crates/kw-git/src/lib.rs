@@ -230,6 +230,18 @@ impl SystemGit {
         output.ok().and_then(|o| text(&o).parse().ok()).map_or(Known::Unknown, Known::Yes)
     }
 
+    /// The remotes with the addresses that `git remote -v` marks with `kind`. Not from the settings directly: they may
+    /// contain names for the beginning of an address.
+    fn addresses(&self, repo: &CanonicalPath, kind: &str) -> Result<Vec<Remote>, GitError> {
+        let output = self.ok(Invocation::read(repo.as_path(), &["remote", "-v"]))?;
+        let remote = |line: &str| {
+            let (name, rest) = line.split_once('\t')?;
+            let (url, _) = rest.split_once(kind)?;
+            Some(Remote { name: name.to_owned(), url: url.to_owned() })
+        };
+        Ok(text(&output).lines().filter_map(remote).collect())
+    }
+
     fn symbolic_ref(&self, dir: &Path, name: &str) -> Result<Option<String>, GitError> {
         let output = self.call(Invocation::read(dir, &["symbolic-ref", "--quiet", name]))?;
         Ok(output.success.then(|| text(&output.stdout)))
@@ -721,14 +733,7 @@ impl Git for SystemGit {
     }
 
     fn remotes(&self, repo: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
-        // Not from the settings directly: they may contain names for the beginning of an address.
-        let output = self.ok(Invocation::read(repo.as_path(), &["remote", "-v"]))?;
-        let remote = |line: &str| {
-            let (name, rest) = line.split_once('\t')?;
-            let (url, _) = rest.split_once(" (fetch)")?;
-            Some(Remote { name: name.to_owned(), url: url.to_owned() })
-        };
-        Ok(text(&output).lines().filter_map(remote).collect())
+        self.addresses(repo, " (fetch)")
     }
 
     fn branch_exists(&self, repo: &CanonicalPath, branch: &str) -> Result<bool, GitError> {

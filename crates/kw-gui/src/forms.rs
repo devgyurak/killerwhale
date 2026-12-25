@@ -13,7 +13,7 @@ use kw_app::api::{Look, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::project::ProjectKind;
-use kw_core::pull_request::PullPlan;
+use kw_core::pull_request::{Agreed, PullPlan, is_into_itself};
 use kw_core::source_control::Branch;
 use kw_core::ui::StartsWith;
 
@@ -101,10 +101,19 @@ impl PullForm {
     }
 
     /// Why there can be none like this. None also while nobody knows yet.
+    /// What the user sees, and agrees to with the button.
+    fn agreed(&self) -> Option<Agreed> {
+        match &self.plan {
+            Some(PullPlan::Possible { from, head, .. }) => Some(Agreed { from: from.clone(), head: head.clone() }),
+            _ => None,
+        }
+    }
+
     fn blocked(&self, base: &str) -> Option<String> {
         match &self.plan {
             Some(PullPlan::Blocked { why }) => Some(why.clone()),
-            Some(PullPlan::Possible { from, .. }) if from == base => {
+            // One in another project has its owner in the name, so it is never the same.
+            Some(PullPlan::Possible { from, .. }) if is_into_itself(base, "origin", from) => {
                 Some("A branch cannot be merged into itself. Make a worktree for the changes.".to_owned())
             }
             _ => None,
@@ -504,6 +513,9 @@ impl Shell {
             .child(self.labelled("Start from", &open.base, cx))
             .children(branches)
             .child(choices)
+            .when(open.is_busy && has_agent, |sheet| {
+                sheet.child(Self::hint("The agent starts also when this is closed now.", cx))
+            })
             .when(has_agent, |sheet| {
                 let hint = Self::hint("Enter creates it. Shift+Enter begins a new line.", cx);
                 sheet.child(self.text_field("Prompt", &open.prompt, cx)).child(hint)
@@ -591,6 +603,7 @@ impl Shell {
             draft: open.is_draft,
             // The daemon does it once nothing else is in the way.
             push,
+            agreed: open.agreed(),
         };
         self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
             shell.outcomes.update(cx, |outcomes, cx| outcomes.renew(&workspace, cx));

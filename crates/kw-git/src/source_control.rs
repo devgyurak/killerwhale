@@ -6,7 +6,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use kw_app::ports::{Gap, Git, GitError, PushPlace, SourceControl};
+use kw_app::ports::{Gap, GitError, PushPlace, SourceControl};
+use kw_core::forge::Remote;
 use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
@@ -96,6 +97,13 @@ fn separated_by_zero<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<u8> {
 }
 
 impl SystemGit {
+    /// `there` is the full name of what the branch updates.
+    fn push(&self, dir: &Path, branch: &str, remote: &str, there: &str, is_following: bool) -> Result<(), GitError> {
+        let follow: &[&str] = if is_following { &[] } else { &["--set-upstream"] };
+        let call = Invocation::write(dir, &["push", "--quiet"]).args(follow);
+        self.ok(call.args(&["--end-of-options", remote, &format!("refs/heads/{branch}:{there}")])).map(drop)
+    }
+
     /// Tries again for a moment while another git holds the index.
     fn change(&self, call: impl Fn() -> Invocation<'static>, worktree: &Path) -> Result<Vec<u8>, GitError> {
         let mut tries = 0;
@@ -517,9 +525,7 @@ impl SourceControl for SystemGit {
             return self.ok(Invocation::write(dir, &["pull", "--quiet", "--no-edit"]).args(how)).map(drop);
         }
         let (remote, there, is_following) = self.push_target(dir, branch)?;
-        let follow: &[&str] = if is_following { &[] } else { &["--set-upstream"] };
-        let call = Invocation::write(dir, &["push", "--quiet"]).args(follow);
-        self.ok(call.args(&["--end-of-options", &remote, &format!("refs/heads/{branch}:{there}")])).map(drop)
+        self.push(dir, branch, &remote, &there, is_following)
     }
 
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
@@ -640,16 +646,41 @@ impl SourceControl for SystemGit {
     fn push_place(&self, worktree: &CanonicalPath) -> Result<PushPlace, GitError> {
         let dir = worktree.as_path();
         let Some(branch) = self.symbolic_ref(dir, "HEAD")? else { return refused("no branch is checked out") };
-        let short = |name: &str| name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
-        let (name, there, _) = self.push_target(dir, &short(&branch))?;
-        let branch = short(&there);
-        let Some(remote) = self.remotes(worktree)?.into_iter().find(|remote| remote.name == name) else {
+        let local = branch.strip_prefix("refs/heads/").unwrap_or(&branch).to_owned();
+        let (name, there, is_following) = self.push_target(dir, &local)?;
+        let Some(branch) = there.strip_prefix("refs/heads/").map(str::to_owned) else {
+            return refused(format!("it is pushed to {there}, which is no branch"));
+        };
+        let remotes = self.addresses(worktree, " (push)")?;
+        let Some(remote) = remotes.into_iter().find(|remote| remote.name == name) else {
             return refused(format!("the remote {name} has no address"));
         };
         // Not compared with what the branch follows, which can be another one than where it is pushed to.
         let known = format!("refs/remotes/{name}/{branch}");
         let gap = if self.commit_of(dir, &known)?.is_some() { Some(self.gap(dir, &known)?) } else { None };
-        Ok(PushPlace { remote, branch, gap })
+        Ok(PushPlace { remote, local, is_following, branch, gap })
+    }
+
+    fn push_to(&self, worktree: &CanonicalPath, place: &PushPlace, head: Option<&str>) -> Result<(), GitError> {
+        let (dir, PushPlace { remote, local, is_following, branch, .. }) = (worktree.as_path(), place);
+        if self.commit_of(dir, &format!("refs/heads/{local}"))?.as_deref() != head {
+            return refused(format!("{local} has changed in the meantime"));
+        }
+        self.push(dir, local, &remote.name, &format!("refs/heads/{branch}"), *is_following)
+    }
+
+    fn sources(&self, worktree: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
+        self.addresses(worktree, " (fetch)")
+    }
+
+    fn gap_to(&self, worktree: &CanonicalPath, remote: &str, branch: &str) -> Result<Option<Gap>, GitError> {
+        let name = format!("refs/remotes/{remote}/{branch}");
+        // `rev-parse` would also find `Main` for `main` where files have no letter case.
+        let found = self.ok(Invocation::read(worktree.as_path(), &["for-each-ref", "--format=%(refname)", &name]))?;
+        if !text(&found).lines().any(|line| line == name) {
+            return Ok(None);
+        }
+        self.gap(worktree.as_path(), &name).map(Some)
     }
 
     fn followed(&self, worktree: &CanonicalPath, name: &str) -> Result<Option<(String, String)>, GitError> {

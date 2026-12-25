@@ -13,7 +13,7 @@ use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worke
 pub use kw_core::path::FileName;
 use kw_core::path::any_path;
 use kw_core::project::{Millis, Project, Workspace};
-use kw_core::pull_request::{PullAnswer, PullDraft};
+use kw_core::pull_request::{Agreed, PullAnswer, PullDraft};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use kw_core::source_control::{
@@ -378,6 +378,9 @@ pub enum Request {
         /// Pushes the branch before, once nothing else is in the way. Without it, one that was not pushed is refused.
         #[serde(default)]
         push: bool,
+        /// Refused when the branch is another one by now, or has another commit. A push needs it.
+        #[serde(default)]
+        agreed: Option<Agreed>,
     },
     Files {
         workspace: WorkspaceId,

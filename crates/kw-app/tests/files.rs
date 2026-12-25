@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::{FileAnswer, FileAsk};
 use kw_app::files::{Place, WorkFiles};
-use kw_app::ports::{FileError, FileRead, FileTree, GitError, PushPlace, SourceControl, Written};
+use kw_app::ports::{FileError, FileRead, FileTree, Gap, GitError, PushPlace, SourceControl, Written};
 use kw_core::files::{Entry, Found, Search};
+use kw_core::forge::Remote;
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
@@ -128,6 +129,15 @@ impl SourceControl for NoGit {
         no_git()
     }
     fn push_place(&self, _: &CanonicalPath) -> Asked<PushPlace> {
+        no_git()
+    }
+    fn push_to(&self, _: &CanonicalPath, _: &PushPlace, _: Option<&str>) -> Asked<()> {
+        no_git()
+    }
+    fn sources(&self, _: &CanonicalPath) -> Asked<Vec<Remote>> {
+        no_git()
+    }
+    fn gap_to(&self, _: &CanonicalPath, _: &str, _: &str) -> Asked<Option<Gap>> {
         no_git()
     }
     fn followed(&self, _: &CanonicalPath, _: &str) -> Asked<Option<(String, String)>> {

@@ -11,7 +11,7 @@ use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
-use kw_core::pull_request::{Checks, PullAnswer, PullDraft, PullPlan, PullRequest, PullState};
+use kw_core::pull_request::{Agreed, Checks, PullAnswer, PullDraft, PullPlan, PullRequest, PullState};
 use kw_core::session::Session;
 use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, WorkingTree};
 use kw_core::ui::{Side, StartsWith, Ui};
@@ -43,7 +43,13 @@ fn pull() -> PullRequest {
 }
 
 fn possible(needs_push: bool) -> PullPlan {
-    PullPlan::Possible { into: "acme/shop".into(), from: "fix-login".into(), needs_push }
+    PullPlan::Possible { into: "acme/shop".into(), from: "fix-login".into(), needs_push, head: Some("c1".into()) }
+}
+
+/// Does it name the branch and the commit of `possible`?
+fn is_as_seen(request: &Request) -> bool {
+    let seen = Agreed { from: "fix-login".into(), head: Some("c1".into()) };
+    matches!(request, Request::CreatePullRequest { agreed: Some(agreed), .. } if *agreed == seen)
 }
 
 fn draft(plan: PullPlan) -> Reply {
@@ -260,12 +266,13 @@ fn given_branch_when_creating_a_pull_request_then_the_daemon_may_push_only_what_
     desk.asked("the pull request", |request| is_pull(request, ["Fix the login!", "It went home.", "main"]));
     let may_push = |request: &Request| matches!(request, Request::CreatePullRequest { push: true, .. });
     assert_eq!(desk.daemon.asked(may_push), needs_push);
+    assert!(desk.daemon.asked(is_as_seen), "it must do what the user saw");
     assert!(!desk.daemon.asked(is_push), "nobody but the daemon knows whether it may be pushed");
 }
 
 #[rstest]
 #[case::something_in_the_way("blocked", Ok(draft(PullPlan::Blocked { why: "commit the changes first".into() })))]
-#[case::into_itself("itself", Ok(draft(PullPlan::Possible { into: "acme/shop".into(), from: "main".into(), needs_push: true })))]
+#[case::into_itself("itself", Ok(draft(PullPlan::Possible { into: "acme/shop".into(), from: "main".into(), needs_push: true, head: None })))]
 #[case::no_answer("failed", Err(Failure::new(FailureKind::Unavailable, "git did not answer")))]
 fn given_pull_request_that_cannot_be_when_accepting_then_the_dialog_says_why_and_nothing_is_done(
     #[case] name: &str,

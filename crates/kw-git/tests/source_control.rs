@@ -1030,6 +1030,58 @@ fn given_branch_before_and_after_pushing_when_asking_where_it_goes_then_only_a_p
 }
 
 #[test]
+fn given_place_to_push_to_when_the_branch_has_another_commit_by_then_then_nothing_is_pushed() {
+    // Given
+    let repo = repo();
+    let remote = repo.remote();
+    repo.git(&["switch", "-qc", "fix"]);
+    let place = repo.git.push_place(&repo.dir()).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+
+    // When
+    let late = repo.git.push_to(&repo.dir(), &place, Some(&head));
+    let early = git(&remote, &["for-each-ref"]);
+    repo.git(&["switch", "-qc", "other"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git.push_to(&repo.dir(), &place, Some(&head)).unwrap();
+
+    // Then
+    assert!(matches!(late, Err(GitError::Refused(_))), "{late:?}");
+    assert_eq!(early, "");
+    assert_eq!(git(&remote, &["for-each-ref", "--format=%(refname)"]), "refs/heads/fix");
+}
+
+#[test]
+fn given_remote_with_a_place_for_reviews_when_asking_where_it_goes_then_that_is_no_branch() {
+    // Given
+    let repo = repo();
+    repo.remote();
+    repo.git(&["config", "remote.origin.push", "refs/heads/*:refs/for/*"]);
+
+    // When
+    let refusal = repo.git.push_place(&repo.dir()).unwrap_err().to_string();
+
+    // Then
+    assert!(refusal.contains("which is no branch"), "{refusal}");
+}
+
+#[test]
+fn given_branch_of_a_remote_when_comparing_with_it_then_only_exactly_this_name_counts() {
+    // Given
+    let repo = repo();
+    repo.remote();
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+
+    // When
+    let gaps = ["main", "Main", "*", ""].map(|name| repo.git.gap_to(&repo.dir(), "origin", name).unwrap());
+
+    // Then
+    assert_eq!(gaps, [Some(Gap { ahead: 1, behind: 0 }), None, None, None]);
+}
+
+#[test]
 fn given_commits_and_a_merge_when_asking_for_messages_then_only_the_own_ones_come_the_newest_first() {
     // Given
     let repo = repo();
