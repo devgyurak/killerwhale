@@ -12,6 +12,7 @@ pub mod classes;
 pub mod commands;
 mod costs;
 pub mod dialogs;
+pub mod drawings;
 pub mod editor;
 pub mod emulator;
 pub mod explorer;

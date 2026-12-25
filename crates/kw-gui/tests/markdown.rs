@@ -383,6 +383,7 @@ fn given_open_preview_when_the_file_gets_another_extension_then_it_is_text() {
 #[case::fence_in_a_formula(format!("$$\n~~~\n$$\n{}a", ">".repeat(200)), "Its parts lie too deep in each other")]
 #[case::code_in_a_formula(format!("$`$ {}a{} `", "*a ".repeat(3_000), "*".repeat(3_000)), "Its parts lie too deep in each other")]
 #[case::formula_that_is_none(format!("$ {}a{} $", "*a ".repeat(3_000), "*".repeat(3_000)), "Its parts lie too deep in each other")]
+#[case::front_matter(format!("---\n{}a{}\n---\n", "*a ".repeat(3_000), "*".repeat(3_000)), "Its parts lie too deep in each other")]
 #[case::one_paragraph("word ".repeat(100_000), "One of its parts is too long, or has too much in it")]
 fn given_file_that_would_end_or_stop_the_window_when_opening_it_then_it_says_why_there_is_no_preview(
     #[case] text: String,
@@ -532,5 +533,23 @@ fn given_file_with_nothing_but_blank_lines_when_moving_in_its_source_then_the_pr
         cx.update(|cx| view.update(cx, |_, cx| cx.notify()));
         shot(cx, window, "markdown-blank");
         view.read_with(cx, |view, _| !view.preview().unwrap().is_on_its_way())
+    });
+}
+
+/// Only the end of a text that has grown is read again, where front matter is a text like any other.
+#[test]
+fn given_open_preview_when_what_was_text_becomes_front_matter_then_its_levels_are_looked_at() {
+    // Given
+    let first = "---\ntitle: a\n\nWords.\n";
+    let mut shop = Shop::new(&[("README.md", first)]);
+    let view = shop.open("README.md", None);
+    shop.wait_until_seen(&view, "Words.");
+
+    // When
+    shop.others_write("README.md", &format!("{first}{}a{}\n---\n", "*a ".repeat(3_000), "*".repeat(3_000)));
+
+    // Then
+    wait_for(&mut shop.desk.cx, "the reason", |cx| {
+        view.read_with(cx, |view, _| view.obstacle().is_some_and(|text| text == "Its parts lie too deep in each other"))
     });
 }

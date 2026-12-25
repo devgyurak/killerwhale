@@ -3,7 +3,7 @@
 //! They are read here and not by gpui, which loads what a drawing names, keeps every frame of an animation, and has no
 //! limit for the size of one in the text itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
@@ -14,20 +14,17 @@ use data_url::DataUrl;
 use gpui::prelude::*;
 use gpui::{
     AnyImageCache, App, Context, ElementId, Entity, EntityId, ImageCache, ImageCacheError, ImageCacheProvider,
-    RenderImage, Resource, SharedString, SharedUri, SvgRenderer, SvgSize, Task, WeakEntity, Window,
+    RenderImage, Resource, SharedString, SharedUri, SvgRenderer, Task, WeakEntity, Window,
 };
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
-use kw_core::svg::harmless_size;
+
+use crate::drawings::draw;
 
 /// The largest file.
 const LARGEST: u64 = 20 * 1024 * 1024;
-/// The largest text of a drawing.
-const LARGEST_DRAWING: usize = 4 * 1024 * 1024;
 /// Of one picture, before it is made smaller. Each takes four bytes.
 const MOST_PIXELS: u64 = 64_000_000;
-/// Of one drawing. Every layer of it needs as many.
-const MOST_DRAWN: f32 = 4_000_000.0;
 /// Of all pictures of a text together, as they are kept.
 const MOST_KEPT: u64 = 64_000_000;
 /// More cannot be seen in the column of a text, not even with a dense screen and large letters.
@@ -47,11 +44,10 @@ struct Stamp {
 
 #[derive(Default)]
 struct Picture {
-    /// They are read as they come in the text.
-    order: usize,
+    /// The last frame that wanted it.
+    wanted: u64,
     /// Nobody has read it yet.
     is_new: bool,
-    was_looked_at: bool,
     stamp: Option<Stamp>,
     image: Option<Arc<RenderImage>>,
 }
@@ -61,6 +57,10 @@ struct Pictures {
     folder: PathBuf,
     root: PathBuf,
     items: HashMap<SharedUri, Picture>,
+    /// What is read next, in the order of the text, and what is looked at again after that.
+    fresh: VecDeque<SharedUri>,
+    again: VecDeque<SharedUri>,
+    frame: u64,
     views: HashSet<EntityId>,
     is_waiting: bool,
     reading: Option<Task<()>>,
@@ -74,6 +74,9 @@ impl Pictures {
             folder,
             root,
             items: HashMap::new(),
+            fresh: VecDeque::new(),
+            again: VecDeque::new(),
+            frame: 0,
             views: HashSet::new(),
             is_waiting: true,
             reading: None,
@@ -102,7 +105,7 @@ impl Pictures {
                     cx.background_executor().timer(LOOK_AGAIN).await;
                     let again = pictures.update(cx, |pictures, _| {
                         pictures.is_waiting = false;
-                        pictures.items.values_mut().for_each(|picture| picture.was_looked_at = false);
+                        pictures.look_again();
                     });
                     if again.is_err() {
                         return;
@@ -116,6 +119,9 @@ impl Pictures {
                         let found = stamp_of(&address, &folder, &root);
                         if stamp.is_some_and(|stamp| stamp == found) {
                             return None;
+                        }
+                        if found.is_none() && !address.starts_with("data:") {
+                            return Some((None, None));
                         }
                         let own = found.clone();
                         let image = on_deep_stack(move || load(&address, own.as_ref(), &drawings)).await.flatten();
@@ -131,14 +137,24 @@ impl Pictures {
         }));
     }
 
-    /// New ones first, then what has not been looked at in this round, with the stamp it had.
+    /// New ones first, then what is looked at again, with the stamp it had.
     #[allow(clippy::option_option, reason = "nobody has looked, or there was no file")]
     fn next(&mut self) -> Option<(SharedUri, Option<Option<Stamp>>)> {
-        let is_open = |picture: &&mut Picture| !picture.was_looked_at;
-        let open = self.items.iter_mut().filter(|(_, picture)| is_open(picture));
-        let (address, picture) = open.into_iter().min_by_key(|(_, picture)| (!picture.is_new, picture.order))?;
-        picture.was_looked_at = true;
-        Some((address.clone(), (!picture.is_new).then(|| picture.stamp.clone())))
+        loop {
+            let address = self.fresh.pop_front().or_else(|| self.again.pop_front())?;
+            if let Some(picture) = self.items.get(&address) {
+                let stamp = (!picture.is_new).then(|| picture.stamp.clone());
+                return Some((address, stamp));
+            }
+        }
+    }
+
+    /// Whatever the last frame wanted may have changed. The others are looked at when somebody sees them again.
+    fn look_again(&mut self) {
+        let frame = self.frame;
+        self.items.retain(|_, picture| picture.wanted == frame || picture.image.is_some());
+        let seen = self.items.iter().filter(|(_, picture)| picture.wanted == frame);
+        self.again = seen.map(|(address, _)| address.clone()).collect();
     }
 
     fn keep(
@@ -148,19 +164,48 @@ impl Pictures {
         image: Option<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) {
-        let others = self.items.iter().filter(|(other, _)| *other != address);
-        let kept: u64 = others.filter_map(|(_, picture)| picture.image.as_deref()).map(pixels).sum();
-        let image = image.filter(|image| kept + pixels(image) <= MOST_KEPT);
-        let Some(picture) = self.items.get_mut(address) else { return };
-        let old = std::mem::replace(&mut picture.image, image);
-        (picture.is_new, picture.stamp) = (false, stamp);
-        if let Some(old) = old {
+        if let Some(old) = self.items.get_mut(address).and_then(|picture| picture.image.take()) {
             cx.drop_image(old, None);
         }
+        let new = image.as_deref().map_or(0, pixels);
+        let kept = self.items.iter().filter_map(|(address, picture)| {
+            Some(Kept { address: address.clone(), wanted: picture.wanted, pixels: pixels(picture.image.as_deref()?) })
+        });
+        let room = make_room(kept.collect(), new, self.frame);
+        let image = image.filter(|_| room.is_some());
+        for address in room.into_iter().flatten() {
+            if let Some(old) = self.items.remove(&address).and_then(|picture| picture.image) {
+                cx.drop_image(old, None);
+            }
+        }
+        let Some(picture) = self.items.get_mut(address) else { return };
+        (picture.is_new, picture.stamp, picture.image) = (false, stamp, image);
         for view in &self.views {
             App::notify(cx, *view);
         }
     }
+}
+
+struct Kept {
+    address: SharedUri,
+    wanted: u64,
+    pixels: u64,
+}
+
+/// Which pictures go for a new one, those first that nobody has wanted for the longest time. None when there is no room
+/// without those that somebody sees.
+fn make_room(mut kept: Vec<Kept>, new: u64, frame: u64) -> Option<Vec<SharedUri>> {
+    let mut sum = new + kept.iter().map(|picture| picture.pixels).sum::<u64>();
+    kept.sort_by_key(|picture| picture.wanted);
+    let mut gone = Vec::new();
+    for picture in kept.into_iter().filter(|picture| picture.wanted < frame) {
+        if sum <= MOST_KEPT {
+            break;
+        }
+        sum -= picture.pixels;
+        gone.push(picture.address);
+    }
+    (sum <= MOST_KEPT).then_some(gone)
 }
 
 fn pixels(image: &RenderImage) -> u64 {
@@ -179,15 +224,16 @@ impl ImageCache for Pictures {
         let missing = || Some(Err(ImageCacheError::Asset("there is no such picture in the workspace".into())));
         let Resource::Uri(address) = resource else { return missing() };
         self.views.insert(window.current_view());
-        if let Some(picture) = self.items.get(address) {
+        if let Some(picture) = self.items.get_mut(address) {
+            picture.wanted = self.frame;
             return match &picture.image {
                 Some(image) => Some(Ok(image.clone())),
                 None if picture.is_new => None,
                 None => missing(),
             };
         }
-        let order = self.items.len();
-        self.items.insert(address.clone(), Picture { order, is_new: true, ..Picture::default() });
+        self.fresh.push_back(address.clone());
+        self.items.insert(address.clone(), Picture { wanted: self.frame, is_new: true, ..Picture::default() });
         if self.is_waiting {
             self.read(cx);
         }
@@ -210,6 +256,7 @@ impl ImageCacheProvider for ShownPictures {
                 window.with_element_state::<Entity<Pictures>, _>(id, |pictures, _| {
                     let pictures =
                         pictures.unwrap_or_else(|| Pictures::new(self.folder.clone(), self.root.clone(), cx));
+                    pictures.update(cx, |pictures, _| pictures.frame += 1);
                     (pictures.clone(), pictures)
                 })
             })
@@ -261,7 +308,7 @@ fn load(address: &str, file: Option<&Stamp>, drawings: &SvgRenderer) -> Option<A
     };
     match image::guess_format(&bytes) {
         Ok(format) => Some(Arc::new(RenderImage::new([Frame::new(still(&bytes, format)?)]))),
-        Err(_) => drawing(&bytes, drawings),
+        Err(_) => draw(std::str::from_utf8(&bytes).ok()?, drawings),
     }
 }
 
@@ -288,14 +335,6 @@ fn still(bytes: &[u8], format: ImageFormat) -> Option<image::RgbaImage> {
     let mut image = image.into_rgba8();
     image.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Some(image)
-}
-
-fn drawing(bytes: &[u8], drawings: &SvgRenderer) -> Option<Arc<RenderImage>> {
-    let text = std::str::from_utf8(bytes.get(..LARGEST_DRAWING.min(bytes.len()))?).ok()?;
-    let (width, height) = harmless_size(text)?;
-    // gpui draws each twice as large, for dense screens.
-    let scale = (MOST_DRAWN / (width * 2.0 * height * 2.0)).sqrt().min(1.0);
-    drawings.render_parsed(&drawings.parse_svg(text.as_bytes()).ok()?, SvgSize::ScaleFactor(scale)).ok()
 }
 
 #[cfg(test)]
@@ -413,5 +452,29 @@ mod tests {
 
         // Then
         assert_eq!(image.is_some(), expected);
+    }
+
+    fn kept(address: &'static str, wanted: u64, pixels: u64) -> Kept {
+        Kept { address: address.into(), wanted, pixels }
+    }
+
+    #[rstest]
+    #[case::enough(10_000_000, Some(vec![]))]
+    #[case::one_goes(20_000_000, Some(vec!["old"]))]
+    #[case::all_that_nobody_sees(40_000_000, Some(vec!["old", "older than now"]))]
+    #[case::too_large(50_000_000, None)]
+    fn given_pictures_when_another_one_comes_then_those_go_that_nobody_has_seen_for_long(
+        #[case] new: u64,
+        #[case] expected: Option<Vec<&'static str>>,
+    ) {
+        // Given
+        let pictures =
+            vec![kept("seen", 9, 20_000_000), kept("older than now", 8, 20_000_000), kept("old", 3, 10_000_000)];
+
+        // When
+        let gone = make_room(pictures, new, 9);
+
+        // Then
+        assert_eq!(gone, expected.map(|gone| gone.into_iter().map(SharedUri::from).collect()));
     }
 }

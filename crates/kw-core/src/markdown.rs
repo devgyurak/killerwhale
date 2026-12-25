@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use html5ever::tendril::TendrilSink;
-use markdown::mdast::Node;
+use markdown::mdast::{self, Node};
 use markdown::{Constructs, ParseOptions, to_mdast};
 use markup5ever_rcdom::RcDom;
 
@@ -332,7 +332,9 @@ fn check(node: &Node, depth: usize) -> Result<(), Obstacle> {
         }
         Node::Html(html) => html.value.len() > LONGEST,
         // Lines of code are laid out one by one.
-        Node::Code(code) => code.value.lines().any(|line| line.len() > LONGEST),
+        Node::Code(mdast::Code { value, .. })
+        | Node::Yaml(mdast::Yaml { value, .. })
+        | Node::Toml(mdast::Toml { value, .. }) => value.lines().any(|line| line.len() > LONGEST),
         Node::Math(math) => math.value.len() > LONGEST,
         _ => false,
     };
@@ -348,13 +350,19 @@ fn check(node: &Node, depth: usize) -> Result<(), Obstacle> {
     children.iter().zip(pairs_around(children)).try_for_each(|(child, pairs)| check(child, depth + 1 + pairs))
 }
 
+fn check_all(root: &Node) -> Result<(), Obstacle> {
+    check(root, 0)?;
+    let is_long = root.children().into_iter().flatten().any(|part| count(part) > MOST_PIECES);
+    if is_long { Err(Obstacle::Long) } else { Ok(()) }
+}
+
 fn count(node: &Node) -> usize {
     1 + node.children().into_iter().flatten().map(count).sum::<usize>()
 }
 
 /// The whole text as gpui-component reads it. With other options the check would see another text than the window.
-fn tree(text: &str) -> Option<Node> {
-    let constructs = Constructs { frontmatter: true, math_text: true, math_flow: true, ..Constructs::gfm() };
+fn tree(text: &str, frontmatter: bool) -> Option<Node> {
+    let constructs = Constructs { frontmatter, math_text: true, math_flow: true, ..Constructs::gfm() };
     let options = ParseOptions { constructs, ..ParseOptions::gfm() };
     // Only MDX can be wrong, and it is not read as such.
     let mut root = to_mdast(text, &options).ok()?;
@@ -409,10 +417,14 @@ pub fn read(text: &str) -> Result<Places, Obstacle> {
         return Err(Obstacle::Long);
     }
     let mut places = Places::default();
-    let Some(root) = tree(text) else { return Ok(places) };
-    check(&root, 0)?;
-    if root.children().into_iter().flatten().any(|part| count(part) > MOST_PIECES) {
-        return Err(Obstacle::Long);
+    let Some(root) = tree(text, true) else { return Ok(places) };
+    check_all(&root)?;
+    // gpui-component reads a new text before it hears of front matter, and only the end of one that has grown.
+    let first = root.children().and_then(|parts| parts.first());
+    if matches!(first, Some(Node::Yaml(_) | Node::Toml(_)))
+        && let Some(root) = tree(text, false)
+    {
+        check_all(&root)?;
     }
     places.walk(&root);
     Ok(places)
@@ -452,6 +464,8 @@ mod tests {
     #[case::items_behind_a_fence_in_a_formula(format!("$$\n~~~\n$$\n{}", (0..200).map(|depth| format!("{}- a\n", "  ".repeat(depth))).collect::<String>()))]
     #[case::behind_code_that_a_formula_begins_in(format!("$`$ {}a{} `", "*a ".repeat(200), "*".repeat(200)))]
     #[case::in_a_formula_that_is_none(format!("$ {}a{} $", "*a ".repeat(200), "*".repeat(200)))]
+    #[case::in_front_matter(format!("---\n{}a{}\n---\n", "*a ".repeat(200), "*".repeat(200)))]
+    #[case::in_front_matter_of_the_other_kind(format!("+++\n{}a\n+++\n", ">".repeat(200)))]
     #[case::behind_a_fence_that_ended_with_its_quote(format!("> ```\n\n{}a", "> ".repeat(100)))]
     fn given_text_with_parts_deep_in_each_other_when_reading_it_then_it_is_not_shown(#[case] text: String) {
         // Given
@@ -472,6 +486,7 @@ mod tests {
     #[case::long_table(format!("|a|\n|-|\n{}", format!("|{}|\n", "word ".repeat(30)).repeat(1_000)), Obstacle::Long)]
     #[case::long_list("- a\n".repeat(8_000), Obstacle::Long)]
     #[case::line_of_code(format!("```\n{}\n```", "a".repeat(140_000)), Obstacle::Long)]
+    #[case::line_of_front_matter(format!("---\n- {}\n---\n", "word ".repeat(30_000)), Obstacle::Long)]
     #[case::brackets("[".repeat(20_000), Obstacle::Long)]
     fn given_text_that_takes_too_long_when_reading_it_then_it_is_not_shown(
         #[case] text: String,

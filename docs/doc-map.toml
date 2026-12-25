@@ -269,6 +269,7 @@ code = [
     "crates/kw-gui/src/finder.rs",
     "crates/kw-gui/src/open_files.rs",
     "crates/kw-gui/src/editor.rs",
+    "crates/kw-gui/src/drawings.rs",
     "crates/kw-gui/src/pictures.rs",
     "crates/kw-gui/src/preview.rs",
     "crates/kw-gui/src/languages.rs",
