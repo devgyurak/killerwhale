@@ -9,11 +9,11 @@ use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
 use kw_core::files::{Entry, Found, Search};
 use kw_core::id::{AgentId, ArchiveId, DecisionId, MailId, ProjectId, RunId, SessionId, TaskId, WorkerId, WorkspaceId};
-use kw_core::limits::Limits;
+use kw_core::limits::{Limits, Untold};
 use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worker};
 pub use kw_core::path::FileName;
 use kw_core::path::any_path;
-use kw_core::project::{Project, Workspace};
+use kw_core::project::{Millis, Project, Workspace};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
@@ -432,6 +432,7 @@ pub enum Request {
         status: Value,
     },
     /// Asks the agent programs how much of the plan is used.
+    /// Asks the agents for their limits. Refused for a while after somebody did.
     RefreshLimits,
     /// Starts to coordinate a run in the terminal of the caller, if it has one.
     CreateRun {
@@ -551,6 +552,11 @@ pub struct State {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub limits: Vec<Limits>,
+    #[serde(default)]
+    pub untold_limits: Vec<Untold>,
+    /// Until when nobody may ask the agents for them again.
+    #[serde(default)]
+    pub limits_held_until: Option<Millis>,
     #[serde(default)]
     pub teams: Overview,
     #[serde(default)]

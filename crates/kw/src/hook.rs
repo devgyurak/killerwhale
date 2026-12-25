@@ -47,17 +47,28 @@ fn within<T: Send + 'static>(time: Duration, work: impl FnOnce() -> T + Send + '
     result.recv_timeout(time).ok()
 }
 
-pub fn report(kind: Option<AgentKind>) {
-    // Our parent: the installed command replaces its shell with us.
-    let parent = rustix::process::getppid();
-    if matches!(kind, Some(AgentKind::Claude | AgentKind::Gemini)) {
+/// The event with its name, unless it has one.
+fn named(mut event: Value, name: Option<String>) -> Value {
+    let is_named = ["hook_event_name", "hookEventName"].iter().any(|field| event.get(field).is_some());
+    if let (false, Some(name), Some(fields)) = (is_named, name, event.as_object_mut()) {
+        fields.insert("hook_event_name".into(), name.into());
+    }
+    event
+}
+
+/// `name` is the event, for agents that do not always say it themselves. `agent` is the process that ran the hook, or
+/// None when it is our parent: most installed commands replace their shell with us.
+pub fn report(kind: Option<AgentKind>, name: Option<&str>, agent: Option<u32>) {
+    let parent = || u32::try_from(rustix::process::getppid()?.as_raw_nonzero().get()).ok();
+    let agent = agent.or_else(parent);
+    if matches!(kind, Some(AgentKind::Claude | AgentKind::Gemini | AgentKind::Copilot)) {
         // They read an answer from standard output. This one changes nothing.
         crate::print("{}");
     }
+    let name = name.map(str::to_owned);
     within(PATIENCE, move || {
-        let event = input()?;
-        let pid = u32::try_from(parent?.as_raw_nonzero().get()).ok()?;
-        tell(&Request::ReportEvent { kind: kind?, pid, event: shorten(&event) });
+        let event = named(input()?, name);
+        tell(&Request::ReportEvent { kind: kind?, pid: agent?, event: shorten(&event) });
         Some(())
     });
 }
@@ -87,4 +98,30 @@ pub fn status_line() {
     // Nobody reads it any more when this fails.
     let _ = std::io::stdout().write_all(&own);
     let _ = telling.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    #[rstest]
+    #[case::without_a_name(json!({"agentName": "x"}), json!({"agentName": "x", "hook_event_name": "Stop"}))]
+    #[case::with_a_name(json!({"hook_event_name": "PreToolUse"}), json!({"hook_event_name": "PreToolUse"}))]
+    #[case::no_event(json!([1]), json!([1]))]
+    fn given_event_when_the_hook_knows_its_name_then_only_a_missing_one_is_added(
+        #[case] event: Value,
+        #[case] expected: Value,
+    ) {
+        // Given
+        let name = Some("Stop".to_owned());
+
+        // When
+        let told = named(event, name);
+
+        // Then
+        assert_eq!(told, expected);
+    }
 }

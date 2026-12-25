@@ -240,6 +240,8 @@ pub struct Shell {
     pub(crate) look: TerminalLook,
     /// Whoever is new here has been asked their questions, or need not be.
     pub(crate) is_welcomed: bool,
+    /// Until when nobody may ask for the limits, and a timer is set for it.
+    pub(crate) limits_held_until: Option<Millis>,
     /// A project that was just added, and is opened when its folder is known here.
     pub(crate) awaited: Option<ProjectId>,
     panes: HashMap<SessionId, Pane>,
@@ -399,6 +401,7 @@ impl Shell {
             places: Rc::default(),
             look: TerminalLook::default(),
             is_welcomed: false,
+            limits_held_until: None,
             awaited: None,
             panes: HashMap::new(),
             trees,
@@ -443,6 +446,9 @@ impl Shell {
             self.connection += 1;
         }
         self.was_live = is_live;
+        if let Some(until) = self.store.read(cx).state.limits_held_until {
+            self.hold_limits(until, cx);
+        }
         let store = self.store.read(cx);
         let runs: HashMap<_, _> = store.state.sessions.iter().map(|s| (s.id.clone(), s.started_at)).collect();
         if is_live {
@@ -1157,16 +1163,12 @@ impl Shell {
             .text_size(px(11.0))
             .text_color(palette.dim)
             // They may be cut off when the window is narrow, and what follows may not.
-            .children((!limits.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .gap(px(16.0))
-                    .children(limits)
-                    .child(div().flex_none().w(px(1.0)).h(px(12.0)).bg(palette.line))
-            }))
+            .children(
+                (!limits.is_empty())
+                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(px(16.0)).children(limits)),
+            )
+            .child(self.refresh_button(cx))
+            .child(div().flex_none().w(px(1.0)).h(px(12.0)).bg(palette.line))
             .children(connection.map(|text| div().text_color(palette.danger).child(text)))
             .children(counts.into_iter().filter(|(_, count, _)| *count > 0).map(|(state, count, name)| {
                 div()

@@ -16,16 +16,35 @@ use serde_json::{Map, Value, json};
 /// Marks a command as ours. A shell does nothing with it.
 const MARKER: &str = ": killerwhale-hook;";
 const PI: &str = include_str!("pi.ts");
-/// How our extension begins. A file without this belongs to somebody else.
-const PI_MARK: &[u8] = b"// Written by killerwhale.";
+const OPENCODE: &str = include_str!("opencode.js");
+/// How our extensions begin. A file without this belongs to somebody else.
+const SCRIPT_MARK: &[u8] = b"// Written by killerwhale.";
+/// Copilot's own form of a file with hooks, without any.
+const COPILOT_EMPTY: &[u8] = b"{\n  \"version\": 1,\n  \"hooks\": {}\n}\n";
 
 const CLAUDE: &[AgentKind] = &[AgentKind::Claude];
 const CODEX: &[AgentKind] = &[AgentKind::Codex];
 const GEMINI: &[AgentKind] = &[AgentKind::Gemini];
 const GROK: &[AgentKind] = &[AgentKind::Grok];
-const CLAUDE_CODEX: &[AgentKind] = &[AgentKind::Claude, AgentKind::Codex];
 const CLAUDE_GROK: &[AgentKind] = &[AgentKind::Claude, AgentKind::Grok];
 const COMMON: &[AgentKind] = &[AgentKind::Claude, AgentKind::Codex, AgentKind::Grok];
+
+/// Events of Copilot. In this spelling it uses the field names of Claude Code. Only `subagentStart` has no such spelling.
+/// Source: Orca src/main/copilot/copilot-managed-hook-definitions.ts
+const COPILOT_EVENTS: &[&str] = &[
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "subagentStart",
+    "SubagentStop",
+    "Stop",
+    "ErrorOccurred",
+    "PermissionRequest",
+    "Notification",
+];
 
 /// Agents, event, and which tools it is for.
 pub(crate) const EVENTS: &[(&[AgentKind], &str, Option<&str>)] = &[
@@ -41,8 +60,8 @@ pub(crate) const EVENTS: &[(&[AgentKind], &str, Option<&str>)] = &[
     (GROK, "PostToolUse", Some(".*")),
     (GROK, "PostToolUseFailure", Some(".*")),
     (COMMON, "Stop", None),
-    (CLAUDE_CODEX, "SubagentStart", None),
-    (CLAUDE_CODEX, "SubagentStop", None),
+    (COMMON, "SubagentStart", None),
+    (COMMON, "SubagentStop", None),
     (CLAUDE, "PostToolUseFailure", Some("*")),
     (CLAUDE, "PostToolBatch", None),
     (CLAUDE, "PostCompact", None),
@@ -91,7 +110,9 @@ pub struct Hooks {
     pub codex: PathBuf,
     pub grok: PathBuf,
     pub gemini: PathBuf,
+    pub copilot: PathBuf,
     pub pi: PathBuf,
+    pub opencode: PathBuf,
     /// The `kw` program the hooks run.
     pub cli: PathBuf,
     /// Copies of what was there before a change.
@@ -112,13 +133,25 @@ pub(crate) fn hook_command(kind: AgentKind, cli: &Path) -> String {
     format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook {}; fi; cat >/dev/null", kind.id())
 }
 
+/// Copilot does not say in every event which one it is. It wants an answer to each, and takes a failure for a refusal, so
+/// `kw` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
+fn copilot_command(cli: &Path, event: &str) -> String {
+    let cli = shell_quoted(cli);
+    let run = format!("[ -x {cli} ] && {cli} hook copilot {event} $PPID >/dev/null 2>&1");
+    format!("{MARKER} echo '{{}}'; {{ {run}; }} || cat >/dev/null; exit 0")
+}
+
 pub(crate) fn status_command(cli: &Path) -> String {
     format!("{MARKER} exec {} statusline", shell_quoted(cli))
 }
 
-pub(crate) fn pi_extension(cli: &Path) -> String {
+fn script(source: &str, cli: &Path) -> String {
     let quoted = Value::from(cli.to_string_lossy().into_owned()).to_string();
-    PI.replace("\"@CLI@\"", &quoted)
+    source.replace("\"@CLI@\"", &quoted)
+}
+
+pub(crate) fn pi_extension(cli: &Path) -> String {
+    script(PI, cli)
 }
 
 /// A name next to `name` that no other thread or program uses.
@@ -206,14 +239,19 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     let Some(hooks) = settings.get_mut("hooks") else { return Ok(()) };
     let hooks = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
     let mut emptied = Vec::new();
+    let is_own = |hook: &Value, field: &str| hook.get(field).and_then(Value::as_str).is_some_and(is_ours);
     for (event, groups) in hooks.iter_mut() {
         // Not something we wrote.
         let Some(groups) = groups.as_array_mut() else { continue };
         let before = groups.len();
         groups.retain_mut(|group| {
+            // Copilot has no groups.
+            if is_own(group, "bash") {
+                return false;
+            }
             let Some(commands) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
             let all = commands.len();
-            commands.retain(|hook| !hook.get("command").and_then(Value::as_str).is_some_and(is_ours));
+            commands.retain(|hook| !is_own(hook, "command"));
             commands.len() == all || !commands.is_empty()
         });
         if groups.is_empty() && before > 0 {
@@ -229,10 +267,21 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) -> Result<(), String> {
+fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, cli: &Path) -> Result<(), String> {
     without_ours(settings)?;
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
+    let mut add = |event: &str, own: Value| {
+        let groups = hooks.entry(event).or_insert_with(|| json!([]));
+        groups.as_array_mut().ok_or_else(|| format!("`hooks.{event}` is not a list")).map(|groups| groups.push(own))
+    };
+    if kind == AgentKind::Copilot {
+        let mut own = |event: &&str| {
+            add(event, json!({"type": "command", "bash": copilot_command(cli, event), "timeoutSec": 10}))
+        };
+        return COPILOT_EVENTS.iter().try_for_each(&mut own);
+    }
+    let command = hook_command(kind, cli);
     // Gemini counts in milliseconds.
     let timeout = |event: &str| match (kind, event) {
         (AgentKind::Gemini, _) => 10_000,
@@ -241,14 +290,12 @@ fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) 
         _ => 10,
     };
     for (_, event, matcher) in EVENTS.iter().filter(|(kinds, ..)| kinds.contains(&kind)) {
-        let groups = hooks.entry(*event).or_insert_with(|| json!([]));
-        let groups = groups.as_array_mut().ok_or_else(|| format!("`hooks.{event}` is not a list"))?;
         let mut group = Map::new();
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), json!(matcher));
         }
         group.insert("hooks".into(), json!([{"type": "command", "command": command, "timeout": timeout(event)}]));
-        groups.push(group.into());
+        add(event, group.into())?;
     }
     Ok(())
 }
@@ -256,14 +303,23 @@ fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) 
 /// A file that does nothing, for a link that has to lead somewhere.
 fn empty(kind: AgentKind) -> Vec<u8> {
     match kind {
-        AgentKind::Pi => [PI_MARK, b"\nexport default function () {}\n"].concat(),
+        AgentKind::Pi => [SCRIPT_MARK, b"\nexport default function () {}\n"].concat(),
+        AgentKind::Opencode => [SCRIPT_MARK, b"\nexport default { id: \"killerwhale\", setup() {} };\n"].concat(),
+        AgentKind::Copilot => COPILOT_EMPTY.to_vec(),
         _ => b"{}\n".to_vec(),
     }
 }
 
 impl Hooks {
-    pub const SUPPORTED: [AgentKind; 5] =
-        [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok, AgentKind::Pi, AgentKind::Gemini];
+    pub const SUPPORTED: [AgentKind; 7] = [
+        AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Grok,
+        AgentKind::Pi,
+        AgentKind::Gemini,
+        AgentKind::Copilot,
+        AgentKind::Opencode,
+    ];
 
     pub fn file(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
         Ok(match kind {
@@ -272,25 +328,37 @@ impl Hooks {
             AgentKind::Grok => self.grok.join("hooks/killerwhale.json"),
             AgentKind::Gemini => self.gemini.join("settings.json"),
             AgentKind::Pi => self.pi.join("extensions/killerwhale.ts"),
+            AgentKind::Copilot => self.copilot.join("hooks/killerwhale.json"),
+            // The program of the terminal takes only folders, and the server skips one that has nothing but this file.
+            AgentKind::Opencode => self.opencode.join("plugins/killerwhale/tui.js"),
             _ => return Err(HookError::Unsupported(kind.label())),
         })
     }
 
     /// Nobody else has a reason to write to this file.
     fn is_own(kind: AgentKind) -> bool {
-        matches!(kind, AgentKind::Grok | AgentKind::Pi)
+        matches!(kind, AgentKind::Grok | AgentKind::Pi | AgentKind::Copilot | AgentKind::Opencode)
+    }
+
+    /// The whole file, for agents that read one of ours next to those of others.
+    fn own_file(&self, kind: AgentKind) -> Option<String> {
+        match kind {
+            AgentKind::Pi => Some(pi_extension(&self.cli)),
+            AgentKind::Opencode => Some(script(OPENCODE, &self.cli)),
+            _ => None,
+        }
     }
 
     /// Content of the file with or without our entries. None when nothing else is left in it. Settings other than the
     /// hooks keep their text to the letter.
     fn edited(&self, kind: AgentKind, before: Option<&[u8]>, installed: bool) -> Result<Option<Vec<u8>>, HookError> {
         let path = self.file(kind)?;
-        if kind == AgentKind::Pi {
+        if let Some(own) = self.own_file(kind) {
             return match before {
-                Some(before) if !before.starts_with(PI_MARK) && installed => Err(HookError::Foreign(path)),
-                Some(before) if !before.starts_with(PI_MARK) => Ok(Some(before.to_vec())),
+                Some(before) if !before.starts_with(SCRIPT_MARK) && installed => Err(HookError::Foreign(path)),
+                Some(before) if !before.starts_with(SCRIPT_MARK) => Ok(Some(before.to_vec())),
                 Some(before) if !installed && before == empty(kind) => Ok(Some(before.to_vec())),
-                _ => Ok(installed.then(|| pi_extension(&self.cli).into_bytes())),
+                _ => Ok(installed.then(|| own.into_bytes())),
             };
         }
         let refuse = |why: String| HookError::Unreadable(path.clone(), why);
@@ -305,7 +373,7 @@ impl Hooks {
         }
         let old = hooks.clone();
         if installed {
-            with_ours(&mut hooks, kind, &hook_command(kind, &self.cli)).map_err(refuse)?;
+            with_ours(&mut hooks, kind, &self.cli).map_err(refuse)?;
         } else {
             without_ours(&mut hooks).map_err(refuse)?;
         }
@@ -318,6 +386,15 @@ impl Hooks {
             settings.insert("hooks".into(), raw);
         } else {
             settings.shift_remove("hooks");
+        }
+        if kind == AgentKind::Copilot {
+            // It takes no file without this, and a file with nothing else says nothing.
+            if installed && !settings.contains_key("version") {
+                let version = RawValue::from_string("1".into()).map_err(|e| refuse(e.to_string()))?;
+                settings.shift_insert(0, "version".into(), version);
+            } else if !installed && settings.keys().all(|name| name == "version") {
+                return Ok(None);
+            }
         }
         if settings.is_empty() {
             return Ok(None);
@@ -395,7 +472,13 @@ impl Hooks {
         let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         match (original.or(after), &before) {
             (Some(after), _) => write_file(&path, &after, Some(before.as_deref()))?,
-            (None, Some(before)) if !is_link && (Self::is_own(kind) || is_new) => take_away(&path, before)?,
+            (None, Some(before)) if !is_link && (Self::is_own(kind) || is_new) => {
+                take_away(&path, before)?;
+                if let (AgentKind::Opencode, Some(folder)) = (kind, path.parent()) {
+                    // It stays when somebody has put something else into it.
+                    let _ = std::fs::remove_dir(folder);
+                }
+            }
             // The user had this file. It may be a link into a repository with their configuration.
             (None, _) => write_file(&path, &empty(kind), Some(before.as_deref()))?,
         }

@@ -11,6 +11,7 @@ export default function killerwhale(pi) {
   globalThis[LOADED] = true;
   const queue = [];
   let sending = false;
+  let latest;
 
   // One at a time, so that events arrive in order.
   function next() {
@@ -31,6 +32,7 @@ export default function killerwhale(pi) {
 
   function report(event, ctx, more = {}) {
     try {
+      latest = ctx ?? latest;
       if (!existsSync(KW) || queue.length > 100) return;
       queue.push({ event, session_id: ctx?.sessionManager?.getSessionFile?.() ?? ctx?.sessionManager?.getSessionId?.(), cwd: ctx?.cwd, ...more });
       if (!sending) next();
@@ -49,6 +51,14 @@ export default function killerwhale(pi) {
   });
   pi.on("ui_prompt_start", (_event, ctx) => report("ui_prompt_start", ctx));
   pi.on("ui_prompt_end", (_event, ctx) => report("ui_prompt_end", ctx));
+  // Extensions that run subagents inside of Pi tell others about them this way. One that is a program of its own is seen anyway.
+  const subagent = (event) => (data) => {
+    if (typeof data?.id !== "string") return;
+    report(event, latest, { agent_id: data.id, agent_type: data.type, description: String(data.description ?? "").slice(0, 200) });
+  };
+  pi.events?.on("subagents:started", subagent("subagent_start"));
+  pi.events?.on("subagents:completed", subagent("subagent_stop"));
+  pi.events?.on("subagents:failed", subagent("subagent_stop"));
   pi.on("session_shutdown", (event, ctx) => {
     if (event.reason === "reload") globalThis[LOADED] = false;
     if (event.reason === "quit") report("session_end", ctx);

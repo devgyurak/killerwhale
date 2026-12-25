@@ -350,6 +350,23 @@ fn given_letter_that_is_everywhere_when_looking_for_it_then_the_search_gives_up_
 }
 
 #[test]
+fn given_search_that_gave_up_when_what_it_found_has_left_the_full_history_then_it_looks_again() {
+    // Given
+    let mut emulator = emulator(&"e".repeat(2_000_000));
+    let many = found(&mut emulator, "e").count;
+    let rows = emulator.position().unwrap().total;
+
+    // When
+    emulator.feed("no\r\n".repeat(55_000).as_bytes());
+    emulator.feed(b"one");
+    let is_shorter = emulator.position().unwrap().total < rows;
+    emulator.look(Duration::from_secs(20)).unwrap();
+
+    // Then
+    assert_eq!((many, is_shorter, emulator.matches().count), (50_000, false, 1));
+}
+
+#[test]
 fn given_open_search_when_more_output_comes_then_it_is_found_too_and_closing_forgets_all() {
     // Given
     let mut emulator = emulator("one\r\n");

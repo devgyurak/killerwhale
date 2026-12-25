@@ -13,7 +13,7 @@ use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::{Blocker, Known, RemovalMode};
 use rstest::rstest;
-use support::{World, git, read, write};
+use support::{World, git, git_adapter, read, write};
 
 struct Setup {
     world: World,
@@ -473,6 +473,35 @@ fn given_files_committed_before_their_rules_when_archiving_then_restoring_brings
     // Then
     assert_eq!(["big.bin", "mixed.bat", ".env"].map(|name| read(&path.join(name))), before);
     assert_eq!((s.service.archives().len(), hidden(&s.world.path("worktrees/app"))), (0, 0));
+}
+
+/// A file whose time lies after the moment at which git writes the temporary index anew: with that time, git would read
+/// it again and store what the filter makes of it.
+#[test]
+fn given_index_that_git_writes_anew_when_taking_a_snapshot_then_files_are_judged_by_the_time_it_had() {
+    // Given
+    let mut s = setup();
+    write(&s.repo.join("big.bin"), "real content\n");
+    git(&s.repo, &["add", "-A"]);
+    git(&s.repo, &["commit", "-q", "-m", "files"]);
+    let (_, path) = s.create("fix");
+    let set_time = |path: &Path, minutes: u64| {
+        let time = std::time::SystemTime::now() + std::time::Duration::from_secs(minutes * 60);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    };
+    set_time(&path.join("big.bin"), 30);
+    write(&path.join("new.txt"), "new\n");
+    git(&path, &["add", "-A"]);
+    git(&s.repo, &["config", "filter.ptr.clean", "echo pointer"]);
+    write(&s.repo.join(".git/info/attributes"), "*.bin filter=ptr\n");
+    set_time(&PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("index"), 60);
+
+    // When
+    let place = CanonicalPath::new(&path).unwrap();
+    let snapshot = git_adapter().snapshot(&place, "refs/killerwhale/test").unwrap();
+
+    // Then
+    assert_eq!(git(&path, &["show", &format!("{}:big.bin", snapshot.work)]), "real content");
 }
 
 #[test]
