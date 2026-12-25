@@ -798,10 +798,12 @@ impl Sessions {
                 && matches!(started(&path), Some(Some(_)))
             {
                 let cwd = rebased(&session.cwd, &session.start_dir, &path);
-                // When the old one is still a part of the same worktree, only the folder it was started in went elsewhere.
+                // When the old one is still a part of the same worktree, only the folder it was started in went elsewhere,
+                // and one outside of the worktree did not move along with it.
+                let was_inside = standing.get(&session.id) == session.workspace.as_ref();
                 let has_moved = || {
                     let is_same = current(&session.cwd).is_some_and(|owner| owner == session.workspace);
-                    !is_same || !self.ports.files.is_dir(&session.cwd)
+                    was_inside && !is_same || !self.ports.files.is_dir(&session.cwd)
                 };
                 let above = || above(&session.cwd, &session.start_dir, &path).filter(|_| has_moved());
                 if let Some(cwd) = cwd.or_else(above) {
