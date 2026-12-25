@@ -231,6 +231,13 @@ impl Radar {
         self.inner().pace.looked(project, started.elapsed(), Instant::now());
     }
 
+    /// A project cannot be looked at. What was true before may not be true any more.
+    pub fn lose(&self, field: &Field, why: &str) {
+        let mut inner = self.inner();
+        let is_kept = inner.mode != RadarMode::Off;
+        inner.projects.entry(field.project.clone()).or_default().findings = is_kept.then(|| all_blind(field, why));
+    }
+
     /// Looks at a project now. Answers what was found and what is news for the agents, which nobody has told them yet.
     pub fn look(&self, field: &Field, listeners: &[Listener], now: Millis) -> Result<(Findings, Vec<News>), Failure> {
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
@@ -242,18 +249,11 @@ impl Radar {
         // Agents elsewhere would seem to have nothing to do with a clash any more.
         let is_here = |listener: &&Listener| field.sides.iter().any(|side| side.workspace == listener.workspace);
         let listeners: Vec<_> = listeners.iter().filter(is_here).cloned().collect();
+        let (findings, tried) = looked.inspect_err(|e| self.lose(field, &e.to_string()))?;
         let mut inner = self.inner();
         let is_kept = inner.mode != RadarMode::Off;
         let Inner { projects, tidings, .. } = &mut *inner;
         let seen = projects.entry(field.project.clone()).or_default();
-        let (findings, tried) = match looked {
-            Ok(looked) => looked,
-            Err(e) => {
-                // What was true before may not be true any more.
-                seen.findings = is_kept.then(|| all_blind(field, &e.to_string()));
-                return Err(e.into());
-            }
-        };
         let findings = findings.after(seen.findings.as_ref());
         let news = tidings.due(seen.findings.as_ref(), &findings, &listeners, now);
         seen.tried = tried;

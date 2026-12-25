@@ -35,13 +35,22 @@ impl Engine {
             is_busy: is_busy(&w.id),
             created_at: w.created_at,
         });
-        Ok(Field {
+        let base = self.git.default_base(&project.root);
+        let field = Field {
             project: id.clone(),
             repo: project.root.clone(),
-            base: self.git.default_base(&project.root)?,
+            base: base.as_ref().ok().cloned().unwrap_or_default(),
             sides: sides.collect(),
             passed: self.checks.passed(id),
-        })
+        };
+        match base {
+            Ok(_) => Ok(field),
+            Err(e) => {
+                self.radar.lose(&field, &e.to_string());
+                self.changes.announce();
+                Err(e.into())
+            }
+        }
     }
 
     pub(super) fn find_conflicts(&self, project: &ProjectId) -> Result<Findings, Failure> {

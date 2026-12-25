@@ -11,7 +11,7 @@ use kw_core::evidence::Changed;
 use kw_core::path::{CanonicalPath, FileName};
 
 use crate::converted::records;
-use crate::rehearsal::{failed, large_among, left_out, name_status};
+use crate::rehearsal::{failed, has_git, large_among, left_out, name_status};
 use crate::run::Invocation;
 use crate::snapshot::copy_with_time;
 use crate::{SystemGit, record_path, text};
@@ -82,7 +82,7 @@ impl Aside<'_> {
     }
 
     fn capture(&self) -> Result<Capture, GitError> {
-        if self.worktree.join(".git").symlink_metadata().is_err() {
+        if !has_git(self.worktree) {
             return Err(GitError::Refused("it is no worktree of git any more".into()));
         }
         // Git would neither store nor bring back what such a checkout does not show, and would not say so.

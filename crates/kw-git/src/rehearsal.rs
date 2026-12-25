@@ -21,13 +21,15 @@ const MOST_NEW: u64 = 256 << 20;
 /// Changed files that are larger are not copied either. That they have changed is still seen.
 const LARGEST_CHANGED: u64 = 32 << 20;
 /// Settings with which git reads a worktree and writes only into our folder. The index has to be whole, because its parts
-/// would go beside the real one. The filter of git-annex keeps what it is given in the repository.
+/// would go beside the real one. The filter of git-annex keeps what it is given in the repository, and a merge that
+/// normalizes files runs all filters.
 const ALOOF: &[&str] = &[
     "core.fsmonitor=false",
     "core.looseCompression=0",
     "core.splitIndex=false",
     "core.hooksPath=/dev/null",
     "advice.addEmbeddedRepo=false",
+    "merge.renormalize=false",
     "filter.annex.clean=",
     "filter.annex.process=",
     "filter.annex.required=false",
@@ -52,6 +54,12 @@ pub(crate) fn left_out(worktree: &Path, new: &[u8]) -> Result<Vec<PathBuf>, GitE
     Ok(left_out)
 }
 
+/// Otherwise git would answer for a worktree around it. An empty folder of that name is nothing to git.
+pub(crate) fn has_git(worktree: &Path) -> bool {
+    let own = worktree.join(".git");
+    own.symlink_metadata().is_ok_and(|own| !own.is_dir()) || own.join("HEAD").exists()
+}
+
 /// Which of the changed files are too large to be copied.
 pub(crate) fn large_among(worktree: &Path, changed: &[u8]) -> Vec<PathBuf> {
     let is_large = |path: &PathBuf| {
@@ -70,6 +78,8 @@ pub(crate) fn name_status(output: &[u8]) -> Vec<Changed> {
     std::iter::from_fn(next).collect()
 }
 
+/// Our folders begin with this.
+const PREFIX: &str = "killerwhale-merge-";
 /// An empty folder within ours.
 const NOWHERE: &str = "nowhere";
 
@@ -90,7 +100,7 @@ impl Rehearsals for SystemGit {
     fn open<'a>(&'a self, repo: &CanonicalPath) -> Result<Box<dyn Rehearsal + 'a>, GitError> {
         let place = self.bench.clone().unwrap_or_else(std::env::temp_dir);
         std::fs::create_dir_all(&place).map_err(failed("temporary folder"))?;
-        let folder = tempfile::Builder::new().prefix("killerwhale-merge-").tempdir_in(&place);
+        let folder = tempfile::Builder::new().prefix(PREFIX).tempdir_in(&place);
         let folder = folder.map_err(failed("temporary folder"))?;
         let info = folder.path().join("objects/info");
         std::fs::create_dir_all(&info).map_err(failed("temporary folder"))?;
@@ -114,22 +124,28 @@ impl SystemGit {
     }
 
     pub fn clear_bench(&self) {
-        // One that is not there is as good, and what cannot be deleted now is tried again at the next start.
-        let _ = self.bench.as_ref().map(std::fs::remove_dir_all);
+        let entries = self.bench.iter().filter_map(|bench| std::fs::read_dir(bench).ok()).flatten().flatten();
+        for entry in entries.filter(|entry| entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes())) {
+            // What cannot be deleted now is tried again at the next start.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
 impl Bench<'_> {
-    /// Something git does with the files of a worktree and an index of ours.
-    fn with_index<'c>(&self, dir: &'c Path, index: &Path, command: &[&str]) -> Invocation<'c> {
-        let mut call = Invocation::write(dir, &[]);
+    fn aloof<'c>(&self, mut call: Invocation<'c>) -> Invocation<'c> {
         for setting in ALOOF {
             call = call.args(&["-c", setting]);
         }
-        // Its filter keeps every version it is given.
+        // git-lfs keeps every version it is given, and what it has to say when it fails.
         let mut store = std::ffi::OsString::from("lfs.storage=");
         store.push(self.folder.path().join("lfs"));
-        call.arg("-c").arg(store).args(command).env("GIT_INDEX_FILE", index)
+        call.arg("-c").arg(store)
+    }
+
+    /// Something git does with the files of a worktree and an index of ours.
+    fn with_index<'c>(&self, dir: &'c Path, index: &Path, command: &[&str]) -> Invocation<'c> {
+        self.aloof(Invocation::write(dir, &[])).args(command).env("GIT_INDEX_FILE", index)
     }
 
     /// Changed files that are too large to be copied, with what stands for them: something else after each change.
@@ -176,8 +192,7 @@ impl Bench<'_> {
 impl Rehearsal for Bench<'_> {
     fn take(&self, worktree: &CanonicalPath) -> Result<Taken, GitError> {
         let worktree = worktree.as_path();
-        // Git would answer for a worktree around it.
-        if worktree.join(".git").symlink_metadata().is_err() {
+        if !has_git(worktree) {
             return Err(GitError::Refused("it is no worktree of git any more".into()));
         }
         let head = self.git.commit_of(worktree, "HEAD")?;
@@ -234,7 +249,11 @@ impl Rehearsal for Bench<'_> {
         // Programs that merge some kinds of files run where git runs, and leave things there. Git also reads the attributes
         // of files there, instead of those that belong to the commit.
         let nowhere = self.folder.path().join(NOWHERE);
-        let call = Invocation::read(&nowhere, &merge).env("GIT_DIR", &self.common).env("GIT_WORK_TREE", &nowhere);
+        let call = self
+            .aloof(Invocation::read(&nowhere, &[]))
+            .args(&merge)
+            .env("GIT_DIR", &self.common)
+            .env("GIT_WORK_TREE", &nowhere);
         let call = call.env("GIT_INDEX_FILE", self.folder.path().join("no-index")).env("GIT_ATTR_SOURCE", ours);
         let output = self.call(call)?;
         // The tree comes first, also when there are conflicts, and then the files with one.

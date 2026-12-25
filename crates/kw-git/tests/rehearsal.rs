@@ -264,6 +264,7 @@ fn given_filters_and_programs_that_merge_when_trying_a_merge_then_they_leave_not
     let repo = Repo::new();
     with_programs(&repo);
     git(&repo.main, &["config", "core.splitIndex", "true"]);
+    git(&repo.main, &["config", "merge.renormalize", "true"]);
     let (one, other) = (repo.worktree("one"), repo.worktree("other"));
     git(&one, &["update-index", "--split-index"]);
     let names = ["data.bin", "a.lock", "a.never", "f.txt", "packages/web/a.txt"];
@@ -344,20 +345,37 @@ fn given_worktree_inside_of_another_that_lost_its_link_when_taking_it_then_nobod
 }
 
 #[test]
-fn given_folder_that_an_ended_process_has_left_when_starting_again_then_it_is_gone() {
+fn given_folder_that_an_ended_process_has_left_when_starting_again_then_only_that_is_gone() {
     // Given
     let folder = tempfile::tempdir().unwrap();
     let place = folder.path().join("bench");
     write(&place.join("killerwhale-merge-1/objects/ab/c"), "somebody's text");
+    write(&place.join("results.txt"), "of somebody else");
     let repo = Repo::new();
 
     // When
     let git = git_adapter().with_bench(place.clone());
-    let left = place.exists();
+    let left = place.join("killerwhale-merge-1").exists();
     let bench = git.open(&real(&repo.main)).unwrap();
     let during = place.read_dir().unwrap().count();
     drop(bench);
 
     // Then
-    assert_eq!((left, during, place.read_dir().unwrap().count()), (false, 1, 0));
+    assert_eq!((left, during, place.read_dir().unwrap().count()), (false, 2, 1));
+}
+
+#[test]
+fn given_empty_git_folder_inside_of_another_worktree_when_taking_it_then_the_outer_one_is_not_taken_for_it() {
+    // Given
+    let repo = Repo::new();
+    let inner = repo.main.join("inner");
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    let git = git_adapter();
+    let bench = git.open(&real(&repo.main)).unwrap();
+
+    // When
+    let refused = bench.take(&real(&inner)).unwrap_err().to_string();
+
+    // Then
+    assert_eq!(refused, "it is no worktree of git any more");
 }
