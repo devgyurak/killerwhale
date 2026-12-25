@@ -5,6 +5,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use kw_agents::{LoginShell, Programs, user_status_line};
 use kw_app::ports::AgentPrograms;
@@ -48,7 +49,7 @@ impl Home {
 
     fn programs(&self, shell: &str) -> Programs {
         let shell = LoginShell::new(Some(shell.into()), self.path(""));
-        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell }
+        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: OnceLock::default() }
     }
 }
 
@@ -428,4 +429,24 @@ fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_th
     // Then
     assert_eq!(String::from_utf8(shown.unwrap()).unwrap(), format!("{status} mine\n"));
     assert_eq!(none, [None, None]);
+}
+
+#[test]
+fn given_conversation_in_a_folder_only_the_profile_names_when_reading_it_often_then_the_shell_is_asked_once() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "echo asked >> \"$HOME/asked.txt\"\nexport CLAUDE_CONFIG_DIR=\"$HOME/other\"\n");
+    let programs = home.programs("/bin/sh");
+    let state = |id: &str| programs.transcript_state(AgentKind::Claude, id);
+
+    // When
+    let missing = [state("talk-1"), state("talk-1")];
+    home.write("other/projects/web/talk-1.jsonl", "{}\n");
+    let short = state("talk-1");
+    home.write("other/projects/web/talk-1/subagents/workflows/run/agent-1.jsonl", "{}\n");
+    let long = state("talk-1");
+
+    // Then
+    assert_eq!((missing, home.read("asked.txt").as_str()), ([None, None], "asked\n"));
+    assert!(short.is_some() && long.is_some() && short != long);
 }

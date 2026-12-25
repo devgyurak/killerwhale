@@ -1,15 +1,17 @@
 //! Reads what agents have used, and notes how their work went.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kw_core::agent::Agent;
 use kw_core::id::{AgentId, ProjectId};
 use kw_core::ledger::{Meter, Report, Stint};
 use kw_core::project::Workspace;
-use kw_core::transcript::Record;
 
 use super::Engine;
 use crate::api::Failure;
+use crate::ledger::Place;
+use crate::rewinds::Turned;
 
 impl Engine {
     /// Reads the conversations of agents whose turns are over.
@@ -20,10 +22,13 @@ impl Engine {
         let mut is_new = false;
         for agent in self.ledger.due(agents.all(), agents.now()) {
             let workspace = view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
-            if let Some(workspace) = workspace {
+            // A worktree can go before the last words of its agent were read.
+            let place = workspace.map(Place::of).or_else(|| self.ledger.place(&agent.id));
+            if let Some(place) = place {
                 // It is read again after the next turn.
-                is_new |= self.read_costs(&agent, workspace).unwrap_or_default();
+                is_new |= self.read_costs(&agent, &place).unwrap_or_default();
             }
+            self.ledger.was_read(&agent.id, agents.now());
         }
         self.note_checks();
         if is_new {
@@ -37,28 +42,37 @@ impl Engine {
         let _ = self.ledger.checked(&self.checks.finished());
     }
 
-    fn read_costs(&self, agent: &Agent, workspace: &Workspace) -> Result<bool, Failure> {
-        let Some(conversation) = &agent.conversation else { return Ok(false) };
-        let now = self.sessions.agents().now();
-        let mut meter = Meter::new(agent.started_at, agent.ended_at);
-        // What could be read counts. An error in the middle is as good as an agent that has not finished writing.
-        let _ = self.programs.transcript(agent.kind, conversation, true, &mut |record| {
-            if let Record::Spent(spend) = record {
-                meter.add(spend);
-            }
-        });
+    fn read_costs(&self, agent: &Agent, place: &Place) -> Result<bool, Failure> {
         let board = self.teams.board();
         let own = board.workers().filter(|worker| Some(&worker.session) == agent.session.as_ref());
         let stints: Vec<_> = own
             .map(|worker| Stint { task: worker.task.clone(), from: worker.started_at, until: worker.ended_at })
             .collect();
-        self.ledger.read(agent, workspace, conversation, meter.parts(conversation, &stints), now)
+        let mut is_new = false;
+        for conversation in self.ledger.conversations(agent) {
+            let share = self.ledger.share(agent, &conversation);
+            // Taken before it is read, so that nothing that is written meanwhile is missed.
+            let Some(state) = self.programs.transcript_state(agent.kind, &conversation) else { continue };
+            let mut seen = DefaultHasher::new();
+            (state, &share, &stints).hash(&mut seen);
+            let seen = seen.finish();
+            if self.ledger.has_seen(&agent.id, &conversation, seen) {
+                continue;
+            }
+            let mut meter = Meter::new(share);
+            // What could be read counts. An error in the middle is as good as an agent that has not finished writing.
+            let _ = self.programs.transcript(agent.kind, &conversation, true, &mut |record| meter.add(record));
+            is_new |= self.ledger.note(agent, place, meter.talk(&conversation, &stints, seen))?;
+        }
+        Ok(is_new)
     }
 
-    pub(super) fn note_turn(&self, agent: &Agent, workspace: &Workspace, lines: u32) {
+    pub(super) fn note_turn(&self, agent: &Agent, workspace: &Workspace, turned: &Turned) {
         let at = agent.ended_at.unwrap_or(agent.status.since).min(self.sessions.agents().now());
         // Only the statistics miss it.
-        let _ = self.ledger.change(agent, workspace, |entry| entry.course.turned(lines, at));
+        let _ = self
+            .ledger
+            .change(agent, &Place::of(workspace), |entry| entry.course.turned(turned.lines, &turned.tree, at));
     }
 
     /// The user has sent remarks about changes to an agent.
@@ -68,7 +82,7 @@ impl Engine {
         if let Some(workspace) = view.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref()) {
             let now = self.sessions.agents().now();
             // The remarks have arrived, and only the statistics do not know it.
-            let _ = self.ledger.change(&agent, workspace, |entry| entry.course.review(now));
+            let _ = self.ledger.change(&agent, &Place::of(workspace), |entry| entry.course.review(now));
         }
     }
 

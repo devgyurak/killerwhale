@@ -641,6 +641,8 @@ pub trait AgentPrograms: Send + Sync {
         whole: bool,
         each: &mut dyn FnMut(Record),
     ) -> Result<bool, String>;
+    /// Something that is different after a conversation has got longer, without reading it. None when nothing was found.
+    fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }

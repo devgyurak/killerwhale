@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use kw_agents::{LoginShell, Programs};
@@ -110,8 +110,12 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let ledger = Ledger::open(store.clone());
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
-    let programs =
-        Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
+    let programs = Arc::new(Programs {
+        cli: std::env::current_exe()?,
+        home: home.to_path_buf(),
+        shell: LoginShell::of_user(),
+        theirs: OnceLock::default(),
+    });
     let ports = Ports {
         store,
         git: git.clone(),

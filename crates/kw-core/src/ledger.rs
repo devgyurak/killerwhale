@@ -1,6 +1,6 @@
 //! What the work of agents has cost, and how good it was. Only numbers: nothing that anybody has said is kept.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ use crate::evidence::{Ending, Evidence};
 use crate::id::{AgentId, ProjectId, TaskId, WorkspaceId};
 use crate::prices::cost_of;
 use crate::project::Millis;
-use crate::transcript::{Spend, Tokens};
+use crate::transcript::{Record, Spend, Tokens};
 
 /// Older work goes when there is more.
 pub const MOST: usize = 2000;
@@ -77,83 +77,161 @@ pub fn short(count: u64) -> String {
 }
 
 /// When an agent has worked on a task of a run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stint {
     pub task: TaskId,
     pub from: Millis,
     pub until: Option<Millis>,
 }
 
-/// What was used in one conversation, by one agent.
+/// What was used for one task, or for none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
-    pub conversation: String,
     pub task: Option<TaskId>,
     pub bill: Bill,
 }
 
-/// Adds up what an agent has used in a conversation while it ran. Others may have had the same conversation before, and a
-/// copy of a conversation begins with everything that was in the first one.
-pub struct Meter {
-    from: Millis,
-    until: Option<Millis>,
-    before: HashMap<String, Spend>,
-    own: HashMap<String, Spend>,
-    unnamed: Vec<Spend>,
+/// What one agent has used in one conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Talk {
+    pub conversation: String,
+    /// What is older belongs to somebody else.
+    pub from: Millis,
+    /// The time of the latest answer that counts.
+    pub until: Millis,
+    /// The turns that count, by their hashes. Only of agents that write a copy of a conversation with other times.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<u64>,
+    pub parts: Vec<Part>,
+    /// Changes with everything that it was made from.
+    pub seen: u64,
+    /// Some of it has turned out to be somebody else's.
+    #[serde(skip)]
+    pub is_less: bool,
 }
 
-fn grown(known: &mut HashMap<String, Spend>, key: &str, spend: Spend) {
-    match known.get_mut(key) {
-        Some(known) => {
-            known.tokens = known.tokens.most(spend.tokens);
-            known.micros = known.micros.max(spend.micros);
-        }
-        None => {
-            known.insert(key.to_owned(), spend);
-        }
-    }
+/// The same in every version, because it is stored (FNV-1a).
+fn hash_of(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Which part of a conversation is an agent's own. Others may have had it before, and a copy of a conversation begins with
+/// everything that was in the first one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Share {
+    pub from: Millis,
+    /// When the agent ended.
+    pub until: Option<Millis>,
+    /// Turns that others have counted already.
+    pub taken: BTreeSet<u64>,
+}
+
+struct Own {
+    spend: Spend,
+    /// How many requests came before it.
+    request: u32,
+}
+
+/// Adds up what an agent has used in a conversation.
+pub struct Meter {
+    share: Share,
+    before: HashMap<String, Spend>,
+    own: HashMap<String, Own>,
+    unnamed: Vec<Own>,
+    turns: BTreeSet<u64>,
+    requests: u32,
+    has_taken: bool,
+}
+
+fn grow(known: &mut Spend, spend: &Spend) {
+    known.tokens = known.tokens.most(spend.tokens);
+    known.micros = known.micros.max(spend.micros);
 }
 
 impl Meter {
-    pub fn new(from: Millis, until: Option<Millis>) -> Self {
-        let from = from.saturating_sub(NOTICED);
-        Self { from, until, before: HashMap::new(), own: HashMap::new(), unnamed: Vec::new() }
+    pub fn new(share: Share) -> Self {
+        let (before, own) = (HashMap::new(), HashMap::new());
+        Self { share, before, own, unnamed: Vec::new(), turns: BTreeSet::new(), requests: 0, has_taken: false }
     }
 
-    pub fn add(&mut self, spend: Spend) {
+    pub fn add(&mut self, record: Record) {
+        let spend = match record {
+            Record::Asked(_) => {
+                self.requests += 1;
+                return;
+            }
+            Record::Said { .. } => return,
+            Record::Spent(spend) => spend,
+        };
         // Without a time it can only be taken for its own.
-        let at = spend.at.unwrap_or(self.from);
-        if self.until.is_some_and(|until| at > until) {
+        let at = spend.at.unwrap_or(self.share.from);
+        let turn = spend.turn.as_deref().map(hash_of);
+        let is_taken = turn.is_some_and(|turn| self.share.taken.contains(&turn));
+        self.has_taken |= is_taken;
+        if is_taken || self.share.until.is_some_and(|until| at > until) {
             return;
         }
-        match spend.key.clone() {
-            Some(key) if at < self.from => grown(&mut self.before, &key, spend),
-            Some(key) => grown(&mut self.own, &key, spend),
-            None if at >= self.from => self.unnamed.push(spend),
-            None => {}
+        let key = spend.key.clone();
+        if at < self.share.from {
+            if let Some(key) = key {
+                self.before.entry(key).and_modify(|known| grow(known, &spend)).or_insert(spend);
+            }
+            return;
+        }
+        self.turns.extend(turn);
+        let own = Own { spend, request: self.requests };
+        match key {
+            Some(key) => match self.own.get_mut(&key) {
+                Some(known) => grow(&mut known.spend, &own.spend),
+                None => {
+                    self.own.insert(key, own);
+                }
+            },
+            None => self.unnamed.push(own),
         }
     }
 
-    pub fn parts(self, conversation: &str, stints: &[Stint]) -> Vec<Part> {
-        let Self { before, own, unnamed, .. } = self;
-        let mut bills: BTreeMap<Option<TaskId>, Bill> = BTreeMap::new();
-        let named = own.into_iter().map(|(key, mut spend)| {
+    pub fn talk(self, conversation: &str, stints: &[Stint], seen: u64) -> Talk {
+        let Self { share, before, own, unnamed, turns, has_taken, .. } = self;
+        let named = own.into_iter().map(|(key, mut own)| {
             // Some agents write down the sum of everything so far.
             if let Some(before) = before.get(&key) {
+                let spend = &mut own.spend;
                 spend.tokens = spend.tokens.minus(before.tokens);
                 spend.micros = spend.micros.map(|micros| micros.saturating_sub(before.micros.unwrap_or_default()));
             }
-            spend
+            own
         });
-        for spend in named.chain(unnamed) {
-            let is_in = |stint: &&Stint| {
-                spend.at.is_some_and(|at| at >= stint.from && stint.until.is_none_or(|until| at <= until))
+        let all: Vec<_> = named.chain(unnamed).collect();
+        let is_in = |stint: &Stint, own: &Own| {
+            own.spend.at.is_some_and(|at| at >= stint.from && stint.until.is_none_or(|until| at <= until))
+        };
+        // A worker reports in the middle of an answer, and the rest of that answer is still for its task.
+        let last_request = |stint: &Stint| {
+            // Without any request nobody can tell where an answer ends.
+            all.iter().filter(|own| own.request > 0 && is_in(stint, own)).map(|own| own.request).max()
+        };
+        let last_requests: Vec<_> = stints.iter().map(last_request).collect();
+        let mut bills: BTreeMap<Option<TaskId>, Bill> = BTreeMap::new();
+        for own in &all {
+            let is_rest = |stint: &Stint, last: &Option<u32>| {
+                *last == Some(own.request) && own.spend.at.is_some_and(|at| at >= stint.from)
             };
-            let task = stints.iter().rev().find(is_in).map(|stint| stint.task.clone());
-            bills.entry(task).or_default().add(&spend);
+            let known = stints.iter().zip(&last_requests).rev();
+            let found = known.clone().find(|(stint, _)| is_in(stint, own));
+            let found = found.or_else(|| known.clone().find(|(stint, last)| is_rest(stint, last)));
+            bills.entry(found.map(|(stint, _)| stint.task.clone())).or_default().add(&own.spend);
         }
-        let part = |(task, bill)| Part { conversation: conversation.to_owned(), task, bill };
-        bills.into_iter().filter(|(_, bill)| !bill.is_empty()).map(part).collect()
+        let parts = bills.into_iter().filter(|(_, bill)| !bill.is_empty()).map(|(task, bill)| Part { task, bill });
+        Talk {
+            conversation: conversation.to_owned(),
+            from: share.from,
+            until: all.iter().filter_map(|own| own.spend.at).max().unwrap_or_default(),
+            turns: turns.into_iter().collect(),
+            parts: parts.collect(),
+            seen,
+            is_less: has_taken,
+        }
     }
 }
 
@@ -170,6 +248,9 @@ pub struct Course {
     pub check: Option<bool>,
     /// When its last turn with changes was over.
     pub rested: Option<Millis>,
+    /// The files as they were then.
+    #[serde(default)]
+    pub tree: Option<String>,
 }
 
 /// The work of one agent in a worktree, from its start to its end.
@@ -182,35 +263,86 @@ pub struct Entry {
     /// Of the worktree, which may be gone by now.
     pub name: String,
     pub began: Millis,
-    /// Until when its conversations were read.
+    /// The one it is in now is the last one.
     #[serde(default)]
-    pub read: Millis,
-    #[serde(default)]
-    pub parts: Vec<Part>,
+    pub talks: Vec<Talk>,
     #[serde(default)]
     pub course: Course,
 }
 
-impl Entry {
-    pub fn bill(&self) -> Bill {
+impl Talk {
+    fn bill(&self) -> Bill {
         self.parts.iter().fold(Bill::default(), |sum, part| sum.plus(part.bill))
-    }
-
-    /// Takes the place of what was known about this conversation.
-    pub fn set_parts(&mut self, conversation: &str, parts: Vec<Part>) {
-        self.parts.retain(|part| part.conversation != conversation);
-        self.parts.extend(parts);
     }
 }
 
+impl Entry {
+    pub fn bill(&self) -> Bill {
+        self.talks.iter().fold(Bill::default(), |sum, talk| sum.plus(talk.bill()))
+    }
+
+    pub fn talk(&self, conversation: &str) -> Option<&Talk> {
+        self.talks.iter().find(|talk| talk.conversation == conversation)
+    }
+
+    /// Takes the place of what was known about this conversation. What somebody has deleted meanwhile was used all the
+    /// same.
+    pub fn set_talk(&mut self, mut talk: Talk) {
+        let known = self.talks.iter().position(|known| known.conversation == talk.conversation);
+        let known = known.map(|at| self.talks.remove(at));
+        if let Some(known) = known
+            && known.from == talk.from
+            && !talk.is_less
+            && known.bill().tokens.sum() > talk.bill().tokens.sum()
+        {
+            talk = Talk { seen: talk.seen, ..known };
+        }
+        self.talks.push(Talk { is_less: false, ..talk });
+    }
+}
+
+/// What is an agent's own in a conversation. It began at `began`, and is noticed a little after that. `others` are all
+/// that are known, with itself.
+pub fn share_of<'a>(
+    others: impl IntoIterator<Item = &'a Entry>,
+    agent: &AgentId,
+    began: Millis,
+    until: Option<Millis>,
+    conversation: &str,
+) -> Share {
+    let mut share = Share { from: began.saturating_sub(NOTICED), until, taken: BTreeSet::new() };
+    for other in others {
+        let is_own = other.agent == *agent;
+        // Of two at the same time the first one has everything.
+        if !is_own && (other.began, &other.agent) > (began, agent) {
+            continue;
+        }
+        for talk in &other.talks {
+            let is_same = talk.conversation == conversation;
+            if is_own && is_same {
+                share.from = share.from.max(talk.from);
+                continue;
+            }
+            share.taken.extend(&talk.turns);
+            // It had this conversation before, or this one may be a copy of the one it comes from.
+            if is_same || is_own && other.talk(conversation).is_none() {
+                share.from = share.from.max(talk.until + 1);
+            }
+        }
+    }
+    share
+}
+
 impl Course {
-    pub fn turned(&mut self, lines: u32, at: Millis) {
+    /// `tree` is what git calls the content of the worktree after the turn.
+    pub fn turned(&mut self, lines: u32, tree: &str, at: Millis) {
         if lines == 0 {
             return;
         }
         let sum = if self.reviewed.is_some() { &mut self.corrected } else { &mut self.written };
         *sum = sum.saturating_add(lines);
         self.rested = Some(at);
+        self.tree = Some(tree.to_owned());
     }
 
     /// Remarks about nothing it has done are only a prompt.
@@ -233,7 +365,9 @@ pub fn first_try<'a>(entries: impl Iterator<Item = &'a Entry>, evidence: &Eviden
     }
     let own = entries.filter(|entry| entry.workspace == evidence.workspace);
     let last = own.filter(|entry| entry.course.rested.is_some()).max_by_key(|entry| entry.course.rested)?;
-    let is_first = last.course.check.is_none() && last.course.rested <= Some(evidence.began);
+    // Somebody else may have changed something since then.
+    let is_its = last.course.tree.as_ref() == Some(&evidence.mark.tree);
+    let is_first = is_its && last.course.check.is_none() && last.course.rested <= Some(evidence.began);
     is_first.then(|| (last.agent.clone(), passed))
 }
 
@@ -331,7 +465,7 @@ pub fn worktree_costs<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<W
 
 pub fn task_costs<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<TaskCost> {
     let mut all: BTreeMap<&TaskId, Bill> = BTreeMap::new();
-    for part in entries.into_iter().flat_map(|entry| &entry.parts) {
+    for part in entries.into_iter().flat_map(|entry| &entry.talks).flat_map(|talk| &talk.parts) {
         if let Some(task) = &part.task {
             let sum = all.entry(task).or_default();
             *sum = sum.plus(part.bill);
@@ -391,14 +525,17 @@ mod tests {
     fn spend(key: Option<&str>, at: Millis, output: u64) -> Spend {
         let tokens = Tokens { output, ..Tokens::default() };
         let model = Some("claude-opus-5-6".to_owned());
-        Spend { key: key.map(str::to_owned), at: Some(at), model, tokens, micros: None, mode: Mode::Usual }
+        Spend { key: key.map(str::to_owned), turn: None, at: Some(at), model, tokens, micros: None, mode: Mode::Usual }
     }
 
-    /// The conversations of an agent that ran from 100 s to 200 s.
-    fn metered(spends: impl IntoIterator<Item = Spend>, stints: &[Stint]) -> Vec<(Option<TaskId>, u64)> {
-        let mut meter = Meter::new(100_000, Some(200_000));
-        spends.into_iter().for_each(|spend| meter.add(spend));
-        meter.parts("talk", stints).into_iter().map(|part| (part.task, part.bill.tokens.output)).collect()
+    /// What the task `None` and others have got.
+    type Outputs = Vec<(Option<TaskId>, u64)>;
+
+    /// A conversation of an agent that ran from 100 s to 200 s.
+    fn metered(records: impl IntoIterator<Item = Record>, stints: &[Stint]) -> Outputs {
+        let mut meter = Meter::new(Share { from: 95_000, until: Some(200_000), taken: BTreeSet::new() });
+        records.into_iter().for_each(|record| meter.add(record));
+        meter.talk("talk", stints, 0).parts.into_iter().map(|part| (part.task, part.bill.tokens.output)).collect()
     }
 
     #[test]
@@ -414,7 +551,7 @@ mod tests {
         ];
 
         // When
-        let parts = metered(spends, &[]);
+        let parts = metered(spends.map(Record::Spent), &[]);
 
         // Then
         assert_eq!(parts, [(None, 320)]);
@@ -426,7 +563,7 @@ mod tests {
         let sums = [spend(Some("all"), 50_000, 1000), spend(Some("all"), 150_000, 1500)];
 
         // When
-        let parts = metered(sums, &[]);
+        let parts = metered(sums.map(Record::Spent), &[]);
 
         // Then
         assert_eq!(parts, [(None, 500)]);
@@ -440,10 +577,103 @@ mod tests {
         let spends = [105_000, 115_000, 125_000, 135_000].into_iter().zip([1, 20, 300, 4000]);
 
         // When
-        let parts = metered(spends.map(|(at, output)| spend(None, at, output)), &stints);
+        let parts = metered(spends.map(|(at, output)| Record::Spent(spend(None, at, output))), &stints);
 
         // Then
         assert_eq!(parts, [(None, 301), (Some(TaskId::new("one")), 20), (Some(TaskId::new("two")), 4000)]);
+    }
+
+    #[test]
+    fn given_worker_that_reports_in_the_middle_of_an_answer_when_adding_up_then_the_rest_of_it_is_for_the_task() {
+        // Given
+        let stints = [Stint { task: TaskId::new("one"), from: 100_000, until: Some(110_000) }];
+        let own = |at, output| Record::Spent(spend(None, at, output));
+        let asked = || Record::Asked("more".into());
+        let records = [asked(), own(109_000, 1), own(111_000, 20), asked(), own(112_000, 300)];
+
+        // When
+        let parts = metered(records, &stints);
+
+        // Then
+        assert_eq!(parts, [(None, 300), (Some(TaskId::new("one")), 21)]);
+    }
+
+    /// Reads a conversation for an agent, as the daemon does, and tells what it has used by then.
+    fn read(entries: &mut [Entry], at: usize, conversation: &str, records: &[Record]) -> u64 {
+        let agent = entries[at].agent.clone();
+        let share = share_of(&*entries, &agent, entries[at].began, None, conversation);
+        let mut meter = Meter::new(share);
+        records.iter().cloned().for_each(|record| meter.add(record));
+        entries[at].set_talk(meter.talk(conversation, &[], 0));
+        entries[at].bill().tokens.output
+    }
+
+    fn began(agent: &str, began: Millis) -> Entry {
+        Entry { began, ..entry(agent, AgentKind::Claude, None) }
+    }
+
+    #[test]
+    fn given_agent_that_goes_on_in_a_copy_of_its_conversation_when_adding_up_then_nothing_counts_twice() {
+        // Given
+        let mut entries = [began("a", 100_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let first = [own("1", 110_000), own("2", 120_000)];
+        let copy = [&first[..], &[own("3", 130_000)]].concat();
+        let longer = [&first[..], &[own("4", 140_000)]].concat();
+
+        // When
+        let sums = [("first", &first[..]), ("copy", &copy), ("copy", &copy), ("first", &longer), ("copy", &copy)];
+        let sums = sums.map(|(conversation, records)| read(&mut entries, 0, conversation, records));
+
+        // Then
+        assert_eq!(sums, [20, 30, 30, 40, 40]);
+    }
+
+    #[test]
+    fn given_agent_that_continues_the_conversation_of_another_at_once_when_adding_up_then_nothing_counts_twice() {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 122_000)];
+        let own = |key: &str, at| Record::Spent(spend(Some(key), at, 10));
+        let records = [own("1", 110_000), own("2", 120_000), own("3", 125_000)];
+
+        // When
+        let early = read(&mut entries, 1, "talk", &records);
+        let first = read(&mut entries, 0, "talk", &records[..2]);
+        let second = read(&mut entries, 1, "talk", &records);
+
+        // Then
+        assert_eq!((early, first, second), (20, 20, 10));
+    }
+
+    #[test]
+    fn given_copy_that_has_other_times_when_adding_up_then_its_turns_tell_what_is_old() {
+        // Given
+        let mut entries = [began("a", 100_000), began("b", 200_000)];
+        let own = |turn: &str, at| {
+            Record::Spent(Spend { turn: Some(turn.into()), ..spend(Some(&format!("{turn} {at}")), at, 10) })
+        };
+        let copy = [own("1", 201_000), own("2", 201_000), own("3", 210_000)];
+
+        // When
+        let early = read(&mut entries, 1, "copy", &copy[..2]);
+        let first = read(&mut entries, 0, "talk", &[own("1", 110_000), own("2", 120_000)]);
+        let second = [&copy[..2], &copy].map(|records| read(&mut entries, 1, "copy", records));
+
+        // Then
+        assert_eq!((early, first, second), (20, 20, [0, 10]));
+    }
+
+    #[test]
+    fn given_conversation_that_has_got_shorter_when_reading_it_again_then_what_was_used_stays() {
+        // Given
+        let mut entries = [began("a", 100_000)];
+        let records = [Record::Spent(spend(Some("1"), 110_000, 10)), Record::Spent(spend(Some("2"), 120_000, 5))];
+
+        // When
+        let sums = [&records[..], &records[1..], &[]].map(|records| read(&mut entries, 0, "talk", records));
+
+        // Then
+        assert_eq!(sums, [15, 15, 15]);
     }
 
     #[rstest]
@@ -475,9 +705,8 @@ mod tests {
             workspace: WorkspaceId::new("w"),
             name: "fix".into(),
             began: 0,
-            read: 0,
-            parts: Vec::new(),
-            course: Course { written: 10, rested, ..Course::default() },
+            talks: Vec::new(),
+            course: Course { written: 10, rested, tree: Some("after".into()), ..Course::default() },
         }
     }
 
@@ -486,7 +715,7 @@ mod tests {
             workspace: WorkspaceId::new("w"),
             session: Some(SessionId::new("s")),
             command: "test".into(),
-            mark: Mark { head: String::new(), tree: String::new() },
+            mark: Mark { head: String::new(), tree: "after".into() },
             was_disturbed: false,
             ending,
             began,
@@ -503,6 +732,7 @@ mod tests {
     #[case::stopped(evidence(300, Ending::CutOff), None)]
     #[case::before_the_work_was_done(evidence(150, Ending::Failed(1)), None)]
     #[case::changed_meanwhile(Evidence { was_disturbed: true, ..evidence(300, Ending::Failed(1)) }, None)]
+    #[case::changed_by_somebody_else(Evidence { mark: Mark { head: String::new(), tree: "edited".into() }, ..evidence(300, Ending::Failed(1)) }, None)]
     #[case::elsewhere(Evidence { workspace: WorkspaceId::new("x"), ..evidence(300, Ending::Passed) }, None)]
     fn given_two_agents_in_a_worktree_when_it_is_checked_then_it_is_about_the_last_one_with_changes(
         #[case] evidence: Evidence,
@@ -541,9 +771,9 @@ mod tests {
         let mut reviewed = entry("a", AgentKind::Claude, None);
         reviewed.course = Course::default();
         reviewed.course.review(1);
-        reviewed.course.turned(200, 2);
+        reviewed.course.turned(200, "after", 2);
         reviewed.course.review(3);
-        reviewed.course.turned(50, 4);
+        reviewed.course.turned(50, "later", 4);
         reviewed.course.check = Some(true);
         let mut failed = entry("b", AgentKind::Claude, Some(5));
         failed.course.check = Some(false);
@@ -562,15 +792,15 @@ mod tests {
     #[test]
     fn given_two_agents_in_a_worktree_when_adding_up_then_the_worktree_costs_both() {
         // Given
-        let part = |micros| Part {
-            conversation: "t".into(),
-            task: Some(TaskId::new("x")),
-            bill: Bill { micros, ..Bill::default() },
+        let talk = |name: &str, micros| Talk {
+            conversation: name.into(),
+            parts: vec![Part { task: Some(TaskId::new("x")), bill: Bill { micros, ..Bill::default() } }],
+            ..Talk::default()
         };
         let mut entries = [entry("a", AgentKind::Codex, None), entry("b", AgentKind::Claude, None)];
-        entries[0].set_parts("t", vec![part(5)]);
-        entries[0].set_parts("t", vec![part(1)]);
-        entries[1].set_parts("t", vec![part(20)]);
+        entries[0].set_talk(talk("t", 1));
+        entries[1].set_talk(talk("t", 5));
+        entries[1].set_talk(talk("u", 15));
 
         // When
         let (worktrees, tasks) = (worktree_costs(&entries), task_costs(&entries));

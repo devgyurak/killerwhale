@@ -43,10 +43,10 @@ impl Engine {
                 done.push((&workspace.id, moment));
                 let now = self.sessions.agents().now();
                 let kind = agent.map(|agent| agent.kind);
-                let lines = self.rewinds.save(&workspace.id, &workspace.path, moment, kind, now);
+                let turned = self.rewinds.save(&workspace.id, &workspace.path, moment, kind, now);
                 // Some worktrees cannot be kept, such as sparse ones, and going back says so.
-                if let (Some(agent), Ok(lines @ 1..)) = (agent, lines) {
-                    self.note_turn(agent, workspace, lines);
+                if let (Some(agent), Ok(Some(turned))) = (agent, turned) {
+                    self.note_turn(agent, workspace, &turned);
                 }
             }
         }

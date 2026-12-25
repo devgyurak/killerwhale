@@ -118,29 +118,52 @@ fn claude_name(model: &str) -> Option<String> {
     (!version.is_empty()).then(|| format!("{}-{}", parts[family], version.join("-")))
 }
 
-/// `openai/gpt-5.6-sol-high` is `gpt-5.6-sol`.
-fn codex_name(model: &str) -> String {
-    const EFFORTS: &[&str] = &["-minimal", "-low", "-medium", "-high", "-xhigh", "-auto", "-none"];
+/// `openai/gpt-5.6-sol-high` is `gpt-5.6-sol`. The rules are those of Orca,
+/// `src/main/codex-usage/codex-model-pricing.ts`.
+fn codex_name(model: &str) -> Option<String> {
+    const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "auto", "none"];
     let model = model.to_lowercase();
-    let model = model.rsplit('/').next().unwrap_or_default();
-    let model = model.split('(').next().unwrap_or_default().trim();
-    let model = EFFORTS.iter().find_map(|effort| model.strip_suffix(effort)).unwrap_or(model);
+    let mut model = model.rsplit('/').next().unwrap_or_default().trim();
+    if let Some((name, effort)) = model.strip_suffix(')').and_then(|model| model.split_once('(')) {
+        // Something else in there may be another price.
+        let effort = effort.trim();
+        (EFFORTS.contains(&effort) || matches!(effort, "max" | "ultra")).then_some(())?;
+        model = name.trim();
+    }
+    let without_effort = |model: &str| {
+        let (name, effort) = model.rsplit_once('-')?;
+        EFFORTS.contains(&effort).then_some(name.len())
+    };
+    while let Some(end) = without_effort(model) {
+        model = &model[..end];
+    }
     // A date such as `-2026-08-07`.
     let start = model.len().saturating_sub(11);
     let has_date = model.get(start..).is_some_and(|end| {
         let digits = end.bytes().filter(u8::is_ascii_digit).count();
         end.len() == 11 && digits == 8 && end.starts_with('-')
     });
-    if has_date { model[..start].to_owned() } else { model.to_owned() }
+    let model = if has_date { &model[..start] } else { model };
+    Some(if model == "gpt-5-codex" { "gpt-5" } else { model }.to_owned())
+}
+
+/// A variant of a model that is known costs the same, but not a variant of the first or of a cheap one, for which Orca has
+/// no rule either.
+fn codex_price(model: &str) -> Option<Price> {
+    const EXACT: &[&str] = &["gpt-5", "gpt-5.6", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
+    let name = codex_name(model)?;
+    let is_variant =
+        |known: &str| !EXACT.contains(&known) && name.strip_prefix(known).is_some_and(|rest| rest.starts_with('-'));
+    let is_it = |known: &str| known == name || is_variant(known);
+    let fitting = CODEX.iter().filter(|(known, _)| is_it(known));
+    fitting.max_by_key(|(known, _)| known.len()).map(|(_, price)| *price)
 }
 
 fn price_of(model: &str) -> Option<Price> {
-    let find =
-        |table: &[(&str, Price)], name: &str| table.iter().find(|(known, _)| *known == name).map(|(_, price)| *price);
     if let Some(name) = claude_name(model) {
-        return find(CLAUDE, &name);
+        return CLAUDE.iter().find(|(known, _)| *known == name).map(|(_, price)| *price);
     }
-    find(CODEX, &codex_name(model))
+    codex_price(model)
 }
 
 /// Millionths of a dollar. None when nobody knows the price of this model.
@@ -172,7 +195,7 @@ mod tests {
     use super::*;
 
     fn spend(model: &str, tokens: Tokens) -> Spend {
-        Spend { key: None, at: None, model: Some(model.into()), tokens, micros: None, mode: Mode::Usual }
+        Spend { key: None, turn: None, at: None, model: Some(model.into()), tokens, micros: None, mode: Mode::Usual }
     }
 
     const MILLION: Tokens =
@@ -200,6 +223,10 @@ mod tests {
     #[case::short("gpt-5.6-sol", 200_000, 72_000, 1_000_000 * 4 / 5 + 28_800 + 20_000)]
     #[case::long("gpt-5.6-sol", 200_001, 72_000, 1_600_008 + 57_600 + 30_000)]
     #[case::with_effort("openai/gpt-5.6-sol-xhigh", 200_000, 72_000, 848_800)]
+    #[case::efforts_in_a_row("gpt-5.6-sol-high-auto", 200_000, 72_000, 848_800)]
+    #[case::effort_in_brackets("gpt-5.6-sol (ultra)", 200_000, 72_000, 848_800)]
+    #[case::variant("gpt-5.6-sol-fast", 200_000, 72_000, 848_800)]
+    #[case::first_of_its_name("gpt-5-codex", 200_000, 72_000, 269_000)]
     #[case::with_a_date("gpt-5-2025-08-07", 200_000, 72_000, 250_000 + 9000 + 10_000)]
     fn given_model_of_codex_when_pricing_then_a_long_request_costs_more_as_a_whole(
         #[case] model: &str,
@@ -220,6 +247,8 @@ mod tests {
     #[rstest]
     #[case::newer("claude-opus-9")]
     #[case::newer_codex("gpt-9-sol")]
+    #[case::variant_with_its_own_price("gpt-5.6-mercury")]
+    #[case::unknown_in_brackets("gpt-5.6-sol (turbo)")]
     #[case::another("gemini-3-pro")]
     #[case::made_up("<synthetic>")]
     #[case::wide("모델-모델-모델")]

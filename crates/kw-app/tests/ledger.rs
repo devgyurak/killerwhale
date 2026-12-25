@@ -7,11 +7,12 @@ mod support;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use kw_app::ledger::Ledger;
+use kw_app::ledger::{Ledger, Place};
 use kw_core::agent::Agent;
 use kw_core::id::{ProjectId, WorkspaceId};
-use kw_core::ledger::{Bill, Part};
+use kw_core::ledger::{Bill, Part, Talk};
 use kw_core::project::{Millis, Workspace};
+use kw_core::transcript::Tokens;
 use rstest::rstest;
 use serde_json::json;
 use support::MemoryStore;
@@ -38,14 +39,17 @@ fn workspace() -> Workspace {
     .unwrap()
 }
 
-fn part(micros: u64) -> Part {
-    Part { conversation: "talk-1".into(), task: None, bill: Bill { micros, ..Bill::default() } }
+/// The conversation, which has cost this much by now.
+fn talk(micros: u64) -> Talk {
+    let bill = Bill { micros, tokens: Tokens { output: micros, ..Tokens::default() }, ..Bill::default() };
+    Talk { conversation: "talk-1".into(), parts: vec![Part { task: None, bill }], ..Talk::default() }
 }
 
 /// A ledger that has read the conversation at `read`.
 fn ledger(store: &Arc<MemoryStore>, read: Millis) -> Ledger {
     let ledger = Ledger::open(store.clone());
-    ledger.read(&agent(0, None), &workspace(), "talk-1", vec![part(7)], read).unwrap();
+    ledger.note(&agent(0, None), &Place::of(&workspace()), talk(7)).unwrap();
+    ledger.was_read(&agent(0, None).id, read);
     ledger
 }
 
@@ -93,7 +97,8 @@ fn given_conversation_that_was_deleted_when_reading_it_again_then_what_it_cost_s
     let before = ledger(&store, 10 * SECOND);
 
     // When
-    before.read(&agent(0, None), &workspace(), "talk-1", Vec::new(), MINUTE).unwrap();
+    let empty = Talk { parts: Vec::new(), ..talk(0) };
+    before.note(&agent(0, None), &Place::of(&workspace()), empty).unwrap();
     let after = Ledger::open(store);
 
     // Then

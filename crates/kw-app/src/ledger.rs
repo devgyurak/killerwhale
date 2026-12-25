@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kw_core::agent::Agent;
 use kw_core::evidence::Evidence;
 use kw_core::id::{AgentId, ProjectId, WorkspaceId};
-use kw_core::ledger::{self, Course, Entry, MOST, Part, Report, TaskCost, WorktreeCost};
+use kw_core::ledger::{self, Course, Entry, MOST, Report, Share, Talk, TaskCost, WorktreeCost};
 use kw_core::orchestration::Board;
 use kw_core::project::{Millis, Workspace};
 
@@ -19,11 +19,27 @@ const SETTLED: Millis = 2000;
 /// How often one is read that works on and on.
 const AGAIN: Millis = 10 * 60 * 1000;
 
+/// Where an agent works. The worktree may be gone by now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub project: ProjectId,
+    pub workspace: WorkspaceId,
+    pub name: String,
+}
+
+impl Place {
+    pub fn of(workspace: &Workspace) -> Self {
+        Self { project: workspace.project.clone(), workspace: workspace.id.clone(), name: workspace.name.clone() }
+    }
+}
+
 pub struct Ledger {
     store: Arc<dyn Store>,
     entries: Mutex<BTreeMap<AgentId, Entry>>,
     /// The agents as they were the last time, for the last words of those that go with their terminal.
     watched: Mutex<BTreeMap<AgentId, Agent>>,
+    /// Until when the conversations of each were read.
+    reads: Mutex<BTreeMap<AgentId, Millis>>,
 }
 
 fn unsaved(e: impl ToString) -> Failure {
@@ -36,7 +52,7 @@ impl Ledger {
         let entries = store.load(KIND).unwrap_or_default();
         let entries = entries.iter().filter_map(|(_, json)| serde_json::from_str::<Entry>(json).ok());
         let entries = entries.map(|entry| (entry.agent.clone(), entry)).collect();
-        Self { store, entries: Mutex::new(entries), watched: Mutex::default() }
+        Self { store, entries: Mutex::new(entries), watched: Mutex::default(), reads: Mutex::default() }
     }
 
     fn entries(&self) -> MutexGuard<'_, BTreeMap<AgentId, Entry>> {
@@ -50,9 +66,10 @@ impl Ledger {
         let before = std::mem::replace(&mut *watched, agents);
         let gone = before.into_values().filter(|agent| !watched.contains_key(&agent.id));
         let gone = gone.map(|agent| Agent { ended_at: agent.ended_at.or(Some(now)), ..agent });
-        let entries = self.entries();
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.retain(|id, _| watched.contains_key(id));
         let is_due = |agent: &Agent| {
-            let read = entries.get(&agent.id).map_or(0, |entry| entry.read);
+            let read = reads.get(&agent.id).copied().unwrap_or_default();
             let turned = agent.ended_at.unwrap_or(agent.status.since).max(agent.started_at);
             let is_new = read < turned.saturating_add(SETTLED);
             (is_new && now >= turned.saturating_add(SETTLED))
@@ -63,26 +80,20 @@ impl Ledger {
     }
 
     /// Changes what is known about an agent, and saves it. Tells whether anything is different.
-    pub fn change(
-        &self,
-        agent: &Agent,
-        workspace: &Workspace,
-        change: impl FnOnce(&mut Entry),
-    ) -> Result<bool, Failure> {
+    pub fn change(&self, agent: &Agent, place: &Place, change: impl FnOnce(&mut Entry)) -> Result<bool, Failure> {
         let mut entries = self.entries();
         let known = entries.get(&agent.id).cloned();
         let mut entry = known.clone().unwrap_or_else(|| Entry {
             agent: agent.id.clone(),
             kind: agent.kind,
-            project: workspace.project.clone(),
-            workspace: workspace.id.clone(),
-            name: workspace.name.clone(),
+            project: place.project.clone(),
+            workspace: place.workspace.clone(),
+            name: place.name.clone(),
             began: agent.started_at,
-            read: 0,
-            parts: Vec::new(),
+            talks: Vec::new(),
             course: Course::default(),
         });
-        entry.name.clone_from(&workspace.name);
+        entry.name.clone_from(&place.name);
         change(&mut entry);
         if known.as_ref() == Some(&entry) {
             return Ok(false);
@@ -105,21 +116,39 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn read(
-        &self,
-        agent: &Agent,
-        workspace: &Workspace,
-        conversation: &str,
-        parts: Vec<Part>,
-        now: Millis,
-    ) -> Result<bool, Failure> {
-        self.change(agent, workspace, |entry| {
-            entry.read = now;
-            // Somebody may have deleted the conversation, and that does not make it free.
-            if !parts.is_empty() {
-                entry.set_parts(conversation, parts);
-            }
-        })
+    /// Notes that an agent does not have to be read again before it does something.
+    pub fn was_read(&self, agent: &AgentId, now: Millis) {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(agent.clone(), now);
+    }
+
+    /// The conversations to read for an agent: also the one it has left since the last time.
+    pub fn conversations(&self, agent: &Agent) -> Vec<String> {
+        let last = self.entries().get(&agent.id).and_then(|entry| Some(entry.talks.last()?.conversation.clone()));
+        let last = last.filter(|last| Some(last) != agent.conversation.as_ref());
+        last.into_iter().chain(agent.conversation.clone()).collect()
+    }
+
+    /// Which part of a conversation is this agent's own.
+    pub fn share(&self, agent: &Agent, conversation: &str) -> Share {
+        ledger::share_of(self.entries().values(), &agent.id, agent.started_at, agent.ended_at, conversation)
+    }
+
+    pub fn has_seen(&self, agent: &AgentId, conversation: &str, seen: u64) -> bool {
+        let entries = self.entries();
+        entries.get(agent).and_then(|entry| entry.talk(conversation)).is_some_and(|talk| talk.seen == seen)
+    }
+
+    /// The worktree an agent was in when something was noted for the last time.
+    pub fn place(&self, agent: &AgentId) -> Option<Place> {
+        let entry = self.entries().get(agent).cloned()?;
+        Some(Place { project: entry.project, workspace: entry.workspace, name: entry.name })
+    }
+
+    pub fn note(&self, agent: &Agent, place: &Place, talk: Talk) -> Result<bool, Failure> {
+        if talk.parts.is_empty() && self.entries().get(&agent.id).is_none_or(|entry| entry.talks.is_empty()) {
+            return Ok(false);
+        }
+        self.change(agent, place, |entry| entry.set_talk(talk))
     }
 
     /// Takes note of finished checks.

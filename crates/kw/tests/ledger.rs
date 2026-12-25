@@ -82,6 +82,28 @@ fn given_agent_in_a_subfolder_when_its_work_fails_the_check_and_is_reviewed_then
 }
 
 #[test]
+fn given_failed_check_after_an_edit_of_the_user_when_asking_then_it_does_not_count_for_the_agent() {
+    // Given
+    let world = world();
+    world.kw("app", &["check", "set", "false"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let terminal = world.id(WEB, &["agent", "start", "claude", "mend it"]);
+    until_kept(&world, 1);
+    std::fs::write(world.path("go-1"), "1\n").unwrap();
+    world.until_shown(&terminal, "finished 1");
+    until_kept(&world, 2);
+    until_told(&world, "score", "Claude Code  1 work  never checked  never reviewed");
+
+    // When
+    std::fs::write(world.path(WEB).join("mine.txt"), "mine\n").unwrap();
+    world.run(WEB, &["check", "run"]);
+
+    // Then
+    let score = world.kw("app", &["score"]);
+    assert!(score.starts_with("Claude Code  1 work  never checked  never reviewed\n"), "{score}");
+}
+
+#[test]
 fn given_worker_when_it_works_on_its_task_then_the_task_has_a_price() {
     // Given
     let world = world();

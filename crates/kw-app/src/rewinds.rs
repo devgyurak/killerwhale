@@ -35,6 +35,15 @@ pub struct Rewinds {
     working: Mutex<()>,
 }
 
+/// What an agent has done in a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turned {
+    /// Added or deleted.
+    pub lines: u32,
+    /// The files after it, as git calls them.
+    pub tree: String,
+}
+
 /// What somebody has done to an agent's work by going back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewound {
@@ -124,8 +133,7 @@ impl Rewinds {
         turned
     }
 
-    /// Keeps the files as they are now. Tells how many lines are different from the last checkpoint after a turn, and none
-    /// when nobody can tell.
+    /// Keeps the files as they are now. Tells what a turn that is over has changed, if anything.
     pub fn save(
         &self,
         workspace: &WorkspaceId,
@@ -133,17 +141,18 @@ impl Rewinds {
         moment: Moment,
         agent: Option<AgentKind>,
         now: Millis,
-    ) -> Result<u32, Failure> {
+    ) -> Result<Option<Turned>, Failure> {
         let _one = self.one_at_a_time();
         if !self.is_on() {
-            return Ok(0);
+            return Ok(None);
         }
         let before = self.history(workspace).checkpoints.last().cloned();
         let (number, saved) = self.keep(workspace, path, moment, agent, now)?;
         let before = before.filter(|before| moment == Moment::After && before.number != number);
-        let Some(before) = before else { return Ok(0) };
+        let Some(before) = before else { return Ok(None) };
         let stores = [before.batch(), number / BATCH].map(|batch| self.folder(workspace, batch));
-        Ok(self.git.lines(path, [&stores[0], &stores[1]], &before.saved.tree, &saved.tree)?)
+        let lines = self.git.lines(path, [&stores[0], &stores[1]], &before.saved.tree, &saved.tree)?;
+        Ok(Some(Turned { lines, tree: saved.tree }))
     }
 
     /// The number of the checkpoint that has the files as they are now, a new one if need be.

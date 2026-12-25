@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -417,7 +418,9 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
-            let installed = Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user() }.installed();
+            let installed =
+                Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: OnceLock::default() }
+                    .installed();
             installed.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect()
         }
         None => Hooks::SUPPORTED.to_vec(),

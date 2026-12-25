@@ -69,6 +69,8 @@ impl Tokens {
 pub struct Spend {
     /// The same answer has the same one, also in a copy of the conversation.
     pub key: Option<String>,
+    /// The request of the user it belongs to, where a copy of the conversation keeps that but not the times.
+    pub turn: Option<String>,
     pub at: Option<Millis>,
     pub model: Option<String>,
     pub tokens: Tokens,
@@ -347,7 +349,7 @@ impl Reader {
         let tokens = Tokens { input: input - cached, cached, output, ..Tokens::default() };
         let turn = self.turn.clone().filter(|_| total.is_some()).or_else(|| at.map(|at| at.to_string()));
         let key = turn.map(|turn| format!("{turn} {total:?} {last:?}"));
-        Some(Record::Spent(Spend { key, at, model, tokens, micros: None, mode: Mode::Usual }))
+        Some(Record::Spent(Spend { key, turn: self.turn.clone(), at, model, tokens, micros: None, mode: Mode::Usual }))
     }
 
     fn pi(&mut self, record: &Value) -> Vec<Record> {
@@ -370,6 +372,7 @@ impl Reader {
                 };
                 let spend = Spend {
                     key: text(record, "/id").map(str::to_owned),
+                    turn: None,
                     at: time(record).or_else(|| time(message)),
                     model: text(message, "/model").map(str::to_owned).or_else(|| self.model.clone()),
                     tokens,
@@ -407,6 +410,7 @@ impl Reader {
                     let key = Some(format!("{one} {model}"));
                     Record::Spent(Spend {
                         key,
+                        turn: None,
                         at: time(record),
                         model: Some(model.clone()),
                         tokens,
@@ -462,7 +466,7 @@ fn claude(record: &Value) -> Vec<Record> {
             };
             let model = text(message, "/model").map(str::to_owned);
             let mode = if text(usage, "/speed") == Some("fast") { Mode::Fast } else { Mode::Usual };
-            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None, mode });
+            let spend = Record::Spent(Spend { key, turn: None, at: time(record), model, tokens, micros: None, mode });
             // What a subagent says is not said to the user.
             let words = blocks(message.get("content").filter(|_| !is("isSidechain")), &["text"]);
             said(None, &words).into_iter().chain([spend]).collect()
@@ -487,7 +491,15 @@ fn gemini(record: &Value) -> Vec<Record> {
             };
             let model = text(record, "/model").map(str::to_owned);
             let key = id.map(str::to_owned);
-            let spend = Record::Spent(Spend { key, at: time(record), model, tokens, micros: None, mode: Mode::Usual });
+            let spend = Record::Spent(Spend {
+                key,
+                turn: None,
+                at: time(record),
+                model,
+                tokens,
+                micros: None,
+                mode: Mode::Usual,
+            });
             said(id, &words).into_iter().chain([spend]).collect()
         }
         _ => Vec::new(),
@@ -524,6 +536,7 @@ fn opencode(record: &Value) -> Vec<Record> {
             let model = ["/modelID", "/modelId", "/model/id", "/model/modelID"];
             let spend = Spend {
                 key: text(record, "/id").map(str::to_owned),
+                turn: None,
                 at: record.get("time").and_then(Value::as_u64),
                 model: model.iter().find_map(|path| text(data, path)).map(str::to_owned),
                 tokens,
@@ -702,7 +715,15 @@ mod tests {
         let (key, model) = (Some("m:r".to_owned()), Some("claude-x".to_owned()));
         assert_eq!(
             records,
-            [Record::Spent(Spend { key, at: Some(1_798_192_800_123), model, tokens, micros: None, mode: Mode::Usual })]
+            [Record::Spent(Spend {
+                key,
+                turn: None,
+                at: Some(1_798_192_800_123),
+                model,
+                tokens,
+                micros: None,
+                mode: Mode::Usual
+            })]
         );
     }
 
@@ -717,8 +738,15 @@ mod tests {
 
         // Then
         let tokens = Tokens { input: 5, cached: 7, written: 8, written_long: 0, output: 6 };
-        let spend =
-            Spend { key: None, at: None, model: Some("m".into()), tokens, micros: Some(12_500), mode: Mode::Usual };
+        let spend = Spend {
+            key: None,
+            turn: None,
+            at: None,
+            model: Some("m".into()),
+            tokens,
+            micros: Some(12_500),
+            mode: Mode::Usual,
+        };
         assert_eq!(records, [Record::Spent(spend)]);
     }
 

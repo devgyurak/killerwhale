@@ -1,8 +1,9 @@
 //! Which agents are installed, and how to start them so that they report to us.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use kw_app::ports::AgentPrograms;
@@ -32,9 +33,17 @@ pub struct Programs {
     /// Data folder of killerwhale.
     pub home: PathBuf,
     pub shell: LoginShell,
+    /// What the user has set for their terminals, once somebody had to ask.
+    pub theirs: OnceLock<HashMap<OsString, OsString>>,
 }
 
 impl Programs {
+    /// An application does not get what the user has set for their terminals. To ask starts a shell, so it is done once.
+    fn theirs(&self) -> impl Fn(&str) -> Option<OsString> + '_ {
+        let theirs = self.theirs.get_or_init(|| self.shell.variables().unwrap_or_default().into_iter().collect());
+        |name| theirs.get(OsStr::new(name)).cloned()
+    }
+
     fn is_in_a_usual_folder(&self, program: &str) -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let known = FOLDERS.iter().map(PathBuf::from);
@@ -118,13 +127,15 @@ impl AgentPrograms for Programs {
     ) -> Result<bool, String> {
         let home = self.shell.home();
         let own = |name: &str| std::env::var_os(name);
-        if transcripts::read(&Folders { home, variable: &own }, kind, conversation, whole, each)? {
-            return Ok(true);
-        }
-        // An application does not get what the user has set for their terminals. To ask takes a moment.
-        let theirs: HashMap<_, _> = self.shell.variables().unwrap_or_default().into_iter().collect();
-        let variable = |name: &str| theirs.get(OsStr::new(name)).cloned();
-        transcripts::read(&Folders { home, variable: &variable }, kind, conversation, whole, each)
+        Ok(transcripts::read(&Folders { home, variable: &own }, kind, conversation, whole, each)?
+            || transcripts::read(&Folders { home, variable: &self.theirs() }, kind, conversation, whole, each)?)
+    }
+
+    fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64> {
+        let home = self.shell.home();
+        let own = |name: &str| std::env::var_os(name);
+        transcripts::state(&Folders { home, variable: &own }, kind, conversation)
+            .or_else(|| transcripts::state(&Folders { home, variable: &self.theirs() }, kind, conversation))
     }
 
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {

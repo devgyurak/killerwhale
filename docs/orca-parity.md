@@ -174,7 +174,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
 | Agents that go on by themselves when a usage limit is over | User decision. `kw limits --resume on\|off`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
 | Another agent or model goes on in the middle of a conversation | User decision. `kw agent replace`, and "Continue with another agent" | done; formats of transcripts not checked with all real agents |
-| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex taken from Orca |
+| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
