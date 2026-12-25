@@ -10,12 +10,13 @@ use support::World;
 const WEB: &str = "app/packages/web";
 /// Has answered one request, and writes that down as the real one does.
 const CLAUDE: &str = r#"#!/bin/sh
+# The daemon asks it for its limits, too.
+case "$*" in *--settings*) ;; *) exit 1 ;; esac
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
-# It is also asked for its limits, with other arguments.
 printf '%s\n' "$@" >> "$HOME/claude.txt"
 mkdir -p "$HOME/.claude/projects/web"
 if [ -e "$HOME/silent" ]; then notes=/dev/null; else notes="$HOME/.claude/projects/web/talk-1.jsonl"; fi
-cat > "$notes" <<'END'
+cat >> "$notes" <<'END'
 {"type":"user","message":{"content":"mend the $(login) 'now'"}}
 {"type":"assistant","message":{"id":"1","model":"m","content":[{"type":"text","text":"The redirect is wrong."}]}}
 END

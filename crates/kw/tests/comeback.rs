@@ -12,6 +12,8 @@ use support::World;
 const WEB: &str = "app/packages/web";
 /// Is stopped by a limit that ends some seconds later, and may ask what to do about it.
 const AGENT: &str = r#"#!/bin/sh
+# The daemon asks it for its limits, too.
+case "$*" in *--settings*) ;; *) exit 1 ;; esac
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"p","error":"rate_limit"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 printf '{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":%s}}}' "$(($(date +%s) + 8))" | "$KILLERWHALE_CLI" statusline >/dev/null
