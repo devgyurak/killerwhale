@@ -219,6 +219,21 @@ fn given_canvas_that_only_hears_keys_when_typing_then_every_character_arrives_an
 }
 
 #[test]
+fn given_cell_that_is_edited_until_it_loses_the_focus_when_typing_then_the_editing_goes_on() {
+    // Given
+    let mut bench = bench("cells");
+    bench.until(|bench| bench.look(Look::default()).tree.contains("label editing"));
+
+    // When
+    let typed = bench.try_to(Act::Type { element: None, text: "Ada".to_owned() }, false).unwrap();
+    let ended = bench.try_to(Act::Press { key: "Return".to_owned(), allow_system: false }, false).unwrap();
+
+    // Then
+    assert!(typed.tree.contains("label editing"), "{}", typed.tree);
+    assert!(ended.tree.contains("label wrote Ada"), "{}", ended.tree);
+}
+
+#[test]
 fn given_place_in_the_window_when_clicking_with_consent_then_it_arrives_there_and_the_pointer_goes_back() {
     // Given
     let mut bench = bench("gtk3");

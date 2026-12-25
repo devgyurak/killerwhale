@@ -477,10 +477,17 @@ impl Desktop for Linux {
             sleep(PASTE_TIME);
         }
         // Whoever has copied something meanwhile wants to keep that.
-        let is_ours = clipboard::text().is_ok_and(|now| now == text);
-        let back = if is_ours { clipboard::write(before.as_deref().unwrap_or_default()) } else { Ok(()) };
-        sent?;
-        back.map_err(Refusal::after_input)
+        let back = clipboard::holds(text)
+            .and_then(|is_ours| if is_ours { clipboard::write(before.as_deref().unwrap_or_default()) } else { Ok(()) });
+        let message = "what was on the clipboard before could not be put back";
+        match (sent, back) {
+            (sent, Ok(())) => sent,
+            (Ok(()), Err(_)) => {
+                let message = format!("the keys for pasting were sent, but {message}");
+                Err(Refusal::new(Code::UnsupportedCapability, message).after_input())
+            }
+            (Err(why), Err(_)) => Err(Refusal { message: format!("{}; {message}", why.message), ..why }),
+        }
     }
 
     fn picture(&self, window: &Window, wish: PictureWish, file: &Path) -> Result<Picture, Refusal> {

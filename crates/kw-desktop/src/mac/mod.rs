@@ -202,7 +202,7 @@ impl Desktop for Mac {
             keyboard: true,
             clipboard: true,
             notes: vec![
-                "Keys reach the main window of an app that is not in front. The pointer needs --restore-window."
+                "Keys reach the window with the focus of an app that is not in front. The pointer needs --restore-window."
                     .to_owned(),
             ],
         }

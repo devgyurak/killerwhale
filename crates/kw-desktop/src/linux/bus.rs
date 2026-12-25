@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use kw_core::computer::{Code, Rect, Refusal};
+use kw_core::computer::{Code, Rect, Refusal, plain};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zbus::blocking::Connection;
@@ -226,7 +226,7 @@ impl Bus {
     pub(super) fn actions(&self, of: &Element) -> Vec<String> {
         let actions: Result<Vec<(String, String, String)>, _> = self.call(of, "Action", "GetActions", &());
         // An element without actions is as good as one that does not tell them.
-        actions.unwrap_or_default().into_iter().map(|(name, ..)| name.to_lowercase()).collect()
+        actions.unwrap_or_default().into_iter().map(|(name, ..)| plain(&name.to_lowercase())).collect()
     }
 
     pub(super) fn act(&self, of: &Element, number: usize) -> Result<bool, Refusal> {
@@ -275,7 +275,7 @@ impl Bus {
     }
 
     pub(super) fn number(&self, of: &Element, name: &'static str) -> Option<f64> {
-        f64::try_from(self.property(of, "Value", name).ok()?).ok()
+        f64::try_from(self.property(of, "Value", name).ok()?).ok().filter(|number| number.is_finite())
     }
 
     pub(super) fn set_number(&self, of: &Element, number: f64) -> Result<(), Refusal> {

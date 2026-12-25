@@ -200,11 +200,15 @@ pub(super) fn read(known: &mut Known, root: &Element, limits: Limits) -> Result<
         let number = known.number(&element);
         let (mut node, children) = match read_one(&element, number, depth) {
             Ok(read) => read,
-            // The others would not answer either, each after its time.
-            Err(why) if why.code == Code::ActionTimeout => return Err(why),
-            // One that has gone meanwhile is no reason to tell nothing about the others.
-            Err(_) if parent.is_some() => continue,
-            Err(why) => return Err(why),
+            Err(why) => {
+                let Some(parent) = parent else { return Err(why) };
+                // The others may still answer, as long as there is time for all of them. One that has gone meanwhile is
+                // not missing.
+                if why.code == Code::ActionTimeout {
+                    nodes[parent].unread += 1;
+                }
+                continue;
+            }
         };
         node.is_in_page = parent.is_some_and(|parent| nodes[parent].is_in_page || nodes[parent].kind == Kind::WebArea);
         if let Some(value) = &mut node.value

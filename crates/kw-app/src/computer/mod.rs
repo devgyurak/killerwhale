@@ -169,22 +169,25 @@ impl<D: Desktop> Computer<D> {
         };
         found.ok_or_else(|| {
             if has_any {
-                Refusal::new(Code::WindowStale, format!("{} no longer has that window", app.name))
+                Refusal::new(Code::WindowStale, format!("{} no longer has that window", plain(&app.name)))
             } else {
-                Refusal::new(Code::WindowNotFound, format!("{} has no window", app.name))
+                Refusal::new(Code::WindowNotFound, format!("{} has no window", plain(&app.name)))
             }
         })
     }
 
     /// With a scope, only the window that it has read last will do, unless the target names one: another one can have
-    /// come up in between.
+    /// come up in between, or another one was named then.
     fn aim(&self, scope: Option<&str>, target: &Target, look: &Look) -> Result<Aimed, Refusal> {
         let (app, windows) = self.windows_of(&target.app)?;
         let window = Self::choose(&app, windows, target.window)?;
         let last = self.snapshots.iter().rev().find(|known| scope == Some(&*known.scope) && known.pid == app.pid);
         if target.window.is_none() && last.is_some_and(|last| last.window != name_of(&window)) {
-            let message =
-                format!("another window of {} has come up since the last snapshot; run get-app-state again", app.name);
+            let message = format!(
+                "the last snapshot is of another window of {} than the one this would act on; name the window with \
+                 --window-id or --window-index, or run get-app-state again",
+                plain(&app.name)
+            );
             return Err(Refusal::new(Code::WindowStale, message));
         }
         if !look.restore {
@@ -202,19 +205,27 @@ impl<D: Desktop> Computer<D> {
         self.snapshots.iter().position(is_it)
     }
 
+    /// The last one tells which window was read last, so one that was not read again keeps its place.
+    fn put_back(&mut self, place: Option<usize>, snapshot: Option<Snapshot>) {
+        if let (Some(place), Some(snapshot)) = (place, snapshot) {
+            self.snapshots.insert(place, snapshot);
+        }
+    }
+
     /// Reads the window and remembers it. The tree that is told may be shorter than the one that is remembered.
     fn observe(&mut self, scope: &str, aimed: Aimed, look: &Look, may_differ: bool) -> Result<State, Refusal> {
         let Aimed { app, window, .. } = aimed;
         let now = self.clock.now();
         self.snapshots.retain(|known| now.saturating_sub(known.at) <= LONGEST_SNAPSHOT);
         let choice = name_of(&window);
-        let mut before = self.position(scope, app.pid, choice).map(|at| self.snapshots.remove(at));
+        let place = self.position(scope, app.pid, choice);
+        let mut before = place.map(|at| self.snapshots.remove(at));
 
         let root = match look.element {
             Some(index) => {
                 let known = before.as_ref().and_then(|before| before.get(index)).map(|line| line.node.element);
                 let Some(element) = known else {
-                    self.snapshots.extend(before);
+                    self.put_back(place, before);
                     return Err(not_in_snapshot(index));
                 };
                 Some(element)
@@ -224,7 +235,7 @@ impl<D: Desktop> Computer<D> {
         let reading = match self.desktop.read(app.pid, &window, root, LIMITS) {
             Ok(reading) => reading,
             Err(why) => {
-                self.snapshots.extend(before);
+                self.put_back(place, before);
                 return Err(why);
             }
         };

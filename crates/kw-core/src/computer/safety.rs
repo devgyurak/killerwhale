@@ -34,7 +34,7 @@ pub fn check_app<'a>(
     if is_blocked {
         return Err(Refusal::new(
             Code::AppBlocked,
-            format!("computer use does not operate {name}, which keeps secrets"),
+            format!("computer use does not operate {}, which keeps secrets", super::plain(name)),
         ));
     }
     Ok(())

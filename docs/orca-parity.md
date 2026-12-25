@@ -45,8 +45,9 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A picture on X11 is refused when another window covers it and there is no compositor; Orca shows the other window | The other window may show what nobody asked for |
 | Clicking a text field on Linux needs the pointer; Orca runs its first action, which in GTK is the same as Return | It would send a form that is not finished. The action is listed as `activate` and can be asked for |
 | `paste-text` is refused on Linux when the clipboard holds anything besides plain text, such as a formatted copy from a browser; Orca loses it | Rule 2 in `AGENTS.md` |
-| An index is refused when another window of the application has come up since and the agent names none; Orca looks it up in the new window | The same number would be another element |
+| An index without a window is refused when the window it would act on is not the one the agent has read last; Orca looks it up in the new window | The same number would be another element |
 | The pointer is refused where another program's panel or dialog lies over the window, at both ends of a drag | A click must not reach a question of the system |
+| The helper obeys whichever program of the user has started it; Orca checks who is at the other end | It speaks only with its parent, through pipes. Checking the other end needs a stable signing identity. See `docs/architecture.md#open-decisions` |
 | `kw computer permissions` only tells what is allowed, and `--request` lets the system ask | A command that looks must not open windows |
 | Worktrees that somebody else made are always shown; Orca hides them until the user asks for them | Agents make worktrees themselves, and what runs in one would be out of sight |
 | A worktree whose folder is gone stays in the window while a terminal, unsaved text, or notes are left in it; Orca removes the row and ends its terminals | A disk may only be unmounted |

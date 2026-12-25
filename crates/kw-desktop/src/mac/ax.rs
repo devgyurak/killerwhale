@@ -105,7 +105,7 @@ fn value(of: &CFType) -> Option<Value> {
     if let Some(text) = of.downcast_ref::<CFString>() {
         Some(Value::Text(text.to_string()))
     } else if let Some(number) = of.downcast_ref::<CFNumber>() {
-        number.as_f64().map(Value::Number)
+        number.as_f64().filter(|number| number.is_finite()).map(Value::Number)
     } else if let Some(switch) = of.downcast_ref::<CFBoolean>() {
         Some(Value::Switch(switch.as_bool()))
     } else if let Some(list) = of.downcast_ref::<CFArray>() {

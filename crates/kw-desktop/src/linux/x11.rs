@@ -295,7 +295,11 @@ impl X11 {
     /// A menu, a locked screen, or a question for a password takes all keys, whichever window is in front.
     fn check_keyboard(&self) -> Result<(), Refusal> {
         let now = x11rb::CURRENT_TIME;
-        let grab = self.server.grab_keyboard(false, self.root, now, GrabMode::ASYNC, GrabMode::ASYNC);
+        // Taking the keyboard for another window would tell this one that it has lost the focus, and some fields end
+        // when they do.
+        let focus = self.server.get_input_focus().map_err(failed)?.reply().map_err(failed)?.focus;
+        let window = if focus <= u32::from(InputFocus::POINTER_ROOT) { self.root } else { focus };
+        let grab = self.server.grab_keyboard(false, window, now, GrabMode::ASYNC, GrabMode::ASYNC);
         let status = grab.map_err(failed)?.reply().map_err(failed)?.status;
         if status != GrabStatus::SUCCESS {
             let message = "another program has taken the keyboard, such as a menu or a question for a password";

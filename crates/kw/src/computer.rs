@@ -463,7 +463,7 @@ fn outcome_line(outcome: &Outcome) -> String {
     };
     let moved = outcome.scrolled.map(|s| format!(" ({:.2} to {:.2})", s.before, s.after)).unwrap_or_default();
     let front = if outcome.delivery == Delivery::Foreground { "; the app is in front now" } else { "" };
-    format!("{} through {way}, {checked}{moved}{front}", outcome.action)
+    format!("{} through {way}, {checked}{moved}{front}", plain(&outcome.action))
 }
 
 fn picture_line(picture: &Pictured) -> String {

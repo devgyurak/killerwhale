@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kw_app::computer::Gesture;
 use kw_core::computer::keys::{Chord, Key, Modifier};
@@ -31,6 +31,8 @@ const KEY_PACE: Duration = Duration::from_millis(4);
 const LONGEST_PIECE: usize = 20;
 /// So many keys take 20 seconds. The helper is ended after a minute, and nobody would know how much was typed.
 const MOST_PIECES: usize = 2500;
+/// A busy system may take longer than that for them.
+const LONGEST_TYPING: Duration = Duration::from_secs(30);
 /// After so many, the window is looked at again.
 const LOOK_EVERY: usize = 10;
 /// Until an application has read the clipboard after the keys for it.
@@ -195,9 +197,16 @@ pub(super) fn text(pid: u32, text: &str, check: impl Fn() -> Result<(), Refusal>
         let message = "this text takes too long to type; use paste-text or type into an element";
         return Err(Refusal::new(Code::InvalidArgument, message));
     }
+    let start = Instant::now();
     let mut has_sent = false;
     for (number, piece) in pieces.into_iter().enumerate() {
-        let checked = if number > 0 && number % LOOK_EVERY == 0 { check() } else { Ok(()) };
+        let checked = if start.elapsed() > LONGEST_TYPING {
+            Err(Refusal::new(Code::ActionTimeout, "typing took too long, so only a part of the text was typed"))
+        } else if number > 0 && number % LOOK_EVERY == 0 {
+            check()
+        } else {
+            Ok(())
+        };
         let done = checked.and_then(|()| match piece {
             "\n" => send_key(pid, RETURN, &BTreeSet::new()),
             "\t" => send_key(pid, TAB, &BTreeSet::new()),

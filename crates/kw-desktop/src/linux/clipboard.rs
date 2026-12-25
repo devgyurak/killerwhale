@@ -18,8 +18,28 @@ const TEXTS: &[&str] = &[
     "text/plain;charset=utf-8",
     "text/plain;charset=UTF-8",
 ];
-/// These say nothing about the content. The last one is what GTK offers with every text for use inside of a program.
-const ABOUT: &[&str] = &["TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "GTK_TEXT_BUFFER_CONTENTS"];
+/// These say nothing about the content, and most are from the conventions for X clients (ICCCM). The last one is what GTK
+/// offers with every text for use inside of a program.
+const ABOUT: &[&str] = &[
+    "TARGETS",
+    "TIMESTAMP",
+    "MULTIPLE",
+    "SAVE_TARGETS",
+    "DELETE",
+    "INSERT_SELECTION",
+    "INSERT_PROPERTY",
+    "LENGTH",
+    "HOSTNAME",
+    "HOST_NAME",
+    "USER",
+    "CLASS",
+    "NAME",
+    "CLIENT_WINDOW",
+    "OWNER_OS",
+    "PROCESS",
+    "TASK",
+    "GTK_TEXT_BUFFER_CONTENTS",
+];
 /// Whoever holds the clipboard may hang, and `xclip` waits for it.
 const PATIENCE: Duration = Duration::from_secs(2);
 const LOOK_EVERY: Duration = Duration::from_millis(5);
@@ -89,10 +109,19 @@ fn check(kinds: &str) -> Result<(), Refusal> {
     Err(Refusal::new(Code::UnsupportedCapability, message))
 }
 
+fn read_text() -> Result<String, Refusal> {
+    read("UTF8_STRING").or_else(|_| read("STRING"))
+}
+
 /// The text that somebody has copied.
 pub(super) fn text() -> Result<String, Refusal> {
     check(&read("TARGETS")?)?;
-    read("UTF8_STRING").or_else(|_| read("STRING"))
+    read_text()
+}
+
+/// Is this what the clipboard holds now? Anything but plain text is something else.
+pub(super) fn holds(text: &str) -> Result<bool, Refusal> {
+    Ok(check(&read("TARGETS")?).is_ok() && read_text()? == text)
 }
 
 pub(super) fn write(text: &str) -> Result<(), Refusal> {
@@ -117,6 +146,10 @@ mod tests {
     #[rstest]
     #[case::text("TARGETS\nTIMESTAMP\nUTF8_STRING\nSTRING\n", true)]
     #[case::text_of_gtk("TIMESTAMP\nTARGETS\nMULTIPLE\nSAVE_TARGETS\nUTF8_STRING\nGTK_TEXT_BUFFER_CONTENTS\n", true)]
+    #[case::text_of_an_old_program(
+        "TARGETS\nTIMESTAMP\nLENGTH\nDELETE\nHOSTNAME\nUSER\nCLASS\nNAME\nCLIENT_WINDOW\nSTRING\n",
+        true
+    )]
     #[case::picture("TARGETS\nimage/png\n", false)]
     #[case::formatted_text("TARGETS\nUTF8_STRING\ntext/html\n", false)]
     #[case::nothing_told("TARGETS\n", false)]

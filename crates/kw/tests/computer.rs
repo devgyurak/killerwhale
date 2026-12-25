@@ -65,6 +65,24 @@ fn given_key_that_ends_an_app_when_pressing_it_then_it_is_refused_with_next_step
     assert!(refusal["next_steps"][0].as_str().unwrap().contains("Do not retry"), "{refusal}");
 }
 
+/// The process has no other way to tell what is wrong than in an answer.
+#[test]
+fn given_link_in_the_place_of_the_pictures_when_asking_then_the_answer_says_what_is_wrong() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("elsewhere")).unwrap();
+    std::fs::create_dir_all(world.path("kw")).unwrap();
+    std::os::unix::fs::symlink(world.path("elsewhere"), world.path("kw/computer")).unwrap();
+
+    // When
+    let output = world.run("app", &["--json", "computer", "capabilities"]);
+
+    // Then
+    let refusal: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!((&refusal["code"], &refusal["may_have_happened"]), (&"unsupported_capability".into(), &false.into()));
+    assert!(refusal["message"].as_str().unwrap().contains("it is a link"), "{refusal}");
+}
+
 #[test]
 fn given_agent_that_does_not_know_the_commands_when_it_asks_for_the_guide_then_it_is_told_not_to_take_the_screen() {
     // Given

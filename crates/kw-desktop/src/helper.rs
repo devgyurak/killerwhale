@@ -149,20 +149,19 @@ fn is_picture(name: &OsStr) -> bool {
     name.is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// Makes the folder for pictures, readable for the user only, and removes old ones. A folder with anything else in it is
-/// not ours, and stays as it is.
+/// Makes the folder for pictures, readable for the user only, and removes old ones. Files of others in it stay, and so
+/// does who can read them. Each picture is readable for the user only in any case.
 fn prepare(folder: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     if !fs::symlink_metadata(folder)?.is_dir() {
-        return Err(std::io::Error::other("the folder for pictures is a link"));
+        return Err(std::io::Error::other("it is a link"));
     }
     let entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
     // Such as those the Finder leaves everywhere.
     let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
-    if !entries.iter().map(fs::DirEntry::file_name).all(|name| is_picture(&name) || is_hidden(&name)) {
-        return Err(std::io::Error::other("the folder for pictures has other files in it"));
+    if entries.iter().map(fs::DirEntry::file_name).all(|name| is_picture(&name) || is_hidden(&name)) {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     }
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     let now = SystemTime::now();
     for entry in entries {
         let modified = entry.metadata().ok().filter(fs::Metadata::is_file).and_then(|data| data.modified().ok());
@@ -177,7 +176,11 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
 
 /// Answers questions until nobody asks any more. Must run on the main thread, which macOS tells about applications.
 pub fn serve<D: Desktop>(desktop: D, clock: Arc<dyn Clock>, ids: Arc<dyn Ids>, folder: &Path) -> std::io::Result<()> {
-    prepare(folder)?;
+    // The daemon does not see what goes wrong here, except in an answer.
+    let unusable = prepare(folder).err().map(|why| {
+        let message = format!("computer use cannot keep its pictures in {}: {why}", folder.display());
+        Refusal::new(Code::UnsupportedCapability, message)
+    });
     let mut computer = Computer::new(desktop, clock, ids, folder.to_owned());
     let (asked, questions) = channel();
     std::thread::spawn(move || {
@@ -192,7 +195,10 @@ pub fn serve<D: Desktop>(desktop: D, clock: Arc<dyn Clock>, ids: Arc<dyn Ids>, f
     let mut output = std::io::stdout().lock();
     while let Ok(line) = questions.recv_timeout(IDLE) {
         let answer = match serde_json::from_slice::<Question<Ask>>(&line) {
-            Ok(question) => computer.answer(&question.scope, question.ask),
+            Ok(question) => match &unusable {
+                Some(why) => Err(why.clone()),
+                None => computer.answer(&question.scope, question.ask),
+            },
             Err(e) => Err(Refusal::new(Code::InvalidArgument, format!("not a question: {e}"))),
         };
         let mut answer = serde_json::to_vec(&answer)?;
@@ -247,17 +253,29 @@ mod tests {
     #[case::pictures_of_the_user("holiday.png")]
     #[case::long_name("0123456789abcdef0.jpg")]
     #[case::other_file("0123456789abcdef.txt")]
-    fn given_folder_of_somebody_else_when_preparing_then_it_is_refused_and_stays_as_it_is(#[case] name: &str) {
+    fn given_files_of_somebody_else_when_preparing_then_only_old_pictures_of_ours_go(#[case] name: &str) {
         // Given
         let folder = folder_with(&["0123456789abcdef.png", name]);
-        let before = state(folder.path());
 
         // When
-        let prepared = prepare(folder.path());
+        prepare(folder.path()).unwrap();
+
+        // Then
+        assert_eq!(state(folder.path()), (vec![name.to_owned()], 0o755));
+    }
+
+    #[test]
+    fn given_link_in_the_place_of_the_folder_when_preparing_then_nothing_behind_it_changes() {
+        // Given
+        let folder = folder_with(&["0123456789abcdef.png"]);
+        let place = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(folder.path(), place.path().join("computer")).unwrap();
+
+        // When
+        let prepared = prepare(&place.path().join("computer"));
 
         // Then
         assert!(prepared.is_err());
-        assert_eq!(state(folder.path()), before);
-        assert_eq!((before.0.len(), before.1), (2, 0o755));
+        assert_eq!(state(folder.path()), (vec!["0123456789abcdef.png".to_owned()], 0o755));
     }
 }

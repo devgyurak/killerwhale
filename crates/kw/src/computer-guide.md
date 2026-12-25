@@ -21,8 +21,8 @@ kw computer click --app <app> --element-index <n>
 2. `get-app-state` prints the elements with their indexes, and where the screenshot is. With several windows, use
    `list-windows` first and pass `--window-id` or `--window-index` every time.
 3. Act on an index. The answer shows what has changed, so read it before the next step. Indexes are only good for the
-   last state you have read of this window. When another window of the application has come up since, an action without
-   `--window-id` or `--window-index` is refused: read the state again.
+   last state you have read of this window. An action without `--window-id` or `--window-index` is
+   refused when it would act on another window than the one you have read last: name the window, or read the state again.
 
 In a large window `--query <text>` prints only what has the text. When elements are missing, read what they are in with
 `get-app-state --element-index <n>`.
@@ -66,10 +66,9 @@ wait for the user to agree. The same goes for `launch-app --activate` and `--all
 - macOS: keys go to the window that has the focus of its application, also in the background. The pointer needs the
   window in front.
 - Linux: elements work in the background, also under Wayland. Keys, pointer, and paste need X11 and the window in front,
-  except `Return` for a field with the focus, which is confirmed in the background as well.
+  except `Return` for a field with the focus, which is confirmed in the background as well. Screenshots need X11.
 - `paste-text` is refused when the clipboard holds more than text on Linux, because only text can be put back. macOS may
   ask the user whether killerwhale may read the clipboard.
-  Screenshots need X11.
 
 ## Screenshots
 

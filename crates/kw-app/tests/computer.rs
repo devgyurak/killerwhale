@@ -523,6 +523,8 @@ fn given_names_with_control_characters_when_looked_at_then_a_terminal_obeys_none
         world.apps[1].id = Some("org\u{7}".to_owned());
         world.node(2).role = "but\u{1b}ton".to_owned();
         world.node(2).actions = vec!["show\u{1b}[2J".to_owned()];
+        world.node(3).role = "text\nfield".to_owned();
+        world.node(3).actions = vec!["show\n9 button".to_owned()];
     });
     let notes = Target { app: format!("pid:{EDITOR}"), window: None };
 
@@ -532,6 +534,49 @@ fn given_names_with_control_characters_when_looked_at_then_a_terminal_obeys_none
     // Then
     let tree = state.unwrap().tree;
     assert!(tree.contains("show [2J") && !tree.contains(['\u{1b}', '\u{7}']), "{tree:?}");
+    assert!(tree.contains("show 9 button") && !tree.contains("\n9 button"), "{tree:?}");
+}
+
+#[test]
+fn given_names_with_control_characters_when_something_is_refused_then_the_refusal_has_none() {
+    // Given
+    let mut bench = Bench::with(|world| {
+        world.apps[1].name = "No\ntes".to_owned();
+        world.node(2).actions = vec!["show\nall".to_owned()];
+    });
+    let aim = |window| Target { app: format!("pid:{EDITOR}"), window };
+    let look = |window| Ask::State { target: aim(window), look: Look::default() };
+    let perform = Act::Perform { element: 1, action: "hide".to_owned() };
+    bench.computer.answer("agent", look(Some(WindowChoice::Id(1)))).unwrap();
+
+    // When
+    let gone = bench.computer.answer("agent", look(Some(WindowChoice::Id(9)))).unwrap_err();
+    let unknown = Ask::Act { target: aim(None), act: perform, look: Look::default() };
+    let unknown = bench.computer.answer("agent", unknown).unwrap_err();
+
+    // Then
+    assert_eq!(gone.message, "No tes no longer has that window");
+    assert_eq!(unknown.message, "element 1 has no action `hide`; it has: show all");
+}
+
+#[test]
+fn given_two_windows_when_looking_at_the_older_one_fails_then_the_other_one_is_still_the_last() {
+    // Given
+    let mut bench = Bench::new();
+    let look = |id, element| Ask::State {
+        target: Target { window: Some(WindowChoice::Id(id)), ..target() },
+        look: Look { element, ..Look::default() },
+    };
+    bench.computer.answer("agent", look(1, None)).unwrap();
+    bench.computer.answer("agent", look(2, None)).unwrap();
+    bench.computer.answer("agent", look(1, Some(99))).unwrap_err();
+
+    // When
+    let refusal = bench.act_in_front(click(1)).unwrap_err();
+
+    // Then
+    assert_eq!(refusal.code, Code::WindowStale);
+    assert!(refusal.message.contains("--window-id"), "{refusal}");
 }
 
 #[test]

@@ -7,7 +7,7 @@ use kw_core::computer::keys::{self, Chord, Key, Modifier, Platform};
 use kw_core::computer::tree::{Kind, Node};
 use kw_core::computer::{
     Act, Button, Code, Delivery, Direction, Doubt, Look, Outcome, Place, Point, Property, Rect, Refusal, Scrolled,
-    State, Target, Verification, Way,
+    State, Target, Verification, Way, plain,
 };
 
 use super::{Aim, Aimed, Computer, Desktop, FieldText, Gesture, LIMITS, Snapshot, name_of, not_in_snapshot};
@@ -334,7 +334,7 @@ impl<D: Desktop> Doing<'_, D> {
         let action = exact.or_else(|| node.actions.iter().find(|action| action.eq_ignore_ascii_case(wanted)));
         let Some(action) = action else {
             let known = if node.actions.is_empty() { "none".to_owned() } else { node.actions.join(", ") };
-            let message = format!("element {index} has no action `{wanted}`; it has: {known}");
+            let message = format!("element {index} has no action `{wanted}`; it has: {}", plain(&known));
             return Err(Refusal::new(Code::ActionNotSupported, message));
         };
         let before = self.look_of_app();
