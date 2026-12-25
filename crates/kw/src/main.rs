@@ -158,6 +158,9 @@ enum Command {
         /// Ask the agents now.
         #[arg(long)]
         refresh: bool,
+        /// Let agents go on by themselves when the limit that has stopped them is over, or not.
+        #[arg(long, value_name = "on|off", conflicts_with = "refresh")]
+        resume: Option<rewind::Keep>,
     },
     /// Keep the computer from falling asleep. Without an argument, tells what is set.
     Awake { when: Option<When> },
@@ -854,7 +857,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Ask { question, wait } => return app.ask_coordinator(question, wait),
         Command::Decision(command) => app.decision_command(command)?,
         Command::Computer(args) => return app.computer(args),
-        Command::Limits { refresh } => app.limits(refresh)?,
+        Command::Limits { refresh, resume } => app.limits(refresh, resume)?,
         Command::Awake { when } => app.awake(when)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,

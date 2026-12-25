@@ -15,6 +15,7 @@ use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
 use kw_app::checks::Checks;
+use kw_app::comebacks::Comebacks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
 use kw_app::radar::Radar;
@@ -104,6 +105,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let radar = Radar::open(git.clone(), store.clone());
     let checks = Checks::open(git.clone(), store.clone());
+    let comebacks = Comebacks::open(store.clone());
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
@@ -134,6 +136,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         radar,
         checks,
         rewinds,
+        comebacks,
         programs,
         computer,
         changes,
@@ -157,7 +160,7 @@ fn end(engine: &Engine, home: &Path) -> ! {
     kw_term::wait_for_terminations(END_TIMEOUT);
     engine.settle(SETTLE_TIMEOUT);
     // Copies of files of the user. What is still being written there goes at the next start.
-    let _ = std::fs::remove_dir_all(home.join(BENCH));
+    SystemGit::default().with_bench(home.join(BENCH)).clear_bench();
     std::process::exit(0);
 }
 
@@ -247,6 +250,7 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     std::thread::spawn(move || {
         loop {
             asking.follow_limits();
+            asking.follow_comebacks();
             std::thread::sleep(LOOK_INTERVAL);
         }
     });

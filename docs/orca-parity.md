@@ -172,6 +172,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Worktrees that would conflict, with what is not committed, and a line about it for the agents in them | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
+| Agents that go on by themselves when a usage limit is over | User decision. `kw limits --resume on\|off`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
 

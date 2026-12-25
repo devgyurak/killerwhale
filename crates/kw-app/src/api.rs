@@ -7,6 +7,7 @@ use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
 use kw_core::checkpoint::History;
 use kw_core::classes::{ClassAnswer, ClassQuery};
+use kw_core::comeback::Comeback;
 use kw_core::computer;
 use kw_core::evidence::{Card, CheckPlan};
 use kw_core::files::{Entry, Found, Search};
@@ -397,6 +398,10 @@ pub enum Request {
     ShowCheck {
         workspace: WorkspaceId,
     },
+    /// Whether agents go on by themselves when a usage limit is over. Only for the user.
+    TurnComebacks {
+        is_on: bool,
+    },
     /// Whether files are kept at the turns of agents. Off deletes what there is. Only for the user.
     KeepTurns {
         is_on: bool,
@@ -648,6 +653,11 @@ pub struct State {
     pub checks: Vec<Card>,
     #[serde(default)]
     pub plans: Vec<CheckPlan>,
+    /// Agents that a usage limit has stopped and that go on by themselves.
+    #[serde(default)]
+    pub comebacks: Vec<Comeback>,
+    #[serde(default)]
+    pub has_comebacks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

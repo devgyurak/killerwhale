@@ -272,6 +272,7 @@ mod tests {
             started_at: 0,
             ended_at: None,
             cut_off: false,
+            limited: None,
             crew,
         }
     }

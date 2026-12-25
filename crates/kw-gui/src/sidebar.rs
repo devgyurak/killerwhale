@@ -57,6 +57,15 @@ pub fn ago(since: Millis, now: Millis) -> String {
     }
 }
 
+/// The time until then, such as `2h`.
+fn left(at: Millis, now: Millis) -> String {
+    match at.saturating_sub(now).div_ceil(60_000) {
+        minutes @ 0..60 => format!("{}m", minutes.max(1)),
+        minutes @ 60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        minutes => format!("{}d {}h", minutes / 1440, minutes % 1440 / 60),
+    }
+}
+
 /// The states of several agents in one: whatever needs the user first.
 pub fn roll_up(states: impl IntoIterator<Item = NodeState>) -> Option<NodeState> {
     let order = |state: &NodeState| match state {
@@ -720,7 +729,17 @@ impl Shell {
         };
         let (kind, folder) = (agent.kind.label(), agent.cwd.display());
         let line = "The line below: the last half hour. Grey is work, orange is waiting for you.";
-        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{folder}\n{line}", doing(agent));
+        let comeback = store.state.comebacks.iter().find(|comeback| comeback.agent == agent.id);
+        let goes_on = comeback.map(|comeback| match &comeback.trouble {
+            Some(why) => ("should go on".to_owned(), format!("The usage limit is over, but {why}.\n")),
+            None => {
+                let left = left(comeback.at, now());
+                (format!("resumes in {left}"), format!("A usage limit was reached. It goes on by itself in {left}.\n"))
+            }
+        });
+        let (goes_on, reason) = goes_on.unzip();
+        let reason = reason.unwrap_or_default();
+        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{reason}{folder}\n{line}", doing(agent));
         let waits_for = match agent.status.activity {
             Activity::NeedsYou(Need::Permission) => Some("permission"),
             Activity::NeedsYou(Need::Question) => Some("question"),
@@ -767,6 +786,11 @@ impl Shell {
                 waits_for
                     .filter(|_| has_room)
                     .map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
+            )
+            .children(
+                goes_on
+                    .filter(|_| has_room)
+                    .map(|when| div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child(when)),
             )
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(

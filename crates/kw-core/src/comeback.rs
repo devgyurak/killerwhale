@@ -1,0 +1,103 @@
+//! Agents that a usage limit has stopped, and when they go on.
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{Activity, Agent, Outcome};
+use crate::id::AgentId;
+use crate::limits::Limits;
+use crate::project::Millis;
+
+/// Providers round what is used.
+const FULL: u8 = 99;
+/// Clocks differ, and the provider may be a little late.
+const GRACE: Millis = 60_000;
+/// Said to an agent whose limit is over. It begins like every line that comes from us.
+pub const GO_ON: &str = "[killerwhale] The usage limit has been reset. Continue with what you were doing.";
+
+/// An agent that goes on by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comeback {
+    pub agent: AgentId,
+    pub at: Millis,
+    /// Why it was not told when the time had come. It is tried again.
+    pub trouble: Option<String>,
+}
+
+/// Since when a usage limit keeps it from working. None when anything has happened after that.
+pub fn stopped_since(agent: &Agent) -> Option<Millis> {
+    let is_stopped = agent.is_alive() && agent.status.activity == Activity::Done(Outcome::Failed);
+    agent.limited.filter(|since| is_stopped && *since == agent.status.since)
+}
+
+/// When an agent that was stopped at `since` can go on. None when no limit is known to be used up: a provider that is only
+/// busy says the same.
+pub fn time_of(limits: &Limits, since: Millis) -> Option<Millis> {
+    let is_full = |is_of_model: bool| {
+        let full = limits.windows.iter().filter(move |window| window.used_percent >= FULL);
+        full.filter(move |window| window.model.is_some() == is_of_model).filter_map(|window| window.resets_at)
+    };
+    // The limit of a model stops only those that use it, and which one an agent uses is not known.
+    let end = is_full(false).filter(|at| *at > since).max().or_else(|| is_full(true).filter(|at| *at > since).max())?;
+    Some(end + GRACE)
+}
+
+/// Is there something on the screen that Enter would choose from? Agents ask in such lists whether to buy more usage.
+pub fn shows_choice(screen: &str) -> bool {
+    const SIGNS: &[&str] = &["esc to cancel", "enter to confirm", "enter to select", "stop and wait for limit"];
+    let screen = screen.to_lowercase();
+    SIGNS.iter().any(|sign| screen.contains(sign))
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    fn limits(windows: &[(u8, Option<Millis>, Option<&str>)]) -> Limits {
+        let window = |(used, resets_at, model): &(u8, Option<Millis>, Option<&str>)| json!({"minutes": 300, "used_percent": used, "resets_at": resets_at, "model": model});
+        let windows: Vec<_> = windows.iter().map(window).collect();
+        serde_json::from_value(json!({"kind": "claude", "windows": windows, "plan": null, "updated": 0})).unwrap()
+    }
+
+    #[rstest]
+    #[case::session(&[(100, Some(900), None), (40, Some(5000), None)], Some(60_900))]
+    #[case::session_and_week(&[(100, Some(900), None), (100, Some(5000), None)], Some(65_000))]
+    #[case::one_model(&[(60, Some(900), None), (100, Some(5000), Some("Fable"))], Some(65_000))]
+    #[case::model_may_be_another(&[(100, Some(900), None), (100, Some(5000), Some("Fable"))], Some(60_900))]
+    #[case::provider_is_busy(&[(60, Some(900), None)], None)]
+    #[case::was_over_before(&[(100, Some(50), None)], None)]
+    #[case::nobody_knows_when(&[(100, None, None)], None)]
+    fn given_limits_of_a_plan_when_an_agent_was_stopped_then_it_goes_on_after_the_last_that_is_used_up(
+        #[case] windows: &[(u8, Option<Millis>, Option<&str>)],
+        #[case] expected: Option<Millis>,
+    ) {
+        // Given
+        let limits = limits(windows);
+
+        // When
+        let at = time_of(&limits, 100);
+
+        // Then
+        assert_eq!(at, expected);
+    }
+
+    #[rstest]
+    #[case::menu("What do you want to do?\n > 1. Stop and wait for limit to reset\n   2. Add funds", true)]
+    #[case::any_list("  1. Yes\n  Enter to confirm \u{b7} Esc to cancel", true)]
+    #[case::notice("You've hit your session limit \u{b7} resets 3pm\n\n> ", false)]
+    fn given_screen_of_an_agent_when_it_asks_with_a_list_then_nothing_must_be_typed(
+        #[case] screen: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let screen = screen.to_owned();
+
+        // When
+        let is_choice = shows_choice(&screen);
+
+        // Then
+        assert_eq!(is_choice, expected);
+    }
+}

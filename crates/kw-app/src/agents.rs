@@ -505,6 +505,9 @@ impl Agents {
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
+        if report.is_limited {
+            agent.limited = Some(agent.status.since);
+        }
         if let Some(event) = report.crew {
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
         }
@@ -741,6 +744,7 @@ impl Agents {
             started_at: now,
             ended_at: None,
             cut_off: false,
+            limited: None,
             crew: Crew::default(),
         };
         let (mut table, workspace) = self.table_with_owner(&agent.cwd, owner);

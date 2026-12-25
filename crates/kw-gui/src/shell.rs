@@ -110,6 +110,7 @@ actions!(
         SaveAll,
         ToggleSaveAlone,
         ToggleServers,
+        ToggleComebacks,
         RestartServers,
         NextDecision,
         NextChoice,
@@ -1720,6 +1721,10 @@ impl Render for Shell {
                     store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
                     store.save(cx);
                 });
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleComebacks, _, cx| {
+                let is_on = !shell.store.read(cx).state.has_comebacks;
+                shell.ask(Request::TurnComebacks { is_on }, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleServers, _, cx| {
                 shell.store.update(cx, |store, cx| {

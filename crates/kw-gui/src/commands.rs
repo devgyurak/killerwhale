@@ -2,8 +2,9 @@
 
 use gpui::{Action, Context, Menu, MenuItem};
 use gpui_component::input::GoToDefinition;
-use kw_core::ui::{EditStyle, Ui};
+use kw_core::ui::EditStyle;
 
+use crate::store::Store;
 use crate::{editor, shell, terminal};
 
 /// The menu a command is in.
@@ -32,7 +33,20 @@ pub struct Command {
     pub name: &'static str,
     pub does: fn() -> Box<dyn Action>,
     /// For what can be on or off.
-    pub is_on: Option<fn(&EditStyle) -> bool>,
+    pub is_on: Option<fn(&Switches) -> bool>,
+}
+
+/// What can be on or off, some of it in the window and some in the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    pub edit: EditStyle,
+    pub has_comebacks: bool,
+}
+
+impl Switches {
+    pub fn of(store: &Store) -> Self {
+        Self { edit: store.ui.edit, has_comebacks: store.state.has_comebacks }
+    }
 }
 
 macro_rules! commands {
@@ -57,7 +71,7 @@ pub const COMMANDS: &[Command] = commands! {
     File: "Open file\u{2026}" => shell::OpenFileByName;
     File: "Save file" => editor::Save;
     File: "Save all files" => shell::SaveAll;
-    File: "Save files automatically" => shell::ToggleSaveAlone, on if |edit| edit.saves_alone;
+    File: "Save files automatically" => shell::ToggleSaveAlone, on if |on| on.edit.saves_alone;
     File: "Format file" => editor::FormatFile;
     File: "Add project\u{2026}" => shell::AddProject;
     File: "Remove project\u{2026}" => shell::RemoveProject;
@@ -70,7 +84,7 @@ pub const COMMANDS: &[Command] = commands! {
     View: "Search in all files" => shell::SearchFiles;
     View: "Changes" => shell::ToggleChanges;
     View: "Zoom the terminal, or show all again" => shell::Zoom;
-    View: "Wrap long lines in files" => editor::ToggleFileWrap, on if |edit| edit.wraps;
+    View: "Wrap long lines in files" => editor::ToggleFileWrap, on if |on| on.edit.wraps;
     View: "Larger letters in terminals" => terminal::Larger;
     View: "Smaller letters in terminals" => terminal::Smaller;
     View: "Usual size of letters in terminals" => terminal::UsualSize;
@@ -89,6 +103,7 @@ pub const COMMANDS: &[Command] = commands! {
     Agents: "Show all agents" => shell::ShowAgents;
     Agents: "Next agent that needs you" => shell::NextWaiting;
     Agents: "Answer the next question of a run" => shell::NextDecision;
+    Agents: "Let agents go on after a usage limit" => shell::ToggleComebacks, on if |on| on.has_comebacks;
     Changes: "Review changes" => shell::ReviewChanges;
     Changes: "Review the whole branch" => shell::ReviewBranch;
     Changes: "Merge order of the worktrees" => shell::ShowMerges;
@@ -97,17 +112,17 @@ pub const COMMANDS: &[Command] = commands! {
     Changes: "How to check the project\u{2026}" => shell::SetCheck;
     Changes: "Class diagram of the changes" => shell::ReviewClasses;
     App: "Set up killerwhale: default agent, look, first project\u{2026}" => shell::SetUp;
-    App: "Use language servers and linters" => shell::ToggleServers, on if |edit| edit.asks_servers;
+    App: "Use language servers and linters" => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App: "Restart language servers and linters" => shell::RestartServers;
     App: "Quit killerwhale" => shell::Quit;
 };
 
-pub fn menus(ui: &Ui) -> Vec<Menu> {
+pub fn menus(switches: Switches) -> Vec<Menu> {
     let item = |command: &Command| MenuItem::Action {
         name: command.name.into(),
         action: (command.does)(),
         os_action: None,
-        checked: command.is_on.is_some_and(|is_on| is_on(&ui.edit)),
+        checked: command.is_on.is_some_and(|is_on| is_on(&switches)),
         disabled: false,
     };
     let own = |place| COMMANDS.iter().filter(move |command| command.place == place).map(item);
@@ -117,14 +132,13 @@ pub fn menus(ui: &Ui) -> Vec<Menu> {
 impl shell::Shell {
     /// Keeps the menu bar of macOS as the settings are.
     pub(crate) fn follow_menus(&self, cx: &mut Context<Self>) {
-        cx.set_menus(menus(&self.store.read(cx).ui));
-        let mut last = self.store.read(cx).ui.edit;
+        let mut last = Switches::of(self.store.read(cx));
+        cx.set_menus(menus(last));
         cx.observe(&self.store, move |_, store, cx| {
-            let edit = store.read(cx).ui.edit;
-            if edit != last {
-                last = edit;
-                let menus = menus(&store.read(cx).ui);
-                cx.set_menus(menus);
+            let switches = Switches::of(store.read(cx));
+            if switches != last {
+                last = switches;
+                cx.set_menus(menus(switches));
             }
         })
         .detach();
@@ -138,10 +152,11 @@ mod tests {
     #[test]
     fn given_settings_that_are_on_when_making_the_menus_then_just_these_are_checked() {
         // Given
-        let ui = Ui { edit: EditStyle { wraps: false, saves_alone: true, asks_servers: true }, ..Ui::default() };
+        let edit = EditStyle { wraps: false, saves_alone: true, asks_servers: true };
+        let switches = Switches { edit, has_comebacks: true };
 
         // When
-        let menus = menus(&ui);
+        let menus = menus(switches);
 
         // Then
         let items = menus.into_iter().flat_map(|menu| menu.items);
@@ -149,7 +164,8 @@ mod tests {
             let MenuItem::Action { name, checked: true, .. } = item else { return None };
             Some(name.to_string())
         });
-        let expected = ["Use language servers and linters", "Save files automatically"];
+        let expected =
+            ["Use language servers and linters", "Save files automatically", "Let agents go on after a usage limit"];
         assert_eq!(checked.collect::<Vec<_>>(), expected);
     }
 }

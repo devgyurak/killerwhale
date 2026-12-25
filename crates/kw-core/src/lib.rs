@@ -6,6 +6,7 @@ pub mod awake;
 pub mod buffer;
 pub mod checkpoint;
 pub mod classes;
+pub mod comeback;
 pub mod computer;
 pub mod diff;
 pub mod environment;

@@ -12,10 +12,12 @@ use kw_agents::{HookState, Hooks, LoginShell, Programs};
 use kw_app::api::{NewAgent, Reply, Request, State};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
+use kw_core::comeback::Comeback;
 use kw_core::project::Millis;
 use kw_core::session::Session;
 
 use crate::hook::{now, windows};
+use crate::rewind::Keep;
 use crate::{App, Result, TIMED_OUT, attach, select, session_line};
 
 /// Longer than startup files of a shell usually take.
@@ -114,7 +116,11 @@ pub enum HooksCommand {
 }
 
 pub fn ago(since: Millis) -> String {
-    let seconds = now().saturating_sub(since) / 1000;
+    ago_of(now().saturating_sub(since))
+}
+
+fn ago_of(time: Millis) -> String {
+    let seconds = time / 1000;
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
@@ -316,14 +322,18 @@ impl App {
         }
     }
 
-    pub fn limits(&mut self, refresh: bool) -> Result<()> {
+    pub fn limits(&mut self, refresh: bool, resume: Option<Keep>) -> Result<()> {
+        if let Some(resume) = resume {
+            return self.perform(&Request::TurnComebacks { is_on: matches!(resume, Keep::On) });
+        }
         if refresh {
             self.ask(&Request::RefreshLimits)?;
         }
         let state = self.state()?;
-        let (limits, untold) = (state.limits, state.untold_limits);
-        self.show(&serde_json::json!({"limits": limits, "untold": untold}), || {
-            if limits.is_empty() && untold.is_empty() {
+        let (limits, untold, comebacks) = (state.limits, state.untold_limits, state.comebacks);
+        let value = serde_json::json!({"limits": limits, "untold": untold, "comebacks": comebacks});
+        self.show(&value, || {
+            if limits.is_empty() && untold.is_empty() && comebacks.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }
             let line = |l: &kw_core::limits::Limits| {
@@ -331,7 +341,12 @@ impl App {
                 format!("{}{plan}  {}  {} ago", l.kind.label(), windows(l), ago(l.updated))
             };
             let why = |u: &kw_core::limits::Untold| format!("{}  not asked anew: {}", u.kind.label(), u.why);
-            limits.iter().map(line).chain(untold.iter().map(why)).collect::<Vec<_>>().join("\n")
+            let comeback = |comeback: &Comeback| match &comeback.trouble {
+                Some(why) => format!("{}  should go on, but {why}", comeback.agent),
+                None => format!("{}  goes on in {}", comeback.agent, ago_of(comeback.at.saturating_sub(now()))),
+            };
+            let lines = limits.iter().map(line).chain(untold.iter().map(why)).chain(comebacks.iter().map(comeback));
+            lines.collect::<Vec<_>>().join("\n")
         })
     }
 }

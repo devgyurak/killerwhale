@@ -27,7 +27,7 @@ use kw_core::ui::{StartsWith, TerminalLook};
 use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::checks::CheckForm;
-use crate::commands::COMMANDS;
+use crate::commands::{COMMANDS, Switches};
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
 use crate::link::{Backend, off_thread};
@@ -547,7 +547,7 @@ impl Shell {
         });
         let commands = COMMANDS.iter().map(|command| Entry {
             text: command.name.into(),
-            detail: command.is_on.map_or("", |is_on| if is_on(&store.ui.edit) { "on" } else { "off" }).into(),
+            detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
             state: None,
             keys: Kbd::binding_for_action((command.does)().as_ref(), None, window),
             does: Does::Command(command.does),

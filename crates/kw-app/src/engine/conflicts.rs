@@ -46,8 +46,11 @@ impl Engine {
         match base {
             Ok(_) => Ok(field),
             Err(e) => {
+                let before = self.radar.findings();
                 self.radar.lose(&field, &e.to_string());
-                self.changes.announce();
+                if self.radar.findings() != before {
+                    self.changes.announce();
+                }
                 Err(e.into())
             }
         }

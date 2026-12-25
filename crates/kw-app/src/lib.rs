@@ -5,6 +5,7 @@ pub mod api;
 pub mod awake;
 pub mod changes;
 pub mod checks;
+pub mod comebacks;
 pub mod computer;
 pub mod engine;
 pub mod files;
