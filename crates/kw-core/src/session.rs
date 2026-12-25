@@ -157,6 +157,9 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
         is_only(arguments, "(xcodebuild)")
             || program(arguments) == "xcodebuild" && arguments[1..] == ["-license", "check"]
     };
+    // Some have a script called `git` in front of the real one.
+    let is_script =
+        |arguments: &[String]| is_shell(arguments) && arguments.get(1).is_some_and(|script| script.ends_with("/git"));
     // What a hook of git runs is work of the user.
     let mut is_asked = true;
     for arguments in line {
@@ -164,7 +167,11 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
             "killerwhale" => return true,
             DAEMON => return is_asked && !has_terminal,
             name => {
-                is_asked &= name == "git" || is_ours(arguments) || is_only(arguments, "(kw)") || is_check(arguments);
+                is_asked &= name == "git"
+                    || is_ours(arguments)
+                    || is_only(arguments, "(kw)")
+                    || is_check(arguments)
+                    || is_script(arguments);
             }
         }
     }
@@ -416,6 +423,8 @@ mod tests {
     #[case::reader_of_classes_that_is_ending("(kw) < killerwhale-daemon", false, true)]
     #[case::program_of_a_hook_that_begins("(node) < git commit < killerwhale-daemon", false, false)]
     #[case::hook_that_is_ending("git gc < (sh) < git commit < killerwhale-daemon", false, false)]
+    #[case::script_in_front_of_git("git status < /bin/sh /home/a/bin/git status < killerwhale-daemon", false, true)]
+    #[case::script_in_the_folder_of_git("sh .git/hooks/post-merge < git merge < killerwhale-daemon", false, false)]
     #[case::build_of_a_hook("xcodebuild build < git commit < killerwhale-daemon", false, false)]
     #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
     #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]

@@ -2091,6 +2091,19 @@ fn given_agent_when_it_gets_the_signal_together_with_the_daemon_then_it_was_cut_
     world.until_shown(&terminal, "--resume talk-1");
 }
 
+/// As Finder starts an application.
+#[test]
+fn given_desktop_that_sets_no_language_when_a_terminal_starts_then_its_programs_know_all_letters() {
+    // Given
+    let world = World::new();
+
+    // When
+    let terminal = world.id("app", &["terminal", "create", "--", "sh", "-c", "echo \"[$LANG]\"; exec cat"]);
+
+    // Then
+    world.until_shown(&terminal, "UTF-8]");
+}
+
 /// Answers like `codex app-server`, and writes down that it was asked.
 const CODEX: &str = r#"#!/bin/sh
 echo asked >> "$HOME/questions"

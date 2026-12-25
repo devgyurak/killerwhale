@@ -235,7 +235,10 @@ impl WorkingTrees {
         let (into, written) = (plan.into(), written.trim());
         // With both names, because a clone may be set up to fetch only one branch.
         let how = remotes.first().and_then(|Remote { name: remote, .. }| {
-            let name = base_names(written, remote).pop()?;
+            let is_plain = |letter: char| letter.is_alphanumeric() || "/._-".contains(letter);
+            let name = base_names(written, remote)
+                .pop()
+                .filter(|name| !name.starts_with('-') && name.chars().all(is_plain))?;
             Some(format!("; if it is new, run \"git fetch {remote} {name}:refs/remotes/{remote}/{name}\""))
         });
         let how = how.unwrap_or_default();
