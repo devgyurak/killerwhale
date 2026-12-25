@@ -44,7 +44,7 @@ Which worktrees of a project would not go together, also with what nobody has co
 
 ### Merge order
 
-- `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed, at rest, and have passed the check of the project if it has one, of these the one that conflicts with the fewest others, then the smaller one.
+- `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed, at rest, and have passed the check of the project if it has one, of these the one that conflicts with the fewest others, then the smaller one. A worktree is not at rest while nobody can tell what an agent in it does.
 - Every merge is tried out on top of the ones before it. One that conflicts goes behind those that do not, and is tried again after them. <!-- sync: crates/kw-core/src/radar.rs::order --> It is a proposal.
 - Nothing is merged.
 

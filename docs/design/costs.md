@@ -44,7 +44,8 @@ The first check that ends after an agent has changed something counts for it: fo
 
 - The share of lines an agent changed after it got remarks, compared with those before. <!-- sync: crates/kw-core/src/ledger.rs::Course -->
 - Remarks are those sent from the review of changes, or with `kw agent send --review`.
-- The lines come from the checkpoints before and after each turn. When several agents work in a worktree at the same time, all that changes meanwhile counts for each of them. <!-- sync: crates/kw-app/src/rewinds.rs::save --> So there are none with `kw rewind --keep off`.
+- The lines come from the checkpoints before and after each turn, so there are none with `kw rewind --keep off`. <!-- sync: crates/kw-app/src/rewinds.rs::save -->
+- When several agents work in a worktree at the same time, all that changes meanwhile counts for each of them.
 
 ## Small numbers
 

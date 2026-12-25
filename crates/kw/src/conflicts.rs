@@ -87,7 +87,7 @@ fn told(state: &State, findings: &Findings, own: Option<&WorkspaceId>) -> String
 fn step(state: &State, base: &str, at: usize, step: &Step) -> String {
     let count = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
     let missing = step.missing.iter().map(|missing| match missing {
-        Missing::Rest => "an agent works in it",
+        Missing::Rest => "an agent may be at work in it",
         Missing::Commit => "not everything is committed",
         Missing::Check => "its check has not passed with these files",
     });

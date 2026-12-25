@@ -232,7 +232,7 @@ pub struct Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missing {
-    /// An agent works in it.
+    /// An agent works in it, or nobody can tell whether it does.
     Rest,
     /// Some of its work is in no commit.
     Commit,

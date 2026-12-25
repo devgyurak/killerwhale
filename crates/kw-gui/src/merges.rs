@@ -217,7 +217,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let files = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
         let missing = step.missing.iter().map(|missing| match missing {
-            Missing::Rest => "an agent works in it".to_owned(),
+            Missing::Rest => "an agent may be at work in it".to_owned(),
             Missing::Commit => "not everything is committed".to_owned(),
             Missing::Check => "its check has not passed with these files".to_owned(),
         });

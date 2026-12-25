@@ -104,6 +104,7 @@ impl Rewinds {
         inner.is_on = is_on;
         if !is_on {
             inner.histories.clear();
+            inner.begun.clear();
             drop(inner);
             self.git.discard(&self.place)?;
         }
@@ -174,12 +175,12 @@ impl Rewinds {
             Ok(_) => self.inner().troubles.remove(workspace),
             Err(failure) => self.inner().troubles.insert(workspace.clone(), failure.message.clone()),
         };
+        let begun = self.inner().begun.remove(&agent.id).filter(|(place, _)| place == workspace);
         let (number, saved) = kept?;
         if moment == Moment::Before {
             self.inner().begun.insert(agent.id.clone(), (workspace.clone(), number));
             return Ok(0);
         }
-        let begun = self.inner().begun.remove(&agent.id).filter(|(place, _)| place == workspace);
         // The begin of a short turn is not seen.
         let before = begun.and_then(|(_, number)| self.history(workspace).get(number).cloned()).or(before);
         let Some(before) = before.filter(|before| before.number != number) else { return Ok(0) };

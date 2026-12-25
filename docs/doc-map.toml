@@ -62,6 +62,8 @@ why = "Daemon, socket, and terminals"
 code = [
     "crates/kw-term/**",
     "crates/kw-ipc/**",
+    "crates/kw-app/src/sessions.rs",
+    "crates/kw-core/src/session.rs",
     ".cargo/config.toml",
     "crates/kw/src/daemon.rs",
     "crates/kw/src/attach.rs",
@@ -111,6 +113,7 @@ code = [
     "crates/kw-app/src/engine/handover.rs",
     "crates/kw-app/src/engine/comebacks.rs",
     "crates/kw/src/hook.rs",
+    "crates/kw-host/src/processes.rs",
     "crates/kw/src/agents.rs",
     "crates/kw-gui/src/hooks.rs",
     "crates/kw-gui/src/handover.rs",

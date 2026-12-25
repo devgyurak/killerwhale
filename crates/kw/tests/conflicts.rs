@@ -144,6 +144,21 @@ fn given_worktrees_when_asking_for_the_order_then_only_the_last_one_has_somethin
 }
 
 #[test]
+fn given_agent_that_tells_nothing_when_asking_for_the_order_then_its_worktree_does_not_count_as_ready() {
+    // Given
+    let world = world();
+    world.tool("claude", "#!/bin/sh\necho ready\nread -r line\n");
+    let terminal = world.id(&deep(&world, "three"), &["agent", "start", "claude"]);
+    world.until_shown(&terminal, "ready");
+
+    // When
+    let order = world.kw("app", &["merge-order"]);
+
+    // Then
+    assert!(order.contains("three  (1 file, an agent may be at work in it, not everything is committed)"), "{order}");
+}
+
+#[test]
 fn given_agents_that_work_when_their_worktrees_conflict_then_those_two_are_told_without_the_names_of_files() {
     // Given
     let world = world();
