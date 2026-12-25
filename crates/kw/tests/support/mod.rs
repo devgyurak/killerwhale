@@ -48,6 +48,8 @@ impl World {
         for kind in AgentKind::ALL {
             world.tool(kind.program(), "#!/bin/sh\nexit 1\n");
         }
+        // Nor may anything ask GitHub with their account.
+        world.tool("gh", "#!/bin/sh\nexit 1\n");
         let app = world.path("app/packages/web");
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("main.ts"), "one\n").unwrap();
@@ -140,6 +142,13 @@ impl World {
         std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
         let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(self.path("tools").join(name), executable).unwrap();
+    }
+
+    /// Another program under the name of a tool.
+    pub fn tool_that_is(&self, name: &str, program: &str) {
+        self.tool(name, "");
+        std::fs::remove_file(self.path("tools").join(name)).unwrap();
+        std::os::unix::fs::symlink(program, self.path("tools").join(name)).unwrap();
     }
 
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {

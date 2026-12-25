@@ -56,10 +56,11 @@ fn named(mut event: Value, name: Option<String>) -> Value {
     event
 }
 
-/// `name` is the event, for agents that do not always say it themselves.
-pub fn report(kind: Option<AgentKind>, name: Option<&str>) {
-    // Our parent: the installed command replaces its shell with us.
-    let parent = rustix::process::getppid();
+/// `name` is the event, for agents that do not always say it themselves. `agent` is the process that ran the hook, or
+/// None when it is our parent: most installed commands replace their shell with us.
+pub fn report(kind: Option<AgentKind>, name: Option<&str>, agent: Option<u32>) {
+    let parent = || u32::try_from(rustix::process::getppid()?.as_raw_nonzero().get()).ok();
+    let agent = agent.or_else(parent);
     if matches!(kind, Some(AgentKind::Claude | AgentKind::Gemini | AgentKind::Copilot)) {
         // They read an answer from standard output. This one changes nothing.
         crate::print("{}");
@@ -67,8 +68,7 @@ pub fn report(kind: Option<AgentKind>, name: Option<&str>) {
     let name = name.map(str::to_owned);
     within(PATIENCE, move || {
         let event = named(input()?, name);
-        let pid = u32::try_from(parent?.as_raw_nonzero().get()).ok()?;
-        tell(&Request::ReportEvent { kind: kind?, pid, event: shorten(&event) });
+        tell(&Request::ReportEvent { kind: kind?, pid: agent?, event: shorten(&event) });
         Some(())
     });
 }

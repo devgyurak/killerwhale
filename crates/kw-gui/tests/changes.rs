@@ -112,6 +112,8 @@ fn compared(desk: &Desk) -> Vec<String> {
     });
     let mut paths: Vec<_> = paths.collect();
     paths.sort();
+    // On a busy computer the changes are looked at again in the meantime.
+    paths.dedup();
     paths
 }
 

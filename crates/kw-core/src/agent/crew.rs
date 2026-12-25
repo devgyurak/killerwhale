@@ -5,6 +5,7 @@
 //! the parent is unknown.
 //! Behavior: Orca src/shared/agent-hook-listener/providers/claude/lifecycle/claude-subagent-roster.ts
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ const MOST_AWAITED: usize = 64;
 const ID_CHARS: usize = 64;
 /// Events of a subagent that arrive so soon after its end were sent before it.
 const LATE: Millis = 2_000;
+/// After this time, one whose end may have been missed is not shown in later turns any more.
+const LOST: Millis = 30 * 60 * 1000;
 /// Marks subagents that are programs of their own.
 const PROGRAM: &str = "pid:";
 /// Marks subagents that their agent gives no id. A number follows.
@@ -94,6 +97,8 @@ pub enum CrewEvent {
     },
     /// The end of one like that. Without the task, it can be any of the same kind.
     EndedUnnamed {
+        /// Some have an id only now. They end again after each message they get, without a new start.
+        id: Option<String>,
         kind: Option<String>,
         task: Option<String>,
     },
@@ -111,6 +116,8 @@ pub enum CrewEvent {
         teammates: bool,
     },
     NewTurn,
+    /// A new turn of an agent that does not tell every end.
+    NewTurnUnsure,
     /// A new turn of an agent whose subagents never outlive one.
     NewTurnAlone,
 }
@@ -168,6 +175,9 @@ pub struct Crew {
     /// Calls whose subagent has not started yet.
     #[serde(skip)]
     calls: Vec<Call>,
+    /// Ids of unnamed ones that have ended.
+    #[serde(skip)]
+    ended: VecDeque<String>,
 }
 
 /// Teammates of Claude Code rest between messages and are listed under another id. Source: Orca, same file.
@@ -300,7 +310,14 @@ impl Crew {
             }
             CrewEvent::Started { id, kind, by, task } => self.start(&id, kind, by, task, now),
             CrewEvent::StartedUnnamed { kind, by, task } => self.start(&self.next_unnamed(), kind, by, task, now),
-            CrewEvent::EndedUnnamed { kind, task } => {
+            CrewEvent::EndedUnnamed { id, kind, task } => {
+                if let Some(id) = id {
+                    if self.ended.contains(&id) {
+                        return false;
+                    }
+                    self.ended.truncate(MOST - 1);
+                    self.ended.push_front(id);
+                }
                 let is_it = |member: &&mut Subagent| {
                     let is_same = member.kind == kind && (task.is_none() || member.task == task);
                     is_same && member.is_alive() && member.id.starts_with(UNNAMED)
@@ -329,6 +346,14 @@ impl Crew {
                 running.is_some_and(|running| self.turn_ended(&running, teammates, now))
             }
             CrewEvent::NewTurn => self.forget_ended(),
+            CrewEvent::NewTurnUnsure => {
+                let is_lost = |member: &&mut Subagent| {
+                    let is_old = now.saturating_sub(member.started_at) > LOST;
+                    member.is_alive() && is_old && !member.id.starts_with(PROGRAM)
+                };
+                let lost = self.members.iter_mut().filter(is_lost).map(|member| member.ended_at = Some(now)).count();
+                self.forget_ended() || lost > 0
+            }
             CrewEvent::NewTurnAlone => {
                 self.calls.clear();
                 let changed = self.turn_ended(&[], false, now);
@@ -507,18 +532,50 @@ mod tests {
         // Given
         let start = |kind: &str, task: &str| CrewEvent::StartedUnnamed { kind: text(kind), by: None, task: text(task) };
         let end = |kind: &str, task: Option<&str>| CrewEvent::EndedUnnamed {
+            id: None,
             kind: text(kind),
             task: task.map(str::to_owned),
         };
         let starts = [start("x", "1"), start("x", "2"), start("x", "2"), start("y", "3")];
 
         // When
-        let crew = after(starts.into_iter().chain([end("x", Some("2")), end("y", None), end("y", None)]));
+        let mut crew = after(starts.into_iter().chain([end("x", Some("2")), end("y", None)]));
+        let ended_twice = crew.apply(end("y", None), 9);
 
         // Then
         let going_on = crew.members().iter().filter(|member| member.is_alive());
         assert_eq!(going_on.map(|member| member.task.as_deref()).collect::<Vec<_>>(), [Some("1"), Some("2")]);
-        assert_eq!(crew.members().len(), 4);
+        assert_eq!((crew.members().len(), ended_twice), (4, false));
+    }
+
+    #[test]
+    fn given_two_of_a_kind_when_one_ends_again_after_another_message_then_the_other_goes_on() {
+        // Given
+        let start = || CrewEvent::StartedUnnamed { kind: text("x"), by: None, task: None };
+        let end = |id: &str| CrewEvent::EndedUnnamed { id: text(id), kind: text("x"), task: None };
+        let mut crew = after([start(), start(), end("a1")]);
+
+        // When
+        let again = (crew.apply(end("a1"), 5), alive(&crew).len());
+        let other = (crew.apply(end("a2"), 6), alive(&crew).len());
+
+        // Then
+        assert_eq!((again, other), ((false, 1), (true, 0)));
+    }
+
+    #[test]
+    fn given_subagents_whose_end_was_missed_when_a_turn_begins_long_after_then_only_they_are_gone() {
+        // Given
+        let mut crew = after([started("lost", "x")]);
+        crew.programs(&[Program { pid: 7, started: Some(1), parent: None, kind: "codex" }], 1);
+        crew.apply(started("new", "x"), 20 * 60 * 1000);
+
+        // When
+        crew.apply(CrewEvent::NewTurnUnsure, 40 * 60 * 1000);
+
+        // Then
+        assert_eq!(alive(&crew), ["pid:7@1", "new"]);
+        assert_eq!(crew.members().len(), 2);
     }
 
     #[test]

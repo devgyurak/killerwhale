@@ -698,7 +698,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
     let world = World::with_agent();
     // One without hooks, because the first report would also tell which terminal it is in. That a look in the middle of a
     // start does not put it elsewhere depends on the moment, and is tested in `kw-app/tests/agents.rs`.
-    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.tool_that_is("codex", "/bin/cat");
     let start = || world.id("app/packages/web", &["agent", "start", "codex"]);
 
     // When
@@ -723,7 +723,7 @@ fn given_several_agents_started_at_the_same_time_when_listing_then_each_is_in_it
 fn given_agent_without_hooks_in_a_subfolder_when_prompting_it_then_it_is_found_and_needs_an_explicit_wish() {
     // Given
     let world = World::with_agent();
-    std::os::unix::fs::symlink("/bin/cat", world.path("tools/codex")).unwrap();
+    world.tool_that_is("codex", "/bin/cat");
     world.kw("app", &["project", "add"]);
     let terminal = world.id("app/packages/web", &["agent", "start", "codex"]);
     let listed = world.kw("", &["agent", "list"]);

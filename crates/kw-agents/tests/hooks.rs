@@ -111,7 +111,7 @@ fn given_settings_of_the_user_when_installing_and_removing_then_everything_else_
 #[case(AgentKind::Gemini)]
 #[case(AgentKind::Copilot)]
 #[case(AgentKind::Opencode)]
-fn given_agent_without_configuration_when_installing_twice_and_removing_then_nothing_is_left(#[case] kind: AgentKind) {
+fn given_agent_without_configuration_when_installing_twice_and_removing_then_no_file_is_left(#[case] kind: AgentKind) {
     // Given
     let s = setup();
 
@@ -326,7 +326,6 @@ fn given_link_to_empty_settings_when_installing_and_removing_then_link_and_file_
 #[rstest]
 #[case(AgentKind::Pi, ".pi/agent/extensions/killerwhale.ts", "export default () => {};\n")]
 #[case(AgentKind::Opencode, ".config/opencode/plugins/killerwhale/tui.js", "export default {};\n")]
-#[case(AgentKind::Copilot, ".copilot/hooks/killerwhale.json", "{\"version\": 1, \"hooks\": {\"Stop\": []}}\n")]
 fn given_file_of_somebody_else_when_installing_and_removing_then_it_is_left_alone(
     #[case] kind: AgentKind,
     #[case] place: &str,
@@ -346,6 +345,59 @@ fn given_file_of_somebody_else_when_installing_and_removing_then_it_is_left_alon
     assert_eq!(read(&path), content);
 }
 
+/// In its own file as well as in one of the user behind a link.
+#[rstest]
+#[case::own_file(false)]
+#[case::linked(true)]
+fn given_hook_of_the_user_beside_ours_in_the_file_of_copilot_when_changing_ours_then_it_stays(#[case] is_linked: bool) {
+    // Given
+    let mut s = setup();
+    let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let mut settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let mine = serde_json::json!({"type": "command", "bash": "say done"});
+    settings["hooks"]["Stop"].as_array_mut().unwrap().push(mine.clone());
+    std::fs::write(&path, settings.to_string()).unwrap();
+    is_linked.then(|| {
+        let real = s.write("dotfiles/copilot.json", &read(&path));
+        std::fs::remove_file(&path).unwrap();
+        symlink(real, &path).unwrap();
+    });
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let installed: Value = serde_json::from_str(&read(&path)).unwrap();
+    s.hooks.set(AgentKind::Copilot, false).unwrap();
+    let removed: Value = serde_json::from_str(&read(&path)).unwrap();
+
+    // Then
+    let stop = installed["hooks"]["Stop"].as_array().unwrap();
+    assert!(stop.len() == 2 && stop.contains(&mine) && !installed.to_string().contains("s here/kw"), "{installed}");
+    assert_eq!(removed, serde_json::json!({"version": 1, "hooks": {"Stop": [mine]}}));
+}
+
+/// Copilot takes a hook that fails for a refusal of the tool.
+#[rstest]
+#[case::fails("#!/bin/sh\nexit 1\n")]
+#[case::refuses("#!/bin/sh\necho no; echo no >&2; exit 2\n")]
+#[case::half_written("\u{7f}ELF")]
+#[case::killed("#!/bin/sh\nkill -9 $$\n")]
+fn given_killerwhale_that_cannot_run_when_copilot_runs_a_hook_then_it_gets_the_same_answer(#[case] program: &str) {
+    // Given
+    let s = setup();
+    let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
+    let settings: Value = serde_json::from_str(&read(&path)).unwrap();
+    let command = settings["hooks"]["PreToolUse"][0]["bash"].as_str().unwrap();
+    let cli = s.write("it's here/kw", program);
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // When
+    let answer = run(command);
+
+    // Then
+    assert_eq!(answer, (Some(0), "{}\n".into()));
+}
+
 #[test]
 fn given_copilot_when_it_runs_a_hook_then_it_gets_an_answer_and_the_event_is_named() {
     // Given
@@ -356,14 +408,17 @@ fn given_copilot_when_it_runs_a_hook_then_it_gets_an_answer_and_the_event_is_nam
 
     // When
     let without = run(command);
-    let cli = s.write("it's here/kw", "#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
+    let program = "#!/bin/sh\necho \"$@\" >\"$0.log\"\n/bin/cat >/dev/null\n";
+    let cli = s.write("it's here/kw", program);
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     let with = run(command);
 
     // Then
     assert_eq!(settings["version"], 1);
-    assert_eq!(without, (Some(0), "{}\n".into()));
-    assert_eq!(with, (Some(0), "called hook copilot subagentStart\n".into()));
+    assert_eq!([without, with], [(Some(0), "{}\n".into()), (Some(0), "{}\n".into())]);
+    // The agent is what has started the shell.
+    let agent = std::process::id();
+    assert_eq!(read(&s.path("it's here/kw.log")), format!("hook copilot subagentStart {agent}\n"));
 }
 
 #[rstest]

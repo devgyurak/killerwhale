@@ -40,7 +40,8 @@ export default {
     }
 
     function report(event, more = {}) {
-      if (!existsSync(KW) || queue.length > 100) return;
+      // What ends something is not left out as soon as the rest: nobody would tell it again.
+      if (!existsSync(KW) || queue.length > (/_(stop|failure|end|use)$|^stop$/.test(event) ? 1000 : 100)) return;
       queue.push({ event, session_id: root, cwd: sessions.get(root)?.location?.directory, ...more });
       if (!sending) next();
     }
@@ -57,13 +58,16 @@ export default {
     }
 
     function lookAtKids(family) {
-      for (const id of family) {
-        if (id === root || kids.has(id) || !isRunning(id)) continue;
+      const start = (id) => {
+        if (id === root || kids.has(id) || !family.includes(id) || !isRunning(id)) return;
         const kid = sessions.get(id);
         const about = { agent_type: kid?.agent, description: String(kid?.title ?? "").slice(0, 200) };
         kids.set(id, about);
+        // The one that has started it must be known first.
+        if (kid?.parentID) start(kid.parentID);
         report("subagent_start", { session_id: kid?.parentID ?? root, agent_id: id, ...about });
-      }
+      };
+      family.forEach(start);
       for (const id of [...kids.keys()].filter((id) => !isRunning(id))) {
         kids.delete(id);
         report("subagent_stop", { agent_id: id, background_tasks: working() });
@@ -94,7 +98,10 @@ export default {
       if (shown === undefined) return;
       if (shown !== root) show(shown);
       const family = [...new Set([root, ...(sessions.family(root) ?? [])])];
-      if (!runs && isRunning(root)) report("agent_start");
+      if (!runs && isRunning(root)) {
+        outcomes.delete(root);
+        report("agent_start");
+      }
       lookAtKids(family);
       const asks = question(family);
       if (asks?.key !== asked?.key) {

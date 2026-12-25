@@ -133,16 +133,12 @@ pub(crate) fn hook_command(kind: AgentKind, cli: &Path) -> String {
     format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook {}; fi; cat >/dev/null", kind.id())
 }
 
-/// Copilot does not say in every event which one it is, and wants an answer to each.
-fn copilot_hooks(cli: &Path) -> String {
+/// Copilot does not say in every event which one it is. It wants an answer to each, and takes a failure for a refusal, so
+/// `kw` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
+fn copilot_command(cli: &Path, event: &str) -> String {
     let cli = shell_quoted(cli);
-    let hook = |event: &&str| {
-        let command =
-            format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook copilot {event}; fi; cat >/dev/null; echo '{{}}'");
-        ((*event).to_owned(), json!([{"type": "command", "bash": command, "timeoutSec": 10}]))
-    };
-    let hooks: Map<_, _> = COPILOT_EVENTS.iter().map(hook).collect();
-    format!("{:#}\n", json!({"version": 1, "hooks": hooks}))
+    let run = format!("[ -x {cli} ] && {cli} hook copilot {event} $PPID >/dev/null 2>&1");
+    format!("{MARKER} echo '{{}}'; {{ {run}; }} || cat >/dev/null; exit 0")
 }
 
 pub(crate) fn status_command(cli: &Path) -> String {
@@ -243,14 +239,19 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     let Some(hooks) = settings.get_mut("hooks") else { return Ok(()) };
     let hooks = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
     let mut emptied = Vec::new();
+    let is_own = |hook: &Value, field: &str| hook.get(field).and_then(Value::as_str).is_some_and(is_ours);
     for (event, groups) in hooks.iter_mut() {
         // Not something we wrote.
         let Some(groups) = groups.as_array_mut() else { continue };
         let before = groups.len();
         groups.retain_mut(|group| {
+            // Copilot has no groups.
+            if is_own(group, "bash") {
+                return false;
+            }
             let Some(commands) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
             let all = commands.len();
-            commands.retain(|hook| !hook.get("command").and_then(Value::as_str).is_some_and(is_ours));
+            commands.retain(|hook| !is_own(hook, "command"));
             commands.len() == all || !commands.is_empty()
         });
         if groups.is_empty() && before > 0 {
@@ -266,10 +267,21 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) -> Result<(), String> {
+fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, cli: &Path) -> Result<(), String> {
     without_ours(settings)?;
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
+    let mut add = |event: &str, own: Value| {
+        let groups = hooks.entry(event).or_insert_with(|| json!([]));
+        groups.as_array_mut().ok_or_else(|| format!("`hooks.{event}` is not a list")).map(|groups| groups.push(own))
+    };
+    if kind == AgentKind::Copilot {
+        let mut own = |event: &&str| {
+            add(event, json!({"type": "command", "bash": copilot_command(cli, event), "timeoutSec": 10}))
+        };
+        return COPILOT_EVENTS.iter().try_for_each(&mut own);
+    }
+    let command = hook_command(kind, cli);
     // Gemini counts in milliseconds.
     let timeout = |event: &str| match (kind, event) {
         (AgentKind::Gemini, _) => 10_000,
@@ -278,27 +290,14 @@ fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, command: &str) 
         _ => 10,
     };
     for (_, event, matcher) in EVENTS.iter().filter(|(kinds, ..)| kinds.contains(&kind)) {
-        let groups = hooks.entry(*event).or_insert_with(|| json!([]));
-        let groups = groups.as_array_mut().ok_or_else(|| format!("`hooks.{event}` is not a list"))?;
         let mut group = Map::new();
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), json!(matcher));
         }
         group.insert("hooks".into(), json!([{"type": "command", "command": command, "timeout": timeout(event)}]));
-        groups.push(group.into());
+        add(event, group.into())?;
     }
     Ok(())
-}
-
-/// Did we write all of this file?
-fn is_written_by_us(kind: AgentKind, content: &[u8]) -> bool {
-    match kind {
-        AgentKind::Copilot => {
-            let marker = MARKER.as_bytes();
-            content == COPILOT_EMPTY || content.windows(marker.len()).any(|part| part == marker)
-        }
-        _ => content.starts_with(SCRIPT_MARK),
-    }
 }
 
 /// A file that does nothing, for a link that has to lead somewhere.
@@ -345,7 +344,6 @@ impl Hooks {
     fn own_file(&self, kind: AgentKind) -> Option<String> {
         match kind {
             AgentKind::Pi => Some(pi_extension(&self.cli)),
-            AgentKind::Copilot => Some(copilot_hooks(&self.cli)),
             AgentKind::Opencode => Some(script(OPENCODE, &self.cli)),
             _ => None,
         }
@@ -357,8 +355,8 @@ impl Hooks {
         let path = self.file(kind)?;
         if let Some(own) = self.own_file(kind) {
             return match before {
-                Some(before) if !is_written_by_us(kind, before) && installed => Err(HookError::Foreign(path)),
-                Some(before) if !is_written_by_us(kind, before) => Ok(Some(before.to_vec())),
+                Some(before) if !before.starts_with(SCRIPT_MARK) && installed => Err(HookError::Foreign(path)),
+                Some(before) if !before.starts_with(SCRIPT_MARK) => Ok(Some(before.to_vec())),
                 Some(before) if !installed && before == empty(kind) => Ok(Some(before.to_vec())),
                 _ => Ok(installed.then(|| own.into_bytes())),
             };
@@ -375,7 +373,7 @@ impl Hooks {
         }
         let old = hooks.clone();
         if installed {
-            with_ours(&mut hooks, kind, &hook_command(kind, &self.cli)).map_err(refuse)?;
+            with_ours(&mut hooks, kind, &self.cli).map_err(refuse)?;
         } else {
             without_ours(&mut hooks).map_err(refuse)?;
         }
@@ -388,6 +386,15 @@ impl Hooks {
             settings.insert("hooks".into(), raw);
         } else {
             settings.shift_remove("hooks");
+        }
+        if kind == AgentKind::Copilot {
+            // It takes no file without this, and a file with nothing else says nothing.
+            if installed && !settings.contains_key("version") {
+                let version = RawValue::from_string("1".into()).map_err(|e| refuse(e.to_string()))?;
+                settings.shift_insert(0, "version".into(), version);
+            } else if !installed && settings.keys().all(|name| name == "version") {
+                return Ok(None);
+            }
         }
         if settings.is_empty() {
             return Ok(None);

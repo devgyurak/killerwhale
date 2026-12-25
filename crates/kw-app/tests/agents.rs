@@ -354,6 +354,8 @@ fn given_grok_with_nested_subagents_when_they_report_then_the_agent_keeps_its_co
     s.report(200, &json!({"hookEventName": "pre_tool_use", "sessionId": "a1", "subagentType": "explore", "toolName": "read_file"}));
     s.report(200, &starts("a1", "a2"));
     s.report(200, &json!({"hookEventName": "session_end", "sessionId": "a2", "subagentType": "explore"}));
+    // The only event that does not say it is from a subagent.
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "agent_error", "sessionId": "a1", "message": "not allowed"}));
 
     // Then
     let agent = s.only();

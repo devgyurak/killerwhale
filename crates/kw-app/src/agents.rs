@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
-    recognize, runs_once,
+    Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
+    read_title, recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -482,7 +482,8 @@ impl Agents {
         let mut table = self.table();
         let Some(agent) = table.by_pid(pid) else { return };
         // The agent's own kind: some run the hooks of others as well.
-        let Some(report) = read_hook(agent.kind, event) else { return };
+        let origin = Origin { conversation: agent.conversation.as_deref(), crew: Some(&agent.crew) };
+        let Some(report) = read_hook(agent.kind, event, origin) else { return };
         let mut changed = false;
         let moved = report.conversation.is_some() && agent.conversation != report.conversation;
         if moved {
