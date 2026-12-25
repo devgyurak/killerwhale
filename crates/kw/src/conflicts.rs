@@ -35,7 +35,7 @@ fn name(state: &State, id: &WorkspaceId) -> String {
 fn files(conflict: &Conflict) -> Vec<String> {
     let named = u32::try_from(conflict.files.len()).unwrap_or(u32::MAX);
     let rest = conflict.count.saturating_sub(named);
-    let names = conflict.files.iter().map(|file| format!("    {}", file.0.display()));
+    let names = conflict.files.iter().map(|file| format!("    {}", file.shown()));
     names.chain((rest > 0).then(|| format!("    and {rest} more files"))).collect()
 }
 

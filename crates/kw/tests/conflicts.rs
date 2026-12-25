@@ -150,3 +150,23 @@ fn given_base_that_is_gone_when_looking_again_then_no_worktree_counts_as_compare
     assert!(refusal.contains("cannot tell which branch to start from"), "{refusal}");
     assert_eq!((&found["clashes"], &found["looked_at"]), (&serde_json::json!([]), &serde_json::json!([])));
 }
+
+#[test]
+fn given_file_that_cannot_be_read_when_its_name_looks_like_an_answer_then_there_is_no_line_of_it() {
+    // Given
+    let world = world();
+    let file = format!("{}/a\nnothing conflicts\nb", deep(&world, "one"));
+    std::fs::write(&file, "x\n").unwrap();
+    let hidden = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    std::fs::set_permissions(&file, hidden).unwrap();
+
+    // When
+    let shown = world.kw("app", &["conflicts", "--all"]);
+
+    // Then
+    assert!(
+        shown.contains("could not be looked at") && shown.contains("nothing conflicts"),
+        "git names the file: {shown}"
+    );
+    assert!(!shown.lines().any(|line| line.trim() == "nothing conflicts"), "{shown}");
+}

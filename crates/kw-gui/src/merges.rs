@@ -10,6 +10,7 @@ use kw_app::api::{Reply, Request};
 use kw_core::agent::Activity;
 use kw_core::evidence::{CheckPlan, Evidence, Standing};
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::path::FileName;
 use kw_core::radar::{Blind, Conflict, Findings, MergeOrder, Missing, RadarMode, Step};
 use kw_core::source_control::short_ref;
 
@@ -254,7 +255,7 @@ impl Shell {
     fn conflict_of(with: &str, conflict: &Conflict, palette: Palette) -> Div {
         let named = u32::try_from(conflict.files.len()).unwrap_or(u32::MAX);
         let rest = conflict.count.saturating_sub(named);
-        let names = conflict.files.iter().map(|file| file.0.display().to_string());
+        let names = conflict.files.iter().map(FileName::shown);
         let names = names.chain((rest > 0).then(|| format!("and {rest} more")));
         let names = names.map(|name| div().truncate().text_ellipsis_middle().text_color(palette.dim).child(name));
         div()

@@ -92,6 +92,19 @@ impl From<CanonicalPath> for any_path::Path {
 #[serde(transparent)]
 pub struct FileName(#[serde(with = "any_path")] pub PathBuf);
 
+impl FileName {
+    /// For a line of text.
+    pub fn shown(&self) -> String {
+        one_line(&self.0.display().to_string())
+    }
+}
+
+/// An agent can give a file any name. In a list, or in what git says about it, that must not look like another line of
+/// ours.
+pub fn one_line(text: &str) -> String {
+    text.trim_end().replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), "\u{fffd}")
+}
+
 /// To find one by a path without copying it.
 impl std::borrow::Borrow<Path> for FileName {
     fn borrow(&self) -> &Path {

@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{ProjectId, SessionId, WorkspaceId};
-use crate::path::FileName;
+use crate::path::{FileName, one_line};
 use crate::project::Millis;
 
 const LONGEST_COMMAND: usize = 4096;
@@ -296,11 +296,6 @@ impl Evidence {
 /// Names of tests on a card.
 const NAMED: usize = 3;
 
-/// Names of files, also those in what git says, must not look like another line of the card.
-pub fn one_line(text: &str) -> String {
-    text.trim_end().replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), "\u{fffd}")
-}
-
 impl Evidence {
     /// Adds what the new tests have shown with the old code.
     pub fn add_swap(&mut self, swap: Swap, mut tests: Vec<FileName>) {
@@ -311,7 +306,7 @@ impl Evidence {
 
     /// Which files were taken for the new tests, in one line.
     pub fn tests_label(&self) -> Option<String> {
-        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| one_line(&test.0.display().to_string())).collect();
+        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.shown()).collect();
         let more = self.more_tests + (self.tests.len() - names.len());
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))

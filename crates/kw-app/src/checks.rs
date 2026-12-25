@@ -4,11 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::evidence::{
-    Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, Trial, one_line, swapped,
-};
+use kw_core::evidence::{Card, Changed, CheckPlan, Ending, Evidence, Mark, Stage, Standing, Swap, Trial, swapped};
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::path::{CanonicalPath, FileName};
+use kw_core::path::{CanonicalPath, FileName, one_line};
 use kw_core::project::Millis;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
