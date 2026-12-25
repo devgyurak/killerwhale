@@ -8,7 +8,7 @@ use kw_core::agent::AgentKind;
 use kw_core::checkpoint::{BATCH, Glance, History, Moment, Saved};
 use kw_core::evidence::Changed;
 use kw_core::id::{AgentId, WorkspaceId};
-use kw_core::path::CanonicalPath;
+use kw_core::path::{CanonicalPath, FileName};
 use kw_core::project::Millis;
 
 use crate::api::{Failure, FailureKind};
@@ -23,6 +23,8 @@ struct Inner {
     histories: BTreeMap<WorkspaceId, History>,
     /// What each agent did when it was looked at the last time.
     glances: HashMap<AgentId, Glance>,
+    /// Why the files of a worktree could not be kept the last time.
+    troubles: HashMap<WorkspaceId, String>,
 }
 
 pub struct Rewinds {
@@ -49,7 +51,15 @@ pub struct Turned {
 pub struct Rewound {
     /// The checkpoint with what was there before.
     pub undo: u32,
+    pub changes: Changes,
+}
+
+/// What going back does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
     pub files: Vec<Changed>,
+    /// Too large to be kept, so they stay as they are.
+    pub staying: Vec<FileName>,
 }
 
 fn unsaved(e: impl ToString) -> Failure {
@@ -63,7 +73,7 @@ impl Rewinds {
         let histories = histories.iter().filter_map(|(_, json)| serde_json::from_str::<History>(json).ok());
         let is_on = store.load(SETTING).unwrap_or_default().iter().all(|(_, json)| json != "false");
         let histories = histories.map(|history| (history.workspace.clone(), history)).collect();
-        let inner = Mutex::new(Inner { is_on, histories, glances: HashMap::new() });
+        let inner = Mutex::new(Inner { is_on, histories, glances: HashMap::new(), troubles: HashMap::new() });
         Self { git, store, place, inner, working: Mutex::new(()) }
     }
 
@@ -105,8 +115,15 @@ impl Rewinds {
         self.inner().histories.get(workspace).cloned().unwrap_or_else(|| History::new(workspace.clone()))
     }
 
+    /// The same for the user, who may wonder why there is none.
+    pub fn shown(&self, workspace: &WorkspaceId) -> History {
+        let trouble = self.inner().troubles.get(workspace).cloned();
+        History { trouble, ..self.history(workspace) }
+    }
+
     /// Drops those of worktrees that are gone.
     pub fn keep_only(&self, workspaces: &HashSet<WorkspaceId>) {
+        self.inner().troubles.retain(|id, _| workspaces.contains(id));
         let gone: Vec<_> = self.inner().histories.keys().filter(|id| !workspaces.contains(*id)).cloned().collect();
         for id in gone {
             let _one = self.one_at_a_time();
@@ -147,7 +164,12 @@ impl Rewinds {
             return Ok(None);
         }
         let before = self.history(workspace).checkpoints.last().cloned();
-        let (number, saved) = self.keep(workspace, path, moment, agent, now)?;
+        let kept = self.keep(workspace, path, moment, agent, now);
+        match &kept {
+            Ok(_) => self.inner().troubles.remove(workspace),
+            Err(failure) => self.inner().troubles.insert(workspace.clone(), failure.message.clone()),
+        };
+        let (number, saved) = kept?;
         let before = before.filter(|before| moment == Moment::After && before.number != number);
         let Some(before) = before else { return Ok(None) };
         let stores = [before.batch(), number / BATCH].map(|batch| self.folder(workspace, batch));
@@ -187,14 +209,17 @@ impl Rewinds {
     }
 
     /// What would be different after going back to a checkpoint.
-    pub fn preview(&self, workspace: &WorkspaceId, path: &CanonicalPath, to: u32) -> Result<Vec<Changed>, Failure> {
+    pub fn preview(&self, workspace: &WorkspaceId, path: &CanonicalPath, to: u32) -> Result<Changes, Failure> {
         let _one = self.one_at_a_time();
         let history = self.history(workspace);
         let then = history.get(to).ok_or_else(|| missing(to))?;
         let folder = self.folder(workspace, history.next_batch());
         let now = self.git.save(path, &folder)?;
         let stores = [folder, self.folder(workspace, then.batch())];
-        Ok(self.git.between(path, [&stores[0], &stores[1]], &now.tree, &then.saved.tree)?)
+        let mut files = self.git.between(path, [&stores[0], &stores[1]], &now.tree, &then.saved.tree)?;
+        let staying = then.saved.staying(&now);
+        files.retain(|file| !staying.contains(&file.path));
+        Ok(Changes { files, staying: staying.into_iter().collect() })
     }
 
     /// Makes the files as they were in a checkpoint. How they are now is kept before.
@@ -219,7 +244,8 @@ impl Rewinds {
             let message = format!("{}. How the files were is in checkpoint {undo}", failure.message);
             Failure { message, ..failure }
         })?;
-        Ok(Rewound { undo, files })
+        let staying = then.saved.staying(&saved).into_iter().collect();
+        Ok(Rewound { undo, changes: Changes { files, staying } })
     }
 }
 

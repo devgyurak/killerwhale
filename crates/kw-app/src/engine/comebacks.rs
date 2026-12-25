@@ -10,8 +10,6 @@ use crate::prompts::Manner;
 
 /// Where agents ask something, counted from the end.
 const LINES: usize = 40;
-/// The computer stays awake for somebody who goes on this soon. A week would be too long.
-const SOON: Millis = 6 * 60 * 60 * 1000;
 
 impl Engine {
     pub(super) fn turn_comebacks(&self, caller: &Caller, is_on: bool) -> Result<(), Failure> {
@@ -23,7 +21,7 @@ impl Engine {
 
     /// Is there an agent that has to find the computer awake?
     pub(super) fn is_awaiting_comeback(&self, now: Millis) -> bool {
-        self.comebacks.all().first().is_some_and(|next| next.at.saturating_sub(now) < SOON)
+        self.comebacks.all().iter().any(|next| next.keeps_awake(now))
     }
 
     pub fn follow_comebacks(&self) {

@@ -88,8 +88,9 @@ impl Talk {
 
 /// For an agent whose conversation cannot be read.
 pub fn brief_of_screen(from: AgentKind, screen: &str, more: Option<&str>) -> String {
+    let screen = screen.trim_end();
     let count = screen.chars().count();
-    let end: String = screen.trim_end().chars().skip(count.saturating_sub(MOST / 2)).collect();
+    let end: String = screen.chars().skip(count.saturating_sub(MOST / 2)).collect();
     let how = "Its conversation could not be read, so the end of its terminal is below.";
     introduced(from, how, &format!("## Its terminal\n\n{end}\n"), more)
 }
@@ -124,6 +125,18 @@ mod tests {
         let mut talk = Talk::default();
         records.into_iter().for_each(|record| talk.add(record));
         talk
+    }
+
+    #[test]
+    fn given_screen_that_ends_with_blank_space_when_handing_it_over_then_its_text_is_there() {
+        // Given
+        let screen = format!("the last words{}", "\n".repeat(MOST));
+
+        // When
+        let brief = brief_of_screen(AgentKind::Claude, &screen, None);
+
+        // Then
+        assert!(brief.contains("## Its terminal\n\nthe last words\n"), "{brief}");
     }
 
     #[test]

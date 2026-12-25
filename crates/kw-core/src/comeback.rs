@@ -11,6 +11,10 @@ use crate::project::Millis;
 const FULL: u8 = 99;
 /// Clocks differ, and the provider may be a little late.
 const GRACE: Millis = 60_000;
+/// The computer stays awake for somebody who goes on this soon. A week would be too long.
+const SOON: Millis = 6 * 60 * 60 * 1000;
+/// How long it stays awake for one that should have gone on, but asks something or has a draft on its line.
+const LATE: Millis = 10 * 60 * 1000;
 /// Said to an agent whose limit is over. It begins like every line that comes from us.
 pub const GO_ON: &str = "[killerwhale] The usage limit has been reset. Continue with what you were doing.";
 
@@ -21,6 +25,13 @@ pub struct Comeback {
     pub at: Millis,
     /// Why it was not told when the time had come. It is tried again.
     pub trouble: Option<String>,
+}
+
+impl Comeback {
+    /// Does it have to find the computer awake?
+    pub fn keeps_awake(&self, now: Millis) -> bool {
+        self.at < now.saturating_add(SOON) && now < self.at.saturating_add(LATE)
+    }
 }
 
 /// Since when a usage limit keeps it from working. None when anything has happened after that.
@@ -54,6 +65,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[rstest]
+    #[case::far_away(0, false)]
+    #[case::this_night(5, true)]
+    #[case::just_now(10, true)]
+    #[case::cannot_go_on(11, false)]
+    fn given_agent_that_goes_on_after_ten_hours_when_time_passes_then_the_computer_waits_awake_only_around_that(
+        #[case] hours: Millis,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let hour = 3_600_000;
+        let comeback =
+            Comeback { agent: AgentId::new("ag_1"), at: 10 * hour, trouble: Some("it asks something".into()) };
+
+        // When
+        let is_awake = comeback.keeps_awake(hours * hour);
+
+        // Then
+        assert_eq!(is_awake, expected);
+    }
 
     fn limits(windows: &[(u8, Option<Millis>, Option<&str>)]) -> Limits {
         let window = |(used, resets_at, model): &(u8, Option<Millis>, Option<&str>)| json!({"minutes": 300, "used_percent": used, "resets_at": resets_at, "model": model});

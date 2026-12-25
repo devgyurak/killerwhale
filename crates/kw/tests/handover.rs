@@ -113,6 +113,41 @@ fn given_agent_that_works_when_another_shall_take_over_then_it_goes_on_unless_th
 }
 
 #[test]
+fn given_program_in_the_background_of_the_terminal_when_another_shall_take_over_then_the_user_is_asked() {
+    // Given
+    let world = world();
+    let terminal = world.id(WEB, &["terminal", "create"]);
+    world.kw("", &["terminal", "send", &terminal, "sleep 600 & claude --settings x", "--enter"]);
+    world.until_shown(&terminal, "finished");
+    world.until("the agent is found", || !alive_in(&world, &terminal).is_empty());
+
+    // When
+    let refusal = world.refusal("", &["agent", "replace", &terminal, "codex"]);
+    let before = alive_in(&world, &terminal);
+    world.kw("", &["agent", "replace", &terminal, "codex", "--force"]);
+
+    // Then
+    assert!(refusal.contains("sleep runs in its terminal, too, and would be ended"), "{refusal}");
+    assert_eq!(before, ["claude"]);
+    world.until_shown(&terminal, "codex is here");
+}
+
+#[test]
+fn given_request_that_the_system_would_not_pass_on_when_another_shall_take_over_then_the_first_one_stays() {
+    // Given
+    let world = world();
+    let terminal = world.id(WEB, &["agent", "start", "claude"]);
+    world.until_shown(&terminal, "finished");
+
+    // When
+    let refusal = world.refusal("", &["agent", "replace", &terminal, "codex", &"x".repeat(130_000)]);
+
+    // Then
+    assert!(refusal.contains("what the next one would be told is too long"), "{refusal}");
+    assert_eq!(alive_in(&world, &terminal), ["claude"]);
+}
+
+#[test]
 fn given_talk_that_cannot_be_read_when_another_takes_over_then_it_is_told_what_the_terminal_shows() {
     // Given
     let world = world();

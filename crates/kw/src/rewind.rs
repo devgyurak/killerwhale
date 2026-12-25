@@ -3,6 +3,8 @@
 use kw_app::api::{Reply, Request};
 use kw_core::checkpoint::{Checkpoint, History};
 
+use kw_core::path::one_line;
+
 use crate::agents::ago;
 use crate::{App, Result};
 
@@ -23,7 +25,9 @@ fn line(checkpoint: &Checkpoint) -> String {
 
 fn told(history: &History) -> String {
     let lines: Vec<_> = history.checkpoints.iter().rev().map(line).collect();
-    if lines.is_empty() { "no turn of an agent has been kept here yet".to_owned() } else { lines.join("\n") }
+    let none = lines.is_empty().then(|| "no turn of an agent has been kept here yet".to_owned());
+    let trouble = history.trouble.as_ref().map(|why| format!("the last turn could not be kept: {}", one_line(why)));
+    trouble.into_iter().chain(none).chain(lines).collect::<Vec<_>>().join("\n")
 }
 
 impl App {
@@ -47,17 +51,20 @@ impl App {
         };
         let request =
             if dry_run { Request::PreviewRewind { workspace, to } } else { Request::Rewind { workspace, to, is_sure } };
-        let Reply::Rewound { undo, files } = self.ask(&request)? else {
+        let Reply::Rewound { undo, files, staying } = self.ask(&request)? else {
             return Err("unexpected answer".into());
         };
-        self.show(&serde_json::json!({"undo": undo, "files": files}), || {
+        self.show(&serde_json::json!({"undo": undo, "files": files, "staying": staying}), || {
             let names = files.iter().map(|file| format!("    {}", file.shown()));
             let first = match undo {
                 None => format!("{} would be different", count(files.len())),
                 Some(_) if files.is_empty() => "nothing was different".to_owned(),
                 Some(undo) => format!("{} brought back; `kw rewind {undo}` undoes it", count(files.len())),
             };
-            std::iter::once(first).chain(names).collect::<Vec<_>>().join("\n")
+            let large = "too large to be kept, so they stay as they are:".to_owned();
+            let large = (!staying.is_empty()).then_some(large);
+            let large = large.into_iter().chain(staying.iter().map(|file| format!("    {}", file.shown())));
+            std::iter::once(first).chain(names).chain(large).collect::<Vec<_>>().join("\n")
         })
     }
 }

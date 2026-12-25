@@ -49,7 +49,7 @@ pub(crate) fn left_out(worktree: &Path, new: &[u8]) -> Result<Vec<PathBuf>, GitE
         if size > LARGEST_NEW { left_out.push(path) } else { sum += size }
     }
     if sum > MOST_NEW {
-        return Err(GitError::Refused("too much in it is new and not ignored".into()));
+        return Err(GitError::Refused("more than 256 MiB in it is new and not ignored".into()));
     }
     Ok(left_out)
 }

@@ -4,7 +4,7 @@
 
 mod support;
 
-use kw_app::api::{Failure, FailureKind, Reply, Request, Successor};
+use kw_app::api::{Accepted, Failure, FailureKind, Reply, Request, Successor};
 use kw_core::agent::AgentKind;
 use kw_core::id::AgentId;
 use kw_gui::shell::HandOver;
@@ -16,12 +16,11 @@ fn known(request: &Request) -> Option<Result<Reply, Failure>> {
     matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(kinds.to_vec())))
 }
 
+const CUT_OFF: &str = "Claude Code works, and its turn would be cut off";
+
 fn at_work(request: &Request) -> Option<Result<Reply, Failure>> {
     match request {
-        Request::HandOver { is_sure: false, .. } => {
-            let message = "Claude Code works, and its turn would be cut off";
-            Some(Err(Failure::new(FailureKind::Blocked, message)))
-        }
+        Request::HandOver { accepted: Accepted::Nothing, .. } => Some(Err(Failure::new(FailureKind::Blocked, CUT_OFF))),
         _ => known(request),
     }
 }
@@ -34,9 +33,9 @@ fn open(answer: fn(&Request) -> Option<Result<Reply, Failure>>) -> Desk {
     desk
 }
 
-fn over(kind: AgentKind, more: Option<&str>, is_sure: bool) -> Request {
+fn over(kind: AgentKind, more: Option<&str>, accepted: Accepted) -> Request {
     let to = Successor { kind, model: None, more: more.map(str::to_owned) };
-    Request::HandOver { agent: AgentId::new("ag_1"), to, is_sure }
+    Request::HandOver { agent: AgentId::new("ag_1"), to, accepted }
 }
 
 #[test]
@@ -51,7 +50,9 @@ fn given_agent_in_the_shown_terminal_when_choosing_with_the_arrows_then_that_one
     desk.press("enter", "enter");
 
     // Then
-    desk.asked("the next one", |request| *request == over(AgentKind::Grok, Some("use the new router"), false));
+    desk.asked("the next one", |request| {
+        *request == over(AgentKind::Grok, Some("use the new router"), Accepted::Nothing)
+    });
 }
 
 #[test]
@@ -66,5 +67,5 @@ fn given_agent_that_works_when_accepting_again_after_the_warning_then_it_is_ende
     desk.press("enter", "enter");
 
     // Then
-    desk.asked("it is ended", |request| *request == over(AgentKind::Codex, None, true));
+    desk.asked("it is ended", |request| *request == over(AgentKind::Codex, None, Accepted::To(vec![CUT_OFF.into()])));
 }

@@ -29,7 +29,7 @@ fn known(request: &Request) -> Option<Result<Reply, Failure>> {
         Request::PreviewRewind { to, .. } => {
             let files: Vec<_> =
                 (0..13 - to).map(|at| FileName(format!("packages/web/src/file-{at}.ts").into())).collect();
-            Some(Ok(Reply::Rewound { undo: None, files }))
+            Some(Ok(Reply::Rewound { undo: None, files, staying: vec![FileName("data/large.csv".into())] }))
         }
         _ => None,
     }

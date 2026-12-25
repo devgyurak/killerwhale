@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
 use kw_agents::{HookState, Hooks, LoginShell, Programs};
-use kw_app::api::{FailureKind, NewAgent, Reply, Request, State, Successor};
+use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
 use kw_core::comeback::Comeback;
@@ -275,7 +275,8 @@ impl App {
             AgentCommand::Replace { agent, by, prompt, model, force } => {
                 let agent = self.agent_named(&agent)?.id;
                 let to = Successor { kind: by.0, model, more: piped(prompt)? };
-                let session = match self.ask(&Request::HandOver { agent, to, is_sure: force }) {
+                let accepted = if force { Accepted::Everything } else { Accepted::Nothing };
+                let session = match self.ask(&Request::HandOver { agent, to, accepted }) {
                     Ok(Reply::Session(session)) => session,
                     Ok(other) => return Err(format!("unexpected answer: {other:?}").into()),
                     Err(e) => {

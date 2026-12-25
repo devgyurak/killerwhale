@@ -4,25 +4,29 @@ use std::path::PathBuf;
 
 use kw_core::agent::{Activity, Agent, AgentKind, LaunchOptions};
 use kw_core::handover::{Talk, brief_of_screen};
-use kw_core::id::AgentId;
+use kw_core::id::{AgentId, SessionId};
+use kw_core::path::one_line;
 use kw_core::session::Session;
 
 use super::Engine;
-use crate::api::{Caller, Failure, FailureKind, Successor};
+use crate::api::{Accepted, Caller, Failure, FailureKind, Successor};
 use crate::prompts::Manner;
+
+/// Bytes of one argument that Linux takes, with some room.
+const LONGEST: usize = 120_000;
 
 fn blocked(message: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Blocked, message)
 }
 
 impl Engine {
-    /// Ends an agent and starts the next one in its terminal. Without `is_sure` only when nothing is lost by that.
+    /// Ends an agent and starts the next one in its terminal, when nothing is lost by that but what the user has accepted to.
     pub(super) fn hand_over(
         &self,
         caller: &Caller,
         id: &AgentId,
         next: Successor,
-        is_sure: bool,
+        accepted: &Accepted,
     ) -> Result<Session, Failure> {
         self.check_user(caller, "let another agent take over")?;
         let agent = self.sessions.agents().get(id)?;
@@ -45,8 +49,10 @@ impl Engine {
         // Its worker is not lost while nothing runs in the terminal.
         let _held = self.teams.hold(&session);
         if self.sessions.get(&session)?.is_running() {
-            if !is_sure {
-                self.check_rest(id)?;
+            let losses = if *accepted == Accepted::Everything { Vec::new() } else { self.losses(id, &session)? };
+            let is_known = |loss: &String| matches!(accepted, Accepted::To(known) if known.contains(loss));
+            if let Some(loss) = losses.into_iter().find(|loss| !is_known(loss)) {
+                return Err(blocked(loss));
             }
             self.sessions.stop_and_wait(&session)?;
             // So that it is known as ended before the next one begins.
@@ -59,23 +65,34 @@ impl Engine {
         Ok(started)
     }
 
-    /// Would ending it lose something?
-    fn check_rest(&self, id: &AgentId) -> Result<(), Failure> {
+    /// What is lost by ending it and all else in its terminal.
+    fn losses(&self, id: &AgentId, session: &SessionId) -> Result<Vec<String>, Failure> {
         let agent = self.sessions.agents().get(id)?;
         let name = agent.kind.label();
         if !agent.is_alive() {
-            return Err(blocked("it has ended, but its terminal still runs and would be ended"));
+            return Ok(vec!["it has ended, but its terminal still runs and would be ended".into()]);
         }
+        let mut losses = Vec::new();
         match agent.status.activity {
-            Activity::Working => return Err(blocked(format!("{name} works, and its turn would be cut off"))),
-            Activity::NeedsYou(_) => return Err(blocked(format!("{name} asks something, which would be lost"))),
-            Activity::Unknown => return Err(blocked(format!("nobody can tell whether {name} is at work"))),
-            Activity::Idle | Activity::Done(_) => {}
+            Activity::Working => losses.push(format!("{name} works, and its turn would be cut off")),
+            Activity::NeedsYou(_) => losses.push(format!("{name} asks something, which would be lost")),
+            Activity::Unknown => losses.push(format!("nobody can tell whether {name} is at work")),
+            Activity::Idle | Activity::Done(_) => {
+                let unready = self.prompts.check(&self.sessions, id, Manner::Resting).err();
+                losses.extend(unready.map(|failure| failure.message));
+            }
         }
         if agent.crew.alive() > 0 {
-            return Err(blocked(format!("{name} has subagents at work, which would be ended")));
+            losses.push(format!("{name} has subagents at work, which would be ended"));
         }
-        self.prompts.check(&self.sessions, id, Manner::Resting).map_err(|failure| blocked(failure.message))
+        match self.sessions.beside(session, agent.pid) {
+            Some(others) if others.is_empty() => {}
+            Some(others) => {
+                losses.push(format!("{} runs in its terminal, too, and would be ended", one_line(&others.join(", "))));
+            }
+            None => losses.push("nobody can tell what else runs in its terminal, and it would be ended".into()),
+        }
+        Ok(losses)
     }
 
     /// The kind of the next one, and how it is started.
@@ -92,7 +109,13 @@ impl Engine {
         let options = LaunchOptions { prompt, model, resume, extra: self.programs.reporting(kind) };
         let command = kind.launch(&options);
         let command = command.ok_or_else(|| Failure::new(FailureKind::Invalid, "a model cannot begin with a dash"))?;
-        Ok((kind, self.programs.in_shell(&command)))
+        let command = self.programs.in_shell(&command);
+        // The system would refuse it, and the old one would have ended for nothing.
+        if command.iter().any(|argument| argument.len() > LONGEST || argument.contains('\0')) {
+            let message = "what the next one would be told is too long, or has characters that cannot be passed on";
+            return Err(Failure::new(FailureKind::Invalid, message));
+        }
+        Ok((kind, command))
     }
 
     fn brief_of(&self, agent: &Agent, more: Option<&str>) -> Result<String, Failure> {
