@@ -142,6 +142,7 @@ impl WorkingTrees {
                 let base = named.map_or_else(base, Ok)?;
                 Reply::ChangeSet(Box::new(self.git.changes_since(worktree, &base)?))
             }
+            Look::Incoming { base } => Reply::ChangeSet(Box::new(self.git.changes_of(worktree, &base)?)),
             Look::Commit { id } => Reply::ChangeSet(Box::new(self.git.changes_in(worktree, &id)?)),
             Look::Log { most } => Reply::Log(self.git.log(worktree, most.min(MOST_COMMITS))?),
             Look::Digest => {

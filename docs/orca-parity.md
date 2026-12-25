@@ -170,7 +170,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
-| Worktrees that would conflict, with what is not committed, and a line about it for the agents in them | User decision. `kw conflicts`, and the sidebar | done |
+| Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
 | Agents that go on by themselves when a usage limit is over | User decision. `kw limits --resume on\|off`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |

@@ -129,7 +129,7 @@ pub fn conflicts(
 }
 
 impl Shell {
-    fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
+    pub(crate) fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
         let workspaces = &self.store.read(cx).state.workspaces;
         workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
     }
@@ -140,6 +140,12 @@ impl Shell {
             return div().into_any_element();
         };
         let merges = self.merges.read(cx);
+        if let Some(clash) = self.clash.as_ref().filter(|clash| clash.project == project) {
+            // The comparison stays while the order is worked out again.
+            let order = merges.answer(&project).and_then(|answer| answer.as_ref().ok());
+            let (steps, base) = order.map_or((&[][..], ""), |order| (&order.steps, &order.base));
+            return self.clash_view(clash, steps, base, cx);
+        }
         let say = |text: String| div().text_color(palette.dim).child(text).into_any_element();
         let content = match merges.answer(&project) {
             None => vec![say("Trying out the merges\u{2026}".to_owned())],
@@ -148,7 +154,7 @@ impl Shell {
                 vec![say(format!("No worktree has work that {} does not have.", short_ref(&order.base)))]
             }
             Some(Ok(order)) => {
-                let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, &order.base, cx));
+                let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, order, cx));
                 steps.chain(order.blind.iter().map(|blind| self.unseen(blind, cx))).collect()
             }
         };
@@ -207,7 +213,7 @@ impl Shell {
         div().text_color(palette.dim).child(text).into_any_element()
     }
 
-    fn merge_step(&self, at: usize, step: &Step, base: &str, cx: &Context<Self>) -> AnyElement {
+    fn merge_step(&self, at: usize, step: &Step, order: &MergeOrder, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let files = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
         let missing = step.missing.iter().map(|missing| match missing {
@@ -236,10 +242,7 @@ impl Shell {
             .child(div().flex_none().w(dp(20.0)).text_color(palette.faint).child((at + 1).to_string()))
             .child(name)
             .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(about));
-        let conflict = step
-            .conflict
-            .as_ref()
-            .map(|conflict| Self::conflict_of(&step.against(base, |id| self.worktree_name(id, cx)), conflict, palette));
+        let conflict = step.conflict.as_ref().map(|conflict| self.conflict_of(step, conflict, order, cx));
         div()
             .flex()
             .flex_col()
@@ -253,18 +256,59 @@ impl Shell {
             .into_any_element()
     }
 
-    fn conflict_of(with: &str, conflict: &Conflict, palette: Palette) -> Div {
-        let named = u32::try_from(conflict.files.len()).unwrap_or(u32::MAX);
-        let rest = conflict.count.saturating_sub(named);
-        let names = conflict.files.iter().map(FileName::shown);
-        let names = names.chain((rest > 0).then(|| format!("and {rest} more")));
-        let names = names.map(|name| div().truncate().text_ellipsis_middle().text_color(palette.dim).child(name));
+    fn conflict_of(&self, step: &Step, conflict: &Conflict, order: &MergeOrder, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let own = &step.workspace;
+        let mut groups = Vec::new();
+        for (nth, rival) in step.with.iter().enumerate() {
+            let other = rival.workspace.as_ref();
+            let name = other.map_or_else(|| short_ref(&order.base).to_owned(), |id| self.worktree_name(id, cx));
+            let files: Vec<_> = rival.conflict.files.iter().collect();
+            groups.push((format!("{own}-{nth}"), name, Some(other), files, rival.conflict.count));
+        }
+        let others = step.others();
+        if !others.is_empty() || step.with.is_empty() {
+            let count = if step.with.is_empty() { conflict.count } else { count_of(&others) };
+            groups.push((format!("{own}-all"), "the ones before it together".to_owned(), None, others, count));
+        }
+        let groups = groups.into_iter().map(|(id, name, other, files, count)| {
+            let rest = count.saturating_sub(count_of(&files));
+            let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
+            let rows = files.into_iter().enumerate().map(|(at, file)| {
+                let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
+                let (file, all) = (file.clone(), all.clone());
+                div()
+                    .id(SharedString::from(format!("clash-{id}-{at}")))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_color(palette.dim)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.text).underline())
+                    .child(file.shown())
+                    .tooltip(|window, cx| Tooltip::new("Compare what both sides changed").build(window, cx))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(palette.danger).child(format!("Conflicts with {name}")))
+                .children(rows)
+                .children((rest > 0).then(|| div().text_color(palette.dim).child(format!("and {rest} more"))))
+        });
         div()
             .flex()
             .flex_col()
+            .items_start()
+            .gap(dp(6.0))
             .pl(dp(28.0))
             .text_size(theme::SMALL)
-            .child(div().text_color(palette.danger).child(format!("Conflicts with {with}")))
-            .children(names)
+            .children(groups)
+            .child(self.solve_button(step, &order.steps, &order.base, cx))
     }
+}
+
+fn count_of(files: &[&FileName]) -> u32 {
+    u32::try_from(files.len()).unwrap_or(u32::MAX)
 }

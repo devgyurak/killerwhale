@@ -434,7 +434,7 @@ impl Shell {
         self.brief(workspace, Some((Some(kind), prompt)), notes, window, cx);
     }
 
-    fn brief(
+    pub(crate) fn brief(
         &mut self,
         workspace: WorkspaceId,
         before: Option<(Option<AgentKind>, String)>,

@@ -107,6 +107,9 @@ impl SourceControl for NoGit {
     fn changes_since(&self, _: &CanonicalPath, _: &str) -> Asked<ChangeSet> {
         no_git()
     }
+    fn changes_of(&self, _: &CanonicalPath, _: &str) -> Asked<ChangeSet> {
+        no_git()
+    }
     fn changes_in(&self, _: &CanonicalPath, _: &str) -> Asked<ChangeSet> {
         no_git()
     }

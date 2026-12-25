@@ -26,6 +26,7 @@ use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
 
 use crate::changes::{ChangesPanel, ChangesSignal};
+use crate::clash::Clash;
 use crate::dialogs::{Briefing, Modal};
 use crate::editor::{self, FileView};
 use crate::explorer::Explorer;
@@ -277,6 +278,8 @@ pub struct Shell {
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
+    /// Shown instead of the order.
+    pub(crate) clash: Option<Clash>,
     pub(crate) changes: Entity<ChangesPanel>,
     pub(crate) files: Entity<Files>,
     pub(crate) explorer: Entity<Explorer>,
@@ -460,6 +463,7 @@ impl Shell {
             trees,
             outcomes,
             merges,
+            clash: None,
             changes,
             files,
             explorer,
@@ -598,6 +602,7 @@ impl Shell {
             for open in &self.reviews {
                 open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
             }
+            self.follow_clash_style(now.review, cx);
         }
         if before.problems != now.problems
             && let Some(first) = now.problems.first()

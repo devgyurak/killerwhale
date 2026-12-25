@@ -210,6 +210,8 @@ pub trait SourceControl: Send + Sync {
     fn exchange(&self, worktree: &CanonicalPath, exchange: Exchange) -> Result<(), GitError>;
     /// Everything that was done since the branch left `base`, committed or not.
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
+    /// Everything that `base` has got since the branch left it.
+    fn changes_of(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError>;
     fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError>;
     /// Those of the paths that git ignores.
     fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError>;

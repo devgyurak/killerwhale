@@ -7,6 +7,7 @@ pub mod assets;
 pub mod boxes;
 pub mod changes;
 pub mod checks;
+mod clash;
 pub mod classes;
 pub mod commands;
 mod costs;

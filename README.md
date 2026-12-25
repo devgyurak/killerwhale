@@ -32,6 +32,15 @@ killerwhale is a development environment for working with several coding agents 
 > [!NOTE]
 > This is version 0.1.0 and under development. Until the first [release](https://github.com/devgyurak/killerwhale/releases) is out, one command builds the app for your computer.
 
+## What sets killerwhale apart
+
+- **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and the agents that work there are told. An agent can solve it.
+- **Proposes the order to merge.** The worktree that is in the way of the fewest others goes first, so that there is least to solve.
+- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. It also tries new tests with the old code, where they have to fail.
+- **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
+
+You have to agree to a check for each project, because it runs the code of the repository.
+
 ## Why killerwhale
 
 - **Agents outlive the window.** A background process owns the terminals. Close the window, or let it crash, and the work goes on.
@@ -85,6 +94,23 @@ The window asks which agent you use most, how terminals should look, and for you
 ## Features
 
 <table>
+<tr>
+<td width="45%" valign="middle">
+
+### Conflicts and the order to merge
+
+The Merges tab tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
+
+Each worktree also shows whether its tests have passed with exactly these files.
+
+</td>
+<td width="55%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/merges-dark.png" />
+  <img src="assets/readme/merges.png" alt="The order to merge two worktrees, the tests that passed in the first one, and the files in which the second one conflicts" width="100%" />
+</picture>
+</td>
+</tr>
 <tr>
 <td width="45%" valign="middle">
 
@@ -159,7 +185,11 @@ And also:
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
-- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew.
+- **Going back** to the files as they were before a turn of an agent.
+- **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
+- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does.
+- **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
+- **Your keys and settings** in one file, `~/.killerwhale/settings.toml`, and in the window.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
 ## Supported agents
@@ -188,6 +218,11 @@ kw agent start claude "Fix the login" --worktree fix-login
 kw status                                 # projects, worktrees, and terminals
 kw agent tree                             # who works for whom
 kw changes fix-login                      # what has changed
+kw conflicts --all                        # which worktrees would conflict, and in which files
+kw merge-order                            # what to merge first
+kw check set "cargo test"                 # how this project is tested
+kw check run fix-login                    # runs it, whatever the agent says
+kw rewind                                 # the files before and after each turn of an agent
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 

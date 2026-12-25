@@ -157,6 +157,10 @@ pub enum Look {
     Since {
         base: Option<String>,
     },
+    /// What another branch has got since this one left it.
+    Incoming {
+        base: String,
+    },
     /// What a commit changed.
     Commit {
         id: String,

@@ -386,6 +386,21 @@ impl SystemGit {
     }
 }
 
+impl SystemGit {
+    /// Without a parent everything is new.
+    fn changes_between(&self, dir: &Path, parent: Option<String>, commit: String) -> Result<ChangeSet, GitError> {
+        let list = |kind: &str| {
+            let tree = ["-c", "core.quotePath=false", "diff-tree", "-z", "-r", "-M", "--no-commit-id", "--root", kind];
+            let ends: Vec<_> = parent.iter().chain([&commit]).map(String::as_str).collect();
+            self.ok(Invocation::read(dir, &tree).args(&["--no-ext-diff", "--no-abbrev"]).args(&ends).arg("--"))
+        };
+        let counts = parse_line_counts(&list("--numstat")?);
+        let files = parse_raw_diff(&list("--raw")?, &counts);
+        let files = files.ok_or_else(|| failed("diff-tree", "its list cannot be read"))?;
+        Ok(ChangeSet::new(Comparison::Between(parent, commit), files))
+    }
+}
+
 impl SourceControl for SystemGit {
     fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError> {
         let dir = worktree.as_path();
@@ -542,18 +557,14 @@ impl SourceControl for SystemGit {
     }
 
     fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError> {
-        let dir = worktree.as_path();
         let commit = self.existing_commit(worktree, commit)?;
-        let parent = self.commit_of(dir, &format!("{commit}^"))?;
-        let list = |kind: &str| {
-            let tree = ["-c", "core.quotePath=false", "diff-tree", "-z", "-r", "-M", "--no-commit-id", "--root", kind];
-            let ends: Vec<_> = parent.iter().chain([&commit]).map(String::as_str).collect();
-            self.ok(Invocation::read(dir, &tree).args(&["--no-ext-diff", "--no-abbrev"]).args(&ends).arg("--"))
-        };
-        let counts = parse_line_counts(&list("--numstat")?);
-        let files = parse_raw_diff(&list("--raw")?, &counts);
-        let files = files.ok_or_else(|| failed("diff-tree", "its list cannot be read"))?;
-        Ok(ChangeSet::new(Comparison::Between(parent, commit), files))
+        let parent = self.commit_of(worktree.as_path(), &format!("{commit}^"))?;
+        self.changes_between(worktree.as_path(), parent, commit)
+    }
+
+    fn changes_of(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
+        let from = self.fork_point(worktree, base)?;
+        self.changes_between(worktree.as_path(), Some(from), self.existing_commit(worktree, base)?)
     }
 
     fn digest(&self, worktree: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError> {
