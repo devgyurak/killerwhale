@@ -445,12 +445,26 @@ impl Store {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
     ) {
+        self.ask_or(request, cx, then, |_| {});
+    }
+
+    /// The same, and `otherwise` comes after the failure was told.
+    pub fn ask_or(
+        &self,
+        request: Request,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+        otherwise: impl FnOnce(&mut Context<Self>) + 'static,
+    ) {
         let reply = self.request(request, cx);
         cx.spawn(async move |store, cx| {
             let reply = reply.await;
             store.update(cx, |store, cx| match reply {
                 Ok(reply) => then(store, reply, cx),
-                Err(failure) => cx.emit(Trouble(failure)),
+                Err(failure) => {
+                    cx.emit(Trouble(failure));
+                    otherwise(cx);
+                }
             })
         })
         .detach();
@@ -600,6 +614,14 @@ impl Store {
     fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
         let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// Agents of our terminals that are like this, the one that has been so for longest first.
+    pub fn agents_like(&self, is_like: impl Fn(&Agent) -> bool) -> Vec<&Agent> {
+        let all = self.state.agents.iter().filter(|agent| agent.is_alive() && agent.session.is_some());
+        let mut all: Vec<_> = all.filter(|agent| is_like(agent)).collect();
+        all.sort_by_key(|agent| (agent.status.since, agent.started_at));
+        all
     }
 
     /// The agent that has waited longest for the user, after the one that is shown now.

@@ -19,9 +19,25 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
     }
 }
 
-pub const FOLDER: &str = "folder.svg";
+// One set: lines of the same weight on a square of 16, drawn for this window.
 pub const BELL: &str = "bell.svg";
+pub const CHECK: &str = "check.svg";
+pub const CLOSE: &str = "close.svg";
+pub const COLLAPSE: &str = "collapse.svg";
+pub const CREW: &str = "crew.svg";
+pub const DOWN: &str = "down.svg";
+pub const FOLDER: &str = "folder.svg";
+pub const MINUS: &str = "minus.svg";
+pub const NEW_FOLDER: &str = "new-folder.svg";
+pub const OUTSIDE: &str = "outside.svg";
+pub const PLUS: &str = "plus.svg";
 pub const REFRESH: &str = "refresh.svg";
+pub const SIDEBAR: &str = "sidebar.svg";
+pub const SPLIT_DOWN: &str = "split-down.svg";
+pub const SPLIT_RIGHT: &str = "split-right.svg";
+pub const UNDO: &str = "undo.svg";
+pub const UP: &str = "up.svg";
+pub const WARNING: &str = "warning.svg";
 /// What stands below a row is shown, or hidden.
 const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
@@ -48,11 +64,26 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/opencode.svg" => include_bytes!("../assets/agents/opencode.svg"),
         "agents/cursor.svg" => include_bytes!("../assets/agents/cursor.svg"),
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
-        FOLDER => include_bytes!("../assets/folder.svg"),
         BELL => include_bytes!("../assets/bell.svg"),
-        REFRESH => include_bytes!("../assets/refresh.svg"),
-        OPEN => include_bytes!("../assets/open.svg"),
+        CHECK => include_bytes!("../assets/check.svg"),
+        CLOSE => include_bytes!("../assets/close.svg"),
         CLOSED => include_bytes!("../assets/closed.svg"),
+        COLLAPSE => include_bytes!("../assets/collapse.svg"),
+        CREW => include_bytes!("../assets/crew.svg"),
+        DOWN => include_bytes!("../assets/down.svg"),
+        FOLDER => include_bytes!("../assets/folder.svg"),
+        MINUS => include_bytes!("../assets/minus.svg"),
+        NEW_FOLDER => include_bytes!("../assets/new-folder.svg"),
+        OPEN => include_bytes!("../assets/open.svg"),
+        OUTSIDE => include_bytes!("../assets/outside.svg"),
+        PLUS => include_bytes!("../assets/plus.svg"),
+        REFRESH => include_bytes!("../assets/refresh.svg"),
+        SIDEBAR => include_bytes!("../assets/sidebar.svg"),
+        SPLIT_DOWN => include_bytes!("../assets/split-down.svg"),
+        SPLIT_RIGHT => include_bytes!("../assets/split-right.svg"),
+        UNDO => include_bytes!("../assets/undo.svg"),
+        UP => include_bytes!("../assets/up.svg"),
+        WARNING => include_bytes!("../assets/warning.svg"),
         _ => return None,
     })
 }

@@ -14,7 +14,7 @@ use crate::assets::{icon, icon_of};
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 const WIDTH: f32 = 236.0;
 const HEIGHT: f32 = 44.0;
@@ -85,8 +85,16 @@ fn draw(edges: &[Edge], origin: Point<Pixels>, palette: Palette, window: &mut Wi
     }
 }
 
+/// All of its time. The sidebar shows for how long an agent has been as it is now.
 fn took(node: &Node, now: Millis) -> String {
-    ago(node.started_at, node.ended_at.unwrap_or(now))
+    match node.ended_at {
+        Some(end) if end.saturating_sub(node.started_at) < 60_000 => "took less than 1m".to_owned(),
+        Some(end) => format!("took {}", ago(node.started_at, end)),
+        None => match ago(node.started_at, now) {
+            new if new == "now" => "just started".to_owned(),
+            time => format!("up {time}"),
+        },
+    }
 }
 
 impl Shell {
@@ -153,6 +161,7 @@ impl Shell {
             .px(px(10.0))
             .bg(if node.kind == NodeKind::Subagent { palette.ground } else { palette.panel })
             .border_1()
+            .rounded(theme::ROUND)
             .border_color(border)
             // A run is a goal and not somebody.
             .when(node.kind == NodeKind::Run, |node| node.border_l_4())
@@ -167,13 +176,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(7.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::BODY)
                     .child(palette.mark(node.state))
                     .children(node.agent.map(|kind| icon(icon_of(kind), px(12.0), palette.text)))
                     .child(div().flex_1().min_w_0().truncate().child(node.label.clone()))
-                    .child(div().text_size(px(11.0)).text_color(palette.faint).child(took(node, now))),
+                    .child(div().flex_none().text_size(theme::SMALL).text_color(palette.faint).child(took(node, now))),
             )
-            .child(div().truncate().text_size(px(11.0)).text_color(palette.dim).child(detail))
+            .child(div().truncate().text_size(theme::SMALL).text_color(palette.dim).child(detail))
     }
 }
 

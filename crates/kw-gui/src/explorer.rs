@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, div, px,
     uniform_list,
 };
@@ -22,11 +22,12 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
-use crate::assets::arrow;
+use crate::assets::{COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
 use crate::files::Files;
 use crate::review::{color_of, letter};
 use crate::store::Store;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+use crate::tool::tool;
 use crate::trees::Trees;
 
 const ROW: f32 = 23.0;
@@ -75,8 +76,9 @@ struct Ghost(SharedString);
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let ghost = div().px(px(8.0)).py(px(3.0)).bg(palette.panel).border_1().border_color(palette.line);
-        ghost.text_size(px(12.0)).text_color(palette.text).child(self.0.clone())
+        let ghost =
+            div().px(px(8.0)).py(px(3.0)).bg(palette.panel).border_1().rounded(theme::ROUND).border_color(palette.line);
+        ghost.text_size(theme::BODY).text_color(palette.text).child(self.0.clone())
     }
 }
 
@@ -519,7 +521,8 @@ impl Explorer {
         #[expect(clippy::cast_precision_loss, reason = "folders are not nested that deep")]
         let left = px(10.0 + STEP * row.depth as f32);
         let base = div().id(("row", at)).w_full().flex().items_center().gap(px(5.0)).h(px(ROW)).pl(left).pr(px(10.0));
-        let base = base.text_size(px(12.0));
+        let base = base.rounded(theme::ROUND);
+        let base = base.text_size(theme::BODY);
         let is_ignored = match row.kind {
             RowKind::Remark { is_error } => {
                 let color = if is_error { palette.danger } else { palette.faint };
@@ -535,7 +538,7 @@ impl Explorer {
         };
         let sign = match row.kind {
             RowKind::Folder { is_open, .. } => Some(arrow(is_open, px(12.0), palette.dim).into_any_element()),
-            RowKind::File { is_link: true, .. } => Some("\u{2192}".into_any_element()),
+            RowKind::File { is_link: true, .. } => Some(icon(OUTSIDE, px(12.0), palette.dim).into_any_element()),
             _ => None,
         };
         let is_selected = self.selected.as_ref() == Some(&row.path);
@@ -584,7 +587,15 @@ impl Explorer {
         #[expect(clippy::cast_precision_loss, reason = "folders are not nested that deep")]
         let left = px(10.0 + STEP * depth as f32);
         let border = if field.error.is_some() { palette.danger } else { palette.dim };
-        let input = div().flex_1().min_w_0().h(px(ROW)).flex().items_center().border_1().border_color(border);
+        let input = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .border_1()
+            .rounded(theme::ROUND)
+            .border_color(border);
         let input = input.bg(palette.ground).child(Input::new(&field.input).appearance(false).bordered(false));
         div()
             .w_full()
@@ -601,35 +612,23 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn small(id: &'static str, label: &'static str, hint: &'static str, palette: Palette) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .px(px(4.0))
-            .cursor_pointer()
-            .text_color(palette.dim)
-            .hover(|style| style.text_color(palette.text))
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint).build(window, cx))
-            .child(label)
-    }
-
     /// What can be done with all files, for the bar above the panel.
     pub fn tools(explorer: &Entity<Self>, cx: &App) -> Div {
         let palette = Palette::get(cx);
-        let tool = |id, label, hint, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+        let small = |id: &'static str, sign, hint, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let explorer = explorer.clone();
-            Self::small(id, label, hint, palette).on_click(move |_, window, cx| {
+            tool(id, sign, hint, palette).on_click(move |_, window, cx| {
                 explorer.update(cx, |explorer, cx| act(explorer, window, cx));
             })
         };
         div()
             .flex()
             .gap(px(4.0))
-            .child(tool("new-file", "+", "New file", |explorer, window, cx| explorer.new_here(false, window, cx)))
-            .child(tool("new-folder", "+\u{25b8}", "New folder", |explorer, window, cx| {
+            .child(small("new-file", PLUS, "New file", |explorer, window, cx| explorer.new_here(false, window, cx)))
+            .child(small("new-folder", NEW_FOLDER, "New folder", |explorer, window, cx| {
                 explorer.new_here(true, window, cx);
             }))
-            .child(tool("collapse", "\u{2212}", "Collapse all folders", |explorer, _, cx| explorer.collapse_all(cx)))
+            .child(small("collapse", COLLAPSE, "Collapse all folders", |explorer, _, cx| explorer.collapse_all(cx)))
     }
 
     /// Something new beside the selected file, or in the selected folder.
@@ -677,7 +676,7 @@ impl Render for Explorer {
             })
         });
         let error = self.field.as_ref().and_then(|field| field.error).map(|why| {
-            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(px(11.0));
+            let row = div().flex_none().px(px(12.0)).py(px(6.0)).text_size(theme::SMALL);
             row.text_color(palette.danger).child(why)
         });
         let own = cx.weak_entity();

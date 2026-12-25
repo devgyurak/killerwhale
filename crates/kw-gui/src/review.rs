@@ -19,14 +19,15 @@ use kw_core::id::WorkspaceId;
 use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree};
 use kw_core::ui::ReviewStyle;
 
-use crate::assets::arrow;
+use crate::assets::{DOWN, UP, arrow};
 use crate::classes::{ClassSignal, ClassView};
 use crate::link::{Shared, off_thread};
 use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::store::Store;
 use crate::syntax::draw;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+use crate::tool::tool;
 
 pub const CONTEXT: &str = "Review";
 const LINE: f32 = 19.0;
@@ -125,7 +126,7 @@ pub fn counts(lines: Option<LineCount>, palette: &Palette) -> Option<Div> {
     let lines = lines.filter(|lines| lines.added + lines.removed > 0)?;
     let part =
         |count: u32, sign: &str, color| (count > 0).then(|| div().text_color(color).child(format!("{sign}{count}")));
-    let counts = div().flex().flex_none().gap(px(5.0)).text_size(px(11.0));
+    let counts = div().flex().flex_none().gap(px(5.0)).text_size(theme::SMALL);
     Some(counts.children(part(lines.added, "+", palette.added)).children(part(
         lines.removed,
         "\u{2212}",
@@ -522,7 +523,7 @@ impl Review {
             .border_b_1()
             .border_t_1()
             .border_color(palette.line)
-            .text_size(px(12.0))
+            .text_size(theme::BODY)
             .cursor_pointer()
             .on_click(cx.listener(move |review, _, _, cx| {
                 review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
@@ -533,14 +534,14 @@ impl Review {
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {
-                row.child(div().flex_none().text_size(px(11.0)).text_color(palette.dim).child("staged"))
+                row.child(div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child("staged"))
             })
             .child(div().flex_1())
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-copy-{at}")))
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(theme::SMALL)
                     .text_color(palette.faint)
                     .hover(|style| style.text_color(palette.text))
                     .on_click(move |_, _, cx| {
@@ -576,6 +577,7 @@ impl Review {
                 .id(SharedString::from(format!("load-{at}")))
                 .px(px(8.0))
                 .border_1()
+                .rounded(theme::ROUND)
                 .border_color(palette.line)
                 .text_color(palette.text)
                 .cursor_pointer()
@@ -620,7 +622,7 @@ impl Review {
                     .items_center()
                     .pl(gutter + px(12.0))
                     .bg(palette.panel)
-                    .text_size(px(11.0))
+                    .text_size(theme::SMALL)
                     .text_color(palette.faint)
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text))
@@ -724,6 +726,7 @@ impl Review {
                 .flex_none()
                 .px(px(7.0))
                 .py(px(2.0))
+                .rounded(theme::ROUND)
                 .cursor_pointer()
                 .text_color(if is_on { palette.text } else { palette.dim })
                 .when(is_on, |button| button.bg(palette.selected))
@@ -741,7 +744,7 @@ impl Review {
             .gap(px(6.0))
             .h(px(30.0))
             .px(px(12.0))
-            .text_size(px(11.5))
+            .text_size(theme::SMALL)
             .border_b_1()
             .border_color(palette.line)
             .child(toggle("lines", "Lines", !shows_classes).on_click(switch(false)))
@@ -753,9 +756,13 @@ impl Review {
             .children(counts(Some(lines), &palette))
             .child(div().flex_1())
             .child(
-                toggle("previous", "\u{2191}", false).on_click(cx.listener(|review, _, _, cx| review.step(false, cx))),
+                tool("previous", UP, "Previous change", palette)
+                    .on_click(cx.listener(|review, _, _, cx| review.step(false, cx))),
             )
-            .child(toggle("next", "\u{2193}", false).on_click(cx.listener(|review, _, _, cx| review.step(true, cx))))
+            .child(
+                tool("next", DOWN, "Next change", palette)
+                    .on_click(cx.listener(|review, _, _, cx| review.step(true, cx))),
+            )
             .child(toggle("fold", if is_folded { "Unfold all" } else { "Fold all" }, false).on_click(cx.listener(
                 move |review, _, _, cx| {
                     review.keep_place(|sheet| sheet.fold_all(!is_folded));
@@ -774,7 +781,7 @@ impl Review {
     }
 
     fn strip(text: String, palette: Palette) -> Div {
-        let strip = div().flex_none().px(px(12.0)).py(px(5.0)).text_size(px(12.0)).text_color(palette.dim);
+        let strip = div().flex_none().px(px(12.0)).py(px(5.0)).text_size(theme::BODY).text_color(palette.dim);
         strip.border_b_1().border_color(palette.line).child(text)
     }
 }

@@ -5,26 +5,35 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point, px, size,
+    AnyElement, AppContext, Bounds, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ParentElement,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point, px,
+    size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use kw_app::api::Request;
-use kw_core::agent::Agent;
+use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
-use kw_core::id::{ProjectId, SessionId};
-use kw_core::limits::{HOLD, Untold};
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
+use kw_core::limits::{HOLD, Limits, Untold};
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
+use kw_core::pull_request::{PullAnswer, PullRequest};
+use kw_core::source_control::Digest;
 
-use crate::assets::{FOLDER, REFRESH, arrow, icon, icon_of};
+use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
+use crate::outcomes::{Tone, describe, open_pull, parts, pull_part, tone_of};
 use crate::panes::Ghost;
-use crate::shell::Shell;
+use crate::shell::{Shell, gives_way};
 use crate::store::{HISTORY, Shelf, now, state_of};
-use crate::theme::{Palette, name};
+use crate::theme::{self, Palette, doing};
+use crate::tool::tool;
 
-const STRIP: Pixels = px(40.0);
+/// From here on there is room for how long an agent has waited, beside what it waits for.
+const WIDE: Pixels = px(340.0);
+/// Below this, only the name of an agent that waits is left in its row.
+const ROOMY: Pixels = px(240.0);
 
 /// A project while it is dragged.
 struct MovedProject {
@@ -71,27 +80,26 @@ pub fn spans(changes: &[(Millis, NodeState)], now: Millis) -> Vec<(f32, f32, Nod
     all.filter(|(from, to, _)| to > from).collect()
 }
 
-/// What an agent did in the last half hour: a low line at rest, a high one at work.
+/// Rows end this far from the edge, so that one sees which is chosen without a band across the sidebar.
+const MARGIN: Pixels = px(6.0);
+
+/// What an agent did in the last half hour, as a thin line below its name. Hardly to be seen where it rested.
 fn strip(changes: Vec<(Millis, NodeState)>, palette: Palette) -> impl IntoElement {
     let spans = spans(&changes, now());
     let draw = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut gpui::App| {
         for (from, to, state) in spans {
-            let height = match state {
-                NodeState::NeedsYou | NodeState::Failed => bounds.size.height,
-                NodeState::Working => bounds.size.height * 0.6,
-                _ => px(1.0),
+            let color = match state {
+                NodeState::NeedsYou | NodeState::Failed => palette.state(state),
+                NodeState::Working => palette.faint.opacity(0.55),
+                NodeState::Done | NodeState::Idle | NodeState::Stopped | NodeState::Unknown => palette.line,
             };
             let left = bounds.origin.x + bounds.size.width * from;
-            let top = bounds.origin.y + bounds.size.height - height;
-            let width = (bounds.size.width * (to - from)).max(px(1.0));
-            let mut color = palette.state(state);
-            if state == NodeState::Working {
-                color = palette.dim;
-            }
-            window.paint_quad(fill(Bounds::new(point(left, top), size(width, height)), color));
+            let width = (bounds.size.width * (to - from)).max(px(2.0));
+            let part = Bounds::new(point(left, bounds.origin.y), size(width, bounds.size.height));
+            window.paint_quad(fill(part, color).corner_radii(px(1.0)));
         }
     };
-    canvas(|_, _, _| (), draw).w(STRIP).h(px(9.0)).flex_none()
+    canvas(|_, _, _| (), draw).w_full().h(px(2.0))
 }
 
 impl Shell {
@@ -122,8 +130,8 @@ impl Shell {
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
             let about = "These agents run in terminals of killerwhale, in folders of no project.";
-            let head = div().id("no-project").px(px(12.0)).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
-            let head = head.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx));
+            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(px(8.0)).pb(px(3.0)).text_color(palette.dim);
+            let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child("No project").into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
         }
@@ -132,13 +140,19 @@ impl Shell {
         }
         let add = div()
             .id("add-project")
-            .px(px(12.0))
-            .py(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .m(MARGIN)
+            .px(MARGIN)
+            .h(px(26.0))
+            .rounded(theme::ROUND)
             .text_color(palette.dim)
-            .hover(|style| style.text_color(palette.text))
+            .hover(|style| style.text_color(palette.text).bg(palette.hover))
             .cursor_pointer()
             .on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)))
-            .child("+ Add project");
+            .child(icon(PLUS, px(13.0), palette.dim))
+            .child("Add project");
         div()
             .flex()
             .flex_col()
@@ -154,7 +168,7 @@ impl Shell {
                     .children(rows.into_iter().map(|row| div().flex_none().child(row)))
                     .child(Self::empty_space(cx)),
             )
-            .child(div().flex_none().border_t_1().border_color(palette.line).child(add))
+            .child(add.flex_none())
     }
 
     /// How much of their plans the agents have used, beside each other.
@@ -162,16 +176,18 @@ impl Shell {
         let palette = Palette::get(cx);
         let state = &self.store.read(cx).state;
         let (all, untold) = (&state.limits, &state.untold_limits);
+        let fullest = |limits: &Limits| limits.current(now()).into_iter().max_by_key(|window| window.used_percent);
+        let most = all.iter().filter_map(fullest).map(|window| window.used_percent).max().unwrap_or_default();
         let rows = all.iter().map(|limits| {
             let (now, known) = (now(), limits.current(now()));
-            let windows = known.iter().map(|window| {
+            // The others are in the tooltip: the one that is nearest to its end is what stops the agent.
+            let window = fullest(limits).map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
-                // Only what is nearly used up needs somebody.
-                let is_urgent = window.used_percent >= 90;
-                let color = if is_urgent { palette.signal } else { palette.dim };
-                let gauge = div().w(px(26.0)).h(px(3.0)).bg(palette.line);
-                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).bg(color));
-                let left = window.left(now).map(|left| format!("{left} left"));
+                let is_urgent = window.used_percent >= 90 && window.used_percent == most;
+                let color = if is_urgent { palette.danger } else { palette.dim };
+                let gauge = div().w(px(26.0)).h(px(3.0)).rounded_full().bg(palette.line);
+                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).rounded_full().bg(color));
+                let left = window.left(now).filter(|_| is_urgent).map(|left| format!("{left} left"));
                 div()
                     .flex()
                     .items_center()
@@ -195,9 +211,9 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .gap(px(8.0))
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
                 .child(icon(icon_of(limits.kind), px(13.0), palette.text))
-                .children(windows)
+                .children(window)
                 .into_any_element()
         });
         let is_unknown = |untold: &&Untold| all.iter().all(|limits| limits.kind != untold.kind);
@@ -210,7 +226,7 @@ impl Shell {
                 .items_center()
                 .gap(px(5.0))
                 .text_color(palette.faint)
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
                 .child(icon(icon_of(untold.kind), px(13.0), palette.faint))
                 .child("\u{2013}")
                 .into_any_element()
@@ -234,8 +250,9 @@ impl Shell {
             .items_center()
             .justify_center()
             .size(px(18.0))
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx))
-            .child(icon(REFRESH, px(11.0), if is_held { palette.line } else { palette.dim }));
+            .rounded(theme::ROUND)
+            .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
+            .child(icon(REFRESH, px(12.0), if is_held { palette.line } else { palette.dim }));
         if is_held {
             return button;
         }
@@ -338,11 +355,12 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .pl(px(8.0))
-            .pr(px(12.0))
+            .mx(MARGIN)
+            .pl(px(2.0))
+            .pr(MARGIN)
             .pt(px(14.0))
             .pb(px(2.0))
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.dim)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))
@@ -356,7 +374,7 @@ impl Shell {
             }))
             .child(arrow(shelf.is_open, px(13.0), palette.dim))
             .child(div().min_w_0().truncate().child(name.to_owned()))
-            .child(div().flex_1().h(px(1.0)).bg(palette.line))
+            .child(div().flex_1())
             .children(hidden.map(|state| palette.mark(state)))
             .child(div().text_color(palette.faint).child(shelf.projects.len().to_string()))
             .context_menu(move |menu, _, _| {
@@ -393,7 +411,7 @@ impl Shell {
         let name = project.forge.as_ref().map_or(&project.name, |forge| &forge.owner);
         let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
         let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(px(3.0));
-        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(px(10.0));
+        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(theme::SMALL);
         tile.child(letter.unwrap_or_default()).into_any_element()
     }
 
@@ -437,18 +455,14 @@ impl Shell {
         let group: SharedString = format!("project-{id}").into();
         let new = {
             let id = id.clone();
-            div()
-                .id(SharedString::from(format!("new-{id}")))
+            tool(format!("new-{id}"), PLUS, "New worktree", palette)
+                .size(px(20.0))
                 .invisible()
                 .group_hover(group.clone(), gpui::Styled::visible)
-                .px(px(5.0))
-                .text_color(palette.dim)
-                .hover(|style| style.text_color(palette.text))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
                     shell.new_worktree(Some(id.clone()), window, cx);
                 }))
-                .child("+")
         };
         div()
             .id(SharedString::from(format!("row-{id}")))
@@ -456,10 +470,11 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .pl(px(8.0))
-            .pr(px(12.0))
-            .pt(px(12.0))
-            .pb(px(4.0))
+            .mx(MARGIN)
+            .pl(px(2.0))
+            .pr(MARGIN)
+            .pt(px(10.0))
+            .pb(px(3.0))
             .cursor_pointer()
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let id = id.clone();
@@ -472,13 +487,21 @@ impl Shell {
             }))
             .child(arrow(is_open, px(13.0), palette.dim))
             .child(self.face(project, palette))
-            .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme::TITLE)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name),
+            )
             .children(hidden.map(|state| palette.mark(state)))
             .when(is_git, |row| row.child(new))
             .on_drag(moved, |moved, _, _, cx| cx.new(|_| Ghost(moved.name.clone())))
             .context_menu(move |menu, _, _| {
                 let id = || menu_id.clone();
-                let (worktree, new, other, none, again) = (id(), id(), id(), id(), id());
+                let (worktree, new, other, none, again, gone) = (id(), id(), id(), id(), id(), id());
                 let menu = menu.when(is_git, |menu| {
                     let new = Self::does(&shell, "New worktree\u{2026}", move |shell, window, cx| {
                         shell.new_worktree(Some(worktree.clone()), window, cx);
@@ -497,11 +520,14 @@ impl Shell {
                         shell.ask_name(Naming::Group(other.clone()), window, cx);
                     }))
                 });
-                menu.when(is_grouped, |menu| {
+                let menu = menu.when(is_grouped, |menu| {
                     menu.item(Self::does(&shell, "Take out of group", move |shell, _, cx| {
                         shell.store.update(cx, |store, cx| store.move_into(&none, None, cx));
                     }))
-                })
+                });
+                menu.separator().item(Self::does(&shell, "Remove project\u{2026}", move |shell, window, cx| {
+                    shell.ask_forget(gone.clone(), window, cx);
+                }))
             })
     }
 
@@ -509,88 +535,221 @@ impl Shell {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let is_selected = store.ui.selected.as_ref() == Some(&workspace.id);
-        let id = workspace.id.clone();
-        let (select, menu, shell) = (id.clone(), id.clone(), cx.weak_entity());
-        let branch =
-            workspace.branch.clone().or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
+        let (id, branch_name) = (workspace.id.clone(), workspace.branch.clone());
+        let (select, own, shell) = (id.clone(), workspace.clone(), cx.weak_entity());
+        let is_git = store.state.projects.iter().any(|p| p.id == workspace.project && p.kind == ProjectKind::Git);
+        let path = workspace.path.as_path().display();
+        let outcomes = self.outcomes.read(cx);
+        let digest = outcomes.digest(&id).filter(|_| workspace.present);
+        let pull = match outcomes.pull(&id).filter(|_| workspace.present) {
+            Some(PullAnswer::Found(pull)) => Some(pull),
+            _ => None,
+        };
+        let mut about = vec![workspace.name.clone()];
+        about.extend(branch_name.as_ref().map(|branch| format!("Branch {branch}")));
+        about.push(path.to_string());
+        about.extend(describe(digest, pull));
+        let about: SharedString = about.join("\n").into();
+        let outcome = Self::outcome_line(digest, pull, palette);
+        let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
         let text = if workspace.present { palette.text } else { palette.faint };
         div()
             .id(SharedString::from(format!("workspace-{id}")))
             .relative()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(26.0))
-            .pl(px(27.0))
-            .pr(px(12.0))
+            .flex_col()
+            .justify_center()
+            .h(px(if outcome.is_some() { 40.0 } else { 26.0 }))
+            .mx(MARGIN)
+            .pl(px(21.0))
+            .pr(MARGIN)
+            .rounded(theme::ROUND)
             .cursor_pointer()
             .map(|row| if is_selected { row.bg(palette.selected) } else { row.hover(|style| style.bg(palette.hover)) })
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.store.update(cx, |store, cx| store.select(&select, cx));
+                shell.is_sidebar_over = false;
                 shell.focus_tab(window, cx);
             }))
-            .child(div().flex_none().max_w(px(150.0)).truncate().text_color(text).child(workspace.name.clone()))
+            .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.0))
-                    .text_color(palette.faint)
-                    .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            // Names that begin alike differ at the end.
+                            .text_ellipsis_middle()
+                            .text_color(text)
+                            .child(workspace.name.clone()),
+                    )
+                    .child(
+                        gives_way(div())
+                            .flex_1()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .text_size(theme::SMALL)
+                            .text_color(palette.faint)
+                            .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
+                    ),
             )
-            .context_menu(move |context, _, _| {
-                let id = menu.clone();
-                context.item(Self::does(&shell, "Remove\u{2026}", move |shell, window, cx| {
-                    shell.ask_removal(id.clone(), window, cx);
-                }))
+            .children(outcome)
+            .context_menu(move |context, _, _| Self::workspace_menu(&shell, &own, is_git, context))
+    }
+
+    /// None when the worktree is as it was made.
+    fn outcome_line(digest: Option<&Digest>, pull: Option<&PullRequest>, palette: Palette) -> Option<Div> {
+        let parts: Vec<_> = digest.map(parts).unwrap_or_default();
+        let link = pull.map(|pull| {
+            let ((text, tone), url) = (pull_part(pull), pull.url.clone());
+            let link = div().id("pull-request").flex_none().text_color(tone_of(tone, &palette)).child(text);
+            link.hover(|style| style.underline()).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                open_pull(&url, cx);
             })
+        });
+        let is_empty = parts.is_empty() && link.is_none();
+        let parts = parts.into_iter().map(|(text, tone)| {
+            let is_state = tone == Tone::Danger || tone == Tone::Plain && !text.starts_with(['\u{2191}', '\u{2193}']);
+            let part = div().text_color(tone_of(tone, &palette)).child(text);
+            if is_state { part.min_w_0().truncate() } else { part.flex_none() }
+        });
+        let line = div().flex().gap(px(7.0)).overflow_hidden().text_size(theme::SMALL).children(parts).children(link);
+        (!is_empty).then_some(line)
+    }
+
+    fn workspace_menu(shell: &WeakEntity<Self>, workspace: &Workspace, is_git: bool, menu: PopupMenu) -> PopupMenu {
+        /// Something that is done with a worktree, after going there.
+        fn there(
+            shell: &WeakEntity<Shell>,
+            label: &'static str,
+            id: &WorkspaceId,
+            does: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+        ) -> PopupMenuItem {
+            let id = id.clone();
+            Shell::does(shell, label, move |shell, window, cx| {
+                shell.store.update(cx, |store, cx| store.select(&id, cx));
+                shell.is_sidebar_over = false;
+                does(shell, window, cx);
+            })
+        }
+        let id = &workspace.id;
+        let menu = menu.when(workspace.present, |menu| {
+            menu.item(there(shell, "Start agent\u{2026}", id, |shell, window, cx| {
+                shell.ask_agent(Vec::new(), window, cx);
+            }))
+            .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
+            .when(is_git, |menu| menu.item(there(shell, "Review the whole branch", id, Self::review_branch)))
+            .separator()
+        });
+        let copy = |label, text: String| {
+            Self::does(shell, label, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        };
+        let folder = workspace.path.as_path().to_path_buf();
+        let label = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in the file manager" };
+        let menu = menu.when(workspace.present, |menu| {
+            menu.item(Self::does(shell, label, move |_, _, cx| cx.reveal_path(&folder)))
+        });
+        let menu = menu.item(copy("Copy path", workspace.path.as_path().display().to_string()));
+        let menu = match &workspace.branch {
+            Some(branch) => menu.item(copy("Copy name of the branch", branch.clone())),
+            None => menu,
+        };
+        let removed = id.clone();
+        menu.when(is_git && !workspace.is_main, |menu| {
+            menu.separator().item(Self::does(shell, "Remove worktree\u{2026}", move |shell, window, cx| {
+                shell.ask_removal(removed.clone(), window, cx);
+            }))
+        })
     }
 
     fn agent_row(&self, agent: &Agent, cx: &Context<Self>) -> impl IntoElement + use<> {
+        /// Where the name begins, after two marks.
+        const NAME: f32 = 67.0;
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let state = state_of(agent);
         let changes: Vec<_> = store.history(&agent.id).collect();
         let crew = agent.crew.alive();
+        let is_wide = self.sidebar_width(cx) >= WIDE;
+        let has_room = self.sidebar_width(cx) >= ROOMY;
         let given = store.given_name(agent.session.as_ref());
-        let color = if given.is_some() { palette.text } else { palette.dim };
+        // What nobody has looked at yet stands out like a letter that was not opened.
+        let is_news = agent.status.is_unseen();
+        let color = if given.is_some() || is_news { palette.text } else { palette.dim };
         let label = given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned());
         let (shell, session) = (cx.weak_entity(), agent.session.clone());
         let id = agent.id.clone();
-        let source = format!("{} \u{b7} {} \u{b7} {}", agent.kind.label(), name(state), agent.cwd.display());
+        let since = match ago(agent.status.since, now()) {
+            now if now == "now" => "since just now".to_owned(),
+            time => format!("for {time}"),
+        };
+        let (kind, folder) = (agent.kind.label(), agent.cwd.display());
+        let line = "The line below: the last half hour. Grey is work, orange is waiting for you.";
+        let about = format!("{label}\n{kind} \u{b7} {} {since}\n{folder}\n{line}", doing(agent));
+        let waits_for = match agent.status.activity {
+            Activity::NeedsYou(Need::Permission) => Some("permission"),
+            Activity::NeedsYou(Need::Question) => Some("question"),
+            _ => None,
+        };
         div()
             .id(SharedString::from(format!("agent-{id}")))
             .flex()
             .items_center()
             .gap(px(7.0))
             .h(px(24.0))
-            .pl(px(37.0))
-            .pr(px(12.0))
-            .text_size(px(12.0))
+            .mx(MARGIN)
+            .pl(px(NAME - 36.0))
+            .pr(MARGIN)
+            .rounded(theme::ROUND)
+            .relative()
+            .text_size(theme::BODY)
             .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(source.clone()).build(window, cx))
+            .map(|row| match waits_for {
+                Some(_) => row.bg(palette.waiting).hover(|style| style.bg(palette.waiting_hover)),
+                None => row.hover(|style| style.bg(palette.hover)),
+            })
+            .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
             .on_click(cx.listener(move |shell, _, window, cx| shell.show_agent(&id, window, cx)))
             .child(palette.mark(state))
             .child(icon(icon_of(agent.kind), px(13.0), palette.text))
-            .child(div().flex_1().min_w_0().truncate().text_color(color).child(label))
-            .when(crew > 0, |row| {
-                row.child(
-                    div().flex_none().text_size(px(11.0)).text_color(palette.dim).child(format!("\u{2443}{crew}")),
-                )
-            })
-            .child(strip(changes, palette))
             .child(
                 div()
-                    .w(px(24.0))
-                    .flex_none()
-                    .text_right()
-                    .text_size(px(11.0))
-                    .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.faint })
-                    .child(ago(agent.status.since, now())),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_color(color)
+                    .when(is_news, |label| label.font_weight(gpui::FontWeight::BOLD))
+                    .child(label),
             )
+            // In a narrow sidebar the name needs the room more. The ground already says that it waits.
+            .when(crew > 0 && (has_room || waits_for.is_none()), |row| {
+                let sign = div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL);
+                let sign = sign.text_color(palette.dim).child(icon(CREW, px(11.0), palette.dim));
+                row.child(sign.child(crew.to_string()))
+            })
+            .children(
+                waits_for
+                    .filter(|_| has_room)
+                    .map(|what| div().flex_none().text_size(theme::SMALL).text_color(palette.signal).child(what)),
+            )
+            .when(is_wide || waits_for.is_none(), |row| {
+                row.child(
+                    div()
+                        .w(px(24.0))
+                        .flex_none()
+                        .text_right()
+                        .text_size(theme::SMALL)
+                        .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.faint })
+                        .child(ago(agent.status.since, now())),
+                )
+            })
+            .child(div().absolute().left(px(NAME)).right(MARGIN).bottom(px(1.0)).child(strip(changes, palette)))
             .context_menu(move |menu, _, _| match &session {
                 Some(session) => Self::session_menu(&shell, session, menu),
                 None => menu,
@@ -601,10 +760,11 @@ impl Shell {
         let palette = Palette::get(cx);
         div()
             .id("archives")
-            .px(px(12.0))
+            .mx(MARGIN)
+            .px(MARGIN)
             .pt(px(14.0))
             .pb(px(4.0))
-            .text_size(px(11.0))
+            .text_size(theme::SMALL)
             .text_color(palette.faint)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))

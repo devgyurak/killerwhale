@@ -9,12 +9,13 @@ use gpui::{
 };
 use kw_core::ui::TerminalLook;
 
+use crate::assets::{CHECK, MINUS, PLUS, icon};
 use crate::dialogs::{Field, Modal};
 use crate::ghostty::{BACKGROUND, Color, FONT_SIZE, Places, Settings};
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::terminal::hsla;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 /// Grounds that text is easy to read on, and what they are called.
 const GROUNDS: [(&str, Color); 9] = [
@@ -170,19 +171,19 @@ impl Shell {
                 .justify_center()
                 .bg(hsla(color))
                 .border_1()
+                .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
-                .text_color(ink)
                 .cursor_pointer()
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.change_look(|look| look.background = Some([red, green, blue]), cx);
                 }))
-                .children(is_chosen.then_some("\u{2713}"))
+                .children(is_chosen.then(|| icon(CHECK, px(16.0), ink)))
         });
         let typed = form.color.input.read(cx).value();
         let is_wrong = !typed.trim().is_empty() && Color::read(&typed).is_none();
         let remark = is_wrong.then(|| {
-            div().text_size(px(11.0)).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
+            div().text_size(theme::SMALL).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
         });
         div()
             .flex()
@@ -197,16 +198,18 @@ impl Shell {
     fn sizes(&self, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let size = self.settings.font_size.unwrap_or(FONT_SIZE);
-        let step = |id: &'static str, label: &'static str, by: i8| {
-            self.button(id, label, false, cx).on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)))
+        let step = |id: &'static str, sign: &'static str, by: i8| {
+            // The empty text keeps it as high as buttons with one.
+            let button = self.button(id, "", false, cx).flex().items_center().child(icon(sign, px(14.0), palette.text));
+            button.on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)))
         };
         div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .child(div().flex_1().child(heading("Text size", format!("{size} pt"), palette)))
-            .child(step("smaller", "\u{2212}", -1))
-            .child(step("larger", "+", 1))
+            .child(step("smaller", MINUS, -1))
+            .child(step("larger", PLUS, 1))
     }
 
     fn themes(&self, form: &LookForm, cx: &Context<Self>) -> Div {
@@ -217,7 +220,12 @@ impl Shell {
         let found = all.iter().filter(|name| !wanted.is_empty() && name.to_lowercase().contains(&wanted));
         let chips = found.take(MOST_THEMES).map(|name| {
             let (name, is_chosen) = (name.clone(), now.as_ref() == Some(name));
-            let chip = div().id(SharedString::from(format!("theme-{name}"))).px(px(8.0)).py(px(3.0)).border_1();
+            let chip = div()
+                .id(SharedString::from(format!("theme-{name}")))
+                .px(px(8.0))
+                .py(px(3.0))
+                .border_1()
+                .rounded(theme::ROUND);
             chip.border_color(if is_chosen { palette.text } else { palette.line })
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
@@ -236,7 +244,7 @@ impl Shell {
             Some(_) if chips.is_empty() => Some("No theme is called like this.".to_owned()),
             _ => None,
         };
-        let remark = remark.map(|text| div().text_size(px(11.0)).text_color(palette.faint).child(text));
+        let remark = remark.map(|text| div().text_size(theme::SMALL).text_color(palette.faint).child(text));
         div()
             .flex()
             .flex_col()
@@ -250,6 +258,6 @@ impl Shell {
 
 /// What can be chosen, and what is chosen now.
 fn heading(name: &'static str, now: String, palette: Palette) -> Div {
-    let now = div().text_size(px(11.0)).text_color(palette.dim).child(now);
+    let now = div().text_size(theme::SMALL).text_color(palette.dim).child(now);
     div().flex().items_baseline().gap(px(8.0)).child(name).child(now)
 }

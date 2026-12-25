@@ -24,7 +24,7 @@ use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_desktop::Helper;
-use kw_git::SystemGit;
+use kw_git::{GitHub, SystemGit};
 use kw_host::{DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses};
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::SqliteStore;
@@ -89,7 +89,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let window = Arc::new(Window::open(store.clone()));
     let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default());
-    let working_trees = WorkingTrees::new(git.clone(), Arc::new(ClassProcess::new(std::env::current_exe()?)));
+    let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
+    let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });

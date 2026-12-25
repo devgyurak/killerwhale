@@ -12,15 +12,18 @@ use kw_core::archive::Snapshot;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
 use kw_core::files::{Entry, Found, Search};
-use kw_core::forge::Remote;
+use kw_core::forge::{Forge, Remote};
 use kw_core::git::{ListedWorktree, Status};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::limits::Limits;
 use kw_core::path::CanonicalPath;
 use kw_core::project::{Millis, Workspace};
+use kw_core::pull_request::PullRequest;
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
-use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -209,6 +212,91 @@ pub trait SourceControl: Send + Sync {
     fn ignored(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError>;
     /// The newest first.
     fn log(&self, worktree: &CanonicalPath, most: u32) -> Result<Vec<Commit>, GitError>;
+    /// `base` is None when nobody can tell what the worktree was made from.
+    fn digest(&self, worktree: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError>;
+    /// The whole name of a ref the user may have written short. What is none, like a commit, stays as it is.
+    fn full_name(&self, worktree: &CanonicalPath, name: &str) -> Result<String, GitError>;
+    /// Those of the repository and of its remotes, the last one with a commit first.
+    fn branches(&self, worktree: &CanonicalPath) -> Result<Vec<Branch>, GitError>;
+    /// Merges what is new in `base` into the current branch. One of a remote is fetched before.
+    fn merge(&self, worktree: &CanonicalPath, base: &str) -> Result<(), GitError>;
+    /// Where a push of the current branch would go. Refused when that is not clear, or is no branch there.
+    fn push_place(&self, worktree: &CanonicalPath) -> Result<PushPlace, GitError>;
+    /// Pushes to a place that was found before. Refused when the branch is not at `head` any more.
+    fn push_to(&self, worktree: &CanonicalPath, place: &PushPlace, head: Option<&str>) -> Result<(), GitError>;
+    /// The remotes with the addresses they are fetched from.
+    fn sources(&self, worktree: &CanonicalPath) -> Result<Vec<Remote>, GitError>;
+    /// How the current branch differs from a branch of a remote. None when the remote has none with exactly this name, as far
+    /// as is known here.
+    fn gap_to(&self, worktree: &CanonicalPath, remote: &str, branch: &str) -> Result<Option<Gap>, GitError>;
+    /// The remote of a ref like `refs/remotes/origin/main`, and the name of the branch there. None for other refs.
+    fn followed(&self, worktree: &CanonicalPath, name: &str) -> Result<Option<(String, String)>, GitError>;
+    /// Messages of the commits since the branch left `base`, the newest first.
+    fn messages(&self, worktree: &CanonicalPath, base: &str) -> Result<Vec<String>, GitError>;
+    /// What the project wants a pull request to begin with.
+    fn pull_template(&self, worktree: &CanonicalPath) -> Option<String>;
+}
+
+/// The current branch on its remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushPlace {
+    /// With the address it is pushed to, which can be another one than it is fetched from.
+    pub remote: Remote,
+    /// Its name here, without `refs/heads/`.
+    pub local: String,
+    /// Does it follow a branch already? The first push makes it follow the one it goes to.
+    pub is_following: bool,
+    /// Its name there, without `refs/heads/`.
+    pub branch: String,
+    /// None when it is not there, as far as is known here.
+    pub gap: Option<Gap>,
+}
+
+/// Commits that only one of two sides has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Gap {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PullError {
+    #[error("gh, the program of GitHub, is not installed")]
+    Missing,
+    #[error("gh is not signed in; run `gh auth login`")]
+    SignedOut,
+    #[error("GitHub takes no more questions for now; this is asked again in a few minutes")]
+    RateLimited,
+    #[error("the account gh is signed in with may not see this repository")]
+    Denied,
+    #[error("GitHub does not answer")]
+    Offline,
+    #[error("{0}")]
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPull {
+    /// The project that has the branch.
+    pub from: Forge,
+    pub branch: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub is_draft: bool,
+}
+
+pub trait PullRequests: Send + Sync {
+    /// The one for `forge` of a branch in the project `from`, whose last commit here is `head`.
+    fn of_branch(
+        &self,
+        forge: &Forge,
+        from: &Forge,
+        branch: &str,
+        head: Option<&str>,
+    ) -> Result<Option<PullRequest>, PullError>;
+    /// Returns its address.
+    fn create(&self, worktree: &CanonicalPath, forge: &Forge, new: &NewPull) -> Result<String, PullError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

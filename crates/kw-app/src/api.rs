@@ -14,9 +14,12 @@ use kw_core::orchestration::{Decision, Mail, NewTask, Overview, Run, Task, Worke
 pub use kw_core::path::FileName;
 use kw_core::path::any_path;
 use kw_core::project::{Millis, Project, Workspace};
+use kw_core::pull_request::{Agreed, PullAnswer, PullDraft};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
-use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
@@ -135,6 +138,14 @@ pub enum Look {
     Log {
         most: u32,
     },
+    /// How far it has come, in a few numbers.
+    Digest,
+    /// Branches to start another one from.
+    Branches,
+    /// The pull request of its branch. Asks GitHub.
+    PullRequest,
+    /// Text for a new pull request.
+    PullDraft,
     /// Changes class by class, or the classes there are.
     Classes {
         query: ClassQuery,
@@ -165,6 +176,8 @@ pub enum Edit {
     Exchange {
         exchange: Exchange,
     },
+    /// Merges what is new in the branch the worktree was made from.
+    MergeBase,
 }
 
 /// A file or folder, and the mark it had when the client last heard of it.
@@ -353,6 +366,22 @@ pub enum Request {
     Edit {
         workspace: WorkspaceId,
         edit: Edit,
+    },
+    /// Makes one on GitHub for the branch. Answered with its address.
+    CreatePullRequest {
+        workspace: WorkspaceId,
+        /// Branch it goes into, as the remote calls it.
+        base: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        draft: bool,
+        /// Pushes the branch before, once nothing else is in the way. Without it, one that was not pushed is refused.
+        #[serde(default)]
+        push: bool,
+        /// Refused when the branch is another one by now, or has another commit. A push needs it.
+        #[serde(default)]
+        agreed: Option<Agreed>,
     },
     Files {
         workspace: WorkspaceId,
@@ -609,6 +638,10 @@ pub enum Reply {
     Versions(Box<Versions>),
     ChangeSet(Box<ChangeSet>),
     Log(Vec<Commit>),
+    Digest(Digest),
+    Branches(Vec<Branch>),
+    PullRequest(PullAnswer),
+    PullDraft(PullDraft),
     Classes(ClassAnswer),
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),

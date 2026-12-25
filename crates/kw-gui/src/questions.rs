@@ -13,7 +13,7 @@ use crate::dialogs::{Field, Modal};
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::Connection;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 
 pub(crate) struct Question {
     decision: Decision,
@@ -131,6 +131,7 @@ impl Shell {
                 .px(px(10.0))
                 .py(px(5.0))
                 .border_1()
+                .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
                 .when(is_chosen, |row| row.bg(palette.selected))
                 .cursor_pointer()
@@ -147,7 +148,7 @@ impl Shell {
         let text = div().id("question").max_h(px(280.0)).overflow_y_scroll().child(decision.question.clone());
         let is_ready = open.is_ready() && open.answer(cx).is_some();
         Self::sheet("Your agents need a decision")
-            .children(task.map(|task| div().text_size(px(11.0)).text_color(palette.dim).child(task)))
+            .children(task.map(|task| div().text_size(theme::SMALL).text_color(palette.dim).child(task)))
             .child(text)
             .child(div().id("options").max_h(px(240.0)).overflow_y_scroll().child(options))
             .child(self.labelled("Or in your own words", &open.own, cx))

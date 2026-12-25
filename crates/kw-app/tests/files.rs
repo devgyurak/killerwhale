@@ -10,11 +10,14 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::{FileAnswer, FileAsk};
 use kw_app::files::{Place, WorkFiles};
-use kw_app::ports::{FileError, FileRead, FileTree, GitError, SourceControl, Written};
+use kw_app::ports::{FileError, FileRead, FileTree, Gap, GitError, PushPlace, SourceControl, Written};
 use kw_core::files::{Entry, Found, Search};
+use kw_core::forge::Remote;
 use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
-use kw_core::source_control::{ChangeSet, Commit, Comparison, Discard, Exchange, Versions, WorkingTree};
+use kw_core::source_control::{
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+};
 
 /// Has no trash, and searches until it is told to stop.
 struct Disk {
@@ -112,6 +115,39 @@ impl SourceControl for NoGit {
     }
     fn log(&self, _: &CanonicalPath, _: u32) -> Asked<Vec<Commit>> {
         no_git()
+    }
+    fn digest(&self, _: &CanonicalPath, _: Option<&str>) -> Asked<Digest> {
+        no_git()
+    }
+    fn full_name(&self, _: &CanonicalPath, _: &str) -> Asked<String> {
+        no_git()
+    }
+    fn branches(&self, _: &CanonicalPath) -> Asked<Vec<Branch>> {
+        no_git()
+    }
+    fn merge(&self, _: &CanonicalPath, _: &str) -> Asked<()> {
+        no_git()
+    }
+    fn push_place(&self, _: &CanonicalPath) -> Asked<PushPlace> {
+        no_git()
+    }
+    fn push_to(&self, _: &CanonicalPath, _: &PushPlace, _: Option<&str>) -> Asked<()> {
+        no_git()
+    }
+    fn sources(&self, _: &CanonicalPath) -> Asked<Vec<Remote>> {
+        no_git()
+    }
+    fn gap_to(&self, _: &CanonicalPath, _: &str, _: &str) -> Asked<Option<Gap>> {
+        no_git()
+    }
+    fn followed(&self, _: &CanonicalPath, _: &str) -> Asked<Option<(String, String)>> {
+        no_git()
+    }
+    fn messages(&self, _: &CanonicalPath, _: &str) -> Asked<Vec<String>> {
+        no_git()
+    }
+    fn pull_template(&self, _: &CanonicalPath) -> Option<String> {
+        None
     }
 }
 

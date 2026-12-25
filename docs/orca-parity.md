@@ -64,7 +64,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
 | Hooks are given per run where the agent allows it, and installed for all runs only on request | The user's settings stay as they are |
 | Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
-| A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
+| A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool, and an error Copilot gets over counts as work there and as nothing here | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
 | Agents start as an argument of the login shell (`-lic`); Orca types the command into a ready shell | The prompt never passes through shell syntax. A startup file that replaces the shell loses the agent, which `kw` reports |
 | Pi gets its prompt after `--`; Orca passes it without | Pi 0.85.1 reads `--` as the end of the options, and a prompt may begin with a dash |
@@ -89,6 +89,13 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Clean filters and text conversions of git are not applied in comparisons, and pointers of Git LFS are shown as text | They run programs of the repository while somebody only looks |
 | A push to a fork keeps the branch that is followed; Orca makes it follow the fork | The user has set up two places on purpose, one to pull from and one to push to |
 | A push never goes to a branch with another name, unless the refspec of the remote says so; Orca does that for remotes other than `origin` and `upstream` when it is not their main branch | Which branch is the main one has to be asked over the network there |
+| The list of worktrees shows changed lines, commits ahead and behind, uncommitted files, and conflicts; Orca shows only the pull request and its checks there | What several agents have done should be visible without opening each worktree |
+| A pull request of a fork goes to the project it comes from, when that is a remote called `upstream`; Orca opens it in the fork itself | The site of GitHub does the same, and a request inside of the own fork is rarely meant. The dialog names both projects before anything is done |
+| "Push and create" is one request to the daemon, which pushes after its last check; Orca answers that a push is needed, pushes, and asks again | Nothing is pushed for a request that cannot be made |
+| "Merge base" merges what the worktree was made from; Orca has only a rebase | A merge rewrites no commits |
+| Pull requests of GitHub only, through `gh`; Orca also has GitLab, Bitbucket, Azure DevOps, and Gitea | GitHub first. The port takes others |
+| The dialog for a new worktree starts with Enter; Orca wants Command or Control with it | One line is the usual prompt. Shift+Enter begins another |
+| A permission and a question have their own words in the list; in Orca both look the same | A permission takes a second, a question needs thought |
 | No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
 | Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |

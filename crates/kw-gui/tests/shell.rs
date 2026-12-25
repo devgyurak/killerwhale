@@ -26,9 +26,11 @@ use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
 use kw_gui::links::Target;
+use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::NextDecision;
 use kw_gui::store::{Connection, now};
+use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk, desk_with, facts, opening, selected, session, state};
@@ -144,7 +146,7 @@ fn warns(picture: &image::RgbaImage) -> bool {
     let (width, height) = picture.dimensions();
     picture
         .enumerate_pixels()
-        .any(|(x, y, color)| x < width / 3 && y > height - 46 && color[0] > 180 && color[1] < 130 && color[2] < 60)
+        .any(|(x, y, color)| x > width / 2 && y > height - 46 && color[0] > 165 && color[1] < 60 && color[2] < 60)
 }
 
 fn made_with(request: &Request, made: &Workspace, new: &Session) -> Option<Result<Reply, Failure>> {
@@ -703,6 +705,9 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     assert_eq!((warns(&with), warns(&without)), (true, false));
 }
 
+/// The button beside the limits.
+const REFRESH: (f32, f32) = (1045.0, 708.0);
+
 /// How often the limits were asked for, once a later request has arrived.
 fn questions(desk: &mut Desk) -> usize {
     desk.click(MouseButton::Left, 1130.0, 708.0);
@@ -718,14 +723,15 @@ fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_ask
     let before = shot(&mut desk.cx, desk.window.into(), "refresh");
 
     // When
-    desk.click(MouseButton::Left, 21.0, 708.0);
-    desk.click(MouseButton::Left, 21.0, 708.0);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
 
     // Then
     desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
     assert_eq!(questions(&mut desk), 1);
     let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
-    assert_ne!(before.get_pixel(2 * 21, 2 * 705), after.get_pixel(2 * 21, 2 * 705), "it looks the same as before");
+    let button = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 2070, 1396, 40, 40).to_image();
+    assert!(button(&before) != button(&after), "it looks the same as before");
 }
 
 #[rstest]
@@ -743,7 +749,7 @@ fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_a
     desk.opened("se_1");
 
     // When
-    desk.click(MouseButton::Left, 21.0, 708.0);
+    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
 
     // Then
     assert_eq!(questions(&mut desk), expected);
@@ -763,8 +769,9 @@ fn given_agent_that_does_not_tell_when_looking_then_its_icon_stands_in_the_statu
 
     // Then
     let with = shot(&mut desk.cx, desk.window.into(), "untold");
-    let left = |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 0, 1396, 120, 40).to_image();
-    assert_ne!(left(with), left(without));
+    let beside_the_button =
+        |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 1800, 1396, 230, 40).to_image();
+    assert!(beside_the_button(with) != beside_the_button(without));
 }
 
 /// Nearly used up, until this time.
@@ -1268,6 +1275,23 @@ fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is
 
     // Then
     assert_eq!(split, [vec!["se_2"], vec!["se_1"]]);
+    assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
+}
+
+/// Its ground is lower than the row, but nothing may go past it.
+#[rstest]
+#[case::middle(49.0)]
+#[case::above_its_ground(35.5)]
+#[case::below_its_ground(62.5)]
+fn given_two_tabs_when_dropping_the_second_anywhere_on_the_first_then_it_comes_before_it(#[case] y: f32) {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.drag((540.0, 49.0), (330.0, y), "drag-tab-onto-tab");
+
+    // Then
     assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
 }
 
@@ -1887,4 +1911,158 @@ fn given_program_when_right_clicking_then_a_menu_opens_unless_the_program_gets_t
     assert_eq!(typed.contains("\u{1b}[<2;"), !expected.is_empty(), "{typed:?}");
     assert_eq!(&typed[typed.len() - expected.len()..], expected);
     assert_eq!(typed.is_empty(), expected.is_empty());
+}
+
+/// The mark of the agent that works, and the row of the one that waits. Both in points.
+fn part(desk: &mut Desk, [x, y, width, height]: [u32; 4], name: &str) -> image::RgbaImage {
+    let picture = shot(&mut desk.cx, desk.window.into(), name);
+    image::imageops::crop_imm(&picture, 2 * x, 2 * y, 2 * width, 2 * height).to_image()
+}
+
+const WORKING: [u32; 4] = [35, 131, 12, 12];
+
+/// The mark is drawn anew at each of them.
+fn tick(desk: &mut Desk, times: u32) {
+    for _ in 0..times {
+        desk.cx.run_until_parked();
+        desk.cx.advance_clock(motion::STEP);
+    }
+    desk.cx.run_until_parked();
+}
+
+/// Pictures of the mark of an agent: now, half a breath later, and after a whole one.
+fn breaths(desk: &mut Desk) -> [image::RgbaImage; 3] {
+    let now = part(desk, WORKING, "breath-in");
+    tick(desk, 15);
+    let half = part(desk, WORKING, "breath-out");
+    tick(desk, 14);
+    [now, half, part(desk, WORKING, "breath-in-again")]
+}
+
+fn moving(is_unwanted: fn() -> bool, value: Value) -> Desk {
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    desk.cx.update_window(desk.window.into(), |_, window, _| window.activate_window()).unwrap();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_motion(is_unwanted, cx));
+    desk.settle();
+    desk
+}
+
+#[test]
+fn given_working_agent_when_time_goes_by_then_its_mark_breathes() {
+    // Given
+    let mut desk = moving(|| false, busy());
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now != half, "it stands still");
+    assert!(now == whole, "it does not come back");
+}
+
+#[rstest]
+#[case::less_motion(|| true, "working")]
+#[case::nobody_works(|| false, "idle")]
+fn given_nothing_that_may_move_when_time_goes_by_then_all_stands_still(
+    #[case] is_unwanted: fn() -> bool,
+    #[case] activity: &str,
+) {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!(activity);
+    let mut desk = moving(is_unwanted, value);
+
+    // When
+    let [now, half, whole] = breaths(&mut desk);
+
+    // Then
+    assert!(now == half && half == whole, "something moves");
+    assert!(!is_moving(&desk), "the window is drawn anew for nothing");
+}
+
+fn is_moving(desk: &Desk) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.is_moving())
+}
+
+fn shine(desk: &mut Desk) -> f32 {
+    desk.cx.update(|cx| Palette::get(cx).breath)
+}
+
+/// Whoever starts to work later must not begin with a faint mark.
+#[test]
+fn given_mark_that_has_faded_when_the_agent_stops_then_nothing_is_drawn_any_more_and_marks_are_whole() {
+    // Given
+    let mut desk = moving(|| false, busy());
+    tick(&mut desk, 15);
+    let (faded, was_moving) = (shine(&mut desk), is_moving(&desk));
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!("idle");
+
+    // When
+    desk.learns(value);
+    tick(&mut desk, 2);
+
+    // Then
+    assert!(was_moving && faded < 0.5, "{faded}");
+    assert!(!is_moving(&desk));
+    assert!(shine(&mut desk) >= 1.0);
+}
+
+#[test]
+fn given_window_that_is_not_in_front_when_an_agent_works_then_nothing_moves() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.follow_motion(|| false, cx));
+    desk.settle();
+    tick(&mut desk, 5);
+
+    // Then
+    assert!(!is_moving(&desk));
+}
+
+/// Letters in the color of the signal, right of where names begin and above the line of the last half hour.
+fn has_word(picture: &image::RgbaImage) -> bool {
+    let is_signal = |[red, green, blue, _]: [u8; 4]| red > 140 && green < 110 && blue < 80;
+    picture.pixels().any(|pixel| is_signal(pixel.0))
+}
+
+/// A narrow sidebar has no room for what the ground of the row already says.
+#[rstest]
+#[case::narrow(180, 80, false)]
+#[case::usual(280, 200, true)]
+fn given_width_of_the_sidebar_when_an_agent_waits_then_its_name_goes_before_the_word_for_what(
+    #[case] width: u32,
+    #[case] x: u32,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut desk = desk(Ui { sidebar_width: Some(width), ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+
+    // When
+    let end_of_row = part(&mut desk, [x, 178, width - x - 10, 16], "waits");
+
+    // Then
+    assert_eq!(has_word(&end_of_row), expected);
+}
+
+/// Its corners are covered, because what is on it is cut off only in straight lines.
+#[test]
+fn given_dark_terminal_when_looking_at_the_corner_of_the_sheet_then_the_terminal_does_not_reach_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "corner");
+    let [around, corner, inside] = [(557, 1300), (561, 1386), (600, 1340)].map(|(x, y)| *picture.get_pixel(x, y));
+
+    // Then
+    assert_eq!(corner, around);
+    assert_ne!(corner, inside);
 }
