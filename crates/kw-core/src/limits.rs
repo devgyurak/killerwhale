@@ -1,6 +1,7 @@
 //! How much of their plan's usage the agents have left. Read from what the agents themselves report. Their tokens stay with
 //! them.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub const INTERVAL: Millis = 300_000;
 const MOST_MODELS: usize = 4;
 /// Reports of the same window differ slightly in when it resets.
 const SAME_RESET: Millis = 60_000;
+/// How long the account of an agent at work counts for more than the one a new program gets.
+const HEARD: Millis = 3 * INTERVAL;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitWindow {
@@ -43,6 +46,9 @@ pub struct Limits {
     /// Nothing is known about models with a limit of their own, which is not the same as that there are none.
     #[serde(skip)]
     pub omits_models: bool,
+    /// When an agent at work has last told about these windows by itself.
+    #[serde(skip)]
+    pub heard: Option<Millis>,
 }
 
 impl LimitWindow {
@@ -233,6 +239,7 @@ impl Limits {
             plan: None,
             updated: now,
             omits_models: true,
+            heard: Some(now),
         })
     }
 
@@ -248,7 +255,8 @@ impl Limits {
             scoped.into_iter().flatten().filter_map(|value| Some((value.get("display_name")?.as_str()?, value)));
         // Older versions have a name for each.
         let older = [("Opus", "seven_day_opus"), ("Sonnet", "seven_day_sonnet")];
-        let older = older.into_iter().filter_map(|(model, name)| Some((model, limits.get(name)?)));
+        let older = older.into_iter().filter(|_| scoped.is_none());
+        let older = older.filter_map(|(model, name)| Some((model, limits.get(name)?)));
         let mut models: Vec<LimitWindow> = Vec::new();
         for (name, value) in named.chain(older) {
             let name: String = name.trim().chars().filter(|c| !c.is_control()).take(24).collect();
@@ -257,11 +265,17 @@ impl Limits {
             models.extend(window.filter(|_| !is_known));
         }
         models.truncate(MOST_MODELS);
-        let omits_models = scoped.is_none() && models.is_empty();
         windows.extend(models);
         LimitWindow::sort(&mut windows);
         let plan = answer.get("subscription_type").and_then(Value::as_str).map(str::to_owned);
-        (!windows.is_empty()).then_some(Self { kind: AgentKind::Claude, windows, plan, updated: now, omits_models })
+        (!windows.is_empty()).then_some(Self {
+            kind: AgentKind::Claude,
+            windows,
+            plan,
+            updated: now,
+            omits_models: scoped.is_none(),
+            heard: None,
+        })
     }
 
     /// From the answer of `codex app-server` to `account/rateLimits/read`.
@@ -283,6 +297,7 @@ impl Limits {
             plan: plan.map(str::to_owned),
             updated: now,
             omits_models: false,
+            heard: None,
         })
     }
 
@@ -298,7 +313,7 @@ impl Limits {
         let is_plan = answer.get("status").and_then(Value::as_str) == Some("ok");
         let window = LimitWindow::read(answer, minutes, "usedPercent", "resetsAt").filter(|_| is_plan)?;
         let plan = answer.get("plan").and_then(Value::as_str).map(str::to_owned);
-        Some(Self { kind, windows: vec![window], plan, updated: now, omits_models: false })
+        Some(Self { kind, windows: vec![window], plan, updated: now, omits_models: false, heard: None })
     }
 
     /// From `opencode api get /api/experimental/usage/limits`. Only the plan of OpenCode itself is in it.
@@ -315,6 +330,7 @@ impl Limits {
             plan,
             updated: now,
             omits_models: false,
+            heard: None,
         })
     }
 
@@ -346,14 +362,28 @@ impl Limits {
             plan: None,
             updated: now,
             omits_models: false,
+            heard: None,
         })
     }
 
     /// Takes the answer to a question, which is right even when it says less than before, as after a change of the
     /// account. Tells whether anything is different.
     pub fn replace(&mut self, mut answer: Self) -> bool {
-        if answer.omits_models {
-            answer.windows.extend(self.windows.iter().filter(|window| window.model.is_some()).cloned());
+        let now = answer.updated;
+        // An agent in a terminal can have another account than a program that is started anew, and it is what will stop.
+        if self.is_heard(now) && self.parted(&answer, now).is_some() {
+            return false;
+        }
+        answer.heard = self.heard;
+        let is_same_plan = self.plan.is_none() || answer.plan.is_none() || self.plan == answer.plan;
+        if answer.omits_models && is_same_plan {
+            let is_left = |own: &&LimitWindow| {
+                own.model.is_some()
+                    && own.resets_at.is_some_and(|at| at > now)
+                    && !answer.windows.iter().any(|window| window.is_same(own))
+            };
+            let left: Vec<_> = self.windows.iter().filter(is_left).cloned().collect();
+            answer.windows.extend(left);
             LimitWindow::sort(&mut answer.windows);
         }
         let is_new = (&self.windows, &self.plan) != (&answer.windows, &answer.plan);
@@ -361,22 +391,48 @@ impl Limits {
         is_new
     }
 
+    /// Whether an agent at work has told about these windows lately.
+    fn is_heard(&self, now: Millis) -> bool {
+        self.heard.is_some_and(|heard| now.abs_diff(heard) < HEARD)
+    }
+
+    /// The longest window that both have open and that ends at another time: they are about two accounts then, or the
+    /// provider has begun it anew. Tells whether the one of `other` ends sooner or later.
+    fn parted(&self, other: &Self, now: Millis) -> Option<Ordering> {
+        self.windows.iter().rev().filter(|own| own.model.is_none()).find_map(|own| {
+            let same = other.windows.iter().find(|window| window.is_same(own))?;
+            let (own, other) = own.resets_at.zip(same.resets_at)?;
+            (own > now && other > now && own.abs_diff(other) > SAME_RESET).then(|| other.cmp(&own))
+        })
+    }
+
     /// Combines with a newer report. Several sessions report, and an idle one repeats what it saw long ago.
     pub fn merge(&mut self, newer: Self) -> bool {
+        match self.parted(&newer, newer.updated) {
+            // Of two accounts at work one is shown, and not both in turn.
+            Some(Ordering::Less) if self.is_heard(newer.updated) => return false,
+            // Nothing of the other account may stay.
+            Some(_) => {
+                *self = newer;
+                return true;
+            }
+            None => {}
+        }
         let before = self.windows.clone();
+        self.heard = newer.heard.or(self.heard);
         for window in newer.windows {
             let Some(own) = self.windows.iter_mut().find(|own| own.is_same(&window)) else {
                 self.windows.push(window);
                 continue;
             };
-            let stale = match (own.resets_at, window.resets_at) {
+            let is_stale = match (own.resets_at, window.resets_at) {
                 (Some(own_reset), Some(reset)) if reset.abs_diff(own_reset) <= SAME_RESET => {
                     window.used_percent < own.used_percent
                 }
                 (Some(own_reset), Some(reset)) => reset < own_reset,
                 _ => false,
             };
-            if !stale {
+            if !is_stale {
                 *own = window;
             }
         }
@@ -558,6 +614,7 @@ mod tests {
 
     #[rstest]
     #[case::says_nothing_about_them(json!({}), Some(72))]
+    #[case::tells_another_in_the_older_way(json!({"seven_day_sonnet": {"utilization": 8, "resets_at": null}}), Some(72))]
     #[case::has_none_any_more(json!({"model_scoped": []}), None)]
     #[case::has_a_new_number(fable(80), Some(80))]
     fn given_model_with_a_limit_when_asking_again_then_only_an_answer_about_models_changes_it(
@@ -571,7 +628,72 @@ mod tests {
         limits.replace(usage(models));
 
         // Then
-        assert_eq!(limits.windows.get(2).map(|window| window.used_percent), expected);
+        let found = limits.windows.iter().find(|window| window.model.as_deref() == Some("Fable"));
+        assert_eq!(found.map(|window| window.used_percent), expected);
+    }
+
+    const HOUR: Millis = 3_600_000;
+
+    /// The windows of an account at `now`, and of Fable where it is known.
+    fn account(plan: &str, used: u8, ends_in: Millis, fable: Option<u8>, now: Millis) -> Limits {
+        let ends = now + ends_in;
+        let models = fable.map(|used| json!([{"display_name": "Fable", "utilization": used, "resets_at": ends}]));
+        let mut limits = json!({"seven_day": {"utilization": used, "resets_at": ends}});
+        limits.as_object_mut().unwrap().extend(models.map(|models| ("model_scoped".to_owned(), models)));
+        Limits::from_claude_usage(&json!({"subscription_type": plan, "rate_limits": limits}), now).unwrap()
+    }
+
+    fn told_by_agent(used: u8, ends_in: Millis, now: Millis) -> Limits {
+        let week = json!({"used_percentage": used, "resets_at": now + ends_in});
+        Limits::from_claude_status(&json!({"rate_limits": {"seven_day": week}}), now).unwrap()
+    }
+
+    const START: Millis = 1_800_000_000_000;
+
+    #[rstest]
+    #[case::ends_later(50 * HOUR)]
+    #[case::ends_sooner(10 * HOUR)]
+    fn given_agent_at_work_with_another_account_when_asking_then_only_its_own_is_shown(#[case] ends_in: Millis) {
+        // Given
+        let mut limits = told_by_agent(97, 30 * HOUR, START);
+
+        // When
+        limits.replace(account("pro", 5, ends_in, Some(1), START + 60_000));
+
+        // Then
+        assert_eq!(shown(&limits), [("week".to_owned(), 97)]);
+    }
+
+    #[test]
+    fn given_agent_that_works_again_with_another_account_when_it_tells_then_nothing_of_the_first_account_stays() {
+        // Given
+        let mut limits = told_by_agent(97, 30 * HOUR, START);
+        limits.replace(account("pro", 5, 50 * HOUR, Some(1), START + HOUR));
+        let at_rest = shown(&limits);
+
+        // When
+        limits.merge(told_by_agent(98, 28 * HOUR, START + 2 * HOUR));
+
+        // Then
+        assert_eq!(at_rest, [("week".to_owned(), 5), ("Fable week".to_owned(), 1)]);
+        assert_eq!(shown(&limits), [("week".to_owned(), 98)]);
+    }
+
+    #[rstest]
+    #[case::other_plan("pro", START + HOUR)]
+    #[case::its_end_has_passed("max", START + 31 * HOUR)]
+    fn given_model_with_a_limit_when_an_answer_leaves_it_out_then_it_stays_only_as_long_as_it_can_be_true(
+        #[case] plan: &str,
+        #[case] now: Millis,
+    ) {
+        // Given
+        let mut limits = account("max", 40, 30 * HOUR, Some(72), START);
+
+        // When
+        limits.replace(account(plan, 2, 60 * HOUR, None, now));
+
+        // Then
+        assert_eq!(shown(&limits), [("week".to_owned(), 2)]);
     }
 
     #[test]

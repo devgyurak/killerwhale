@@ -9,6 +9,8 @@ use kw_core::agent::{Need, Outcome, Signal};
 use kw_core::session::GridSize;
 use libghostty_vt::effect::{self, DesktopNotification, ProgramStatus, ProgramStatusKind, ProgramStatusState};
 use libghostty_vt::fmt::{Extras, Format, Formatter};
+use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::screen::CellContentTag;
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::{Error, Terminal};
 
@@ -93,6 +95,11 @@ impl effect::OnDesktopNotification for Handler {
     }
 }
 
+/// Ends whatever an earlier program may have left on: the alternate screen, margins, inserting, line drawing, a hidden
+/// cursor, mouse reporting, keys in another form, colors.
+const RESET: &[u8] = b"\x1b[?1049l\x1b[!p\x1b[?6;69l\x1b[r\x1b[4;20l\x1b(B\x0f\x1b[?1;5l\x1b>\x1b[?7;25h\
+    \x1b[?1000;1002;1003;1004;1006;2004;2026l\x1b[<99u\x1b[0m";
+
 /// Text from a program, without characters that could disguise or break the UI around it.
 fn printable(text: &str) -> String {
     let hidden = |c: char| {
@@ -165,11 +172,30 @@ impl Screen {
             .map_err(failed)?;
         let mut screen = Self { terminal, effects };
         if previous.is_some() {
-            // The earlier program may have left the alternate screen, mouse reporting or colors on.
-            screen.feed(b"\x1b[?1049l\x1b[!p\x1b[?1000;1002;1003;1004;1006;2004;2026l\x1b[<99u\x1b[0m\r\n");
+            screen.feed(RESET);
+            // Its cursor may have stood anywhere, as in a field for text with lines below it. The next program takes what
+            // is below its own cursor for empty.
+            let used = screen.used_rows().map_err(failed)?;
+            screen.feed(format!("\x1b[{};1H\r\n", used.max(1)).as_bytes());
             screen.resize(size)?;
         }
         Ok(screen)
+    }
+
+    /// Rows up to the last one with anything in it.
+    fn used_rows(&self) -> Result<u16, Error> {
+        let (rows, columns) = (self.terminal.rows()?, self.terminal.cols()?);
+        for y in (0..rows).rev() {
+            for x in 0..columns {
+                let cell = self.terminal.grid_ref(Point::Active(Coordinate { x, y: y.into() }))?.cell()?;
+                let is_colored =
+                    matches!(cell.content_tag()?, CellContentTag::BgColorPalette | CellContentTag::BgColorRgb);
+                if is_colored || cell.has_text()? {
+                    return Ok(y + 1);
+                }
+            }
+        }
+        Ok(0)
     }
 
     /// Returns replies to write back to the program, and what changed.
@@ -216,6 +242,8 @@ pub fn decode(snapshot: &[u8]) -> Result<Terminal<'static>, Error> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     const SIZE: GridSize = GridSize { cols: 20, rows: 4 };
@@ -282,6 +310,45 @@ mod tests {
         let text = reused.text().unwrap();
         assert!(text.starts_with("kept") && text.ends_with("new") && !text.contains("full screen"), "{text}");
         assert!(!reused.terminal.is_mouse_tracking().unwrap());
+    }
+
+    /// The field of an agent stands above lines with hints, and the cursor is in it.
+    #[rstest]
+    #[case::cursor_in_the_middle(b"one\r\n> typed\r\nhints\x1b[2;3H", "one\n> typed\nhints\nA B")]
+    #[case::full_screen(b"one\r\ntwo\r\n> typed\r\nhints\x1b[1;1H", "one\ntwo\n> typed\nhints\nA B")]
+    #[case::margins(b"one\r\ntwo\r\nhints\x1b[1;2r\x1b[?6h", "one\ntwo\nhints\nA B")]
+    #[case::only_a_color_below(b"one\x1b[3;1H\x1b[41m\x1b[K\x1b[1;1H", "one\n\n\nA B")]
+    #[case::empty(b"", "\nA B")]
+    fn given_old_text_below_the_cursor_when_a_program_starts_again_then_it_draws_below_all_of_it(
+        #[case] before: &[u8],
+        #[case] expected: &str,
+    ) {
+        // Given
+        let mut old = Screen::new(SIZE, None).unwrap();
+        old.feed(before);
+
+        // When
+        let mut reused = Screen::new(SIZE, Some(&old.snapshot().unwrap())).unwrap();
+        // Skips what it takes for an empty cell, as Claude Code does.
+        reused.feed(b"A\x1b[CB");
+
+        // Then
+        assert_eq!(reused.text().unwrap(), expected);
+    }
+
+    #[test]
+    fn given_program_that_hid_the_cursor_and_inserted_when_reusing_its_screen_then_both_are_as_usual() {
+        // Given
+        let mut old = Screen::new(SIZE, None).unwrap();
+        old.feed(b"old\x1b[?25l\x1b[4h\x1b(0");
+
+        // When
+        let mut reused = Screen::new(SIZE, Some(&old.snapshot().unwrap())).unwrap();
+        reused.feed(b"qxq\rab");
+
+        // Then
+        assert_eq!(reused.text().unwrap(), "old\nabq");
+        assert!(reused.terminal.is_cursor_visible().unwrap());
     }
 
     #[test]

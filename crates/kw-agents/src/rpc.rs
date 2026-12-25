@@ -2,19 +2,21 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::shell::Group;
 
+const TO_END: Duration = Duration::from_secs(3);
+
 /// Ends the program when it is dropped.
 pub(crate) struct Talk {
     input: ChildStdin,
     messages: Receiver<Value>,
     until: Instant,
-    _group: Group,
+    group: Group,
 }
 
 impl Talk {
@@ -38,7 +40,7 @@ impl Talk {
                 }
             }
         });
-        Ok(Self { input, messages, until: Instant::now() + timeout, _group: group })
+        Ok(Self { input, messages, until: Instant::now() + timeout, group })
     }
 
     pub(crate) fn write(&mut self, text: &str) -> Result<(), String> {
@@ -48,7 +50,23 @@ impl Talk {
     /// The next message, whatever it is about.
     pub(crate) fn next(&self) -> Result<Value, String> {
         let left = self.until.saturating_duration_since(Instant::now());
-        self.messages.recv_timeout(left).map_err(|_| "it did not answer".to_owned())
+        self.messages.recv_timeout(left).map_err(|error| match error {
+            RecvTimeoutError::Timeout => "it took too long".to_owned(),
+            RecvTimeoutError::Disconnected => "it did not answer".to_owned(),
+        })
+    }
+
+    /// Lets the program end by itself, for one that may be writing something down. Not for long.
+    pub(crate) fn end(self) {
+        let Self { input, messages, group, .. } = self;
+        drop(input);
+        let until = Instant::now() + TO_END;
+        // Fails when it cannot be looked at, and then it is ended at once, like one that stays.
+        while group.has_ended().is_ok_and(|has_ended| !has_ended) && Instant::now() < until {
+            // Whatever it still says must not keep it waiting.
+            while messages.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub(crate) fn answer(&self, id: u64) -> Result<Value, String> {

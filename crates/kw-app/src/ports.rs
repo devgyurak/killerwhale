@@ -554,6 +554,9 @@ pub trait AgentPrograms: Send + Sync {
     fn in_shell(&self, command: &[String]) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
+    /// before.
+    fn conversation(&self, kind: AgentKind, pid: u32, known: Option<&str>) -> Option<String>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }

@@ -22,9 +22,9 @@ pub enum ClientError {
     )]
     OtherVersion(String),
     #[error(
-        "the running daemon was started by another version of killerwhale, which does not know this; restart it with `kw daemon restart` when nothing runs in the terminals"
+        "the running daemon was started by another version of killerwhale, which does not know this ({0}); restart it with `kw daemon restart` when nothing runs in the terminals"
     )]
-    Unknown,
+    Unknown(String),
     #[error("lost the connection to the daemon: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -119,8 +119,14 @@ impl Client {
         match frame::parse(frame::read(&mut self.input)?)? {
             Answer::Ok(reply) => Ok(reply),
             // This client writes only requests that its own version can read.
-            Answer::Error(failure) if failure.message.starts_with(UNREADABLE) => Err(ClientError::Unknown),
-            Answer::Error(failure) => Err(failure.into()),
+            Answer::Error(failure) => Err(match failure.message.strip_prefix(UNREADABLE) {
+                // The rest lists all it knows.
+                Some(why) => {
+                    let why = why.split_once(", expected").map_or(why, |(why, _)| why);
+                    ClientError::Unknown(why.trim_start_matches(':').trim().to_owned())
+                }
+                None => failure.into(),
+            }),
         }
     }
 

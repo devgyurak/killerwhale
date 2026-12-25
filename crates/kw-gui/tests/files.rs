@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use gpui::Entity;
+use gpui::{Entity, MouseButton};
 use kw_app::api::{
     Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Look, Reply, Request, Seen,
 };
@@ -280,6 +280,28 @@ fn given_folder_with_only_a_folder_in_it_when_it_is_opened_then_the_chain_opens_
     // Then
     let expected = ["crates/web/src", "  login.rs", "  main.rs", "docs", "target", "README.md"];
     assert_eq!(rows(&desk), expected);
+}
+
+/// The last tool above the panel, at the edge of the window.
+const COLLAPSE: (f32, f32) = (1155.0, 49.0);
+
+#[test]
+fn given_panel_that_was_made_very_narrow_when_clicking_its_last_tool_then_it_is_there() {
+    // Given
+    let (mut desk, _) = desk(Ui { side_width: Some(180), ..with_files() });
+    wait_for_row(&mut desk, "crates");
+    desk.press("cmd-shift-e", "ctrl-shift-e");
+    desk.press("down", "down");
+    desk.press("right", "right");
+    wait_for_row(&mut desk, "login.rs");
+    shot(&mut desk.cx, desk.window.into(), "explorer-narrow");
+
+    // When
+    desk.click(MouseButton::Left, COLLAPSE.0, COLLAPSE.1);
+    desk.settle();
+
+    // Then
+    assert_eq!(rows(&desk), ["crates", "docs", "target", "README.md"]);
 }
 
 #[test]

@@ -9,10 +9,10 @@ use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use serde_json::json;
 
-use crate::codex;
 use crate::hooks::{EVENTS, hook_command, pi_extension, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::usage;
+use crate::{claude, codex};
 
 /// Startup files of a shell can be slow.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -93,6 +93,11 @@ impl AgentPrograms for Programs {
             // Others can only be told in the user's own configuration, which `kw hooks install` does on request.
             _ => Vec::new(),
         }
+    }
+
+    fn conversation(&self, kind: AgentKind, pid: u32, known: Option<&str>) -> Option<String> {
+        // One that was told to use another folder is not found, and then it is as if we had not looked.
+        (kind == AgentKind::Claude).then(|| claude::conversation(&self.shell.home().join(".claude"), pid, known))?
     }
 
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {

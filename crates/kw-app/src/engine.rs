@@ -630,6 +630,7 @@ impl Engine {
     /// Looks for new and ended agents.
     pub fn find_agents(&self) {
         self.with_owners(|owner| self.sessions.agents().scan(&|| self.sessions.places(), owner));
+        self.sessions.agents().follow_silent(&|kind, pid, known| self.programs.conversation(kind, pid, known));
         self.teams.observe(&self.sessions);
     }
 

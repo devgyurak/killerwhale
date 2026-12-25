@@ -117,25 +117,34 @@ const CLAUDE: [&str; 12] = [
     "--verbose",
 ];
 
+/// A function of the user with the name of the program could add options of its own.
+const PROGRAM_ITSELF: &str = r#"unset -f "$1" 2>/dev/null; exec "$@""#;
+
 pub(crate) fn claude(shell: &LoginShell, now: Millis) -> Result<Limits, String> {
-    let mut talk = Talk::open(&mut shell.script(r#"exec "$@""#, "exec $argv", &CLAUDE), TIMEOUT, rpc::line)?;
-    let request = json!({"subtype": "get_usage", "skip_behaviors": true});
-    // Fails when it has ended already, as a version does that does not know one of the options.
-    let _ = talk.write(&format!("{}\n", json!({"type": "control_request", "request_id": "usage", "request": request})));
-    let answer = loop {
-        let mut message = talk.next().map_err(|_| "this version does not tell, or it took too long")?;
-        let response = message.get_mut("response").map(Value::take).unwrap_or_default();
-        if response.get("request_id").and_then(Value::as_str) == Some("usage") {
-            break response;
-        }
-    };
-    let Some(usage) = answer.get("response").filter(|_| answer.get("subtype") == Some(&json!("success"))) else {
-        return Err("this version does not tell".into());
-    };
+    let mut command = shell.script(PROGRAM_ITSELF, "functions -e $argv[1]; exec $argv", &CLAUDE);
+    let mut talk = Talk::open(&mut command, TIMEOUT, rpc::line)?;
+    let answer = usage_of_claude(&mut talk);
+    talk.end();
+    let usage = answer?;
     if usage.get("rate_limits_available").and_then(Value::as_bool) != Some(true) {
         return Err("nobody has signed in with a plan".into());
     }
-    Limits::from_claude_usage(usage, now).ok_or_else(|| "it does not know them now".into())
+    Limits::from_claude_usage(&usage, now).ok_or_else(|| "it does not know them now".into())
+}
+
+fn usage_of_claude(talk: &mut Talk) -> Result<Value, String> {
+    let request = json!({"subtype": "get_usage", "skip_behaviors": true});
+    // Fails when it has ended already, as a version does that does not know one of the options.
+    let _ = talk.write(&format!("{}\n", json!({"type": "control_request", "request_id": "usage", "request": request})));
+    loop {
+        let mut message = talk.next()?;
+        let mut response = message.get_mut("response").map(Value::take).unwrap_or_default();
+        if response.get("request_id").and_then(Value::as_str) == Some("usage") {
+            let is_answer = response.get("subtype").and_then(Value::as_str) == Some("success");
+            let usage = response.get_mut("response").filter(|_| is_answer).map(Value::take);
+            return usage.ok_or_else(|| "this version does not tell".into());
+        }
+    }
 }
 
 #[cfg(test)]

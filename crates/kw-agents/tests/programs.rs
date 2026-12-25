@@ -254,15 +254,21 @@ fn claude(response: &serde_json::Value) -> Home {
     let answer = json!({"type": "control_response", "response": response});
     let script = format!(
         "printf '%s|' \"$@\" > \"$HOME/started\"; read -r ask; echo \"$ask\" > \"$HOME/asked\"\n\
-         echo '{note}'; echo '{answer}'; cat >> \"$HOME/asked\"\n"
+         echo '{note}'; echo '{answer}'; cat >> \"$HOME/asked\"; echo done > \"$HOME/ended\"\n"
     );
     home.program("claude", &script);
     home
 }
 
-#[test]
-fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single_models_without_a_prompt() {
+#[rstest]
+#[case("/bin/sh")]
+#[case("/bin/bash")]
+#[case("/bin/zsh")]
+fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single_models_without_a_prompt(
+    #[case] shell: &str,
+) {
     // Given
+    let rename = "claude() { echo function > \"$HOME/function\"; }\n";
     let home = claude(&json!({"subtype": "success", "request_id": "usage", "response": {
         "subscription_type": "max", "rate_limits_available": true, "rate_limits": {
             "five_hour": {"utilization": 12, "resets_at": null},
@@ -270,12 +276,16 @@ fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single
         },
     }}));
 
+    home.write(".zshrc", rename);
+
     // When
-    let limits = home.programs("/bin/sh").limits(AgentKind::Claude, 7).unwrap();
+    let limits = home.programs(installed(shell)).limits(AgentKind::Claude, 7).unwrap();
 
     // Then
     let windows: Vec<_> = limits.windows.iter().map(|window| (window.label(), window.used_percent)).collect();
     assert_eq!(windows, [("5h".to_owned(), 12), ("Fable week".to_owned(), 72)]);
+    // It had the time to end by itself, and no function of the user ran in its place.
+    assert_eq!((home.read("ended").as_str(), home.path("function").exists()), ("done\n", false));
     let asked: serde_json::Value = serde_json::from_str(&home.read("asked")).unwrap();
     let request = json!({"subtype": "get_usage", "skip_behaviors": true});
     assert_eq!(asked, json!({"type": "control_request", "request_id": "usage", "request": request}));
@@ -323,7 +333,7 @@ fn given_claude_that_does_not_know_an_option_when_asking_for_limits_then_nobody_
     let limits = home.programs("/bin/sh").limits(AgentKind::Claude, 7);
 
     // Then
-    assert_eq!(limits, Err("this version does not tell, or it took too long".to_owned()));
+    assert_eq!(limits, Err("it did not answer".to_owned()));
 }
 
 fn opencode(version: &str) -> Home {

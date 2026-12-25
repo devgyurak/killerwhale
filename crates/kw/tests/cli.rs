@@ -486,7 +486,7 @@ fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_t
     // Then
     daemon.join().unwrap();
     assert!(refused.contains("started by another version") && refused.contains("kw daemon restart"), "{refused}");
-    assert!(!refused.contains("ping"), "{refused}");
+    assert!(refused.contains("refresh_limits") && !refused.contains("ping"), "{refused}");
 }
 
 #[test]
@@ -902,6 +902,31 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     assert!(kill.success() && listed.contains("cut off"), "{listed}");
     world.until_shown(&terminal, "--resume talk-1");
     world.until_listed("idle");
+}
+
+/// The user has typed `claude` in a shell and has installed no hooks. It writes down its conversation all the same.
+#[test]
+fn given_claude_without_hooks_that_was_cut_off_when_restarting_its_terminal_then_the_conversation_goes_on() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\necho \"started with $*\"\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
+         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+         echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\nread -r line\n",
+    );
+    let terminal = world.id("app/packages/web", &["terminal", "create"]);
+    world.kw("", &["terminal", "send", &terminal, "claude --verbose", "--enter"]);
+    world.until_shown(&terminal, "started with --verbose");
+    world.until("the conversation is known", || world.kw("", &["--json", "agent", "list"]).contains("talk-7"));
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "--resume talk-7");
 }
 
 /// It ends by itself after a minute, should the test not get to its end.
@@ -1595,6 +1620,33 @@ fn given_running_terminal_when_its_worktree_is_moved_and_the_old_place_made_agai
     // When
     world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
     std::fs::create_dir_all(world.path(web)).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    world.kw("", &["terminal", "stop", &terminal]);
+    world.until_ended(&terminal);
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+}
+
+/// Starting another terminal makes the daemon look where all of them are, before it knows of the move.
+#[test]
+fn given_moved_worktree_that_is_not_known_yet_when_the_folders_are_looked_at_then_the_terminal_restarts_in_the_new_one()
+{
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/web}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    std::fs::create_dir_all(world.path(web)).unwrap();
+
+    // When
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
     world.kw("", &["project", "refresh", &project]);
     world.kw("", &["terminal", "stop", &terminal]);
     world.until_ended(&terminal);
