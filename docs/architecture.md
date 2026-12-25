@@ -217,7 +217,7 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 - **macOS**: `killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it.
 - **Linux**: an archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop.
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
-- `assets/icon.py` draws the icon as SVG and as pixels from the same shapes.
+- The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux. `assets/logo/README.md` tells what the other files of the logo are for.
 
 ## Ideas from other tools
 

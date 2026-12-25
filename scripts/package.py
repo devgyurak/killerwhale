@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "assets"
+ICONS = ROOT / "assets/logo/app"
 # They look for each other in their own folder.
 PROGRAMS = ("killerwhale", "kw", "kw-computer")
 TEXTS = ("LICENSE", "NOTICE.md")
@@ -92,22 +92,6 @@ def made_name() -> str:
     return "killerwhale.app" if is_mac else f"killerwhale-{version()}-linux-{platform.machine()}.tar.gz"
 
 
-def icons(work: Path) -> Path:
-    """The sizes macOS wants, in one file."""
-    folder = work / "killerwhale.iconset"
-    folder.mkdir()
-    for points in (16, 32, 128, 256, 512):
-        for scale, suffix in ((1, ""), (2, "@2x")):
-            pixels = str(points * scale)
-            target = folder / f"icon_{points}x{points}{suffix}.png"
-            quiet = subprocess.DEVNULL
-            command = ["sips", "-z", pixels, pixels, ASSETS / "icon.png", "--out", target]
-            subprocess.run(command, check=True, stdout=quiet)
-    made = work / "killerwhale.icns"
-    run("iconutil", "-c", "icns", folder, "-o", made)
-    return made
-
-
 def app(built: Path, work: Path) -> Path:
     bundle = work / made_name()
     programs, resources = bundle / "Contents/MacOS", bundle / "Contents/Resources"
@@ -115,7 +99,7 @@ def app(built: Path, work: Path) -> Path:
     resources.mkdir()
     for name in PROGRAMS:
         shutil.copy2(built / name, programs / name)
-    shutil.copy2(icons(work), resources / "killerwhale.icns")
+    shutil.copy2(ICONS / "killerwhale.icns", resources / "killerwhale.icns")
     for name in TEXTS:
         shutil.copy2(ROOT / name, resources / name)
     (resources / "THIRD-PARTY.txt").write_text(licenses())
@@ -148,7 +132,7 @@ def archive(built: Path, work: Path) -> Path:
     root = work / name
     files = {
         **{f"bin/{program}": built / program for program in PROGRAMS},
-        "share/icons/hicolor/scalable/apps/killerwhale.svg": ASSETS / "icon.svg",
+        "share/icons/hicolor/scalable/apps/killerwhale.svg": ICONS / "app-icon.svg",
         **{f"share/doc/killerwhale/{name}": ROOT / name for name in TEXTS},
     }
     for place, source in files.items():
