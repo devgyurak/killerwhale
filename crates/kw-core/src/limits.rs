@@ -767,7 +767,9 @@ mod tests {
     fn followed(first: Limits, told: impl Fn(Millis) -> Vec<Limits>) -> Vec<u8> {
         let mut limits = first;
         let minute = |minute: Millis| {
-            told(minute).into_iter().for_each(|report| drop(limits.merge(report)));
+            told(minute).into_iter().for_each(|report| {
+                limits.merge(report);
+            });
             limits.windows[0].used_percent
         };
         (1..=120).map(minute).collect()
