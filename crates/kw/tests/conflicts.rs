@@ -55,11 +55,45 @@ fn given_edits_nobody_has_committed_when_asking_from_a_subfolder_then_the_confli
 
     // When
     let first = world.kw(&one, &["conflicts"]);
-    let third = world.kw(&three, &["conflicts"]);
+    let others = [three.as_str(), "app", "app/packages/web"].map(|folder| world.kw(folder, &["conflicts"]));
 
     // Then
+    let elsewhere = "1 conflict elsewhere in this project; `kw conflicts --all` shows it";
     assert_eq!(first, "one and two conflict in\n    packages/web/main.ts");
-    assert_eq!(third, "nothing conflicts");
+    let expected = ["three", "app", "app"].map(|name| format!("no conflicts in {name}\n{elsewhere}"));
+    assert_eq!(others, expected);
+}
+
+#[test]
+fn given_worktrees_without_conflicts_when_asking_then_the_answer_says_how_far_it_reaches() {
+    // Given
+    let world = world();
+    std::fs::remove_file(format!("{}/main.ts", deep(&world, "two"))).unwrap();
+    world.git(&deep(&world, "two"), &["checkout", "-q", "--", "."]);
+
+    // When
+    let answers = [&["conflicts"][..], &["conflicts", "--all"]].map(|asked| world.kw("app", asked));
+
+    // Then
+    assert_eq!(answers, ["no conflicts in app, and none elsewhere in this project", "no conflicts in this project"]);
+}
+
+#[test]
+fn given_worktree_nobody_can_look_at_when_asking_from_another_one_then_the_answer_does_not_hide_it() {
+    // Given
+    let world = world();
+    let three = deep(&world, "three");
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    world.git(&three, &["checkout", "-q", "--orphan", "pages"]);
+    world.git(&three, &[&who[..], &["commit", "-qam", "alone"]].concat());
+
+    // When
+    let answer = world.kw(&deep(&world, "one"), &["conflicts"]);
+
+    // Then
+    let expected = "one and two conflict in\n    packages/web/main.ts\n\
+                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+    assert_eq!(answer, expected);
 }
 
 #[test]
@@ -155,7 +189,7 @@ fn given_base_that_is_gone_when_looking_again_then_no_worktree_counts_as_compare
 fn given_file_that_cannot_be_read_when_its_name_looks_like_an_answer_then_there_is_no_line_of_it() {
     // Given
     let world = world();
-    let file = format!("{}/a\nnothing conflicts\nb", deep(&world, "one"));
+    let file = format!("{}/a\nno conflicts in this project\nb", deep(&world, "one"));
     std::fs::write(&file, "x\n").unwrap();
     let hidden = std::os::unix::fs::PermissionsExt::from_mode(0o000);
     std::fs::set_permissions(&file, hidden).unwrap();
@@ -165,10 +199,10 @@ fn given_file_that_cannot_be_read_when_its_name_looks_like_an_answer_then_there_
 
     // Then
     assert!(
-        shown.contains("could not be looked at") && shown.contains("nothing conflicts"),
+        shown.contains("could not be looked at") && shown.contains("no conflicts in this project"),
         "git names the file: {shown}"
     );
-    assert!(!shown.lines().any(|line| line.trim() == "nothing conflicts"), "{shown}");
+    assert!(!shown.lines().any(|line| line.trim() == "no conflicts in this project"), "{shown}");
 }
 
 #[test]
@@ -176,7 +210,7 @@ fn given_worktree_whose_folder_looks_like_an_answer_when_asking_then_there_is_no
     // Given
     let world = world();
     let one = deep(&world, "one");
-    let place = format!("{}/x\nnothing conflicts\ny", world.path("elsewhere").display());
+    let place = format!("{}/x\nno conflicts in this project\ny", world.path("elsewhere").display());
     world.git(&one, &["worktree", "add", "-q", "--detach", &place]);
     std::fs::write(format!("{place}/packages/web/main.ts"), "other\n").unwrap();
     world.kw("app", &["project", "add"]);
@@ -187,6 +221,6 @@ fn given_worktree_whose_folder_looks_like_an_answer_when_asking_then_there_is_no
 
     // Then
     let lines: Vec<_> = shown.lines().chain(order.lines()).collect();
-    assert!(lines.iter().filter(|line| line.contains("nothing conflicts")).count() >= 2, "{lines:?}");
-    assert!(!lines.iter().any(|line| line.trim() == "nothing conflicts"), "{lines:?}");
+    assert!(lines.iter().filter(|line| line.contains("no conflicts in this project")).count() >= 2, "{lines:?}");
+    assert!(!lines.iter().any(|line| line.trim() == "no conflicts in this project"), "{lines:?}");
 }
