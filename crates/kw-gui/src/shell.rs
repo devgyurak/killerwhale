@@ -54,6 +54,8 @@ const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
 const WIDEST: u32 = 560;
 const SIDE: u32 = 320;
+/// The names and tools above the panel on the right need this much.
+const NARROWEST_SIDE: u32 = 264;
 /// Views of changes that stay ready. Each keeps the text of the files somebody has looked at.
 const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
@@ -1327,13 +1329,14 @@ impl Shell {
             Side::Search => Empty.into_any_element(),
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
-        let bar = div().flex().flex_none().items_center().gap(px(14.0)).h(px(30.0)).px(px(12.0));
-        bar.text_size(theme::BODY)
+        // With wide letters the names are cut and not the tools, which are nowhere else.
+        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(px(14.0));
+        let names = names
             .child(tab(Side::Files, "side-files", "Files"))
             .child(tab(Side::Search, "side-search", "Search"))
-            .child(tab(Side::Changes, "side-changes", "Changes"))
-            .child(div().flex_1())
-            .child(tools)
+            .child(tab(Side::Changes, "side-changes", "Changes"));
+        let bar = div().flex().flex_none().items_center().gap(px(8.0)).h(px(30.0)).pl(px(12.0)).pr(px(8.0));
+        bar.text_size(theme::BODY).child(names).child(div().flex_none().child(tools))
     }
 
     pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
@@ -1344,7 +1347,7 @@ impl Shell {
     fn side(&self, cx: &App) -> Option<(Side, Pixels)> {
         let store = self.store.read(cx);
         let side = store.ui.side.filter(|_| store.selected().is_some())?;
-        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE))))
+        Some((side, pixels(store.ui.side_width.unwrap_or(SIDE).max(NARROWEST_SIDE))))
     }
 
     fn fits(&self, window: &Window, cx: &App) -> Fits {
@@ -1733,7 +1736,7 @@ impl Render for Shell {
             .on_drag_move(cx.listener(|shell, event: &DragMoveEvent<SideEdge>, _, cx| {
                 let right = f32::from(event.bounds.right() - GAP - event.event.position.x).max(0.0);
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a place in the window")]
-                let width = (right as u32).clamp(NARROWEST, WIDEST);
+                let width = (right as u32).clamp(NARROWEST_SIDE, WIDEST);
                 shell.store.update(cx, |store, cx| {
                     store.ui.side_width = Some(width);
                     store.save(cx);

@@ -120,8 +120,12 @@ impl World {
 
     pub fn until_shown(&self, terminal: &str, text: &str) {
         let until = Instant::now() + Duration::from_secs(60);
-        while !self.kw("", &["terminal", "read", terminal]).contains(text) {
-            assert!(Instant::now() < until, "{terminal} never showed {text}");
+        loop {
+            let shown = self.kw("", &["terminal", "read", terminal]);
+            if shown.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < until, "{terminal} never showed {text}, but {shown:?}");
             std::thread::sleep(Duration::from_millis(30));
         }
     }

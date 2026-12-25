@@ -686,8 +686,10 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     let mut value = busy();
     let window =
         |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now() + 178_000_000});
+    let mut fable = window(10_080, 57);
+    fable["model"] = json!("Fable");
     value["limits"] = json!([
-        {"kind": "claude", "windows": [window(300, 34), window(10_080, 92)], "plan": null, "updated": now()},
+        {"kind": "claude", "windows": [window(300, 34), window(10_080, 92), fable], "plan": null, "updated": now()},
         {"kind": "codex", "windows": [window(300, 0)], "plan": "pro", "updated": now()},
     ]);
     // Nobody waits for the user, which has the same color.
@@ -697,12 +699,16 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     let mut desk = desk(selected("ws_2"), value.clone());
     desk.opened("se_1");
     let with = shot(&mut desk.cx, desk.window.into(), "limits");
+    value["limits"][0]["windows"].as_array_mut().unwrap().pop();
+    desk.learns(value.clone());
+    let without_fable = shot(&mut desk.cx, desk.window.into(), "limits-of-all-models");
     value["limits"] = json!([]);
     desk.learns(value);
     let without = shot(&mut desk.cx, desk.window.into(), "no-limits");
 
     // Then
     assert_eq!((warns(&with), warns(&without)), (true, false));
+    assert!(with != without_fable, "the limit of a single model is not there");
 }
 
 /// The button beside the limits.

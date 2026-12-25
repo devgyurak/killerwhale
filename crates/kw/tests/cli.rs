@@ -464,6 +464,32 @@ fn given_daemon_of_another_version_when_stopping_then_it_is_asked_in_its_own_ver
 }
 
 #[test]
+fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_told_and_not_what_it_knows() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    let lock = endpoint.lock().unwrap().unwrap();
+    let listener = endpoint.listen(&lock).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        send(&mut socket, br#"{"protocol":1,"version":"0.1.0"}"#);
+        let _heard = [receive(&mut socket), receive(&mut socket)];
+        let message = "unreadable request: unknown variant `refresh_limits`, expected one of `ping`, `state`";
+        let answer = serde_json::json!({"error": {"kind": "invalid", "message": message}});
+        send(&mut socket, answer.to_string().as_bytes());
+        drop(lock);
+    });
+
+    // When
+    let refused = world.refusal("", &["limits", "--refresh"]);
+
+    // Then
+    daemon.join().unwrap();
+    assert!(refused.contains("started by another version") && refused.contains("kw daemon restart"), "{refused}");
+    assert!(refused.contains("refresh_limits") && !refused.contains("ping"), "{refused}");
+}
+
+#[test]
 fn given_daemon_whose_socket_was_deleted_when_stopping_then_its_process_is_named() {
     // Given
     let world = World::new();
@@ -876,6 +902,31 @@ fn given_agent_cut_off_by_a_crash_when_restarting_its_terminal_then_the_conversa
     assert!(kill.success() && listed.contains("cut off"), "{listed}");
     world.until_shown(&terminal, "--resume talk-1");
     world.until_listed("idle");
+}
+
+/// The user has typed `claude` in a shell and has installed no hooks. It writes down its conversation all the same.
+#[test]
+fn given_claude_without_hooks_that_was_cut_off_when_restarting_its_terminal_then_the_conversation_goes_on() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\necho \"started with $*\"\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
+         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+         echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\nread -r line\n",
+    );
+    let terminal = world.id("app/packages/web", &["terminal", "create"]);
+    world.kw("", &["terminal", "send", &terminal, "claude --verbose", "--enter"]);
+    world.until_shown(&terminal, "started with --verbose");
+    world.until("the conversation is known", || world.kw("", &["--json", "agent", "list"]).contains("talk-7"));
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+
+    // When
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    assert!(kill.success());
+    world.until_shown(&terminal, "--resume talk-7");
 }
 
 /// It ends by itself after a minute, should the test not get to its end.
@@ -1569,6 +1620,91 @@ fn given_running_terminal_when_its_worktree_is_moved_and_the_old_place_made_agai
     // When
     world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
     std::fs::create_dir_all(world.path(web)).unwrap();
+    world.kw("", &["project", "refresh", &project]);
+    world.kw("", &["terminal", "stop", &terminal]);
+    world.until_ended(&terminal);
+    world.kw("", &["terminal", "restart", &terminal]);
+
+    // Then
+    world.until_shown(&terminal, "at trees/renamed/packages.");
+}
+
+/// The shell went up, and then only the folder it was started in went to another worktree.
+#[test]
+fn given_shell_above_its_start_when_only_that_folder_goes_to_another_worktree_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    for_each_worktree(&world, &["fix", "new"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/extra}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let extra = "app/trees/fix/packages/extra";
+    std::fs::create_dir_all(world.path(extra)).unwrap();
+    let terminal = world.id(extra, &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix/packages/extra.");
+
+    // When
+    std::fs::rename(world.path(extra), world.path("app/trees/new/packages/extra")).unwrap();
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+
+    // Then
+    let sessions: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "terminal", "list"])).unwrap();
+    let session = find(&sessions, |session| session["id"] == terminal.as_str());
+    let folder = |name: &str| session[name].as_str().unwrap().rsplit_once("/app/").unwrap().1.to_owned();
+    assert_eq!(
+        [folder("start_dir"), folder("cwd")],
+        ["trees/new/packages/extra".to_owned(), "trees/fix/packages".to_owned()]
+    );
+}
+
+#[test]
+fn given_shell_outside_of_its_worktree_when_that_is_moved_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    for_each_worktree(&world, &["fix", "new"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/fix}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let terminal = world.id("app/trees/fix", &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix.");
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+    std::fs::create_dir(world.path("app/archive")).unwrap();
+
+    // When
+    world.git("app", &["worktree", "move", "trees/fix", "archive/fix"]);
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+
+    // Then
+    let sessions: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "terminal", "list"])).unwrap();
+    let session = find(&sessions, |session| session["id"] == terminal.as_str());
+    let folder = |name: &str| session[name].as_str().unwrap().rsplit_once("/app/").unwrap().1.to_owned();
+    assert_eq!([folder("start_dir"), folder("cwd")], ["archive/fix".to_owned(), "trees".to_owned()]);
+}
+
+fn for_each_worktree(world: &World, names: &[&str]) {
+    for name in names {
+        world.git("app", &["worktree", "add", "-q", "-b", name, &format!("trees/{name}")]);
+    }
+}
+
+/// Starting another terminal makes the daemon look where all of them are, before it knows of the move.
+#[test]
+fn given_moved_worktree_that_is_not_known_yet_when_the_folders_are_looked_at_then_the_terminal_restarts_in_the_new_one()
+{
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/web}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let web = "app/trees/fix/packages/web";
+    let terminal = world.id(web, &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix/packages/web.");
+    world.git("app", &["worktree", "move", "trees/fix", "trees/renamed"]);
+    std::fs::create_dir_all(world.path(web)).unwrap();
+
+    // When
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
     world.kw("", &["project", "refresh", &project]);
     world.kw("", &["terminal", "stop", &terminal]);
     world.until_ended(&terminal);

@@ -423,7 +423,7 @@ class GuardCommands(unittest.TestCase):
     def test_given_ignored_file_that_a_branch_has_when_switching_then_it_is_not_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as folder, patch.object(guard, "is_separate", return_value=False):
             repo = Path(folder).resolve() / "repo"
-            who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "maintenance.auto=false"]
             env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
             git = lambda *args: subprocess.run(["git", "-C", str(repo), *who, *args], check=True, capture_output=True, env=env)
             subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
@@ -1022,6 +1022,8 @@ class ScratchRepo(unittest.TestCase):
             # Without its manifest a crate is only text: no test here waits for a build of the product.
             shutil.copytree(ROOT / "crates", self.repo / "crates", ignore=shutil.ignore_patterns("Cargo.toml"))
         self.git("init", "-q", "-b", "main")
+        # Git tidies up in the background after a commit, and would still write while the folder is removed.
+        self.git("config", "maintenance.auto", "false")
         self.commit("init")
 
     def git(self, *args: str, cwd: Path | None = None) -> str:

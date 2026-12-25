@@ -180,8 +180,8 @@ impl Shell {
         let most = all.iter().filter_map(fullest).map(|window| window.used_percent).max().unwrap_or_default();
         let rows = all.iter().map(|limits| {
             let (now, known) = (now(), limits.current(now()));
-            // The others are in the tooltip: the one that is nearest to its end is what stops the agent.
-            let window = fullest(limits).map(|window| {
+            // The others are in the tooltip.
+            let gauges = limits.shown(now).into_iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
                 let is_urgent = window.used_percent >= 90 && window.used_percent == most;
                 let color = if is_urgent { palette.danger } else { palette.dim };
@@ -213,7 +213,7 @@ impl Shell {
                 .gap(px(8.0))
                 .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
                 .child(icon(icon_of(limits.kind), px(13.0), palette.text))
-                .children(window)
+                .children(gauges)
                 .into_any_element()
         });
         let is_unknown = |untold: &&Untold| all.iter().all(|limits| limits.kind != untold.kind);
