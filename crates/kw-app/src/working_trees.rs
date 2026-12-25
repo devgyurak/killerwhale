@@ -233,7 +233,11 @@ impl WorkingTrees {
             }
         }
         let (into, written) = (plan.into(), written.trim());
-        let how = remotes.first().map(|remote| format!("; if it is new, run \"git fetch {}\"", remote.name));
+        // With both names, because a clone may be set up to fetch only one branch.
+        let how = remotes.first().and_then(|Remote { name: remote, .. }| {
+            let name = base_names(written, remote).pop()?;
+            Some(format!("; if it is new, run \"git fetch {remote} {name}:refs/remotes/{remote}/{name}\""))
+        });
         let how = how.unwrap_or_default();
         Err(refusal(format!("{into} has no branch {written:?} as far as is known here{how}")))
     }

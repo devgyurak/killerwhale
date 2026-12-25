@@ -369,7 +369,10 @@ fn given_something_in_the_way_when_pushing_and_creating_then_nothing_is_pushed()
 #[case::full_name(" refs/heads/main ", "into itself")]
 #[case::name_in_the_remote("refs/remotes/origin/main", "into itself")]
 #[case::other_letter_case("Main", "into itself")]
-#[case::typing_error("mian", "acme/shop has no branch \"mian\"")]
+#[case::name_of_the_default_branch("HEAD", "acme/shop has no branch \"HEAD\"")]
+#[case::default_branch_of_the_remote("origin/HEAD", "acme/shop has no branch \"origin/HEAD\"")]
+#[case::default_branch_in_full("refs/remotes/origin/HEAD", "acme/shop has no branch")]
+#[case::typing_error("origin/mian", "if it is new, run \"git fetch origin mian:refs/remotes/origin/mian\"")]
 #[case::pattern("*", "acme/shop has no branch \"*\"")]
 #[case::nothing(" ", "acme/shop has no branch \"\"")]
 fn given_main_branch_when_its_base_is_written_in_another_way_then_nothing_is_pushed(
@@ -380,6 +383,8 @@ fn given_main_branch_when_its_base_is_written_in_another_way_then_nothing_is_pus
     let (world, ..) = world_with_remote();
     commit(&world, "app", "of an agent");
     git(&world, "app", &["branch", "-q", "--set-upstream-to=origin/main"]);
+    // As a clone has it.
+    git(&world, "app", &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
     let (main, before) = (main_of(&world), there(&world));
 
     // When

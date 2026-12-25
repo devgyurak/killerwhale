@@ -675,9 +675,11 @@ impl SourceControl for SystemGit {
 
     fn gap_to(&self, worktree: &CanonicalPath, remote: &str, branch: &str) -> Result<Option<Gap>, GitError> {
         let name = format!("refs/remotes/{remote}/{branch}");
-        // `rev-parse` would also find `Main` for `main` where files have no letter case.
-        let found = self.ok(Invocation::read(worktree.as_path(), &["for-each-ref", "--format=%(refname)", &name]))?;
-        if !text(&found).lines().any(|line| line == name) {
+        // `rev-parse` would also find `Main` for `main` where files have no letter case. `HEAD` is a name for another
+        // branch, and none the remote has.
+        let format = "--format=%(refname)%09%(symref)";
+        let found = self.ok(Invocation::read(worktree.as_path(), &["for-each-ref", format, &name]))?;
+        if !text(&found).lines().any(|line| line.strip_suffix('\t') == Some(&name)) {
             return Ok(None);
         }
         self.gap(worktree.as_path(), &name).map(Some)
