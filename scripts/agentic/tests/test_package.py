@@ -85,11 +85,13 @@ class PackageTest(unittest.TestCase):
 
     def test_given_other_license_without_a_text_when_asked_for_it_then_nothing_is_packed(self) -> None:
         # Given
-        library = self.library(license="MPL-2.0")
+        other, more = self.library(license="MPL-2.0"), self.library(license="MIT AND Zlib")
 
         # When / Then
         with self.assertRaisesRegex(SystemExit, "seahash has no text of its license, MPL-2.0"):
-            package.texts_of(library)
+            package.texts_of(other)
+        with self.assertRaisesRegex(SystemExit, "seahash has no text of its license, MIT AND Zlib"):
+            package.texts_of(more)
 
 
 if __name__ == "__main__":
