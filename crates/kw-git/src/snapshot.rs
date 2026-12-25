@@ -22,7 +22,7 @@ const RESTORING: &str = "killerwhale-restoring-";
 /// In the folder with the kept files. Names the snapshot they belong to.
 const KEPT: &str = ".killerwhale-kept";
 
-const IDENTITY: &[(&str, &str)] = &[
+pub(crate) const IDENTITY: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "killerwhale"),
     ("GIT_AUTHOR_EMAIL", "archive@killerwhale.invalid"),
     ("GIT_COMMITTER_NAME", "killerwhale"),
@@ -57,7 +57,7 @@ pub(crate) fn io_failed(what: &str, error: std::io::Error) -> GitError {
 
 /// git reads the contents of a file that is not older than the index, because size and time may be the same after an edit.
 /// A copy with a newer time would make it skip that, and the edit would be missing from the snapshot.
-fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
     let time = from.symlink_metadata()?.modified()?;
     std::fs::copy(from, to)?;
     std::fs::File::options().write(true).open(to)?.set_modified(time)
@@ -240,7 +240,7 @@ impl SystemGit {
         Ok(true)
     }
 
-    fn tree_of(&self, dir: &Path, commit: &str) -> Result<String, GitError> {
+    pub(crate) fn tree_of(&self, dir: &Path, commit: &str) -> Result<String, GitError> {
         let query = format!("{commit}^{{tree}}");
         self.ok(Invocation::read(dir, &["rev-parse", "--verify", &query])).map(|out| text(&out))
     }

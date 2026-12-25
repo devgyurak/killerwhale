@@ -255,6 +255,11 @@ impl AgentKind {
         self.facts().program
     }
 
+    /// Does it take a prompt while it works, and get to it by itself? The others are not known to.
+    pub fn keeps_prompts(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex | Self::Gemini | Self::Opencode | Self::Pi)
+    }
+
     /// How long after the Enter of a prompt a second one may be needed. Codex and OpenCode lose an Enter that arrives
     /// before they have taken in the paste, Pi one that arrives while it is still starting.
     pub fn submits_again_after(self) -> Option<std::time::Duration> {

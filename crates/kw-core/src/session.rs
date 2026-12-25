@@ -28,7 +28,7 @@ impl GridSize {
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum SessionState {
     Running,
-    /// The program ended. `code` is None when a signal killed it.
+    /// The program ended. `code` is None when a signal killed it, or somebody has stopped it, whatever it made of that.
     Exited {
         code: Option<i32>,
         at: Millis,
@@ -118,6 +118,9 @@ pub const COMMANDS: &[&str] = &[
     "guide",
     "changes",
     "classes",
+    "check",
+    "conflicts",
+    "merge-order",
     "read-classes",
     "hooks",
     "hook",

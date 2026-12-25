@@ -27,8 +27,9 @@ impl CanonicalPath {
         &self.0
     }
 
+    /// What to call the folder, for a line of text.
     pub fn name(&self) -> Option<String> {
-        self.0.file_name().map(|name| name.to_string_lossy().into_owned())
+        self.0.file_name().map(|name| one_line(&name.to_string_lossy()))
     }
 
     /// Compares path components, not text: `/w/app-old` is not inside `/w/app`.
@@ -91,6 +92,19 @@ impl From<CanonicalPath> for any_path::Path {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FileName(#[serde(with = "any_path")] pub PathBuf);
+
+impl FileName {
+    /// For a line of text.
+    pub fn shown(&self) -> String {
+        one_line(&self.0.display().to_string())
+    }
+}
+
+/// An agent can give a file any name. In a list, or in what git says about it, that must not look like another line of
+/// ours.
+pub fn one_line(text: &str) -> String {
+    text.trim_end().replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), "\u{fffd}")
+}
 
 /// To find one by a path without copying it.
 impl std::borrow::Borrow<Path> for FileName {

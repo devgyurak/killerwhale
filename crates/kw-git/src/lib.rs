@@ -4,6 +4,7 @@ mod converted;
 mod github;
 mod ignored;
 mod program;
+mod rehearsal;
 mod run;
 mod snapshot;
 mod source_control;
@@ -39,11 +40,19 @@ pub struct SystemGit {
     direct: OnceLock<Option<PathBuf>>,
     env: Vec<(String, OsString)>,
     write_limit: Duration,
+    /// Where merges are tried out. None is the temporary folder of the system.
+    bench: Option<PathBuf>,
 }
 
 impl Default for SystemGit {
     fn default() -> Self {
-        Self { program: "git".into(), direct: OnceLock::new(), env: Vec::new(), write_limit: run::WRITE_TIMEOUT }
+        Self {
+            program: "git".into(),
+            direct: OnceLock::new(),
+            env: Vec::new(),
+            write_limit: run::WRITE_TIMEOUT,
+            bench: None,
+        }
     }
 }
 

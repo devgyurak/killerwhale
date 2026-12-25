@@ -415,7 +415,8 @@ impl Sessions {
             // its last checkpoint.
             let _ = self.ports.screens.save(id, screen);
         }
-        let is_cut_off = table.shut && table.live.get(id).is_none_or(|live| !live.is_stopped);
+        let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
+        let is_cut_off = table.shut && !is_stopped;
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
@@ -432,6 +433,8 @@ impl Sessions {
             TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
             TerminalNotice::Exited { code, .. } => {
                 // One that ends with the daemon can go on in the next one.
+                // Some shells end with an ordinary code when they are stopped, which would look like a result.
+                let code = code.filter(|_| !is_stopped);
                 session.state =
                     if is_cut_off { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
                 keep = true;

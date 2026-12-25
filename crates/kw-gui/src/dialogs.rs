@@ -26,6 +26,7 @@ use kw_core::ui::{StartsWith, TerminalLook};
 
 use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
+use crate::checks::CheckForm;
 use crate::commands::COMMANDS;
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
@@ -61,6 +62,7 @@ impl Field {
 pub(crate) enum Modal {
     Worktree(Box<NewTree>),
     Pull(Box<PullForm>),
+    Check(Box<CheckForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -190,6 +192,7 @@ impl Modal {
             Self::Removal { plans, is_busy, .. } => plans.is_some() && !is_busy,
             Self::Worktree(open) => open.is_ready(),
             Self::Pull(open) => !open.is_busy,
+            Self::Check(open) => !open.is_busy,
             Self::Name { is_busy, .. } => !is_busy,
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
@@ -617,6 +620,7 @@ impl Shell {
         match &mut self.modal {
             Some(Modal::Worktree(_)) => self.accept_worktree(window, cx),
             Some(Modal::Pull(_)) => self.accept_pull(window, cx),
+            Some(Modal::Check(_)) => self.accept_check(window, cx),
             Some(Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error }) => {
                 let Some(plans) = plans else { return };
                 let blockers = if *mode == RemovalMode::Archive { &plans.archive } else { &plans.delete };
@@ -797,6 +801,10 @@ impl Shell {
                             (open.is_busy, open.error) = (false, Some(failure.message));
                             false
                         }
+                        Some(Modal::Check(open)) => {
+                            (open.is_busy, open.error) = (false, Some(failure.message));
+                            false
+                        }
                         Some(Modal::Removal { is_busy, error, confirmed, .. }) => {
                             (*is_busy, *error) = (false, Some(failure.message));
                             // What was agreed to may not be what there is now.
@@ -924,6 +932,7 @@ impl Shell {
         let content = match modal {
             Modal::Worktree(open) => self.worktree_question(open, cx),
             Modal::Pull(open) => self.pull_question(open, cx),
+            Modal::Check(open) => self.check_question(open, cx),
             Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error } => {
                 let place = (workspace, path.as_path());
                 self.removal_question(place, plans.as_deref(), *mode, confirmed, *is_busy, error.as_deref(), cx)

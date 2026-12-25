@@ -21,8 +21,10 @@ use kw_core::pull_request::{PullAnswer, PullRequest};
 use kw_core::source_control::Digest;
 
 use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
+use crate::checks::{in_words, part};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
+use crate::merges::clashes;
 use crate::outcomes::{Tone, describe, open_pull, parts, pull_part, tone_of};
 use crate::panes::Ghost;
 use crate::shell::{Shell, gives_way};
@@ -549,8 +551,24 @@ impl Shell {
         about.extend(branch_name.as_ref().map(|branch| format!("Branch {branch}")));
         about.push(path.to_string());
         about.extend(describe(digest, pull));
+        let findings = store.state.conflicts.iter().find(|findings| findings.project == workspace.project);
+        let name = |id: &WorkspaceId| {
+            let other = store.state.workspaces.iter().find(|other| other.id == *id);
+            other.map_or_else(|| id.to_string(), |other| other.name.clone())
+        };
+        let clash = findings.filter(|_| workspace.present).and_then(|findings| clashes(findings, &id, name));
+        let clash = clash.map(|(short, in_words)| {
+            about.extend(in_words);
+            (short, Tone::Danger)
+        });
+        // Nothing to see there would mean that it goes together with all the others.
+        let blind = findings.filter(|_| workspace.present).and_then(|findings| findings.blind_to(&id));
+        about.extend(blind.map(|why| format!("Not compared with the other worktrees: {why}")));
+        let clash = clash.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
+        let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
+        about.extend(card.into_iter().flat_map(in_words));
         let about: SharedString = about.join("\n").into();
-        let outcome = Self::outcome_line(digest, pull, palette);
+        let outcome = Self::outcome_line(digest, pull, clash, card.and_then(part), palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
         let text = if workspace.present { palette.text } else { palette.faint };
@@ -602,8 +620,16 @@ impl Shell {
     }
 
     /// None when the worktree is as it was made.
-    fn outcome_line(digest: Option<&Digest>, pull: Option<&PullRequest>, palette: Palette) -> Option<Div> {
-        let parts: Vec<_> = digest.map(parts).unwrap_or_default();
+    fn outcome_line(
+        digest: Option<&Digest>,
+        pull: Option<&PullRequest>,
+        clash: Option<(String, Tone)>,
+        check: Option<(&'static str, Tone)>,
+        palette: Palette,
+    ) -> Option<Div> {
+        let mut parts: Vec<_> = digest.map(parts).unwrap_or_default();
+        parts.extend(clash);
+        parts.extend(check.map(|(check, tone)| (check.to_owned(), tone)));
         let link = pull.map(|pull| {
             let ((text, tone), url) = (pull_part(pull), pull.url.clone());
             let link = div().id("pull-request").flex_none().text_color(tone_of(tone, &palette)).child(text);
@@ -643,7 +669,14 @@ impl Shell {
                 shell.ask_agent(Vec::new(), window, cx);
             }))
             .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
-            .when(is_git, |menu| menu.item(there(shell, "Review the whole branch", id, Self::review_branch)))
+            .when(is_git, |menu| {
+                menu.item(there(shell, "Review the whole branch", id, Self::review_branch)).item(there(
+                    shell,
+                    "Check",
+                    id,
+                    Self::check_selected,
+                ))
+            })
             .separator()
         });
         let copy = |label, text: String| {
