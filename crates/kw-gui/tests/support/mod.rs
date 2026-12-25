@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, HeadlessAppContext};
-use kw_app::api::{Failure, FailureKind, Reply, Request, State};
+use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_gui::assets::Assets;
@@ -96,6 +96,7 @@ type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sy
 #[derive(Default)]
 pub struct FakeDaemon {
     pub states: Mutex<Option<mpsc::Receiver<State>>>,
+    pub settings: Mutex<SettingsView>,
     pub requests: Mutex<Vec<Request>>,
     /// How many requests have no answer yet.
     pub open_requests: AtomicUsize,
@@ -153,13 +154,27 @@ impl Backend for FakeDaemon {
         self.open_requests.fetch_sub(1, Ordering::SeqCst);
         answer.unwrap_or_else(|| match request {
             Request::Ui => Ok(Reply::Ui(Box::default())),
+            Request::ChangeSettings { from, to } => {
+                let mut view = self.settings.lock().unwrap();
+                view.settings = view.settings.with_changes(&from, &to);
+                view.revision += 1;
+                Ok(Reply::Settings(Box::new(view.clone())))
+            }
             _ => Ok(Reply::Done),
         })
     }
 
     fn follow(&self, _: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {
         let states = self.states.lock().unwrap().take();
-        for state in states.into_iter().flatten() {
+        for mut state in states.into_iter().flatten() {
+            // Most tests are not about them, and do not have to repeat them.
+            let mut own = self.settings.lock().unwrap();
+            if state.settings != SettingsView::default() {
+                let revision = own.revision + 1;
+                *own = SettingsView { revision, ..std::mem::take(&mut state.settings) };
+            }
+            state.settings = own.clone();
+            drop(own);
             if !each(state) {
                 break;
             }

@@ -45,7 +45,7 @@ pub struct Switches {
 
 impl Switches {
     pub fn of(store: &Store) -> Self {
-        Self { edit: store.ui.edit, has_comebacks: store.state.has_comebacks }
+        Self { edit: store.settings.edit, has_comebacks: store.state.has_comebacks }
     }
 }
 

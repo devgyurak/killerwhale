@@ -22,19 +22,21 @@ use kw_app::ledger::Ledger;
 use kw_app::radar::Radar;
 use kw_app::rewinds::Rewinds;
 use kw_app::sessions::{SessionPorts, Sessions};
+use kw_app::settings::Preferences;
 use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
 use kw_app::working_trees::WorkingTrees;
 use kw_app::workspaces::{Ports, Workspaces};
 use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
+use kw_core::settings::FILE;
 use kw_desktop::Helper;
 use kw_git::{GitHub, SystemGit};
 use kw_host::{
     DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses, missing_language,
 };
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
-use kw_store::SqliteStore;
+use kw_store::{SqliteStore, TextFile};
 use kw_term::PtyTerminals;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -100,6 +102,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let team_ports = TeamPorts { store: store.clone(), clock: Arc::new(SystemClock), ids: Arc::new(RandomIds) };
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Arc::new(Window::open(store.clone()));
+    let preferences = Preferences::open(Arc::new(TextFile::new(home.join(FILE))), store.as_ref());
     let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default().with_bench(home.join(BENCH)));
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
@@ -134,6 +137,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         sessions,
         teams,
         window,
+        preferences,
         awake,
         files,
         git,

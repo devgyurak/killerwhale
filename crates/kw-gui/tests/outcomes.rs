@@ -448,7 +448,8 @@ fn makes(request: &Request) -> Answer {
 }
 
 fn opens_form(starts_with: Option<StartsWith>) -> Desk {
-    let mut desk = desk_with(Ui { starts_with, ..selected("ws_2") }, busy(), makes);
+    let mut desk = desk_with(selected("ws_2"), busy(), makes);
+    desk.chooses(|settings| settings.starts_with = starts_with);
     desk.opened("se_1");
     desk.press("cmd-n", "ctrl-shift-n");
     desk.asked("the branches", |request| matches!(request, Request::Look { look: Look::Branches, .. }));
@@ -484,8 +485,8 @@ fn given_name_branch_agent_and_prompt_when_creating_a_worktree_then_the_agent_st
 #[test]
 fn given_window_that_is_not_high_when_a_dialog_has_much_to_show_then_it_scrolls_to_its_buttons() {
     // Given
-    let ui = Ui { starts_with: Some(StartsWith::Agent(AgentKind::Codex)), ..selected("ws_2") };
-    let mut desk = desk_of((900.0, 460.0), ui, busy(), has_many_branches);
+    let mut desk = desk_of((900.0, 460.0), selected("ws_2"), busy(), has_many_branches);
+    desk.chooses(|settings| settings.starts_with = Some(StartsWith::Agent(AgentKind::Codex)));
     desk.opened("se_1");
     desk.press("cmd-n", "ctrl-shift-n");
     desk.settle();

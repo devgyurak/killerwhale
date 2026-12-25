@@ -41,6 +41,7 @@ use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
+use crate::settings::Preferences;
 use crate::teams::Teams;
 use crate::ui::Window;
 use crate::working_trees::{self, PullWish, WorkingTrees};
@@ -71,6 +72,7 @@ pub struct Parts {
     pub sessions: Arc<Sessions>,
     pub teams: Teams,
     pub window: Arc<Window>,
+    pub preferences: Preferences,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
@@ -95,6 +97,7 @@ pub struct Engine {
     prompts: Prompts,
     teams: Teams,
     window: Arc<Window>,
+    preferences: Preferences,
     awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
@@ -151,6 +154,7 @@ impl Engine {
             sessions,
             teams,
             window,
+            preferences,
             awake,
             files,
             git,
@@ -175,6 +179,7 @@ impl Engine {
             prompts: Prompts::default(),
             teams,
             window,
+            preferences,
             awake,
             files,
             git,
@@ -324,6 +329,7 @@ impl Engine {
             radar: self.radar.mode(),
             checks: self.checks.cards(),
             plans: self.checks.plans(),
+            settings: self.preferences.view(),
         }
     }
 
@@ -716,6 +722,9 @@ impl Engine {
             self.follow_worktrees();
         }
         self.stay_awake();
+        if self.preferences.look() {
+            self.changes.announce();
+        }
     }
 
     /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
@@ -1144,6 +1153,11 @@ impl Engine {
                 let known = view.workspaces.iter().map(|workspace| workspace.id.clone()).chain(archived).collect();
                 self.window.save(*ui, &known)?;
                 Reply::Done
+            }
+            Request::ChangeSettings { from, to } => {
+                self.preferences.change(&from, &to)?;
+                self.changes.announce();
+                Reply::Settings(Box::new(self.preferences.view()))
             }
             Request::ListRuns => Reply::Runs(self.teams.runs()),
             Request::ShowRun { run } => {

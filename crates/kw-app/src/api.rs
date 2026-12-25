@@ -22,6 +22,7 @@ use kw_core::pull_request::{Agreed, PullAnswer, PullDraft};
 use kw_core::radar::{Findings, MergeOrder, RadarMode};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
+use kw_core::settings::Settings;
 use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
 };
@@ -652,6 +653,11 @@ pub enum Request {
     SaveUi {
         ui: Box<Ui>,
     },
+    /// Writes what differs between the two into the settings, and makes the file when there is none.
+    ChangeSettings {
+        from: Box<Settings>,
+        to: Box<Settings>,
+    },
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -705,6 +711,22 @@ pub struct State {
     pub costs: Vec<WorktreeCost>,
     #[serde(default)]
     pub task_costs: Vec<TaskCost>,
+    #[serde(default)]
+    pub settings: SettingsView,
+}
+
+/// What the user has chosen, as it counts now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsView {
+    pub settings: Settings,
+    /// What is wrong in the file.
+    pub problems: Vec<String>,
+    /// Otherwise the last settings that could be read count, and nothing is written.
+    pub is_readable: bool,
+    pub file: String,
+    /// Grows with every change while the daemon runs.
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -722,6 +744,7 @@ pub enum Reply {
     Workspace(Workspace),
     Session(Session),
     Installed(Vec<AgentKind>),
+    Settings(Box<SettingsView>),
     Hooks(Vec<AgentHooks>),
     Ledger(Report),
     Plan {

@@ -1,0 +1,399 @@
+//! Shortcuts: how they are written, which one a command has, and when two get in each other's way.
+//!
+//! What counts is as in Orca (`src/shared/keybindings/`): shortcuts of the user take the place of the usual ones, an
+//! empty list takes them away, and those of the user that conflict are left out together.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
+
+/// Keys together, such as `cmd+shift+t`. On Linux, `cmd` is the key with the logo.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shortcut {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// As GPUI calls it: a letter, a sign, or a name such as `enter`.
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("use a shortcut like cmd+k or ctrl+shift+p")]
+    Unknown,
+    #[error("press a key, not only cmd, ctrl, alt, or shift")]
+    NoKey,
+    #[error("use at least one of cmd, ctrl, and alt")]
+    NoModifier,
+    #[error("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1")]
+    NoNumber,
+}
+
+const NAMES: [&str; 14] = [
+    "enter",
+    "escape",
+    "space",
+    "tab",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+];
+
+fn key_named(name: &str) -> Option<String> {
+    let known = match name {
+        "return" => "enter",
+        "esc" => "escape",
+        "del" => "delete",
+        "ins" => "insert",
+        "arrowup" => "up",
+        "arrowdown" => "down",
+        "arrowleft" => "left",
+        "arrowright" => "right",
+        "plus" => "+",
+        "minus" => "-",
+        "comma" => ",",
+        "period" => ".",
+        "slash" => "/",
+        other => other,
+    };
+    let mut letters = known.chars();
+    let is_one = letters.next().is_some_and(|c| !c.is_whitespace() && !c.is_control()) && letters.next().is_none();
+    let is_function =
+        || known.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    (is_one || known == "right" || NAMES.contains(&known) || is_function()).then(|| known.to_owned())
+}
+
+impl FromStr for Shortcut {
+    type Err = Refusal;
+
+    fn from_str(text: &str) -> Result<Self, Refusal> {
+        let text = text.trim().to_lowercase();
+        // The last plus is the key itself when another one stands before it.
+        let (modifiers, key) = match text.strip_suffix('+') {
+            Some("") => ("", "+"),
+            Some(rest) => (rest.strip_suffix('+').ok_or(Refusal::NoKey)?, "+"),
+            None => text.rsplit_once('+').unwrap_or(("", &text)),
+        };
+        let mut new = Self { cmd: false, ctrl: false, alt: false, shift: false, key: String::new() };
+        for name in modifiers.split('+').map(str::trim).filter(|_| !modifiers.is_empty()) {
+            *new.modifier(name).ok_or(Refusal::Unknown)? = true;
+        }
+        let key = key.trim();
+        if new.modifier(key).is_some() {
+            return Err(Refusal::NoKey);
+        }
+        new.key = key_named(key).ok_or(Refusal::Unknown)?;
+        Ok(new)
+    }
+}
+
+impl fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (is_held, name) in [(self.cmd, "cmd"), (self.ctrl, "ctrl"), (self.alt, "alt"), (self.shift, "shift")] {
+            if is_held {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(&self.key)
+    }
+}
+
+impl Shortcut {
+    fn modifier(&mut self, name: &str) -> Option<&mut bool> {
+        match name {
+            "cmd" | "command" | "meta" | "super" | "win" | "\u{2318}" => Some(&mut self.cmd),
+            "ctrl" | "control" | "\u{2303}" => Some(&mut self.ctrl),
+            "alt" | "option" | "opt" | "\u{2325}" => Some(&mut self.alt),
+            "shift" | "\u{21e7}" => Some(&mut self.shift),
+            _ => None,
+        }
+    }
+
+    fn is_number(&self) -> bool {
+        matches!(self.key.as_bytes(), [b'1'..=b'9'])
+    }
+
+    /// The same keys for the number of a worktree or tab.
+    #[must_use]
+    pub fn with_number(&self, number: usize) -> Self {
+        Self { key: number.to_string(), ..self.clone() }
+    }
+}
+
+/// Where a shortcut counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Everywhere,
+    /// While a terminal has the keyboard.
+    Terminal,
+    /// While somebody looks for text in a terminal.
+    Finding,
+    Editor,
+    Review,
+}
+
+impl Scope {
+    fn overlaps(self, other: Self) -> bool {
+        self == other || self == Self::Everywhere || other == Self::Everywhere
+    }
+}
+
+/// A command that can have shortcuts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyed {
+    pub id: &'static str,
+    pub scope: Scope,
+    pub usual: Vec<Shortcut>,
+    /// Its shortcut ends with 1 and stands for all numbers up to 9.
+    pub is_numbered: bool,
+}
+
+impl Keyed {
+    /// May it have this one? Whoever types must get their letters.
+    pub fn check(&self, shortcut: &Shortcut) -> Result<Shortcut, Refusal> {
+        let Shortcut { cmd, ctrl, alt, shift, key } = shortcut;
+        let is_function = key.len() > 1 && key.starts_with('f');
+        // Programs in a terminal use these keys themselves.
+        let has_own_keys = matches!(self.scope, Scope::Editor | Scope::Review | Scope::Finding);
+        let is_paste = *shift && key == "insert";
+        if self.is_numbered {
+            return if shortcut.is_number() && (*cmd || *ctrl || *alt) {
+                Ok(shortcut.with_number(1))
+            } else {
+                Err(Refusal::NoNumber)
+            };
+        }
+        if *cmd || *ctrl || *alt || is_paste || is_function && has_own_keys {
+            Ok(shortcut.clone())
+        } else {
+            Err(Refusal::NoModifier)
+        }
+    }
+
+    fn takes(&self, own: &Shortcut, other: &Self, theirs: &Shortcut) -> bool {
+        if self.is_numbered && theirs.is_number() || other.is_numbered && own.is_number() {
+            return own.with_number(1) == theirs.with_number(1);
+        }
+        own == theirs
+    }
+
+    /// Do both have it from the beginning, because the narrower place comes first?
+    fn shares(&self, own: &Shortcut, other: &Self) -> bool {
+        self.scope != other.scope && self.usual.contains(own) && other.usual.contains(own)
+    }
+}
+
+pub type Effective = BTreeMap<&'static str, Vec<Shortcut>>;
+
+/// Other commands that this shortcut would get in the way of.
+pub fn conflicts<'a>(all: &'a [Keyed], now: &Effective, command: &Keyed, shortcut: &Shortcut) -> Vec<&'a Keyed> {
+    let is_hit = |other: &&Keyed| {
+        let theirs = now.get(other.id).into_iter().flatten();
+        other.id != command.id
+            && command.scope.overlaps(other.scope)
+            && !command.shares(shortcut, other)
+            && theirs.into_iter().any(|theirs| command.takes(shortcut, other, theirs))
+    };
+    all.iter().filter(is_hit).collect()
+}
+
+/// The shortcuts that count, and what is wrong with those the user has chosen.
+pub fn effective(all: &[Keyed], chosen: &BTreeMap<String, Vec<String>>) -> (Effective, Vec<String>) {
+    let mut now: Effective = all.iter().map(|command| (command.id, command.usual.clone())).collect();
+    let (mut own, mut problems) = (BTreeSet::new(), Vec::new());
+    for (id, wanted) in chosen {
+        let Some(command) = all.iter().find(|command| command.id == id) else {
+            problems.push(format!("there is no command {id}"));
+            continue;
+        };
+        let read = |text: &String| {
+            text.parse().and_then(|new| command.check(&new)).map_err(|why| format!("{id} cannot have {text}: {why}"))
+        };
+        match wanted.iter().map(read).collect::<Result<Vec<_>, _>>() {
+            Ok(mut new) => {
+                let mut known = BTreeSet::new();
+                new.retain(|shortcut| known.insert(shortcut.clone()));
+                now.insert(command.id, new);
+                own.insert(command.id);
+            }
+            Err(why) => problems.push(why),
+        }
+    }
+    // One that gets its usual shortcuts back can be in the way of the next.
+    loop {
+        let is_in_the_way = |command: &&Keyed| {
+            let mine = now.get(command.id).into_iter().flatten();
+            own.contains(command.id) && mine.into_iter().any(|own| !conflicts(all, &now, command, own).is_empty())
+        };
+        let bad: Vec<_> = all.iter().filter(is_in_the_way).collect();
+        if bad.is_empty() {
+            return (now, problems);
+        }
+        let names = bad.iter().map(|command| command.id).collect::<Vec<_>>().join(", ");
+        problems.push(format!("these shortcuts conflict and do not count: {names}"));
+        for command in bad {
+            own.remove(command.id);
+            now.insert(command.id, command.usual.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn keyed(id: &'static str, scope: Scope, usual: &[&str]) -> Keyed {
+        let usual = usual.iter().map(|text| text.parse().unwrap()).collect();
+        Keyed { id, scope, usual, is_numbered: false }
+    }
+
+    fn all() -> Vec<Keyed> {
+        vec![
+            keyed("split", Scope::Everywhere, &["cmd+d"]),
+            keyed("new", Scope::Everywhere, &["cmd+t"]),
+            keyed("larger", Scope::Everywhere, &["cmd+="]),
+            keyed("larger-letters", Scope::Terminal, &["cmd+="]),
+            keyed("next-change", Scope::Review, &["f7"]),
+            Keyed { is_numbered: true, ..keyed("worktree", Scope::Everywhere, &["cmd+1"]) },
+        ]
+    }
+
+    /// Commands with their shortcuts, which are separated by spaces.
+    fn chosen(entries: &[(&str, &str)]) -> BTreeMap<String, Vec<String>> {
+        let own = |own: &str| own.split_whitespace().map(str::to_owned).collect();
+        entries.iter().map(|(id, keys)| ((*id).to_owned(), own(keys))).collect()
+    }
+
+    #[rstest]
+    #[case::order("Shift+Cmd+T", Ok("cmd+shift+t"))]
+    #[case::other_names("option + control + Return", Ok("ctrl+alt+enter"))]
+    #[case::plus("cmd++", Ok("cmd++"))]
+    #[case::named_plus("cmd+plus", Ok("cmd++"))]
+    #[case::minus("ctrl+-", Ok("ctrl+-"))]
+    #[case::function("f12", Ok("f12"))]
+    #[case::not_a_function("cmd+f25", Err(Refusal::Unknown))]
+    #[case::not_latin("cmd+\u{e4}", Ok("cmd+\u{e4}"))]
+    #[case::only_modifiers("cmd+shift", Err(Refusal::NoKey))]
+    #[case::no_key("cmd+", Err(Refusal::NoKey))]
+    #[case::two_keys("cmd+k+t", Err(Refusal::Unknown))]
+    #[case::one_after_the_other("cmd+k cmd+t", Err(Refusal::Unknown))]
+    #[case::nothing("", Err(Refusal::Unknown))]
+    fn given_shortcut_as_somebody_writes_it_when_reading_it_then_it_has_one_form(
+        #[case] text: &str,
+        #[case] expected: Result<&str, Refusal>,
+    ) {
+        // Given
+        let expected = expected.map(str::to_owned);
+
+        // When
+        let read = text.parse::<Shortcut>();
+
+        // Then
+        assert_eq!(read.map(|read| read.to_string()), expected);
+    }
+
+    #[rstest]
+    #[case::letter("split", "d", "split cannot have d: use at least one of cmd, ctrl, and alt")]
+    #[case::capital("split", "shift+d", "split cannot have shift+d: use at least one of cmd, ctrl, and alt")]
+    #[case::of_programs("split", "f5", "split cannot have f5: use at least one of cmd, ctrl, and alt")]
+    #[case::number(
+        "worktree",
+        "cmd+x",
+        "worktree cannot have cmd+x: use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1"
+    )]
+    #[case::unknown("fly", "cmd+f", "there is no command fly")]
+    fn given_shortcut_that_cannot_be_when_reading_then_the_usual_one_counts_and_the_reason_is_told(
+        #[case] id: &str,
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let chosen = chosen(&[(id, &format!("cmd+7 {text}")), ("new", "cmd+n")]);
+
+        // When
+        let (now, problems) = effective(&all(), &chosen);
+
+        // Then
+        let text = |id: &str| now[id].iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            (text("split"), text("worktree"), text("new")),
+            (vec!["cmd+d".into()], vec!["cmd+1".into()], vec!["cmd+n".into()])
+        );
+        assert_eq!(problems, [expected]);
+    }
+
+    #[test]
+    fn given_shortcuts_of_the_user_when_reading_then_they_take_the_place_of_the_usual_ones() {
+        // Given
+        let chosen =
+            chosen(&[("split", ""), ("new", "Cmd+D cmd+n cmd+d"), ("next-change", "shift+f7"), ("worktree", "alt+4")]);
+
+        // When
+        let (now, problems) = effective(&all(), &chosen);
+
+        // Then
+        let text = |id: &str| now[id].iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+        assert_eq!(["split", "new", "next-change", "worktree"].map(text), ["", "cmd+d cmd+n", "shift+f7", "alt+1"]);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[rstest]
+    #[case::with_a_usual_one(&[("new", "cmd+d")], "these shortcuts conflict and do not count: new")]
+    #[case::with_each_other(
+        &[("new", "cmd+y"), ("split", "cmd+y")],
+        "these shortcuts conflict and do not count: split, new"
+    )]
+    #[case::with_a_number(&[("new", "cmd+7")], "these shortcuts conflict and do not count: new")]
+    #[case::in_a_narrower_place(&[("next-change", "cmd+t")], "these shortcuts conflict and do not count: next-change")]
+    fn given_shortcuts_that_conflict_when_reading_then_those_of_the_user_do_not_count(
+        #[case] entries: &[(&str, &str)],
+        #[case] expected: &str,
+    ) {
+        // Given
+        let chosen = chosen(entries);
+
+        // When
+        let (now, problems) = effective(&all(), &chosen);
+
+        // Then
+        assert_eq!(now, effective(&all(), &BTreeMap::new()).0);
+        assert_eq!(problems, [expected]);
+    }
+
+    #[test]
+    fn given_shortcut_both_have_from_the_beginning_when_adding_another_then_they_go_on_sharing_it() {
+        // Given
+        let chosen = chosen(&[("larger", "cmd+= cmd+l")]);
+
+        // When
+        let (now, problems) = effective(&all(), &chosen);
+
+        // Then
+        assert_eq!((now["larger"].len(), problems.len()), (2, 0));
+    }
+
+    #[test]
+    fn given_command_in_the_way_of_one_that_fell_back_when_reading_then_it_falls_back_too() {
+        // Given
+        // `new` takes what `split` has left, and `split` cannot stay where it went.
+        let chosen = chosen(&[("new", "cmd+d"), ("split", "cmd+=")]);
+
+        // When
+        let (now, problems) = effective(&all(), &chosen);
+
+        // Then
+        assert_eq!(now["split"], ["cmd+d".parse().unwrap()]);
+        assert_eq!(now["new"], ["cmd+t".parse().unwrap()]);
+        assert_eq!(problems.len(), 2);
+    }
+}

@@ -22,8 +22,9 @@ use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::describe;
 use kw_core::project::Millis;
+use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
-use kw_core::ui::{Bounds as WindowPlace, Side, TerminalLook};
+use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::dialogs::{Briefing, Modal};
@@ -254,6 +255,14 @@ fn pixels(width: u32, cx: &App) -> Pixels {
     theme::pixels(width, cx)
 }
 
+/// Settings that views had when they were last told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Followed {
+    wraps: bool,
+    review: ReviewStyle,
+    problems: Vec<String>,
+}
+
 /// Which panels have room beside the content. The others lie over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Fits {
@@ -399,6 +408,7 @@ pub struct Shell {
     pub(crate) asked: u64,
     pub(crate) asked_at: Instant,
     pub(crate) reports: Reports,
+    followed: Followed,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
@@ -573,6 +583,7 @@ impl Shell {
             asked: 0,
             asked_at: Instant::now(),
             reports: Reports::default(),
+            followed: Followed::default(),
             faces: HashMap::new(),
             trouble: None,
             is_zoomed: false,
@@ -634,7 +645,7 @@ impl Shell {
         self.forget_files(cx);
         self.reveal_shown(cx);
         if self.store.read(cx).is_ready() {
-            let asks = self.store.read(cx).ui.edit.asks_servers;
+            let asks = self.store.read(cx).settings.edit.asks_servers;
             if self.languages.read(cx).is_on() != asks {
                 self.languages.update(cx, |languages, cx| languages.set_on(asks, cx));
                 self.consulted = None;
@@ -644,10 +655,11 @@ impl Shell {
             let known: HashSet<_> = workspaces.iter().map(|workspace| workspace.id.clone()).collect();
             self.files.update(cx, |files, _| files.keep(|workspace| known.contains(workspace)));
         }
-        if self.store.read(cx).ui.terminal != self.look {
+        if self.store.read(cx).settings.terminal != self.look {
             self.wear(cx);
         }
         self.follow_text_size(window, cx);
+        self.follow_settings(window, cx);
         self.enter_awaited(window, cx);
         self.welcome_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
@@ -660,6 +672,40 @@ impl Shell {
         self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
+    }
+
+    fn change_edit(&self, change: impl FnOnce(&mut EditStyle), cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.edit), cx));
+    }
+
+    /// Somebody may have changed them in the file, too.
+    fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let settings = &store.settings;
+        let now = Followed {
+            wraps: settings.edit.wraps,
+            review: settings.review,
+            problems: store.state.settings.problems.clone(),
+        };
+        if now == self.followed {
+            return;
+        }
+        let before = std::mem::replace(&mut self.followed, now.clone());
+        if before.wraps != now.wraps {
+            for open in &self.files_open {
+                open.view.update(cx, |view, cx| view.set_wraps(now.wraps, window, cx));
+            }
+        }
+        if before.review != now.review {
+            for open in &self.reviews {
+                open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
+            }
+        }
+        if before.problems != now.problems
+            && let Some(first) = now.problems.first()
+        {
+            self.trouble = Some(format!("{FILE}: {first}").into());
+        }
     }
 
     /// Terminals that the end of the daemon has cut off go on as soon as somebody sees them, below their old output. All of
@@ -815,14 +861,11 @@ impl Shell {
             self.reviews.push(open);
             return Some(view);
         }
-        let (store, style) = (self.store.clone(), self.store.read(cx).ui.review);
+        let (store, style) = (self.store.clone(), self.store.read(cx).settings.review);
         let font = terminal::font(&self.settings, cx);
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
-            shell.store.update(cx, |store, cx| {
-                store.ui.review = *style;
-                store.save(cx);
-            });
+            shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -895,7 +938,7 @@ impl Shell {
     fn watch_tree(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         // Language servers hear from us what others write.
-        let asks_servers = store.ui.edit.asks_servers;
+        let asks_servers = store.settings.edit.asks_servers;
         let is_wanted = |content: &Content| match content {
             Content::Review(scope) => matches!(scope, Scope::Uncommitted | Scope::Since(_)),
             Content::File(file) => asks_servers && language_id(&file.0).is_some(),
@@ -1621,31 +1664,18 @@ impl Render for Shell {
                 shell.save_files(false, window, cx)
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &SaveAll, window, cx| shell.save_files(true, window, cx)))
-            .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, window, cx| {
-                let wraps = !shell.store.read(cx).ui.edit.wraps;
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.wraps = wraps;
-                    store.save(cx);
-                });
-                for open in &shell.files_open {
-                    open.view.update(cx, |view, cx| view.set_wraps(wraps, window, cx));
-                }
+            .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, _, cx| {
+                shell.change_edit(|edit| edit.wraps = !edit.wraps, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSaveAlone, _, cx| {
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.saves_alone = !store.ui.edit.saves_alone;
-                    store.save(cx);
-                });
+                shell.change_edit(|edit| edit.saves_alone = !edit.saves_alone, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleComebacks, _, cx| {
                 let is_on = !shell.store.read(cx).state.has_comebacks;
                 shell.ask(Request::TurnComebacks { is_on }, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleServers, _, cx| {
-                shell.store.update(cx, |store, cx| {
-                    store.ui.edit.asks_servers = !store.ui.edit.asks_servers;
-                    store.save(cx);
-                });
+                shell.change_edit(|edit| edit.asks_servers = !edit.asks_servers, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &RestartServers, _, cx| {
                 shell.languages.update(cx, Languages::restart);
@@ -1674,10 +1704,10 @@ impl Render for Shell {
                 shell.change_look(|look| look.larger = 0, cx);
             }))
             .on_action(cx.listener(|shell, _: &LargerText, _, cx| {
-                shell.resize_text(|ui| Some(ui.next_text_size(true)), cx);
+                shell.resize_text(|chosen| Some(chosen.next_text_size(true)), cx);
             }))
             .on_action(cx.listener(|shell, _: &SmallerText, _, cx| {
-                shell.resize_text(|ui| Some(ui.next_text_size(false)), cx);
+                shell.resize_text(|chosen| Some(chosen.next_text_size(false)), cx);
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))

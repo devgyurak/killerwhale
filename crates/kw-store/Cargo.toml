@@ -16,5 +16,6 @@ kw-app.workspace = true
 rusqlite.workspace = true
 
 [dev-dependencies]
+rstest.workspace = true
 tempfile.workspace = true
 rusqlite.workspace = true

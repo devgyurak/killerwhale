@@ -222,7 +222,7 @@ impl Shell {
             cx.notify();
             return;
         };
-        let starts = store.ui.starts_with.unwrap_or(StartsWith::Terminal);
+        let starts = store.settings.starts_with.unwrap_or(StartsWith::Terminal);
         let any = store.workspaces_of(&project).find(|workspace| workspace.present).map(|own| own.id.clone());
         let name = self.field("fix-login", window, cx, |_, _, cx| cx.notify());
         let base = Self::base_field(window, cx);

@@ -256,7 +256,7 @@ impl FileView {
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let language = language(&self.path).unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
-        let wraps = self.store.read(cx).ui.edit.wraps;
+        let wraps = self.store.read(cx).settings.edit.wraps;
         let helper = Rc::new(Helper { languages: self.languages.clone(), path: self.place.clone() });
         let go = self.going(cx);
         let editor = cx.new(|cx| {
@@ -322,7 +322,7 @@ impl FileView {
             // Without a view there is nothing to keep: whoever closed it has decided that.
             let _ = view.update(cx, Self::keep_draft);
         }));
-        if self.is_dirty() && self.store.read(cx).ui.edit.saves_alone {
+        if self.is_dirty() && self.store.read(cx).settings.edit.saves_alone {
             self.saving_alone = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(SAVE_ALONE_AFTER).await;
                 // A save ends this task, so it must not depend on it. The view shows what goes wrong.

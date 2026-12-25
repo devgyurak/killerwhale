@@ -453,7 +453,7 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
             let _ = shell.update(cx, |shell, cx| {
-                let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).ui.starts_with);
+                let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).settings.starts_with);
                 if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
                     // Whoever was quicker with the arrows has nothing to choose from yet.
                     *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);

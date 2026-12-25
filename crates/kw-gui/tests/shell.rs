@@ -21,6 +21,7 @@ use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
+use kw_core::settings::Settings;
 use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
@@ -33,7 +34,7 @@ use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk, desk_of, desk_with, facts, opening, selected, session, state};
+use support::desk::{Desk, busy, chosen, desk, desk_of, desk_with, facts, opening, selected, session, state};
 use support::{shot, wait_for};
 
 fn creates(request: &Request, wanted: &str, called: &str) -> bool {
@@ -1593,8 +1594,12 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Codex, "ws_2"));
 }
 
+fn chooses(request: &Request, wanted: impl Fn(&Settings) -> bool) -> bool {
+    matches!(request, Request::ChangeSettings { to, .. } if wanted(to))
+}
+
 fn wears(desk: &Desk) -> TerminalLook {
-    desk.store.read_with(&desk.cx, |store, _| store.ui.terminal.clone())
+    desk.store.read_with(&desk.cx, |store, _| store.settings.terminal.clone())
 }
 
 /// The color of the terminal that is shown, beside its text.
@@ -1625,7 +1630,7 @@ fn given_dialog_for_the_look_when_choosing_a_ground_then_the_terminal_has_it_at_
     // Then
     assert_eq!((before, typed), ([23, 22, 20], [13, 27, 42]));
     assert_eq!(look.background, Some(changed));
-    desk.asked("the look", |request| looks(request, |ui| ui.terminal.background == Some([13, 27, 42])));
+    desk.asked("the look", |request| chooses(request, |settings| settings.terminal.background == Some([13, 27, 42])));
 }
 
 #[test]
@@ -1644,7 +1649,7 @@ fn given_terminal_when_pressing_the_keys_for_the_size_then_its_letters_change_an
 
     // Then
     assert_eq!((larger, wears(&desk).larger), (1, 0));
-    desk.asked("the look", |request| looks(request, |ui| ui.terminal.larger == 1));
+    desk.asked("the look", |request| chooses(request, |settings| settings.terminal.larger == 1));
 }
 
 /// In pixels, of the text that everything else is measured by.
@@ -1665,7 +1670,7 @@ fn given_window_when_making_its_text_larger_and_usual_again_then_the_terminal_st
     desk.does(LargerText);
     let larger = text_height(&mut desk);
     desk.pass(2_000);
-    desk.asked("the size", |request| looks(request, |ui| ui.text == Some(130)));
+    desk.asked("the size", |request| chooses(request, |settings| settings.text == Some(130)));
     shot(&mut desk.cx, desk.window.into(), "text-larger");
     desk.does(UsualText);
     let usual = text_height(&mut desk);
@@ -1678,10 +1683,11 @@ fn given_window_when_making_its_text_larger_and_usual_again_then_the_terminal_st
 #[test]
 fn given_size_of_the_text_from_the_last_time_when_opening_the_window_then_it_has_that_size() {
     // Given
-    let ui = Ui { text: Some(175), side: Some(Side::Files), ..selected("ws_2") };
+    let ui = Ui { side: Some(Side::Files), ..selected("ws_2") };
+    let settings = Settings { text: Some(175), ..Settings::default() };
 
     // When
-    let mut desk = desk(ui, busy());
+    let mut desk = desk(ui, chosen(settings, busy()));
     desk.opened("se_1");
     let size = text_height(&mut desk);
 
@@ -1694,7 +1700,7 @@ fn given_size_of_the_text_from_the_last_time_when_opening_the_window_then_it_has
 fn given_largest_letters_when_making_them_larger_then_they_stay() {
     // Given
     let look = TerminalLook { larger: 40, ..TerminalLook::default() };
-    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    let mut desk = desk(selected("ws_2"), chosen(Settings { terminal: look, ..Settings::default() }, busy()));
     desk.opened("se_1");
 
     // When
@@ -1710,7 +1716,7 @@ fn given_ground_that_was_chosen_when_choosing_a_theme_then_the_ground_is_that_of
     let themes = tempfile::tempdir().unwrap();
     std::fs::write(themes.path().join("Seaweed"), "background = 102030\n").unwrap();
     let look = TerminalLook { background: Some([1, 2, 3]), ..TerminalLook::default() };
-    let mut desk = desk(Ui { terminal: look, ..selected("ws_2") }, busy());
+    let mut desk = desk(selected("ws_2"), chosen(Settings { terminal: look, ..Settings::default() }, busy()));
     desk.opened("se_1");
     let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
     let shell = desk.shell();
@@ -2244,4 +2250,43 @@ fn given_agent_that_a_limit_has_stopped_when_it_goes_on_later_then_the_switch_fo
 
     // Then
     desk.asked("it is turned off", |request| *request == Request::TurnComebacks { is_on: false });
+}
+
+#[test]
+fn given_settings_changed_in_the_file_when_the_daemon_tells_then_the_window_follows_and_what_is_wrong_is_said() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    let mut value = chosen(Settings { text: Some(175), ..Settings::default() }, busy());
+    value["settings"]["problems"] = json!(["line 3: nothing is called colour"]);
+
+    // When
+    desk.learns(value);
+    let size = text_height(&mut desk);
+    shot(&mut desk.cx, desk.window.into(), "settings-problem");
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert_eq!(format!("{size:.2}"), "22.75");
+    assert_eq!(trouble.as_deref(), Some("settings.toml: line 3: nothing is called colour"));
+}
+
+#[test]
+fn given_settings_that_cannot_be_written_when_changing_one_then_it_is_as_before_and_the_reason_is_said() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.answers(|request| {
+        let refusal = || Failure::new(FailureKind::Unavailable, "cannot change settings.toml: line 2: no value");
+        matches!(request, Request::ChangeSettings { .. }).then(|| Err(refusal()))
+    });
+
+    // When
+    desk.does(LargerText);
+    let size = text_height(&mut desk);
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert_eq!(format!("{size:.1}"), "13.0");
+    assert_eq!(trouble.as_deref(), Some("cannot change settings.toml: line 2: no value"));
 }

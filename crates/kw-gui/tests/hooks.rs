@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::api::{Reply, Request};
 use kw_core::agent::{AgentHooks, AgentKind, HookState};
+use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, Ui};
 use kw_gui::shell::{ShowHooks, StartAgent};
 use rstest::rstest;
 use serde_json::json;
-use support::desk::{Desk, busy, desk_with, selected};
+use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
 fn hooks(kind: AgentKind, state: Result<HookState, String>) -> AgentHooks {
@@ -44,9 +45,9 @@ fn desk_of(ui: Ui, value: serde_json::Value, refusal: Option<&'static str>) -> D
 
 /// Somebody new who is asked for their agent and would answer with this one.
 fn newcomer(kind: AgentKind, refusal: Option<&'static str>) -> Desk {
-    let ui = Ui { starts_with: Some(StartsWith::Agent(kind)), ..Ui::default() };
+    let settings = Settings { starts_with: Some(StartsWith::Agent(kind)), ..Settings::default() };
     let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []});
-    let mut desk = desk_of(ui, nothing, refusal);
+    let mut desk = desk_of(Ui::default(), chosen(settings, nothing), refusal);
     desk.is_asked();
     desk.asked("the hooks", |request| matches!(request, Request::Hooks));
     desk.settle();

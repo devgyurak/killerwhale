@@ -16,7 +16,7 @@ use kw_core::git::ChangeKind;
 use kw_core::languages::Tool;
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
-use kw_core::ui::{EditStyle, Ui};
+use kw_core::ui::Ui;
 use kw_gui::editor::FileView;
 use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::shell::{RemoveWorktree, RestartServers, ToggleServers};
@@ -454,8 +454,8 @@ fn given_running_server_when_the_user_does_not_want_any_then_it_ends_and_none_st
 fn given_user_who_wants_no_servers_when_opening_a_file_then_nothing_starts() {
     // Given
     let servers = Servers::new(&["rust-analyzer"], helpful);
-    let edit = EditStyle { asks_servers: false, ..EditStyle::default() };
-    let (mut desk, _) = desk(Ui { edit, ..selected("ws_2") }, &servers, &[("src/login.rs", LOGIN)]);
+    let (mut desk, _) = desk(selected("ws_2"), &servers, &[("src/login.rs", LOGIN)]);
+    desk.chooses(|settings| settings.edit.asks_servers = false);
 
     // When
     open(&mut desk, "src/login.rs");

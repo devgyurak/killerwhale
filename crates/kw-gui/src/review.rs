@@ -455,7 +455,9 @@ impl Review {
         if self.style.shows_whitespace != before.shows_whitespace {
             self.reload(cx);
         }
-        cx.emit(ReviewSignal::Styled(self.style));
+        if self.style != before {
+            cx.emit(ReviewSignal::Styled(self.style));
+        }
         cx.notify();
     }
 

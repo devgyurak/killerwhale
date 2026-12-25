@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use kw_core::ui::{TerminalLook, Ui};
+use kw_core::ui::TerminalLook;
 
 use crate::assets::{CHECK, MINUS, PLUS, icon};
 use crate::dialogs::{Field, Modal};
@@ -70,7 +70,7 @@ impl Shell {
 
     /// Puts the look that is chosen now on all terminals.
     pub(crate) fn wear(&mut self, cx: &mut Context<Self>) {
-        self.look = self.store.read(cx).ui.terminal.clone();
+        self.look = self.store.read(cx).settings.terminal.clone();
         self.settings = Rc::new(self.ghostty.clone().changed(&self.look, &self.places));
         for pane in self.all_panes() {
             pane.update(cx, |pane, cx| pane.set_look(self.settings.clone(), cx));
@@ -79,10 +79,7 @@ impl Shell {
     }
 
     pub(crate) fn change_look(&mut self, change: impl FnOnce(&mut TerminalLook), cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            change(&mut store.ui.terminal);
-            store.save(cx);
-        });
+        self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.terminal), cx));
         self.wear(cx);
     }
 
@@ -92,7 +89,7 @@ impl Shell {
 
     /// Gives the whole window the size of text the user has chosen.
     pub(crate) fn follow_text_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.store.read(cx).ui.text_size();
+        let wanted = self.store.read(cx).settings.text_size();
         if self.text_size != wanted {
             self.text_size = wanted;
             theme::enlarge(wanted, window, cx);
@@ -103,11 +100,12 @@ impl Shell {
         }
     }
 
-    pub(crate) fn resize_text(&mut self, choose: impl FnOnce(&Ui) -> Option<u16>, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            store.ui.text = choose(&store.ui);
-            store.save(cx);
-        });
+    pub(crate) fn resize_text(
+        &mut self,
+        choose: impl FnOnce(&kw_core::settings::Settings) -> Option<u16>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.update(cx, |store, cx| store.change_settings(|settings| settings.text = choose(settings), cx));
     }
 
     pub(crate) fn look_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> LookForm {
@@ -138,7 +136,7 @@ impl Shell {
 
     pub(crate) fn ask_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = self.look_form(window, cx);
-        let before = self.store.read(cx).ui.terminal.clone();
+        let before = self.store.read(cx).settings.terminal.clone();
         self.ask_plain(Modal::Look { form, before }, window, cx);
     }
 
@@ -217,10 +215,10 @@ impl Shell {
     }
 
     fn text_sizes(&self, cx: &Context<Self>) -> Div {
-        let now = self.store.read(cx).ui.text_size();
+        let now = self.store.read(cx).settings.text_size();
         let step = |id, sign, is_larger| {
             self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| {
-                shell.resize_text(|ui| Some(ui.next_text_size(is_larger)), cx);
+                shell.resize_text(|chosen| Some(chosen.next_text_size(is_larger)), cx);
             }))
         };
         Self::steps("Text size of the window", format!("{now} %"), cx)

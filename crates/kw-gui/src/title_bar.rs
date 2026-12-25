@@ -181,7 +181,7 @@ impl Shell {
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
         let shows_agents = matches!(front, Some(Content::Agents));
         let shows_merges = matches!(front, Some(Content::Merges));
-        let shows_classes = store.ui.review.shows_classes && matches!(front, Some(Content::Review(_)));
+        let shows_classes = store.settings.review.shows_classes && matches!(front, Some(Content::Review(_)));
         // Whether it is shown now must be seen without a click.
         let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
             let color = if is_shown { palette.text } else { palette.dim };

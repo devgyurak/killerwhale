@@ -678,3 +678,12 @@ pub trait Terminals: Send + Sync {
     /// Text of a saved screen.
     fn text_of(&self, screen: &[u8]) -> Result<String, TerminalError>;
 }
+
+/// The settings the user can edit as text.
+pub trait SettingsFile: Send + Sync {
+    fn path(&self) -> &Path;
+    /// None when there is none.
+    fn read(&self) -> Result<Option<String>, String>;
+    /// Replaces it in one step, unless it is no longer what it was before.
+    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String>;
+}

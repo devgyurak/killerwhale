@@ -126,7 +126,7 @@ impl Shell {
             at: at.min(STEPS.len() - 1),
             offer: None,
             installed: None,
-            chosen: self.store.read(cx).ui.starts_with,
+            chosen: self.store.read(cx).settings.starts_with,
             look,
             plain: None,
             is_busy: false,
@@ -194,8 +194,7 @@ impl Shell {
                 // They are still looked for.
                 let Some(chosen) = open.chosen else { return };
                 self.store.update(cx, |store, cx| {
-                    store.ui.starts_with = Some(chosen);
-                    store.save(cx);
+                    store.change_settings(|settings| settings.starts_with = Some(chosen), cx);
                 });
                 if let StartsWith::Agent(kind) = chosen
                     && self.offer_hooks(kind, window, cx)
@@ -328,7 +327,7 @@ impl Shell {
 
     /// Starts what the user has chosen for new worktrees.
     pub(crate) fn start_usual(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        match self.store.read(cx).ui.starts_with {
+        match self.store.read(cx).settings.starts_with {
             Some(StartsWith::Agent(kind)) => {
                 let briefing = Briefing { kind, workspace, prompt: String::new(), notes: Vec::new() };
                 self.start_agent(briefing, window, cx);
@@ -507,7 +506,7 @@ impl Shell {
 
     fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
-        let usual = match self.store.read(cx).ui.starts_with {
+        let usual = match self.store.read(cx).settings.starts_with {
             Some(StartsWith::Agent(kind)) => format!("{} starts in it right away.", kind.label()),
             _ => "A terminal opens in it right away.".to_owned(),
         };

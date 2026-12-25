@@ -17,6 +17,12 @@ pub struct Window {
     ui: Mutex<Ui>,
 }
 
+/// The document as it was written, perhaps by another version.
+pub(crate) fn stored(store: &dyn Store) -> Option<String> {
+    let all = store.load(KIND).unwrap_or_default();
+    all.into_iter().find(|(id, _)| id == ID).map(|(_, json)| json)
+}
+
 impl Unsaved for Window {
     fn count_in(&self, workspace: &WorkspaceId) -> u32 {
         let ui = self.ui.lock().unwrap_or_else(PoisonError::into_inner);
@@ -27,8 +33,7 @@ impl Unsaved for Window {
 
 impl Window {
     pub fn open(store: Arc<dyn Store>) -> Self {
-        let stored = store.load(KIND).unwrap_or_default();
-        let ui = stored.iter().find(|(id, _)| id == ID).map(|(_, json)| Ui::read(json)).unwrap_or_default();
+        let ui = stored(store.as_ref()).map(|json| Ui::read(&json)).unwrap_or_default();
         Self { store, ui: Mutex::new(ui) }
     }
 

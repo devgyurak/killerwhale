@@ -84,6 +84,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 signal-hook = "0.4"
 thiserror = "2"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # The grammars have the versions that gpui-component uses, so that each is built once.
 tree-sitter = "0.27"
 tree-sitter-c-sharp = "0.23"

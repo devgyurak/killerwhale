@@ -15,7 +15,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::notes::Note;
 use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Content, Discard, LineCount, Versions, WorkingTree};
-use kw_core::ui::{ReviewStyle, Side, Ui};
+use kw_core::ui::{Side, Ui};
 use kw_gui::shell::ReviewChanges;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected, session};
@@ -143,8 +143,8 @@ fn given_changes_when_reviewing_them_then_the_files_in_view_are_compared() {
 #[test]
 fn given_choice_to_see_both_sides_when_reviewing_then_they_are_next_to_each_other() {
     // Given
-    let review_style = ReviewStyle { is_split: true, ..ReviewStyle::default() };
-    let (mut desk, _) = changed(Ui { review: review_style, ..selected("ws_2") }, several());
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    desk.chooses(|settings| settings.review.is_split = true);
 
     // When
     review(&mut desk);
