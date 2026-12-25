@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use kw_app::ports::{Process, Processes};
 use kw_host::SystemProcesses;
@@ -60,9 +60,11 @@ fn given_arguments_with_spaces_when_listing_processes_then_each_stays_whole() {
 #[test]
 fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_unknown_once_it_is_gone() {
     // Given
+    let before = SystemTime::now();
     let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
 
     // When
+    let began = SystemProcesses.began(child.id()).unwrap();
     let starter = SystemProcesses.started(std::os::unix::process::parent_id());
     let times = [(); 2].map(|()| SystemProcesses.started(child.id()));
     let group = SystemProcesses.group_of(child.id());
@@ -70,6 +72,8 @@ fn given_program_when_asking_when_it_began_then_it_is_later_than_its_parent_and_
     child.wait().unwrap();
 
     // Then
+    let unsure = Duration::from_secs(2);
+    assert!(began + unsure >= before && began <= SystemTime::now() + unsure, "{began:?} {before:?}");
     assert!(starter.is_some() && starter < times[0] && times[0] == times[1], "{starter:?} {times:?}");
     assert_eq!(group, SystemProcesses.group_of(std::process::id()));
     assert_eq!(SystemProcesses.started(child.id()), None);

@@ -11,6 +11,7 @@ use std::io::{Error, Result};
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use kw_app::ports::{Process, Processes, TerminalUse};
 
@@ -53,6 +54,10 @@ impl Processes for SystemProcesses {
 
     fn started(&self, pid: u32) -> Option<u64> {
         started(pid)
+    }
+
+    fn began(&self, pid: u32) -> Option<SystemTime> {
+        began(pid)
     }
 
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
@@ -118,6 +123,14 @@ fn stat(pid: u32) -> Option<(String, Vec<String>)> {
 fn started(pid: u32) -> Option<u64> {
     // Field 22 of the file, counted from the number of the process.
     stat(pid)?.1.get(19)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn began(pid: u32) -> Option<SystemTime> {
+    let computer = std::fs::read_to_string("/proc/stat").ok()?;
+    let booted = computer.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()?;
+    let after = Duration::from_secs(started(pid)? / rustix::param::clock_ticks_per_second());
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(booted) + after)
 }
 
 #[cfg(target_os = "linux")]
@@ -345,6 +358,11 @@ fn arguments(pid: u32, buffer: &mut [u8]) -> Option<Vec<String>> {
 #[cfg(target_os = "macos")]
 fn started(pid: u32) -> Option<u64> {
     details(pid).map(|info| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(target_os = "macos")]
+fn began(pid: u32) -> Option<SystemTime> {
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_micros(started(pid)?))
 }
 
 /// None for programs of other users.

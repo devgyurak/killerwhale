@@ -96,9 +96,9 @@ impl effect::OnDesktopNotification for Handler {
 }
 
 /// Ends whatever an earlier program may have left on: the alternate screen, margins, inserting, line drawing, a hidden
-/// cursor, mouse reporting, keys in another form, colors.
+/// cursor, mouse reporting, reports about the size, keys in another form, tab stops, colors.
 const RESET: &[u8] = b"\x1b[?1049l\x1b[!p\x1b[?6;69l\x1b[r\x1b[4;20l\x1b(B\x0f\x1b[?1;5l\x1b>\x1b[?7;25h\
-    \x1b[?1000;1002;1003;1004;1006;2004;2026l\x1b[<99u\x1b[0m";
+    \x1b[?9;1000;1002;1003;1004;1006;2004;2026;2031;2048l\x1b[<99u\x1b[?5W\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b[0m";
 
 /// Text from a program, without characters that could disguise or break the UI around it.
 fn printable(text: &str) -> String {
@@ -178,6 +178,8 @@ impl Screen {
             let used = screen.used_rows().map_err(failed)?;
             screen.feed(format!("\x1b[{};1H\r\n", used.max(1)).as_bytes());
             screen.resize(size)?;
+            // What the earlier program has asked for is no input for the next one.
+            screen.effects.take();
         }
         Ok(screen)
     }
@@ -349,6 +351,24 @@ mod tests {
         // Then
         assert_eq!(reused.text().unwrap(), "old\nabq");
         assert!(reused.terminal.is_cursor_visible().unwrap());
+    }
+
+    #[test]
+    fn given_program_that_wanted_reports_when_reusing_its_screen_then_the_next_one_gets_no_input_from_them() {
+        // Given
+        let mut screen = Screen::new(SIZE, None).unwrap();
+        screen.feed(b"\x1b[?2048;2031h\x1b[?9h\x1b[3g\x1b]11;#ff0000\x07");
+        let snapshot = screen.snapshot().unwrap();
+
+        // When
+        let mut next = Screen::new(SIZE, Some(&snapshot)).unwrap();
+        next.resize(GridSize { cols: 33, rows: 7 }).unwrap();
+        let (replies, _) = next.feed(b"\x1b]11;?\x07a\tb");
+
+        // Then
+        assert_eq!(String::from_utf8_lossy(&replies), "");
+        assert!(!next.terminal.is_mouse_tracking().unwrap());
+        assert_eq!(next.text().unwrap().trim(), "a       b");
     }
 
     #[test]

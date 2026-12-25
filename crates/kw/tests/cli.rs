@@ -1629,6 +1629,40 @@ fn given_running_terminal_when_its_worktree_is_moved_and_the_old_place_made_agai
     world.until_shown(&terminal, "at trees/renamed/packages.");
 }
 
+/// The shell went up, and then only the folder it was started in went to another worktree.
+#[test]
+fn given_shell_above_its_start_when_only_that_folder_goes_to_another_worktree_then_it_stays_where_it_is() {
+    // Given
+    let world = World::new();
+    let project = world.id("app", &["project", "add", "."]);
+    for_each_worktree(&world, &["fix", "new"]);
+    world.kw("", &["project", "refresh", &project]);
+    let report = "printf '\\033]7;file://%s\\007' \"${PWD%/extra}\"; echo \"at ${PWD##*/app/}.\"; read x";
+    let extra = "app/trees/fix/packages/extra";
+    std::fs::create_dir_all(world.path(extra)).unwrap();
+    let terminal = world.id(extra, &["terminal", "create", "--", "sh", "-c", report]);
+    world.until_shown(&terminal, "at trees/fix/packages/extra.");
+
+    // When
+    std::fs::rename(world.path(extra), world.path("app/trees/new/packages/extra")).unwrap();
+    world.kw("app/packages/web", &["terminal", "create", "--", "true"]);
+
+    // Then
+    let sessions: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "terminal", "list"])).unwrap();
+    let session = find(&sessions, |session| session["id"] == terminal.as_str());
+    let folder = |name: &str| session[name].as_str().unwrap().rsplit_once("/app/").unwrap().1.to_owned();
+    assert_eq!(
+        [folder("start_dir"), folder("cwd")],
+        ["trees/new/packages/extra".to_owned(), "trees/fix/packages".to_owned()]
+    );
+}
+
+fn for_each_worktree(world: &World, names: &[&str]) {
+    for name in names {
+        world.git("app", &["worktree", "add", "-q", "-b", name, &format!("trees/{name}")]);
+    }
+}
+
 /// Starting another terminal makes the daemon look where all of them are, before it knows of the move.
 #[test]
 fn given_moved_worktree_that_is_not_known_yet_when_the_folders_are_looked_at_then_the_terminal_restarts_in_the_new_one()

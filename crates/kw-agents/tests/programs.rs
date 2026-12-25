@@ -268,7 +268,8 @@ fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single
     #[case] shell: &str,
 ) {
     // Given
-    let rename = "claude() { echo function > \"$HOME/function\"; }\n";
+    // Without `tools` on the PATH the one of whoever runs the tests would be asked.
+    let rename = "export PATH=\"$HOME/tools:$PATH\"\nclaude() { echo function > \"$HOME/function\"; }\n";
     let home = claude(&json!({"subtype": "success", "request_id": "usage", "response": {
         "subscription_type": "max", "rate_limits_available": true, "rate_limits": {
             "five_hour": {"utilization": 12, "resets_at": null},
@@ -276,7 +277,7 @@ fn given_claude_with_a_plan_when_asking_for_limits_then_it_tells_those_of_single
         },
     }}));
 
-    home.write(".zshrc", rename);
+    [".zshrc", ".bash_profile", ".profile"].iter().for_each(|file| home.write(file, rename));
 
     // When
     let limits = home.programs(installed(shell)).limits(AgentKind::Claude, 7).unwrap();

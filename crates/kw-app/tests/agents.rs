@@ -955,6 +955,45 @@ fn given_daemon_that_died_when_opening_again_then_the_agent_can_continue_and_its
     assert_eq!((agent.is_alive(), agent.task), (false, None));
 }
 
+#[rstest]
+#[case::told_nothing(None, Some("noted"))]
+#[case::told_by_a_hook(Some("told"), Some("told"))]
+fn given_agent_with_a_note_about_its_conversation_when_it_tells_by_itself_then_only_that_counts(
+    #[case] told: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
+    s.scan();
+    let event = |id| json!({"hook_event_name": "SessionStart", "session_id": id});
+    told.into_iter().for_each(|id| s.report(200, &event(id)));
+
+    // When
+    s.agents.follow_silent(&|_, pid, _, _| (pid == 200).then(|| "noted".to_owned()));
+
+    // Then
+    assert_eq!(s.only().conversation.as_deref(), expected);
+}
+
+/// The first hook comes while the note is being read.
+#[test]
+fn given_agent_that_speaks_while_its_note_is_read_when_following_then_its_own_word_counts() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/fix/packages");
+    s.scan();
+
+    // When
+    s.agents.follow_silent(&|_, _, _, _| {
+        s.report(200, &json!({"hook_event_name": "SessionStart", "session_id": "told"}));
+        Some("noted".to_owned())
+    });
+
+    // Then
+    assert_eq!(s.only().conversation.as_deref(), Some("told"));
+}
+
 /// The daemon ends its terminals first, and may look at the processes while they go.
 #[test]
 fn given_daemon_that_is_ending_when_its_agents_go_then_they_can_continue() {

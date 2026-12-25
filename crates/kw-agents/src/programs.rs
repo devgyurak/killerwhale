@@ -1,7 +1,7 @@
 //! Which agents are installed, and how to start them so that they report to us.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::AgentKind;
@@ -95,9 +95,10 @@ impl AgentPrograms for Programs {
         }
     }
 
-    fn conversation(&self, kind: AgentKind, pid: u32, known: Option<&str>) -> Option<String> {
+    fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {
         // One that was told to use another folder is not found, and then it is as if we had not looked.
-        (kind == AgentKind::Claude).then(|| claude::conversation(&self.shell.home().join(".claude"), pid, known))?
+        (kind == AgentKind::Claude)
+            .then(|| claude::conversation(&self.shell.home().join(".claude"), pid, began, known))?
     }
 
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {
