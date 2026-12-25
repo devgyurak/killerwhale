@@ -16,6 +16,7 @@ use kw_app::awake::Wakefulness;
 use kw_app::changes::Changes;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
+use kw_app::radar::Radar;
 use kw_app::sessions::{SessionPorts, Sessions};
 use kw_app::teams::{TeamPorts, Teams};
 use kw_app::ui::Window;
@@ -93,6 +94,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let git = Arc::new(SystemGit::default());
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
+    let radar = Radar::open(git.clone(), store.clone());
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs =
         Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
@@ -119,6 +121,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         git,
         working_trees,
         work_files,
+        radar,
         programs,
         computer,
         changes,
@@ -193,6 +196,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             telling.deliver_mail();
             std::thread::sleep(MAIL_INTERVAL);
+        }
+    });
+    let merging = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            merging.follow_conflicts();
+            std::thread::sleep(LOOK_INTERVAL);
         }
     });
     let asking = engine.clone();

@@ -38,6 +38,7 @@ use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
 use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
+use crate::merges::Merges;
 use crate::motion;
 use crate::news::Told;
 use crate::open_files::{KnownNames, OpenFile};
@@ -90,6 +91,7 @@ actions!(
         NextWorkspace,
         PreviousWorkspace,
         ShowAgents,
+        ShowMerges,
         AddProject,
         ShowArchives,
         ChangeLook,
@@ -169,6 +171,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind("cmd-shift-down", "ctrl-shift-down", NextWorkspace),
         bind("cmd-shift-up", "ctrl-shift-up", PreviousWorkspace),
         bind("cmd-shift-a", "ctrl-alt-a", ShowAgents),
+        bind("cmd-shift-m", "ctrl-shift-m", ShowMerges),
         bind("cmd-shift-g", "ctrl-shift-g", ToggleChanges),
         bind("cmd-alt-g", "ctrl-alt-g", ReviewChanges),
         bind("cmd-alt-c", "ctrl-alt-c", ReviewClasses),
@@ -352,6 +355,7 @@ pub struct Shell {
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
+    pub(crate) merges: Entity<Merges>,
     pub(crate) changes: Entity<ChangesPanel>,
     pub(crate) files: Entity<Files>,
     pub(crate) explorer: Entity<Explorer>,
@@ -443,6 +447,7 @@ impl Shell {
             shell.update(cx, |shell, cx| shell.may_leave(window, cx)).unwrap_or(true)
         });
         let outcomes = cx.new(|cx| Outcomes::new(store.clone(), cx));
+        let merges = cx.new(|cx| Merges::new(store.clone(), cx));
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
@@ -456,6 +461,7 @@ impl Shell {
                 ChangesSignal::CreatePull(workspace) => shell.ask_pull(workspace.clone(), window, cx),
             }),
             cx.observe(&outcomes, |_, _, cx| cx.notify()),
+            cx.observe(&merges, |_, _, cx| cx.notify()),
             cx.subscribe_in(&explorer, window, |shell, _, signal, window, cx| shell.explored(signal, window, cx)),
             // Other folders may be open now.
             cx.observe(&explorer, |shell, _, cx| shell.watch_files(cx)),
@@ -527,6 +533,7 @@ impl Shell {
             panes: HashMap::new(),
             trees,
             outcomes,
+            merges,
             changes,
             files,
             explorer,
@@ -591,6 +598,10 @@ impl Shell {
                 pane.view.update(cx, |view, cx| view.open(is_new_run, cx));
             }
         }
+        let groups = self.store.read(cx).layout().into_iter().flat_map(Layout::groups);
+        let mut shown = groups.filter_map(|group| Some(&group.visible()?.content));
+        let shows_merges = shown.any(|content| *content == Content::Merges);
+        self.merges.update(cx, |merges, cx| merges.show(shows_merges, cx));
         // A view without a tab is not kept in memory.
         let layouts = &self.store.read(cx).ui.layouts;
         let has_tab = |open: &OpenReview| {
@@ -638,7 +649,7 @@ impl Shell {
         let shown =
             store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
                 Content::Terminal(session) => Some(session),
-                Content::Agents | Content::Review(_) | Content::File(_) => None,
+                Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
@@ -914,7 +925,7 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents | Content::Review(_) | Content::File(_) => None,
+            Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
         }
     }
 
@@ -1271,6 +1282,18 @@ impl Shell {
                     matches!(front, Some(Content::Agents)),
                 )
                 .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))),
+            )
+            .child(
+                toggle(
+                    button(
+                        "merges",
+                        "Merges",
+                        "The worktrees in the order to merge them, in a tab",
+                        Box::new(ShowMerges),
+                    ),
+                    matches!(front, Some(Content::Merges)),
+                )
+                .on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))),
             )
             .child(
                 toggle(
@@ -1658,6 +1681,9 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
+                shell.open_tab(Content::Merges, window, cx);
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
             }))

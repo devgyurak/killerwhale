@@ -15,6 +15,7 @@ pub use kw_core::path::FileName;
 use kw_core::path::any_path;
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::pull_request::{Agreed, PullAnswer, PullDraft};
+use kw_core::radar::{Findings, MergeOrder, RadarMode};
 use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use kw_core::source_control::{
@@ -367,6 +368,18 @@ pub enum Request {
         workspace: WorkspaceId,
         edit: Edit,
     },
+    /// Looks now which worktrees of a project would conflict.
+    FindConflicts {
+        project: ProjectId,
+    },
+    /// In which order its worktrees are merged with the least to solve.
+    OrderMerges {
+        project: ProjectId,
+    },
+    /// What is done about conflicts without being asked.
+    WatchConflicts {
+        mode: RadarMode,
+    },
     /// Makes one on GitHub for the branch. Answered with its address.
     CreatePullRequest {
         workspace: WorkspaceId,
@@ -590,6 +603,11 @@ pub struct State {
     pub teams: Overview,
     #[serde(default)]
     pub awake: Awake,
+    /// Worktrees that would conflict, by project.
+    #[serde(default)]
+    pub conflicts: Vec<Findings>,
+    #[serde(default)]
+    pub radar: RadarMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -643,6 +661,8 @@ pub enum Reply {
     PullRequest(PullAnswer),
     PullDraft(PullDraft),
     Classes(ClassAnswer),
+    Conflicts(Findings),
+    MergeOrder(MergeOrder),
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),

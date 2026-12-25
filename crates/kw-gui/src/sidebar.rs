@@ -23,6 +23,7 @@ use kw_core::source_control::Digest;
 use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
+use crate::merges::clashes;
 use crate::outcomes::{Tone, describe, open_pull, parts, pull_part, tone_of};
 use crate::panes::Ghost;
 use crate::shell::{Shell, gives_way};
@@ -549,8 +550,18 @@ impl Shell {
         about.extend(branch_name.as_ref().map(|branch| format!("Branch {branch}")));
         about.push(path.to_string());
         about.extend(describe(digest, pull));
+        let findings = store.state.conflicts.iter().find(|findings| findings.project == workspace.project);
+        let name = |id: &WorkspaceId| {
+            let other = store.state.workspaces.iter().find(|other| other.id == *id);
+            other.map_or_else(|| id.to_string(), |other| other.name.clone())
+        };
+        let clash = findings.filter(|_| workspace.present).and_then(|findings| clashes(findings, &id, name));
+        let clash = clash.map(|(short, in_words)| {
+            about.extend(in_words);
+            short
+        });
         let about: SharedString = about.join("\n").into();
-        let outcome = Self::outcome_line(digest, pull, palette);
+        let outcome = Self::outcome_line(digest, pull, clash, palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
         let branch = branch.filter(|branch| *branch != workspace.name);
         let text = if workspace.present { palette.text } else { palette.faint };
@@ -602,8 +613,14 @@ impl Shell {
     }
 
     /// None when the worktree is as it was made.
-    fn outcome_line(digest: Option<&Digest>, pull: Option<&PullRequest>, palette: Palette) -> Option<Div> {
-        let parts: Vec<_> = digest.map(parts).unwrap_or_default();
+    fn outcome_line(
+        digest: Option<&Digest>,
+        pull: Option<&PullRequest>,
+        clash: Option<String>,
+        palette: Palette,
+    ) -> Option<Div> {
+        let mut parts: Vec<_> = digest.map(parts).unwrap_or_default();
+        parts.extend(clash.map(|clash| (clash, Tone::Danger)));
         let link = pull.map(|pull| {
             let ((text, tone), url) = (pull_part(pull), pull.url.clone());
             let link = div().id("pull-request").flex_none().text_color(tone_of(tone, &palette)).child(text);

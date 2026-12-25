@@ -51,6 +51,15 @@ pub enum Manner {
     Unsure,
     /// Only somebody who rests, and on whose input line nothing is written.
     Resting,
+    /// Only somebody who works and takes prompts for later meanwhile, and on whose input line nothing is written.
+    Working,
+}
+
+impl Manner {
+    /// Must the input line be empty? Nobody asked for the prompt, so it must not get into what the user writes.
+    fn needs_free_line(self) -> bool {
+        matches!(self, Self::Resting | Self::Working)
+    }
 }
 
 struct Turn<'a> {
@@ -109,8 +118,14 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agen
 fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
     let (agent, input) = ready(sessions, id, manner)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
-    if manner == Manner::Resting && (!rests || sessions.has_draft(input.session())) {
-        return Err(Failure::new(FailureKind::Conflict, format!("agent {id} is busy, or somebody is typing there")));
+    let is_wrong = match manner {
+        Manner::Resting => !rests,
+        Manner::Working => agent.status.activity != Activity::Working,
+        Manner::Careful | Manner::Unsure => false,
+    };
+    if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
+        let state = if manner == Manner::Working { "does not work" } else { "is busy" };
+        return Err(Failure::new(FailureKind::Conflict, format!("agent {id} {state}, or somebody is typing there")));
     }
     Ok((agent, input))
 }
@@ -153,7 +168,7 @@ impl Prompts {
         }
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.
-        let is_ours = |line: &Draft| manner != Manner::Resting || line.len() == own.len();
+        let is_ours = |line: &Draft| !manner.needs_free_line() || line.len() == own.len();
         if !input.submit_untouched(untouched, is_ours).map_err(typed)? {
             return Err(conflict("somebody is typing there, too"));
         }

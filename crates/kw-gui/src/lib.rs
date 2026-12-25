@@ -24,6 +24,7 @@ pub mod languages;
 pub mod link;
 pub mod links;
 pub mod look;
+pub mod merges;
 pub mod motion;
 pub mod news;
 pub mod notes;

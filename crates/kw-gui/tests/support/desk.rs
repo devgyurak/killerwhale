@@ -392,6 +392,7 @@ impl Desk {
         let name = |tab: &Tab| match &tab.content {
             Content::Terminal(session) => session.to_string(),
             Content::Agents => "agents".to_owned(),
+            Content::Merges => "merges".to_owned(),
             Content::Review(_) => "review".to_owned(),
             Content::File(file) => format!("file {}", file.0.display()),
         };

@@ -133,6 +133,16 @@ Where no event names the parent, it is matched with the tool call of the same ki
 
 A plain folder has no source control here, also when it lies in a repository.
 
+## Conflicts before a merge
+
+Which worktrees of a project would not go together, also with what nobody has committed yet. <!-- sync: crates/kw-app/src/radar.rs::Radar --> `kw conflicts`, a line below the worktree in the sidebar, and the tab "Merge order" show it.
+
+- **Trying a merge out.** Every worktree is taken as it is now: its last commit and, on top of it, one with all its files that git does not ignore. Then `git merge-tree` merges each two of them, and each with the base. The index is a copy, and all new objects go into a temporary folder that only the user can open and that is gone after the look, so nothing in the repository changes. <!-- sync: crates/kw-git/src/rehearsal.rs::Bench --> It needs git 2.38.
+- **What does not count.** A worktree without work of its own, new files above 5 MiB, repositories inside, and what git ignores. <!-- sync: crates/kw-git/src/rehearsal.rs::LARGEST_NEW --> A worktree that could not be looked at is named with the reason, and never counts as one without conflicts.
+- **When.** A thread of its own looks at projects in which an agent runs, and at all while a client follows the daemon, one after the other and each at most every 15 seconds. After a look it rests 20 times as long as that took. <!-- sync: crates/kw-app/src/radar.rs::REST=20 --> Two worktrees that have not changed are not merged again.
+- **Telling agents.** An agent that works gets one line, in which the worktree is named and the files are only counted: names of files come from others and could look like words of the user. It is typed only into an empty input line, because it goes to the agent's queue and must not get into what the user writes. A clash is told after two looks have seen it, and again only when more files clash and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings --> An agent that rests is not woken up for it. Conflicts with the base are only shown.
+- **Merge order.** `kw merge-order` puts the worktrees in the order with the least to solve: first those that are committed and at rest, of these the one that clashes with the fewest others, then the smaller one. Every merge is tried out on top of the ones before it, and one that conflicts goes behind those that do not. <!-- sync: crates/kw-core/src/radar.rs::order --> It is a proposal. Nothing is merged.
+
 ## Classes
 
 A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. "Classes" at the top of the window goes there directly.
@@ -257,6 +267,7 @@ The layout follows Orca. These came from other tools for working with agents, wh
 | One key goes to the agent that needs the user, another one back | [cmux](https://github.com/manaflow-ai/cmux) | Shortcuts of the window |
 | A removed worktree can be brought back, with its uncommitted work | [Zed](https://zed.dev/docs/ai/parallel-agents), Codex app | Archive |
 | Ports of its own for each worktree | [Conductor](https://www.conductor.build/docs) | Ten for each |
+| Worktrees that would conflict are known before they are merged | [Clash](https://github.com/clash-sh/clash), [Grove](https://github.com/NathanDrake2406/grove) | Conflicts before a merge, here also between changes that are not committed |
 | Agents that stand still are reported | [Gas Town](https://github.com/gastownhall/gastown) | Workers of a run |
 | Terminals look as in the user's Ghostty | cmux | Colors, fonts, and keys |
 | Strong color only for what needs the user | A rule of our own, drawn from comparing all of them | One orange, and a shape for every state |
@@ -357,6 +368,7 @@ Agents implement the recommended option first and record it here. Report them to
 | Clipboard | A program in a terminal may write the clipboard (OSC 52), as in Ghostty, but not read it. `clipboard-write = ask` counts as `deny` |
 | Discarded changes | Gone after a confirmation, as in Orca. A copy would have to be kept and cleaned up somewhere |
 | Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
+| Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `kw conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
 | Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
 | Saving files | In place, as Orca and VSCode do. A new file in the place of the old one would survive a power failure, but lose links and some attributes |
 | Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |

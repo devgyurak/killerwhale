@@ -91,6 +91,7 @@ pub const COMMANDS: &[Command] = commands! {
     Agents: "Answer the next question of a run" => shell::NextDecision;
     Changes: "Review changes" => shell::ReviewChanges;
     Changes: "Review the whole branch" => shell::ReviewBranch;
+    Changes: "Merge order of the worktrees" => shell::ShowMerges;
     Changes: "Class diagram of the changes" => shell::ReviewClasses;
     App: "Set up killerwhale: default agent, look, first project\u{2026}" => shell::SetUp;
     App: "Use language servers and linters" => shell::ToggleServers, on if |edit| edit.asks_servers;

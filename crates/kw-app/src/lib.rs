@@ -9,6 +9,7 @@ pub mod engine;
 pub mod files;
 pub mod ports;
 pub mod prompts;
+pub mod radar;
 pub mod sessions;
 pub mod teams;
 pub mod ui;

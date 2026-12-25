@@ -5,6 +5,7 @@ mod attach;
 mod changes;
 mod classes;
 mod computer;
+mod conflicts;
 mod daemon;
 mod hook;
 mod select;
@@ -62,6 +63,22 @@ enum Command {
         /// Also what is committed since the branch left this one. Defaults to the one it was made from.
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
+    },
+    /// Show which worktrees would conflict when they are merged, with what is not committed.
+    Conflicts {
+        /// Id, branch, folder name or path. Defaults to the one of the current folder.
+        worktree: Option<String>,
+        /// All of the project.
+        #[arg(long, conflicts_with = "worktree")]
+        all: bool,
+        /// What is done without being asked, from now on.
+        #[arg(long, value_enum, conflicts_with_all = ["worktree", "all"])]
+        watch: Option<conflicts::Watch>,
+    },
+    /// Show in which order the worktrees of a project are merged with the least to solve. Merges nothing.
+    MergeOrder {
+        /// Defaults to the project of the current folder.
+        project: Option<String>,
     },
     /// Show what has changed class by class: members, and relations between classes.
     Classes {
@@ -817,6 +834,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Conflicts { worktree, all, watch } => app.conflicts(worktree.as_deref(), all, watch)?,
+        Command::MergeOrder { project } => app.merge_order(project.as_deref())?,
         Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {

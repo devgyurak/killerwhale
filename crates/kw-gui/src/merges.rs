@@ -1,0 +1,255 @@
+//! The worktrees of the project in the order to merge them, with what somebody has to solve on the way.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, div, px,
+};
+use gpui_component::tooltip::Tooltip;
+use kw_app::api::{Reply, Request};
+use kw_core::agent::Activity;
+use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::radar::{Blind, Conflict, Findings, MergeOrder, Missing, RadarMode, Step};
+use kw_core::source_control::short_ref;
+
+use crate::shell::Shell;
+use crate::store::{Connection, Store};
+use crate::theme::{self, Palette};
+
+/// What the order depends on, as far as the window knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Basis {
+    project: ProjectId,
+    findings: Option<Findings>,
+    /// Commit of each worktree, and whether an agent works there.
+    worktrees: Vec<(WorkspaceId, Option<String>, bool)>,
+}
+
+pub struct Merges {
+    store: Entity<Store>,
+    /// Nobody asks while no tab shows it: every merge is tried out for the answer.
+    is_shown: bool,
+    known: Option<(Basis, Result<MergeOrder, String>)>,
+    asking: Option<Task<()>>,
+    _store: Subscription,
+}
+
+impl Merges {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&store, |merges, _, cx| merges.follow(cx));
+        Self { store, is_shown: false, known: None, asking: None, _store: subscription }
+    }
+
+    fn basis(&self, cx: &Context<Self>) -> Option<Basis> {
+        let store = self.store.read(cx);
+        let project = store.selected().filter(|_| store.connection == Connection::Live)?.project.clone();
+        let is_busy = |id: &WorkspaceId| {
+            store.agents_in(id).any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
+        };
+        let own = store.state.workspaces.iter().filter(|w| w.project == project && w.present);
+        let worktrees = own.map(|w| (w.id.clone(), w.head.clone(), is_busy(&w.id))).collect();
+        let findings = store.state.conflicts.iter().find(|findings| findings.project == project).cloned();
+        Some(Basis { project, findings, worktrees })
+    }
+
+    pub fn show(&mut self, is_shown: bool, cx: &mut Context<Self>) {
+        if self.is_shown != is_shown {
+            self.is_shown = is_shown;
+            self.follow(cx);
+        }
+    }
+
+    /// Asks when something has changed since the last answer, one question at a time.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let basis = self.basis(cx);
+        let is_known = |basis: &Basis| self.known.as_ref().is_some_and(|(known, _)| known == basis);
+        if let Some(basis) = basis.filter(|basis| self.is_shown && self.asking.is_none() && !is_known(basis)) {
+            self.ask(basis, cx);
+        }
+    }
+
+    pub fn renew(&mut self, cx: &mut Context<Self>) {
+        if let Some(basis) = self.basis(cx).filter(|_| self.asking.is_none()) {
+            self.ask(basis, cx);
+        }
+    }
+
+    fn ask(&mut self, basis: Basis, cx: &mut Context<Self>) {
+        let reply = self.store.read(cx).request(Request::OrderMerges { project: basis.project.clone() }, cx);
+        self.asking = Some(cx.spawn(async move |merges, cx| {
+            let answer = match reply.await {
+                Ok(Reply::MergeOrder(order)) => Ok(order),
+                Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
+                Err(failure) => Err(failure.message),
+            };
+            // The window may be gone.
+            let _ = merges.update(cx, |merges, cx| {
+                merges.asking = None;
+                merges.known = Some((basis, answer));
+                merges.follow(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// None while nothing is known about this project.
+    fn answer(&self, project: &ProjectId) -> Option<&Result<MergeOrder, String>> {
+        self.known.as_ref().filter(|(basis, _)| basis.project == *project).map(|(_, answer)| answer)
+    }
+}
+
+/// With whom a worktree would conflict, for its line in the sidebar and in words.
+pub fn clashes(
+    findings: &Findings,
+    own: &WorkspaceId,
+    name: impl Fn(&WorkspaceId) -> String,
+) -> Option<(String, Vec<String>)> {
+    let base = short_ref(&findings.base);
+    let others: Vec<_> = findings.of(own).collect();
+    let called = |other: Option<&WorkspaceId>| other.map_or_else(|| base.to_owned(), &name);
+    let in_words = others.iter().map(|(other, conflict)| {
+        let files = if conflict.count == 1 { "1 file".to_owned() } else { format!("{} files", conflict.count) };
+        format!("Would conflict with {} in {files}", called(*other))
+    });
+    let short = match others.as_slice() {
+        [] => return None,
+        [(other, _)] => format!("clashes with {}", called(*other)),
+        several => format!("clashes with {}", several.len()),
+    };
+    Some((short, in_words.collect()))
+}
+
+impl Shell {
+    fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
+        let workspaces = &self.store.read(cx).state.workspaces;
+        workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
+    }
+
+    pub(crate) fn merges_view(&self, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let Some(project) = self.store.read(cx).selected().map(|workspace| workspace.project.clone()) else {
+            return div().into_any_element();
+        };
+        let merges = self.merges.read(cx);
+        let say = |text: String| div().text_color(palette.dim).child(text).into_any_element();
+        let content = match merges.answer(&project) {
+            None => vec![say("Trying out the merges\u{2026}".to_owned())],
+            Some(Err(why)) => vec![say(format!("The order is not known: {why}"))],
+            Some(Ok(order)) if order.steps.is_empty() && order.blind.is_empty() => {
+                vec![say(format!("No worktree has work that {} does not have.", short_ref(&order.base)))]
+            }
+            Some(Ok(order)) => {
+                let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, &order.base, cx));
+                steps.chain(order.blind.iter().map(|blind| self.unseen(blind, cx))).collect()
+            }
+        };
+        let base = merges.answer(&project).and_then(|answer| answer.as_ref().ok()).map(|order| short_ref(&order.base));
+        let title = base.map_or_else(|| "Merge order".to_owned(), |base| format!("Merge order into {base}"));
+        let refresh = self.button("renew-merges", "Try again", false, cx);
+        let refresh = refresh.when(merges.asking.is_some(), |button| button.opacity(0.4));
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().min_w(px(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(self.radar_choice(cx))
+            .child(refresh.on_click(cx.listener(|shell, _, _, cx| shell.merges.update(cx, Merges::renew))));
+        let about = "Tried out with what is not committed. Nothing is merged: that stays with you.";
+        let about = div().text_size(theme::SMALL).text_color(palette.faint).child(about);
+        let sheet = div().flex().flex_col().gap(px(10.0)).max_w(px(760.0)).p(px(20.0)).child(head).child(about);
+        div().id("merges").size_full().overflow_y_scroll().child(sheet.children(content)).into_any_element()
+    }
+
+    /// What is done about conflicts from now on.
+    fn radar_choice(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let now = self.store.read(cx).state.radar;
+        let choices = [
+            (RadarMode::Off, "Off", "Worktrees are not compared unless you look here."),
+            (RadarMode::Show, "Show", "Worktrees that would conflict are marked in the sidebar."),
+            (RadarMode::Tell, "Tell agents", "They are marked, and agents that work in them get one line about it."),
+        ];
+        let choices = choices.into_iter().map(|(mode, label, about)| {
+            div()
+                .id(label)
+                .px(px(8.0))
+                .py(px(3.0))
+                .cursor_pointer()
+                .rounded(theme::ROUND)
+                .text_color(if mode == now { palette.text } else { palette.dim })
+                .when(mode == now, |choice| choice.bg(palette.selected))
+                .hover(|style| style.text_color(palette.text))
+                .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
+                .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::WatchConflicts { mode }, cx)))
+                .child(label)
+        });
+        div().flex().flex_none().items_center().gap(px(2.0)).text_size(theme::SMALL).children(choices)
+    }
+
+    fn unseen(&self, blind: &Blind, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let text = format!("{} could not be looked at: {}", self.worktree_name(&blind.workspace, cx), blind.why);
+        div().text_color(palette.dim).child(text).into_any_element()
+    }
+
+    fn merge_step(&self, at: usize, step: &Step, base: &str, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let files = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
+        let missing = step.missing.iter().map(|missing| match missing {
+            Missing::Rest => "an agent works in it".to_owned(),
+            Missing::Commit => "not everything is committed".to_owned(),
+        });
+        let about = std::iter::once(files).chain(missing).collect::<Vec<_>>().join(", ");
+        let there = step.workspace.clone();
+        let name = div()
+            .id(SharedString::from(format!("merge-{}", step.workspace)))
+            .min_w_0()
+            .truncate()
+            .text_ellipsis_middle()
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.store.update(cx, |store, cx| store.select(&there, cx));
+                shell.focus_tab(window, cx);
+            }))
+            .child(self.worktree_name(&step.workspace, cx));
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_none().w(px(20.0)).text_color(palette.faint).child((at + 1).to_string()))
+            .child(name)
+            .child(div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(about));
+        let conflict = step
+            .conflict
+            .as_ref()
+            .map(|conflict| Self::conflict_of(&step.against(base, |id| self.worktree_name(id, cx)), conflict, palette));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .bg(palette.panel)
+            .rounded(theme::ROUND)
+            .child(head)
+            .children(conflict)
+            .into_any_element()
+    }
+
+    fn conflict_of(with: &str, conflict: &Conflict, palette: Palette) -> Div {
+        let named = u32::try_from(conflict.files.len()).unwrap_or(u32::MAX);
+        let rest = conflict.count.saturating_sub(named);
+        let names = conflict.files.iter().map(|file| file.0.display().to_string());
+        let names = names.chain((rest > 0).then(|| format!("and {rest} more")));
+        let names = names.map(|name| div().truncate().text_ellipsis_middle().text_color(palette.dim).child(name));
+        div()
+            .flex()
+            .flex_col()
+            .pl(px(28.0))
+            .text_size(theme::SMALL)
+            .child(div().text_color(palette.danger).child(format!("Conflicts with {with}")))
+            .children(names)
+    }
+}

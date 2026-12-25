@@ -23,6 +23,8 @@ pub enum Content {
     Terminal(SessionId),
     /// Who works for whom in this project.
     Agents,
+    /// In which order the worktrees of this project are merged best.
+    Merges,
     /// Changed files, before and after.
     Review(Scope),
     /// A file to read and write.

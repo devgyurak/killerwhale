@@ -1,5 +1,7 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+mod conflicts;
+
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,7 @@ use crate::changes::Changes;
 use crate::files::{self as work_files, WorkFiles};
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
+use crate::radar::Radar;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
 use crate::teams::Teams;
 use crate::ui::Window;
@@ -64,6 +67,7 @@ pub struct Parts {
     pub git: Arc<dyn Git>,
     pub working_trees: WorkingTrees,
     pub work_files: WorkFiles,
+    pub radar: Radar,
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
@@ -83,6 +87,7 @@ pub struct Engine {
     git: Arc<dyn Git>,
     working_trees: WorkingTrees,
     work_files: WorkFiles,
+    radar: Radar,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
@@ -134,6 +139,7 @@ impl Engine {
             git,
             working_trees,
             work_files,
+            radar,
             programs,
             computer,
             changes,
@@ -153,6 +159,7 @@ impl Engine {
             git,
             working_trees,
             work_files,
+            radar,
             programs,
             computer,
             changes,
@@ -275,6 +282,8 @@ impl Engine {
             limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
+            conflicts: self.radar.findings(),
+            radar: self.radar.mode(),
         }
     }
 
@@ -897,6 +906,15 @@ impl Engine {
                     let _ = self.change(|w| w.refresh(&project.id));
                 }
                 result?;
+                Reply::Done
+            }
+            Request::FindConflicts { project } => Reply::Conflicts(self.find_conflicts(&project)?),
+            Request::OrderMerges { project } => {
+                Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
+            }
+            Request::WatchConflicts { mode } => {
+                self.radar.set(mode)?;
+                self.changes.announce();
                 Reply::Done
             }
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {

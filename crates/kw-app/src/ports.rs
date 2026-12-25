@@ -237,6 +237,36 @@ pub trait SourceControl: Send + Sync {
     fn pull_template(&self, worktree: &CanonicalPath) -> Option<String>;
 }
 
+/// Tries merges of worktrees out, with what is not committed, too. Nothing is written into the repository.
+pub trait Rehearsals: Send + Sync {
+    /// `repo` is any working tree of the repository, or the repository itself. What is made here is gone with the result.
+    fn open<'a>(&'a self, repo: &CanonicalPath) -> Result<Box<dyn Rehearsal + 'a>, GitError>;
+}
+
+/// A worktree as it was at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// Its last commit.
+    pub head: String,
+    /// Stands for the content of all its files that git does not ignore, except new ones that are very large.
+    pub tree: String,
+    /// Holds that content, and comes after `head`. It is `head` itself when everything is committed.
+    pub commit: String,
+}
+
+/// Names of commits are valid for as long as this lives.
+pub trait Rehearsal {
+    fn take(&self, worktree: &CanonicalPath) -> Result<Taken, GitError>;
+    /// None when there is no such commit.
+    fn commit_of(&self, name: &str) -> Result<Option<String>, GitError>;
+    /// Is a commit a part of what `later` has?
+    fn is_in(&self, commit: &str, later: &str) -> Result<bool, GitError>;
+    /// Merges two commits. Answers the merged one, or the files that somebody has to put together.
+    fn merge(&self, ours: &str, theirs: &str) -> Result<Result<String, Vec<PathBuf>>, GitError>;
+    /// How many files a commit changes since it left `base`.
+    fn changed(&self, base: &str, commit: &str) -> Result<u32, GitError>;
+}
+
 /// The current branch on its remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushPlace {

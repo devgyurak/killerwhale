@@ -4,6 +4,7 @@ mod converted;
 mod github;
 mod ignored;
 mod program;
+mod rehearsal;
 mod run;
 mod snapshot;
 mod source_control;
