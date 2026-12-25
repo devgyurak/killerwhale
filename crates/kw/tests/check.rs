@@ -11,6 +11,9 @@ use support::World;
 /// Passes when every line of the tests is in the code.
 const CHECK: &str = "cd packages/web && ! grep -vxF -f main.ts sum.test.txt";
 const WEB: &str = "kw/worktrees/app/fix/packages/web";
+/// The copy has the old code when it is prepared for the first time.
+const PREPARE: &str =
+    "test -f packages/web/main.ts && { test -e seen || test ! -e packages/web/new.ts; } && touch seen";
 /// Works until somebody types a line, and has finished then.
 const AGENT: &str = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
@@ -91,7 +94,7 @@ fn given_change_with_tests_when_trying_these_with_the_old_code_then_it_shows_wha
     #[case] expected: &str,
 ) {
     // Given
-    let world = world(&["--swap", "--setup", "test -f packages/web/main.ts && test ! -e packages/web/new.ts"]);
+    let world = world(&["--swap", "--setup", PREPARE]);
     write(&world, "main.ts", code);
     write(&world, "new.ts", "x\n");
     write(&world, "sum.test.txt", tests);
@@ -175,4 +178,127 @@ fn given_check_that_somebody_stops_when_it_ends_then_that_is_not_taken_for_a_fai
     // Then
     world.until("it has ended", || card(&world)["evidence"]["ending"] == "cut_off");
     assert_eq!(card(&world)["stage"], Value::Null);
+}
+
+/// Tidies up when it is stopped, and ends with a code like any other.
+fn tidy(code: u8) -> String {
+    format!("trap 'exit {code}' HUP TERM; echo begun; while :; do sleep 1; done")
+}
+
+fn check_terminal(world: &World) -> Option<String> {
+    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let mut sessions = state["sessions"].as_array().unwrap().iter();
+    let found = sessions.find(|session| session["name"] == "Check" && session["state"] == "running");
+    found.map(|session| session["id"].as_str().unwrap().to_owned())
+}
+
+#[rstest]
+#[case::as_if_it_had_failed(1)]
+#[case::as_if_it_had_passed(0)]
+fn given_command_that_tidies_up_when_somebody_stops_it_then_its_code_is_not_taken_for_a_result(#[case] code: u8) {
+    // Given
+    let world = world(&[]);
+    world.kw("app", &["check", "set", &tidy(code)]);
+    world.kw(WEB, &["check", "run", "--no-wait"]);
+    world.until("the check runs", || check_terminal(&world).is_some());
+    let session = check_terminal(&world).unwrap();
+    world.until_shown(&session, "begun");
+
+    // When
+    world.kw("", &["terminal", "stop", &session]);
+
+    // Then
+    world.until("it has ended", || card(&world)["stage"] == Value::Null && card(&world)["evidence"] != Value::Null);
+    assert_eq!(card(&world)["evidence"]["ending"], "cut_off");
+}
+
+#[test]
+fn given_new_tests_with_the_old_code_when_somebody_stops_them_then_they_prove_nothing() {
+    // Given
+    let world = world(&["--swap"]);
+    let line = format!("cd packages/web; grep -qx two main.ts || ! grep -qx two sum.test.txt || {{ {}; }}", tidy(1));
+    world.kw("app", &["check", "set", "--swap", &line]);
+    write(&world, "main.ts", "one\ntwo\n");
+    write(&world, "sum.test.txt", "one\ntwo\n");
+    world.kw(WEB, &["check", "run", "--no-wait"]);
+    let begun = || {
+        let session = check_terminal(&world);
+        session.filter(|session| world.kw("", &["terminal", "read", session]).contains("begun"))
+    };
+    world.until("the new tests run with the old code", || begun().is_some());
+
+    // When
+    world.kw("", &["terminal", "stop", &begun().unwrap()]);
+
+    // Then
+    world.until("it has ended", || card(&world)["stage"] == Value::Null);
+    assert_eq!(card(&world)["evidence"]["swap"], serde_json::json!({"unclear": "cut_off"}));
+}
+
+#[test]
+fn given_new_test_that_needs_a_file_too_large_to_be_copied_when_swapping_then_its_failure_is_no_proof() {
+    // Given
+    let world = world(&["--swap"]);
+    world.kw("app", &["check", "set", "--swap", "cd packages/web && { test ! -e big.test.txt || test -e data.bin; }"]);
+    write(&world, "main.ts", "two\n");
+    write(&world, "big.test.txt", "needs data.bin\n");
+    std::fs::File::create(world.path(WEB).join("data.bin")).unwrap().set_len((5 << 20) + 1).unwrap();
+
+    // When
+    let checked = world.kw(WEB, &["check", "run"]);
+
+    // Then
+    assert!(checked.contains("Not clear: the new code fails in a fresh copy, too"), "{checked}");
+    assert!(checked.contains("Tests: packages/web/big.test.txt"), "{checked}");
+}
+
+#[test]
+fn given_agent_that_ends_with_its_work_when_the_project_is_checked_by_itself_then_its_worktree_is_checked() {
+    // Given
+    let world = world(&["--auto"]);
+    world.tool("claude", &AGENT.replace("echo finished\nread -r line\n", ""));
+    write(&world, "main.ts", "one\ntwo\n");
+    let terminal = world.id(WEB, &["agent", "start", "claude"]);
+    world.until_shown(&terminal, "ready");
+
+    // When
+    world.kw("", &["terminal", "send", &terminal, "go", "--enter"]);
+
+    // Then
+    world.until("the worktree is checked", || card(&world)["evidence"]["ending"] == "passed");
+}
+
+#[test]
+fn given_agent_that_is_the_check_and_edits_files_when_it_has_finished_then_no_other_check_begins() {
+    // Given
+    let world = world(&[]);
+    let reviewer = AGENT.replace("echo ready\nread -r line\n", "echo run >> packages/web/runs.txt\n");
+    world.tool("claude", &reviewer.replace("echo finished\nread -r line\n", ""));
+    world.kw("app", &["check", "set", "--auto", "claude"]);
+
+    // When
+    // It ends with 1, because files have changed while it ran.
+    world.run(WEB, &["check", "run"]);
+    let since = std::time::Instant::now();
+    world.until("another one would have begun", || since.elapsed() > std::time::Duration::from_secs(6));
+
+    // Then
+    assert_eq!(std::fs::read_to_string(world.path(WEB).join("runs.txt")).unwrap(), "run\n");
+}
+
+#[test]
+fn given_command_that_was_changed_when_checking_again_then_there_is_still_one_terminal_for_it() {
+    // Given
+    let world = world(&[]);
+    world.kw(WEB, &["check", "run"]);
+    world.kw("app", &["check", "set", "true"]);
+
+    // When
+    world.kw(WEB, &["check", "run"]);
+    world.kw(WEB, &["check", "run"]);
+
+    // Then
+    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let checks = state["sessions"].as_array().unwrap().iter().filter(|session| session["name"] == "Check");
+    assert_eq!(checks.count(), 1);
 }

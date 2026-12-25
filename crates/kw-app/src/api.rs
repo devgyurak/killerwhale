@@ -683,7 +683,7 @@ pub enum Reply {
     Classes(ClassAnswer),
     Conflicts(Findings),
     MergeOrder(MergeOrder),
-    Check(Card),
+    Check(Box<Card>),
     Computer(Result<computer::Answer, computer::Refusal>),
     Text(String),
     Run(Run),

@@ -944,8 +944,8 @@ impl Engine {
                 self.unset_check(caller, &project)?;
                 Reply::Done
             }
-            Request::RunCheck { workspace, swaps } => Reply::Check(self.ask_check(&workspace, swaps)?),
-            Request::ShowCheck { workspace } => Reply::Check(self.show_check(&workspace)?),
+            Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
+            Request::ShowCheck { workspace } => Reply::Check(Box::new(self.show_check(&workspace)?)),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
                 let place = || self.working_tree(&workspace).map(|(tree, project)| (tree.path, project.forge));
                 let wish = PullWish { base, title, body, is_draft: draft, push, agreed };

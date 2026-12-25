@@ -86,6 +86,15 @@ impl Ending {
     }
 }
 
+/// What is run in a copy, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trial {
+    Old,
+    /// The old code with the new tests.
+    NewTests,
+    New,
+}
+
 /// What the new tests say about the old code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +115,8 @@ pub enum Swap {
 pub enum Doubt {
     /// The old code fails with its own tests in a fresh copy, so a failure with the new ones would say nothing.
     OldFails,
+    /// The new code fails in a fresh copy, too, so something else is missing there.
+    NewFails,
     TookTooLong,
     CutOff,
     Failed(String),
@@ -125,6 +136,9 @@ pub struct Evidence {
     pub began: Millis,
     pub took: Millis,
     pub swap: Option<Swap>,
+    /// The files that were taken for tests and tried with the old code. Their names decide, which can be wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<FileName>,
 }
 
 /// How far a card can be relied on.
@@ -215,6 +229,8 @@ pub fn is_test(path: &Path) -> bool {
         "cypress",
         "playwright",
     ];
+    /// Languages where a file has the name of the class in it.
+    const CLASSES: &[&str] = &["java", "kt", "groovy", "scala", "cs", "swift", "php"];
     let folders = path.parent().into_iter().flat_map(Path::components);
     let mut folders = folders.map(|part| part.as_os_str().to_string_lossy().to_lowercase());
     if folders.any(|name| FOLDERS.contains(&name.as_str())) {
@@ -231,28 +247,34 @@ pub fn is_test(path: &Path) -> bool {
         || words(&["test_"], |stem, word| stem.starts_with(word))
         || words(&["_test", "_spec", "_tests"], |stem, word| stem.ends_with(word))
         // `LatestTests.java`, and not `Contest.java`.
-        || words(&["Test", "Tests", "Spec"], |stem, word| stem.ends_with(word) && stem.len() > word.len())
+        || CLASSES.contains(parts.last().unwrap_or(&""))
+            && words(&["Test", "Tests", "Spec"], |stem, word| stem.ends_with(word) && stem.len() > word.len())
 }
 
-/// What two runs with the old code say: one with its own tests, and one with the new ones.
-pub fn judged(old: Ending, new: impl FnOnce() -> Result<Ending, String>) -> Swap {
+/// What the runs in a copy say: the old code with its own tests, then with the new ones, and at last all of the new code,
+/// without which a failure could have any reason.
+pub fn judged(mut run: impl FnMut(Trial) -> Result<Ending, String>) -> Swap {
     let doubt = |ending: Ending| match ending {
         Ending::TimedOut => Some(Doubt::TookTooLong),
         Ending::CutOff => Some(Doubt::CutOff),
         Ending::Passed | Ending::Failed(_) => None,
     };
-    if let Some(doubt) = doubt(old) {
-        return Swap::Unclear(doubt);
-    }
-    if old != Ending::Passed {
-        return Swap::Unclear(Doubt::OldFails);
-    }
-    match new() {
-        Err(why) => Swap::Unclear(Doubt::Failed(why)),
-        Ok(Ending::Passed) => Swap::Unproven,
-        Ok(Ending::Failed(_)) => Swap::Proven,
-        Ok(ending) => doubt(ending).map_or(Swap::Unproven, Swap::Unclear),
-    }
+    let mut passes = |trial| {
+        let ending = run(trial).map_err(|why| Swap::Unclear(Doubt::Failed(why)))?;
+        doubt(ending).map_or(Ok(ending == Ending::Passed), |doubt| Err(Swap::Unclear(doubt)))
+    };
+    let mut judge = || {
+        Ok(if !passes(Trial::Old)? {
+            Swap::Unclear(Doubt::OldFails)
+        } else if passes(Trial::NewTests)? {
+            Swap::Unproven
+        } else if passes(Trial::New)? {
+            Swap::Proven
+        } else {
+            Swap::Unclear(Doubt::NewFails)
+        })
+    };
+    judge().unwrap_or_else(|unclear| unclear)
 }
 
 impl Evidence {
@@ -268,6 +290,17 @@ impl Evidence {
     }
 }
 
+impl Evidence {
+    /// Which files were taken for the new tests, in one line.
+    pub fn tests_label(&self) -> Option<String> {
+        const NAMED: usize = 3;
+        let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.0.display().to_string()).collect();
+        let more = self.tests.len().saturating_sub(NAMED);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))
+    }
+}
+
 impl Swap {
     pub fn label(&self) -> String {
         match self {
@@ -276,6 +309,7 @@ impl Swap {
             Self::NoTests => "No test file has changed".into(),
             Self::OnlyTests => "Only tests have changed".into(),
             Self::Unclear(Doubt::OldFails) => "Not clear: the old code fails with its own tests in a fresh copy".into(),
+            Self::Unclear(Doubt::NewFails) => "Not clear: the new code fails in a fresh copy, too".into(),
             Self::Unclear(Doubt::TookTooLong) => "Not clear: it took too long with the old code".into(),
             Self::Unclear(Doubt::CutOff) => "Not clear: the run with the old code was cut off".into(),
             Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {why}"),
@@ -311,6 +345,8 @@ mod tests {
     #[case("Tests/LoginTests/data.json", true)]
     #[case("src/login.ts", false)]
     #[case("src/contest.py", false)]
+    #[case("src/PodSpec.ts", false)]
+    #[case("src/PodSpec.kt", true)]
     #[case("src/Contest.java", false)]
     #[case("src/latest.ts", false)]
     #[case("src/test.ts", false)]
@@ -350,24 +386,27 @@ mod tests {
     }
 
     #[rstest]
-    #[case::fails_without_the_change(Ending::Passed, Ending::Failed(1), Swap::Proven)]
-    #[case::passes_all_the_same(Ending::Passed, Ending::Passed, Swap::Unproven)]
-    #[case::never_worked_there(Ending::Failed(1), Ending::Failed(1), Swap::Unclear(Doubt::OldFails))]
-    #[case::hangs(Ending::Passed, Ending::TimedOut, Swap::Unclear(Doubt::TookTooLong))]
-    #[case::was_stopped(Ending::CutOff, Ending::Passed, Swap::Unclear(Doubt::CutOff))]
-    fn given_runs_with_the_old_code_when_judging_then_only_a_failure_that_the_tests_cause_is_a_proof(
-        #[case] old: Ending,
-        #[case] new: Ending,
+    #[case::proven(&[Ending::Passed, Ending::Failed(1), Ending::Passed], Swap::Proven)]
+    #[case::passes_anyway(&[Ending::Passed, Ending::Passed], Swap::Unproven)]
+    #[case::old_fails(&[Ending::Failed(1)], Swap::Unclear(Doubt::OldFails))]
+    #[case::something_is_missing(&[Ending::Passed, Ending::Failed(1), Ending::Failed(1)], Swap::Unclear(Doubt::NewFails))]
+    #[case::old_is_stopped(&[Ending::CutOff], Swap::Unclear(Doubt::CutOff))]
+    #[case::new_tests_are_stopped(&[Ending::Passed, Ending::CutOff], Swap::Unclear(Doubt::CutOff))]
+    #[case::new_tests_take_too_long(&[Ending::Passed, Ending::TimedOut], Swap::Unclear(Doubt::TookTooLong))]
+    #[case::new_code_is_stopped(&[Ending::Passed, Ending::Failed(1), Ending::CutOff], Swap::Unclear(Doubt::CutOff))]
+    #[case::cannot_start(&[Ending::Passed], Swap::Unclear(Doubt::Failed("no more".into())))]
+    fn given_runs_in_a_copy_when_judging_then_only_a_failure_of_the_new_tests_alone_is_a_proof(
+        #[case] endings: &[Ending],
         #[case] expected: Swap,
     ) {
         // Given
-        let with_new_tests = || Ok(new);
+        let mut endings = endings.iter();
 
         // When
-        let swap = judged(old, with_new_tests);
+        let swap = judged(|_| endings.next().copied().ok_or_else(|| "no more".to_owned()));
 
         // Then
-        assert_eq!(swap, expected);
+        assert_eq!((swap, endings.len()), (expected, 0));
     }
 
     #[rstest]
@@ -416,6 +455,7 @@ mod tests {
             began: 0,
             took: 65_000,
             swap: None,
+            tests: Vec::new(),
         };
 
         // When

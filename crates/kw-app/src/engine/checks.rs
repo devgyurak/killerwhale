@@ -2,12 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Outcome};
+use kw_core::agent::{Activity, Agent, Outcome};
 use kw_core::evidence::{Card, CheckPlan, Doubt, Ending, Evidence, Swap};
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::orchestration::Address;
 use kw_core::project::{Millis, ProjectKind, Workspace};
-use kw_core::session::{GridSize, SessionState};
+use kw_core::session::{GridSize, Session, SessionState};
 
 use super::Engine;
 use crate::api::{Caller, Failure, FailureKind};
@@ -106,6 +106,7 @@ impl Engine {
         let limit = Duration::from_secs(u64::from(plan.minutes) * 60);
         let began = self.sessions.agents().now();
         let session = self.start_check(&workspace, &plan)?;
+        self.checks.runs_in(session.clone());
         let ending = self.await_end(&session, limit);
         let took = self.sessions.agents().now().saturating_sub(began);
         if self.sessions.is_shut() {
@@ -123,14 +124,19 @@ impl Engine {
             began,
             took,
             swap: None,
+            tests: Vec::new(),
         };
         self.checks.keep(evidence.clone())?;
         if !job.swaps || ending != Ending::Passed || evidence.was_disturbed {
             return Ok(());
         }
         self.checks.swapping();
+        let set = (plan.command.clone(), plan.setup.clone());
         self.changes.announce();
         let swapped = swap(&*bench, &base, &before, &plan, &mut |title, copy, line| {
+            if self.checks.plan(&workspace.project).is_none_or(|now| (now.command, now.setup) != set) {
+                return Err(refused("the command was changed meanwhile"));
+            }
             let place = copy.path().to_string_lossy().into_owned();
             let step = ["/bin/sh", "-c", THERE, "sh", title, &place].map(str::to_owned);
             let step = step.into_iter().chain(self.programs.line(line)).collect();
@@ -141,8 +147,10 @@ impl Engine {
         if self.sessions.is_shut() {
             return Ok(());
         }
-        evidence.swap = Some(swapped.unwrap_or_else(|failure| Swap::Unclear(Doubt::Failed(failure.message))));
-        self.checks.keep(evidence)
+        let unclear = |failure: Failure| (Swap::Unclear(Doubt::Failed(failure.message)), Vec::new());
+        let (swap, tests) = swapped.unwrap_or_else(unclear);
+        (evidence.swap, evidence.tests) = (Some(swap), tests);
+        self.checks.add_swap(evidence)
     }
 
     /// The branch everything is merged into, for this project.
@@ -156,17 +164,25 @@ impl Engine {
     /// In the terminal of the last check when that is still there, so that there is one for each worktree.
     fn start_check(&self, workspace: &Workspace, plan: &CheckPlan) -> Result<SessionId, Failure> {
         let path = workspace.path.as_path().to_path_buf();
-        let known = self.checks.session(&workspace.id).filter(|(_, command)| *command == plan.command);
-        if let Some((id, _)) = known
-            && self.sessions.get(&id).is_ok_and(|session| !session.is_running())
-        {
-            return Ok(self.sessions.restart(&id, path, Some(workspace), None, None)?.id);
+        let line = self.programs.line(&plan.command);
+        let mut own = self.sessions.all().into_iter().filter(|session| !session.is_running());
+        // The daemon may have ended before there was a card about it.
+        let is_same = |session: &Session| {
+            let name = session.name.as_deref();
+            session.workspace.as_ref() == Some(&workspace.id) && name == Some(NAME) && session.command == line
+        };
+        if let Some(same) = own.find(is_same) {
+            return Ok(self.sessions.restart(&same.id, path, Some(workspace), None, None)?.id);
+        }
+        if let Some((id, _)) = self.checks.session(&workspace.id) {
+            // It is about another command, and one that somebody has started again stays.
+            let _ = self.sessions.close_terminal(&id, false);
         }
         let new = NewTerminal {
             id: None,
             workspace: Some(workspace),
             dir: path,
-            command: self.programs.line(&plan.command),
+            command: line,
             first: None,
             name: Some(NAME.into()),
             size: GridSize::DEFAULT,
@@ -224,8 +240,12 @@ impl Engine {
     /// Has an agent come to an end in a worktree since the last time, with nobody at work there now?
     fn has_finished(&self, workspace: &WorkspaceId, since: Millis) -> bool {
         let agents = self.sessions.agents().all();
-        let own = || agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace));
-        let is_busy = own().any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)));
+        // An agent that is a part of a check would ask for the next one.
+        let is_in_check = |agent: &&Agent| agent.session.as_ref().is_some_and(|id| self.checks.is_own(id));
+        let own = || agents.iter().filter(|a| a.workspace.as_ref() == Some(workspace)).filter(|a| !is_in_check(a));
+        let mut alive = own().filter(|agent| agent.is_alive());
+        let is_busy = alive.any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)));
+        // Some end as soon as they have finished.
         let finished = own().filter(|agent| agent.status.activity == Activity::Done(Outcome::Completed));
         let finished = finished.map(|agent| agent.status.since).max();
         !is_busy && finished.is_some_and(|at| self.checks.is_news(workspace, at, since))

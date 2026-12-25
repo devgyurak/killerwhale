@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -378,4 +379,25 @@ fn given_empty_git_folder_inside_of_another_worktree_when_taking_it_then_the_out
 
     // Then
     assert_eq!(refused, "it is no worktree of git any more");
+}
+
+#[test]
+fn given_copy_with_a_folder_that_is_closed_when_it_is_done_then_nothing_of_it_stays() {
+    // Given
+    let repo = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let git = git_adapter().with_bench(folder.path().join("bench"));
+    let bench = git.open(&real(&repo.main)).unwrap();
+    let head = bench.commit_of("HEAD").unwrap().unwrap();
+    let copy = bench.copy(&head).unwrap();
+    let cache = copy.path().join("cache");
+    write(&cache.join("module/file"), "x");
+    std::fs::set_permissions(cache.join("module"), PermissionsExt::from_mode(0o500)).unwrap();
+
+    // When
+    drop(copy);
+    drop(bench);
+
+    // Then
+    assert_eq!(folder.path().join("bench").read_dir().unwrap().count(), 0);
 }
