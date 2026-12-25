@@ -94,6 +94,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
 | Pictures from the web in Markdown | Not loaded, and there is no setting for it yet. Orca loads them. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
 
 ## Window

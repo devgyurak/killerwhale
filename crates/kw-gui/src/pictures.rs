@@ -14,12 +14,12 @@ use data_url::DataUrl;
 use gpui::prelude::*;
 use gpui::{
     AnyImageCache, App, Context, ElementId, Entity, EntityId, ImageCache, ImageCacheError, ImageCacheProvider,
-    RenderImage, Resource, SharedString, SharedUri, SvgRenderer, Task, WeakEntity, Window,
+    RenderImage, Resource, SharedString, SharedUri, Task, WeakEntity, Window,
 };
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
 
-use crate::drawings::draw;
+use crate::drawings::{draw, painter};
 
 /// The largest file.
 const LARGEST: u64 = 20 * 1024 * 1024;
@@ -114,7 +114,7 @@ impl Pictures {
                 };
                 let work = pictures.update(cx, |pictures, cx| {
                     let (folder, root) = (pictures.folder.clone(), pictures.root.clone());
-                    let (address, drawings) = (address.clone(), cx.svg_renderer());
+                    let (address, painter) = (address.clone(), painter(cx));
                     cx.background_executor().spawn(async move {
                         let found = stamp_of(&address, &folder, &root);
                         if stamp.is_some_and(|stamp| stamp == found) {
@@ -124,7 +124,8 @@ impl Pictures {
                             return Some((None, None));
                         }
                         let own = found.clone();
-                        let image = on_deep_stack(move || load(&address, own.as_ref(), &drawings)).await.flatten();
+                        let image =
+                            on_deep_stack(move || load(&address, own.as_ref(), painter.as_deref())).await.flatten();
                         Some((found, image))
                     })
                 });
@@ -297,7 +298,7 @@ fn stamp_of(address: &str, folder: &Path, root: &Path) -> Option<Stamp> {
     (is_inside && about.is_file() && stamp.size <= LARGEST).then_some(stamp)
 }
 
-fn load(address: &str, file: Option<&Stamp>, drawings: &SvgRenderer) -> Option<Arc<RenderImage>> {
+fn load(address: &str, file: Option<&Stamp>, painter: Option<&Path>) -> Option<Arc<RenderImage>> {
     let bytes = if let Some(file) = file {
         let mut bytes = Vec::new();
         // It may have grown since then.
@@ -307,10 +308,11 @@ fn load(address: &str, file: Option<&Stamp>, drawings: &SvgRenderer) -> Option<A
         // The text with it has passed a limit already.
         DataUrl::process(address).ok()?.decode_to_vec().ok()?.0
     };
-    match image::guess_format(&bytes) {
-        Ok(format) => Some(Arc::new(RenderImage::new([Frame::new(still(&bytes, format)?)]))),
-        Err(_) => draw(std::str::from_utf8(&bytes).ok()?, drawings),
-    }
+    let image = match image::guess_format(&bytes) {
+        Ok(format) => still(&bytes, format)?,
+        Err(_) => draw(&bytes, painter?)?,
+    };
+    Some(Arc::new(RenderImage::new([Frame::new(image)])))
 }
 
 /// The first frame, as the graphics card wants it.
@@ -417,8 +419,6 @@ mod tests {
     #[case::wide(png(6000, 10), Some((3000, 5)))]
     #[case::high(png(10, 16_384), Some((5, 8192)))]
     #[case::more_pixels_than_memory(png(8001, 8000), None)]
-    #[case::drawing(br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"/>"#.to_vec(), Some((60, 40)))]
-    #[case::huge_drawing(br#"<svg xmlns="http://www.w3.org/2000/svg" width="80000" height="80000"/>"#.to_vec(), Some((2000, 2000)))]
     #[case::no_picture(b"text".to_vec(), None)]
     fn given_picture_when_loading_it_then_it_is_one_frame_of_a_size_that_the_window_can_keep(
         #[case] bytes: Vec<u8>,
@@ -430,7 +430,7 @@ mod tests {
         let file = stamp_of("a", dir.path(), dir.path());
 
         // When
-        let image = load("a", file.as_ref(), &SvgRenderer::new(Arc::new(())));
+        let image = load("a", file.as_ref(), None);
 
         // Then
         let size = image.as_ref().map(|image| (image.size(0).width.0, image.size(0).height.0));
@@ -438,7 +438,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::in_the_text("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", true)]
+    #[case::in_the_text(
+        "data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA////AA==",
+        true
+    )]
     #[case::web("https://example.com/a.png", false)]
     #[case::other_text("data:text/plain,a", false)]
     fn given_address_without_a_file_when_loading_it_then_only_the_text_itself_is_read(
@@ -446,10 +449,10 @@ mod tests {
         #[case] expected: bool,
     ) {
         // Given
-        let drawings = SvgRenderer::new(Arc::new(()));
+        let painter = None;
 
         // When
-        let image = load(address, None, &drawings);
+        let image = load(address, None, painter);
 
         // Then
         assert_eq!(image.is_some(), expected);

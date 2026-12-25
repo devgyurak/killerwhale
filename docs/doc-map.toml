@@ -258,7 +258,6 @@ code = [
     "crates/kw-core/src/explorer.rs",
     "crates/kw-core/src/languages.rs",
     "crates/kw-core/src/markdown.rs",
-    "crates/kw-core/src/svg.rs",
     "crates/kw-core/src/notes.rs",
     "crates/kw-app/src/files.rs",
     "crates/kw-host/src/tree.rs",

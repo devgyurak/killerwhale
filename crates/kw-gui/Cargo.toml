@@ -32,6 +32,7 @@ kw-core.workspace = true
 kw-ipc.workspace = true
 kw-lsp.workspace = true
 kw-term.workspace = true
+libc.workspace = true
 libghostty-vt.workspace = true
 log.workspace = true
 lsp-types.workspace = true

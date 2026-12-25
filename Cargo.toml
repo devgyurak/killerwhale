@@ -81,9 +81,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 markdown = "1.0"
 # What gpui-component reads HTML in Markdown with, to know how deep it is before that. Already built in.
 html5ever = "0.27"
-# These three are also built in by gpui: pictures inside of a text, and drawings before it gets them.
+# These two are also built in by gpui: pictures inside of a text, and drawings before it gets them.
 data-url = "0.3"
-roxmltree = "0.21"
 usvg = "0.49"
 markup5ever_rcdom = "0.3"
 rusqlite = { version = "0.44", features = ["bundled"] }

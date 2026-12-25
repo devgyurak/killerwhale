@@ -65,7 +65,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
-| `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in |
+| `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
 
 ## Workspace settings
 

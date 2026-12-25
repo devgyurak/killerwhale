@@ -10,6 +10,7 @@ use gpui::{Entity, MouseButton};
 use kw_app::api::{FileAnswer, FileAsk, FileState, Reply, Request, Seen};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
+use kw_gui::drawings::Painter;
 use kw_gui::editor::{FileView, Goal, Reading};
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
@@ -68,6 +69,7 @@ impl Shop {
             Request::Files { ask, .. } => answer(&root, ask).map(|answer| Ok(Reply::Files(answer))),
             _ => None,
         });
+        desk.cx.update(|cx| cx.set_global(Painter(env!("CARGO_BIN_EXE_killerwhale").into())));
         desk.opened("se_1");
         Self { desk, dir }
     }
@@ -555,17 +557,35 @@ fn given_open_preview_when_what_was_text_becomes_front_matter_then_its_levels_ar
 }
 
 /// The library would read the new end alone, where the line at its start begins front matter, and end the window.
-#[test]
-fn given_open_preview_that_ends_with_a_line_when_it_grows_then_it_is_read_from_its_beginning() {
+#[rstest]
+#[case::line("Words.\n\n---", "\n```\n---\n")]
+#[case::other_line("Words.\n\n+++", "\n```\n+++\n")]
+#[case::part_of_a_line("Words.\n\n--", "-\n```\n---\n")]
+#[case::nothing_yet("\n", "---\n```\n---\n")]
+fn given_open_preview_when_its_text_grows_then_it_is_read_from_its_beginning(#[case] old: &str, #[case] new: &str) {
     // Given
-    let mut shop = Shop::new(&[("README.md", "Words.\n\n---")]);
+    let mut shop = Shop::new(&[("README.md", old)]);
     let view = shop.open("README.md", None);
-    shop.wait_until_seen(&view, "Words.");
+    shop.read_as(&view, Reading::Preview);
 
     // When
     let deep = format!("{}a{}", "*a ".repeat(3_000), "*".repeat(3_000));
-    shop.others_write("README.md", &format!("Words.\n\n---\n```\n---\n{deep}\n"));
+    shop.others_write("README.md", &format!("{old}{new}{deep}\n"));
 
     // Then
     shop.wait_until_seen(&view, "*a *a");
+}
+
+#[test]
+fn given_text_with_a_drawing_when_opening_it_then_the_drawing_is_shown() {
+    // Given
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='40'><rect width='60' height='40' fill='#00c800'/></svg>";
+    let mut shop = Shop::new(&[("README.md", "![a](docs/a.svg)\n"), ("docs/a.svg", drawing)]);
+
+    // When
+    shop.open("README.md", None);
+    let reds = shop.wait_for_color(GREEN, [250, 0, 0]);
+
+    // Then
+    assert_eq!(reds, 0);
 }

@@ -73,12 +73,6 @@ pub async fn check(text: String) -> Result<Checked, SharedString> {
     checked.map_err(|obstacle: Obstacle| obstacle.to_string().into())
 }
 
-/// gpui-component reads only the end of a text that has grown, from the start of its last block. When that is a line of
-/// `---`, it is front matter there and nothing like it in the whole text, which is what has been checked.
-fn grows_behind_a_line(old: &str, new: &str) -> bool {
-    new.starts_with(old) && old.lines().any(|line| line.starts_with("---") || line.starts_with("+++"))
-}
-
 pub struct Preview {
     state: Entity<TextViewState>,
     text: String,
@@ -109,17 +103,21 @@ impl Preview {
 
     pub fn show(&mut self, checked: Checked, cx: &mut App) {
         self.places = checked.places;
-        self.state.update(cx, |state, _| {
+        let text = checked.text;
+        self.state.update(cx, |state, cx| {
             if self.kept.get().is_none() {
                 self.kept.set(Some(state.list_state().logical_scroll_top()));
             }
+            if text.starts_with(&self.text) {
+                // The library would read only the end of a text that has grown, and see something else in it than in the
+                // whole text, which is what has been checked. Nothing grows out of this one. It is as long, as the
+                // library reads short texts at once and shows the old text until a long one is read.
+                let other = if text.starts_with('x') { "y" } else { "x" };
+                state.set_text(&other.repeat(text.len()), cx);
+            }
+            state.set_text(&text, cx);
         });
-        if grows_behind_a_line(&self.text, &checked.text) {
-            self.state = cx.new(|cx| TextViewState::markdown(&checked.text, cx));
-        } else {
-            self.state.update(cx, |state, cx| state.set_text(&checked.text, cx));
-        }
-        self.text = checked.text;
+        self.text = text;
     }
 
     /// Goes to a place by its name. False when there is none.
