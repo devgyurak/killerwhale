@@ -27,8 +27,9 @@ impl CanonicalPath {
         &self.0
     }
 
+    /// What to call the folder, for a line of text.
     pub fn name(&self) -> Option<String> {
-        self.0.file_name().map(|name| name.to_string_lossy().into_owned())
+        self.0.file_name().map(|name| one_line(&name.to_string_lossy()))
     }
 
     /// Compares path components, not text: `/w/app-old` is not inside `/w/app`.
