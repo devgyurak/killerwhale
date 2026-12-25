@@ -202,14 +202,13 @@ impl Settings {
 
     fn take(&mut self, table: Option<&str>, items: &dyn TableLike, text: &str, problems: &mut Vec<Problem>) {
         for (name, item) in items.iter() {
-            if problems.len() == MOST_PROBLEMS {
-                return problems.push(Problem { line: None, why: "there is more that does not count".into() });
-            }
-            if problems.len() > MOST_PROBLEMS {
-                return;
-            }
             let at = items.key(name).and_then(|key| key.span()).or(item.span()).map(|span| span.start);
-            let mut wrong = |why: String| problems.push(Problem { line: line_of(text, at), why });
+            // To find a line takes long in a large file, so only the first ones are named.
+            let mut wrong = |why: String| match problems.len() {
+                0..MOST_PROBLEMS => problems.push(Problem { line: line_of(text, at), why }),
+                MOST_PROBLEMS => problems.push(Problem { line: None, why: "there is more that does not count".into() }),
+                _ => {}
+            };
             let full = table.map_or(name.to_owned(), |table| format!("{table}.{name}"));
             if table == Some(KEYS) {
                 match item.as_value().and_then(shortcuts) {
@@ -282,6 +281,9 @@ fn changed_keys<'a>(from: &'a Settings, to: &'a Settings) -> impl Iterator<Item 
 pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
     let (mark, text) = text.strip_prefix(BYTE_ORDER).map_or(("", text), |rest| (BYTE_ORDER, rest));
     let new = changed(text, from, to)?;
+    if from == to {
+        return Ok(format!("{mark}{text}"));
+    }
     let is_windows = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
     let new = if is_windows { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
     Ok(format!("{mark}{new}"))
@@ -322,6 +324,10 @@ fn without(text: String, table: Option<&str>, name: &str) -> Result<String, Prob
     let place = table.map_or(Some(document.as_item()), |table| document.get(table));
     let Some(items) = place.and_then(Item::as_table_like) else { return Ok(text) };
     let Some((key, item)) = items.get_key_value(name) else { return Ok(text) };
+    if !item.is_value() {
+        // Somebody has just made a table of it, which is not what nobody wants any more.
+        return Ok(text);
+    }
     let lines = || {
         let (key, item) = (key.span()?, item.span()?);
         let begin = text.get(..key.start)?.rfind('\n').map_or(0, |at| at + 1);
@@ -465,16 +471,44 @@ toggle-panel = []
         assert_eq!(new, expected);
     }
 
+    #[rstest]
+    #[case::table_instead_of_the_entry("[terminal]\nlarger = 1\n[terminal.theme]\nx = 1\n")]
+    #[case::several_of_them("[[terminal.theme]]\nx = 1\n")]
+    fn given_entry_that_became_a_table_when_nobody_wants_it_any_more_then_nothing_goes(#[case] text: &str) {
+        // Given
+        let from = Settings::read("terminal.theme = \"Nord\"\n").unwrap().0;
+
+        // When
+        let new = edited(text, &from, &Settings::default()).unwrap();
+
+        // Then
+        assert_eq!(new, text);
+    }
+
+    #[test]
+    fn given_lines_that_end_in_two_ways_when_nothing_changes_then_they_stay() {
+        // Given
+        let text = "# a\r\n# b\ntext_size = 130\r\n";
+        let same = Settings::read(text).unwrap().0;
+
+        // When
+        let new = edited(text, &same, &same).unwrap();
+
+        // Then
+        assert_eq!(new, text);
+    }
+
     #[test]
     fn given_file_that_is_something_else_when_reading_it_then_only_the_first_problems_are_named() {
         // Given
-        let text: String = (0..5000).map(|at| format!("entry{at} = 1\n")).collect();
+        let unknown: String = (0..5000).map(|at| format!("entry{at} = 1\n")).collect();
+        let text = format!("{unknown}text_size = 130\n[keys]\nzoom = \"f11\"\n");
 
         // When
-        let (_, problems) = Settings::read(&text).unwrap();
+        let (settings, problems) = Settings::read(&text).unwrap();
 
         // Then
-        assert_eq!(problems.len(), 21);
+        assert_eq!((settings.text, settings.keys.len(), problems.len()), (Some(130), 1, 21));
         assert_eq!(problems[20].to_string(), "there is more that does not count");
     }
 

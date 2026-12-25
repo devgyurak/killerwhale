@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
@@ -336,6 +336,7 @@ pub struct Shell {
     was_live: bool,
     focus: FocusHandle,
     pub(crate) modal_focus: FocusHandle,
+    pub(crate) modal_scroll: ScrollHandle,
     /// The button that does something was chosen with the keyboard, in a dialog where Enter alone does nothing.
     pub(crate) is_chosen: bool,
     /// Terminals that were cut off and started again, with the run that was cut off and the connection it was tried with.
@@ -504,6 +505,7 @@ impl Shell {
             was_live: false,
             focus,
             modal_focus: cx.focus_handle(),
+            modal_scroll: ScrollHandle::new(),
             is_chosen: false,
             brought_back: HashSet::new(),
             told: Told::default(),

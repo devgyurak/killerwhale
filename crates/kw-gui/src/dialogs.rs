@@ -47,12 +47,12 @@ use crate::welcome::Welcome;
 const MOST_FOUND: usize = 12;
 /// Height of a line of the palette.
 const ENTRY: f32 = 30.0;
-/// So long it takes to see that a dialog has appeared.
 /// Room above most dialogs.
 const ABOVE: f32 = 96.0;
 /// A list in a dialog, and all that a dialog has around it. Below the least of a list the whole dialog scrolls.
 const LIST: (f32, f32) = (420.0, 200.0);
 const LEAST_LIST: f32 = 120.0;
+/// So long it takes to see that a dialog has appeared.
 pub(crate) const NOTICED: Duration = Duration::from_millis(500);
 
 /// A line of text, and what happens when something is typed into it.
@@ -366,6 +366,7 @@ impl Shell {
     pub(crate) fn show(&mut self, modal: Modal, _: &Window, cx: &mut Context<Self>) -> u64 {
         self.modal = Some(modal);
         self.is_chosen = false;
+        self.modal_scroll = ScrollHandle::new();
         self.asked += 1;
         self.asked_at = cx.background_executor().now();
         cx.notify();
@@ -1107,7 +1108,14 @@ impl Shell {
                     return sheet.child(content);
                 }
                 let content = div().p(dp(if is_welcome { 28.0 } else { 18.0 })).child(content);
-                sheet.child(div().id("modal-content").min_h_0().overflow_y_scroll().child(content))
+                sheet.child(
+                    div()
+                        .id("modal-content")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.modal_scroll)
+                        .child(content),
+                )
             });
         Some(
             div()

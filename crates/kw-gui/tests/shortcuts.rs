@@ -5,7 +5,7 @@
 mod support;
 
 use gpui::MouseButton;
-use kw_app::api::{Reply, Request, SettingsView};
+use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView};
 use kw_core::settings::Settings;
 use kw_core::ui::EditStyle;
 use kw_gui::shell::{ShowKeys, TogglePanel};
@@ -48,6 +48,16 @@ fn is_asking(desk: &Desk) -> bool {
 fn wraps(desk: &mut Desk, wraps: bool) {
     desk.store.update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.edit.wraps = wraps, cx));
     desk.cx.run_until_parked();
+}
+
+/// Takes every change but that one.
+fn refuses_to_wrap(request: &Request) -> Option<Result<Reply, Failure>> {
+    let Request::ChangeSettings { from, to } = request else { return None };
+    if from.edit.wraps != to.edit.wraps {
+        return Some(Err(Failure::new(FailureKind::Unavailable, "it is read-only")));
+    }
+    let view = SettingsView { settings: (**to).clone(), is_readable: true, revision: 1, ..SettingsView::default() };
+    Some(Ok(Reply::Settings(Box::new(view))))
 }
 
 fn is_wrapped_again(request: &Request) -> bool {
@@ -158,6 +168,26 @@ fn given_no_keys_for_the_palette_when_using_the_menu_beside_the_agents_then_it_o
     // Then
     shot(&mut desk.cx, desk.window.into(), "more-palette");
     assert_eq!([with_keys, is_asking(&desk)], [false, true]);
+}
+
+#[test]
+fn given_change_that_is_refused_when_another_was_made_meanwhile_then_only_the_refused_one_goes_back() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.settle();
+    desk.answers(refuses_to_wrap);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_settings(|settings| settings.edit.wraps = false, cx);
+        store.change_settings(|settings| settings.text = Some(130), cx);
+    });
+    desk.settle();
+    desk.settle();
+
+    // Then
+    let now = desk.store.read_with(&desk.cx, |store, _| (store.settings.edit.wraps, store.settings.text));
+    assert_eq!((now, trouble(&desk).as_deref()), ((true, Some(130)), Some("it is read-only")));
 }
 
 #[test]
