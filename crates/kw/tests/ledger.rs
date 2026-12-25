@@ -41,8 +41,12 @@ fn world() -> World {
 }
 
 fn until_kept(world: &World, checkpoints: usize) {
+    until_kept_in(world, WEB, checkpoints);
+}
+
+fn until_kept_in(world: &World, place: &str, checkpoints: usize) {
     world.until("the files are kept", || {
-        let history: Value = serde_json::from_str(&world.kw(WEB, &["--json", "rewind"])).unwrap();
+        let history: Value = serde_json::from_str(&world.kw(place, &["--json", "rewind"])).unwrap();
         history["checkpoints"].as_array().unwrap().len() >= checkpoints
     });
 }
@@ -101,6 +105,29 @@ fn given_failed_check_after_an_edit_of_the_user_when_asking_then_it_does_not_cou
     // Then
     let score = world.kw("app", &["score"]);
     assert!(score.starts_with("Claude Code  1 work  never checked  never reviewed\n"), "{score}");
+}
+
+#[test]
+fn given_files_that_git_stores_in_another_form_when_checking_the_work_then_it_counts_for_the_agent() {
+    // Given
+    let world = world();
+    std::fs::write(world.path("app/.gitattributes"), "*.txt filter=lfs\n").unwrap();
+    world.git("app", &["add", ".gitattributes"]);
+    world.git("app", &["commit", "-qm", "large files"]);
+    world.git("app", &["config", "filter.lfs.clean", "tr a-z A-Z"]);
+    world.kw("app", &["check", "set", "true"]);
+    let terminal = world.id("app", &["agent", "start", "claude", "mend it"]);
+    until_kept_in(&world, "app", 1);
+    std::fs::write(world.path("go-1"), "large\n").unwrap();
+    world.until_shown(&terminal, "finished 1");
+    until_kept_in(&world, "app", 2);
+    until_told(&world, "score", "Claude Code  1 work  never checked  never reviewed");
+
+    // When
+    world.run("app", &["check", "run"]);
+
+    // Then
+    until_told(&world, "score", "Claude Code  1 work  1 of 1 passed (100%)  never reviewed");
 }
 
 #[test]

@@ -100,6 +100,8 @@ pub enum Record {
         text: String,
     },
     Spent(Spend),
+    /// What follows is from another file, such as that of a subagent, which has requests of its own.
+    Opened,
 }
 
 /// Reads the records of one conversation in their order.
@@ -565,7 +567,7 @@ mod tests {
         let words = |record| match record {
             Record::Asked(text) => Some(format!("asked {text}")),
             Record::Said { text, .. } => Some(format!("said {text}")),
-            Record::Spent(_) => None,
+            Record::Spent(_) | Record::Opened => None,
         };
         read(kind, records).into_iter().filter_map(words).collect()
     }

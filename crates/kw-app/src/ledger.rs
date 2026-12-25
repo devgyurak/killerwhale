@@ -1,6 +1,6 @@
 //! Keeps what the work of agents has cost and how it went, also when their worktrees are gone.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::Agent;
@@ -40,6 +40,10 @@ pub struct Ledger {
     watched: Mutex<BTreeMap<AgentId, Agent>>,
     /// Until when the conversations of each were read.
     reads: Mutex<BTreeMap<AgentId, Millis>>,
+    /// Conversations that agents have left since they were read.
+    left: Mutex<BTreeMap<AgentId, Vec<String>>>,
+    /// What conversations were like in which an agent had nothing of its own.
+    empty: Mutex<HashMap<(AgentId, String), u64>>,
 }
 
 fn unsaved(e: impl ToString) -> Failure {
@@ -52,7 +56,14 @@ impl Ledger {
         let entries = store.load(KIND).unwrap_or_default();
         let entries = entries.iter().filter_map(|(_, json)| serde_json::from_str::<Entry>(json).ok());
         let entries = entries.map(|entry| (entry.agent.clone(), entry)).collect();
-        Self { store, entries: Mutex::new(entries), watched: Mutex::default(), reads: Mutex::default() }
+        Self {
+            store,
+            entries: Mutex::new(entries),
+            watched: Mutex::default(),
+            reads: Mutex::default(),
+            left: Mutex::default(),
+            empty: Mutex::default(),
+        }
     }
 
     fn entries(&self) -> MutexGuard<'_, BTreeMap<AgentId, Entry>> {
@@ -68,6 +79,7 @@ impl Ledger {
         let gone = gone.map(|agent| Agent { ended_at: agent.ended_at.or(Some(now)), ..agent });
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         reads.retain(|id, _| watched.contains_key(id));
+        self.empty().retain(|(id, _), _| watched.contains_key(id));
         let is_due = |agent: &Agent| {
             let read = reads.get(&agent.id).copied().unwrap_or_default();
             let turned = agent.ended_at.unwrap_or(agent.status.since).max(agent.started_at);
@@ -119,13 +131,29 @@ impl Ledger {
     /// Notes that an agent does not have to be read again before it does something.
     pub fn was_read(&self, agent: &AgentId, now: Millis) {
         self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(agent.clone(), now);
+        self.all_left().remove(agent);
     }
 
-    /// The conversations to read for an agent: also the one it has left since the last time.
+    /// An agent goes on in another conversation than this one, which has to be read once more.
+    pub fn left(&self, agent: AgentId, conversation: String) {
+        self.all_left().entry(agent).or_default().push(conversation);
+    }
+
+    fn all_left(&self) -> MutexGuard<'_, BTreeMap<AgentId, Vec<String>>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn empty(&self) -> MutexGuard<'_, HashMap<(AgentId, String), u64>> {
+        self.empty.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The conversations to read for an agent, the one it is in as the last one. A copy comes after what it is made from.
     pub fn conversations(&self, agent: &Agent) -> Vec<String> {
         let last = self.entries().get(&agent.id).and_then(|entry| Some(entry.talks.last()?.conversation.clone()));
-        let last = last.filter(|last| Some(last) != agent.conversation.as_ref());
-        last.into_iter().chain(agent.conversation.clone()).collect()
+        let left = self.all_left().get(&agent.id).cloned().unwrap_or_default();
+        let mut known = HashSet::new();
+        let before = last.into_iter().chain(left).filter(|own| Some(own) != agent.conversation.as_ref());
+        before.filter(|own| known.insert(own.clone())).chain(agent.conversation.clone()).collect()
     }
 
     /// Which part of a conversation is this agent's own.
@@ -134,8 +162,9 @@ impl Ledger {
     }
 
     pub fn has_seen(&self, agent: &AgentId, conversation: &str, seen: u64) -> bool {
+        let is_empty = self.empty().get(&(agent.clone(), conversation.to_owned())) == Some(&seen);
         let entries = self.entries();
-        entries.get(agent).and_then(|entry| entry.talk(conversation)).is_some_and(|talk| talk.seen == seen)
+        is_empty || entries.get(agent).and_then(|entry| entry.talk(conversation)).is_some_and(|talk| talk.seen == seen)
     }
 
     /// The worktree an agent was in when something was noted for the last time.
@@ -146,6 +175,7 @@ impl Ledger {
 
     pub fn note(&self, agent: &Agent, place: &Place, talk: Talk) -> Result<bool, Failure> {
         if talk.parts.is_empty() && self.entries().get(&agent.id).is_none_or(|entry| entry.talks.is_empty()) {
+            self.empty().insert((agent.id.clone(), talk.conversation), talk.seen);
             return Ok(false);
         }
         self.change(agent, place, |entry| entry.set_talk(talk))

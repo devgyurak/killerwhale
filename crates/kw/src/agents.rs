@@ -4,12 +4,11 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
-use kw_agents::{HookState, Hooks, LoginShell, Programs};
+use kw_agents::{HookState, Hooks, LoginShell, Programs, Theirs};
 use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
@@ -420,7 +419,7 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
             let installed =
-                Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: OnceLock::default() }
+                Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
                     .installed();
             installed.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect()
         }

@@ -5,9 +5,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 
-use kw_agents::{LoginShell, Programs, user_status_line};
+use kw_agents::{LoginShell, Programs, Theirs, user_status_line};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::AgentKind;
 use rstest::rstest;
@@ -49,7 +48,7 @@ impl Home {
 
     fn programs(&self, shell: &str) -> Programs {
         let shell = LoginShell::new(Some(shell.into()), self.path(""));
-        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: OnceLock::default() }
+        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: Theirs::default() }
     }
 }
 

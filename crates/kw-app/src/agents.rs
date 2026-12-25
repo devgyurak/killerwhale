@@ -178,6 +178,8 @@ pub struct Agents {
     /// How many looks have begun.
     scans: AtomicU64,
     arrivals: Arrivals,
+    /// Conversations that agents have left.
+    left: Mutex<Vec<(AgentId, String)>>,
 }
 
 /// Lets the events of one process through in the order they came. The first one may wait for git, and would otherwise be
@@ -447,6 +449,7 @@ impl Agents {
             scanning: Mutex::new(()),
             scans: AtomicU64::new(0),
             arrivals: Arrivals::default(),
+            left: Mutex::default(),
         })
     }
 
@@ -491,7 +494,9 @@ impl Agents {
         let mut changed = false;
         let moved = report.conversation.is_some() && agent.conversation != report.conversation;
         if moved {
-            agent.conversation = report.conversation;
+            let before = std::mem::replace(&mut agent.conversation, report.conversation);
+            let id = agent.id.clone();
+            lock(&self.left).extend(before.map(|before| (id, before)));
             changed = true;
         }
         if report.task.is_some() {
@@ -517,6 +522,11 @@ impl Agents {
         if changed {
             self.changes.announce();
         }
+    }
+
+    /// Conversations that agents have left since the last time somebody asked.
+    pub fn take_left(&self) -> Vec<(AgentId, String)> {
+        std::mem::take(&mut *lock(&self.left))
     }
 
     fn is_known(&self, pid: u32) -> bool {
