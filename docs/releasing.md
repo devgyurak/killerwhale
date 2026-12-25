@@ -7,7 +7,7 @@ A tag on `main` publishes a release, once all tests have passed. How the package
 git tag v0.2.0 origin/main && git push origin v0.2.0
 ```
 
-The tag has to be the version, on a commit that was itself pushed or merged to `main`. One like `v0.2.0-rc.1` is published as a version to try. The workflow `release` can also be started by hand: then the packages are only attached to its run.
+The tag has to be the version, on a commit that `main` itself was at. After a merge that is the merge, not a commit of the branch that came with it. One like `v0.2.0-rc.1` is published as a version to try. The workflow `release` can also be started by hand: then the packages are only attached to its run.
 
 Every package for macOS is signed and approved by Apple (notarized). That needs these secrets in the settings of the repository, under Secrets and variables, Actions. Without them there is no release.
 

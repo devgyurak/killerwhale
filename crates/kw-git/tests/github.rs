@@ -40,7 +40,10 @@ impl Place {
     }
 
     fn github(&self) -> GitHub {
-        let path = format!("{}:/usr/bin:/bin", self.path("tools").display());
+        Self::found_in(&format!("{}:/usr/bin:/bin", self.path("tools").display()))
+    }
+
+    fn found_in(path: &str) -> GitHub {
         let variables: Vec<(OsString, OsString)> =
             vec![("PATH".into(), path.into()), ("GIT_DIR".into(), "/elsewhere".into())];
         GitHub::new(move || Ok(variables.clone()))
@@ -189,11 +192,12 @@ fn given_rate_limit_when_asking_again_then_github_is_left_alone() {
 #[test]
 fn given_no_gh_when_asking_then_that_is_told() {
     // Given
-    let place = place("");
-    std::fs::remove_file(place.path("tools/gh")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    // Not where the system has its programs: whoever runs the tests may have `gh` there.
+    let github = Place::found_in(folder.path().to_str().unwrap());
 
     // When
-    let result = place.github().of_branch(&forge(), &forge(), "fix", None);
+    let result = github.of_branch(&forge(), &forge(), "fix", None);
 
     // Then
     assert_eq!(result, Err(PullError::Missing));
