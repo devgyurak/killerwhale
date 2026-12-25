@@ -2,6 +2,7 @@
 //! `src/main/ai-vault` and `src/main/native-chat`. Only read, never changed.
 
 use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,16 @@ fn below(folder: &Path, depth: usize, is_it: &dyn Fn(&Path) -> bool) -> Option<P
     here.or_else(|| all.iter().filter(|_| depth > 0).find_map(|path| below(path, depth - 1, is_it)))
 }
 
+/// Subagents of a workflow are in folders of their own.
+fn lines_below(folder: &Path, depth: usize) -> Vec<PathBuf> {
+    let deeper = |path: PathBuf| match path.is_dir() {
+        true if depth > 0 => lines_below(&path, depth - 1),
+        false if extension_is(&path, "jsonl") => vec![path],
+        _ => Vec::new(),
+    };
+    entries(folder).flat_map(deeper).collect()
+}
+
 /// Is this id in the first lines?
 fn names(path: &Path, id: &str) -> bool {
     let mut start = Vec::new();
@@ -74,8 +85,8 @@ impl Folders<'_> {
                 let projects = self.own("CLAUDE_CONFIG_DIR", ".claude").join("projects");
                 let main = in_each(projects, line.into());
                 let own = main.iter().map(|main| main.with_extension("").join("subagents"));
-                let own: Vec<_> = own.flat_map(|folder| entries(&folder)).collect();
-                return main.into_iter().chain(own.into_iter().filter(|path| extension_is(path, "jsonl"))).collect();
+                let own: Vec<_> = own.flat_map(|folder| lines_below(&folder, 3)).collect();
+                return main.into_iter().chain(own).collect();
             }
             AgentKind::Codex => {
                 let folder = self.own("CODEX_HOME", ".codex");
@@ -209,6 +220,34 @@ fn read_database(path: &Path, id: &str, reader: &mut Reader, each: Each<'_>) -> 
     Ok(found)
 }
 
+fn all_files(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Vec<PathBuf> {
+    // Pi calls a conversation by its file.
+    let own = Path::new(id);
+    if kind == AgentKind::Pi && own.is_absolute() && extension_is(own, "jsonl") && own.is_file() {
+        return vec![own.to_path_buf()];
+    }
+    if is_name(id) { folders.files(kind, id) } else { Vec::new() }
+}
+
+/// Changes when something is written. None when nothing is there.
+pub(crate) fn state(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Option<u64> {
+    let files = if kind == AgentKind::Opencode {
+        // New messages are beside the database at first.
+        let beside = |path: &PathBuf| [path.clone(), path.with_extension("db-wal")];
+        folders.databases().iter().flat_map(beside).collect()
+    } else {
+        all_files(folders, kind, id)
+    };
+    let mut hasher = DefaultHasher::new();
+    let mut found = false;
+    for path in files {
+        let Ok(file) = path.metadata() else { continue };
+        found = true;
+        (path, file.len(), file.modified().ok()).hash(&mut hasher);
+    }
+    found.then(|| hasher.finish())
+}
+
 /// Tells everything that is known about a conversation, in its order. `whole` is with what its subagents have used. False
 /// when nothing was found.
 pub(crate) fn read(
@@ -218,13 +257,10 @@ pub(crate) fn read(
     whole: bool,
     each: Each<'_>,
 ) -> Result<bool, String> {
-    // Pi calls a conversation by its file.
-    let own = Path::new(id);
-    let is_file = kind == AgentKind::Pi && own.is_absolute() && extension_is(own, "jsonl") && own.is_file();
-    if !is_file && !is_name(id) {
-        return Ok(false);
-    }
     if kind == AgentKind::Opencode {
+        if !is_name(id) {
+            return Ok(false);
+        }
         for path in folders.databases() {
             let found = read_database(&path, id, &mut Reader::new(kind), each);
             if found.map_err(|e| format!("cannot read the database of {}: {e}", kind.label()))? {
@@ -233,8 +269,11 @@ pub(crate) fn read(
         }
         return Ok(false);
     }
-    let files = if is_file { vec![own.to_path_buf()] } else { folders.files(kind, id) };
-    for path in files.iter().take(if whole { usize::MAX } else { 1 }) {
+    let files = all_files(folders, kind, id);
+    for (at, path) in files.iter().take(if whole { usize::MAX } else { 1 }).enumerate() {
+        if at > 0 {
+            each(Record::Opened);
+        }
         let mut reader = Reader::new(kind);
         let result = match extension_is(path, "json") {
             true => read_whole(path, &mut reader, each),
@@ -332,7 +371,8 @@ mod tests {
         let whole = asked(home.path(), AgentKind::Claude, "talk-1", true);
 
         // Then
-        assert_eq!((alone, whole.len()), (vec![Record::Asked("mend it".into())], 2));
+        assert_eq!(alone, [Record::Asked("mend it".into())]);
+        assert_eq!((whole.len(), &whole[1]), (3, &Record::Opened));
     }
 
     #[test]
@@ -378,11 +418,13 @@ mod tests {
         // Then
         let tokens = kw_core::transcript::Tokens { input: 1, cached: 3, output: 2, ..Default::default() };
         let spend = kw_core::transcript::Spend {
+            turn: None,
             key: Some("m2".into()),
             at: Some(2),
             model: Some("m".into()),
             tokens,
             micros: Some(500_000),
+            mode: kw_core::transcript::Mode::Usual,
         };
         let said = Record::Said { id: None, text: "done".into() };
         assert_eq!(records, [Record::Asked("mend it".into()), said, Record::Spent(spend)]);

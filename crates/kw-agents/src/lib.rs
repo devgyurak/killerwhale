@@ -12,6 +12,6 @@ mod transcripts;
 mod usage;
 
 pub use hooks::{HookError, HookState, Hooks};
-pub use programs::Programs;
+pub use programs::{Programs, Theirs};
 pub use shell::LoginShell;
 pub use status_line::user_status_line;

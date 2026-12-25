@@ -10,6 +10,7 @@ use kw_app::ports::{Checkpoints, GitError};
 use kw_core::checkpoint::{MOST_CLOSED, Saved};
 use kw_core::evidence::Changed;
 use kw_core::path::{CanonicalPath, FileName};
+use kw_core::source_control::parse_line_counts;
 
 use crate::converted::records;
 use crate::rehearsal::{failed, has_git, large_among, left_out, name_status};
@@ -215,6 +216,16 @@ impl Checkpoints for SystemGit {
         let call = aside.call(Path::new("no-index"), &[], &compare);
         let call = call.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[0].join("objects"));
         self.ok(call).map(|names| name_status(&names))
+    }
+
+    fn lines(&self, worktree: &CanonicalPath, stores: [&Path; 2], from: &str, to: &str) -> Result<u32, GitError> {
+        let aside = Aside { git: self, worktree: worktree.as_path(), store: stores[1] };
+        let count =
+            ["diff-tree", "-r", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", "-z", from, to, "--"];
+        let call = aside.call(Path::new("no-index"), &[], &count);
+        let counts = self.ok(call.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", stores[0].join("objects")))?;
+        let lines = parse_line_counts(&counts).into_values();
+        Ok(lines.fold(0, |sum: u32, count| sum.saturating_add(count.added).saturating_add(count.removed)))
     }
 
     fn discard(&self, folder: &Path) -> Result<(), GitError> {

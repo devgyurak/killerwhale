@@ -9,6 +9,7 @@ mod computer;
 mod conflicts;
 mod daemon;
 mod hook;
+mod ledger;
 mod rewind;
 mod select;
 mod team;
@@ -104,6 +105,22 @@ enum Command {
     MergeOrder {
         /// Defaults to the project of the current folder.
         project: Option<String>,
+    },
+    /// Show what the work of agents has cost, by worktree and by task of a run.
+    ///
+    /// The sums are what the tokens cost at the prices of the API. On a plan nobody has to pay that.
+    Cost {
+        /// Defaults to the project of the current folder.
+        project: Option<String>,
+        #[arg(long, conflicts_with = "project")]
+        all: bool,
+    },
+    /// Show how the agents did in a project: first checks that have passed, and how much was changed after a review.
+    Score {
+        /// Defaults to the project of the current folder.
+        project: Option<String>,
+        #[arg(long, conflicts_with = "project")]
+        all: bool,
     },
     /// Show what has changed class by class: members, and relations between classes.
     Classes {
@@ -872,6 +889,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Conflicts { worktree, all, watch } => app.conflicts(worktree.as_deref(), all, watch)?,
         Command::MergeOrder { project } => app.merge_order(project.as_deref())?,
+        Command::Cost { project, all } => app.cost(project.as_deref(), all)?,
+        Command::Score { project, all } => app.score(project.as_deref(), all)?,
         Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {

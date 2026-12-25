@@ -122,6 +122,8 @@ pub const COMMANDS: &[&str] = &[
     "rewind",
     "conflicts",
     "merge-order",
+    "cost",
+    "score",
     "read-classes",
     "hooks",
     "hook",

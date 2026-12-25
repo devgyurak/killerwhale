@@ -110,6 +110,25 @@ fn given_turn_that_edited_made_and_deleted_files_when_going_back_then_all_are_as
 }
 
 #[test]
+fn given_turn_that_changed_lines_in_a_subfolder_when_counting_then_those_of_before_do_not_count() {
+    // Given
+    let world = World::new();
+    write(&world.web("mine.txt"), "1\n2\n3\n");
+    let before = world.save(0);
+    write(&world.web("a.txt"), "theirs\nmore\n");
+    std::fs::remove_file(world.web("b.txt")).unwrap();
+    write(&world.web("image.bin"), "\0\n\n");
+    let after = world.save(1);
+
+    // When
+    let stores = [world.stores[0].as_path(), world.stores[1].as_path()];
+    let lines = git_adapter().lines(&world.place(), stores, &before.tree, &after.tree).unwrap();
+
+    // Then
+    assert_eq!(lines, 4);
+}
+
+#[test]
 fn given_commit_made_in_a_turn_when_going_back_then_the_files_go_and_the_commit_stays() {
     // Given
     let world = World::new();

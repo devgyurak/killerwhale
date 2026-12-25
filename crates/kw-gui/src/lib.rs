@@ -9,6 +9,7 @@ pub mod changes;
 pub mod checks;
 pub mod classes;
 pub mod commands;
+mod costs;
 pub mod dialogs;
 pub mod editor;
 pub mod emulator;

@@ -28,6 +28,7 @@ use crate::assets::{icon, icon_of};
 use crate::changes::describe_discard;
 use crate::checks::CheckForm;
 use crate::commands::{COMMANDS, Switches};
+use crate::costs::Costs;
 use crate::editor::{Goal, title};
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
 use crate::handover::HandoverForm;
@@ -102,6 +103,7 @@ pub(crate) enum Modal {
         scroll: ScrollHandle,
     },
     Archives,
+    Costs(Box<Costs>),
     /// How terminals look, and how they did before.
     Look {
         form: LookForm,
@@ -206,7 +208,7 @@ impl Modal {
             Self::Unsaved { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
-            Self::Palette { .. } | Self::Archives | Self::Look { .. } => true,
+            Self::Palette { .. } | Self::Archives | Self::Costs(_) | Self::Look { .. } => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -743,7 +745,7 @@ impl Shell {
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
-            Some(Modal::Archives) | None => {}
+            Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
 
@@ -978,6 +980,7 @@ impl Shell {
                 self.palette_list(query, entries, found, *at, scroll, cx)
             }
             Modal::Archives => self.archives_list(cx),
+            Modal::Costs(open) => self.costs_sheet(open, cx),
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
             Modal::Computer(open) => self.permissions_sheet(open, cx),

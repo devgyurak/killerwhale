@@ -4,6 +4,7 @@ mod checks;
 mod comebacks;
 mod conflicts;
 mod handover;
+mod ledger;
 mod rewind;
 
 use std::cell::Cell;
@@ -34,6 +35,7 @@ use crate::changes::Changes;
 use crate::checks::Checks;
 use crate::comebacks::Comebacks;
 use crate::files::{self as work_files, WorkFiles};
+use crate::ledger::Ledger;
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
@@ -78,6 +80,7 @@ pub struct Parts {
     pub checks: Checks,
     pub rewinds: Rewinds,
     pub comebacks: Comebacks,
+    pub ledger: Ledger,
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
@@ -101,6 +104,7 @@ pub struct Engine {
     checks: Checks,
     rewinds: Rewinds,
     comebacks: Comebacks,
+    ledger: Ledger,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
@@ -156,6 +160,7 @@ impl Engine {
             checks,
             rewinds,
             comebacks,
+            ledger,
             programs,
             computer,
             changes,
@@ -179,6 +184,7 @@ impl Engine {
             checks,
             rewinds,
             comebacks,
+            ledger,
             programs,
             computer,
             changes,
@@ -312,6 +318,8 @@ impl Engine {
             awake: self.awake.state(),
             comebacks: self.comebacks.all(),
             has_comebacks: self.comebacks.is_on(),
+            costs: self.ledger.worktrees(&view.workspaces.iter().map(|w| w.id.clone()).collect()),
+            task_costs: self.ledger.tasks(&self.teams.board()),
             conflicts: self.radar.findings(),
             radar: self.radar.mode(),
             checks: self.checks.cards(),
@@ -1071,8 +1079,11 @@ impl Engine {
                 Reply::Done
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
-            Request::PromptAgent { agent, text, unsure } => {
+            Request::PromptAgent { agent, text, unsure, is_review } => {
                 self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
+                if is_review {
+                    self.note_review(&agent);
+                }
                 Reply::Done
             }
             Request::SeeAgent { agent } => {
@@ -1093,6 +1104,7 @@ impl Engine {
                 self.sessions.agents().status_line(&status);
                 Reply::Done
             }
+            Request::ShowLedger { project } => Reply::Ledger(self.show_ledger(project.as_ref())),
             Request::RefreshLimits => {
                 self.refresh_limits()?;
                 Reply::Done

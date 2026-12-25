@@ -261,11 +261,12 @@ fn given_worker_whose_agent_is_exchanged_when_looking_meanwhile_then_the_next_on
     s.scan();
     s.teams.observe(&s.sessions);
     let between = s.state();
+    s.at(MINUTE / 60);
     s.teams.handed_over(&s.terminal, kind).unwrap();
     drop(held);
     s.teams.observe(&s.sessions);
     let before_it_is_found = s.state();
-    s.at(MINUTE / 60);
+    s.at(MINUTE / 30);
     s.processes.run(AGENT + 1, LEADER, LEADER, program, "/w/app");
     s.scan();
     s.says_as(kind, AGENT + 1, "UserPromptSubmit");
@@ -274,6 +275,9 @@ fn given_worker_whose_agent_is_exchanged_when_looking_meanwhile_then_the_next_on
     // Then
     assert_eq!(between, (WorkerState::Working, false, TaskState::Running));
     assert_eq!(before_it_is_found, (WorkerState::Starting, false, TaskState::Running));
+    // What the first one has used was for the task, too.
+    let began: Vec<_> = s.teams.board().workers().map(|worker| worker.started_at).collect();
+    assert_eq!(began, [0]);
     assert_eq!(s.state(), (WorkerState::Working, false, TaskState::Running));
 }
 

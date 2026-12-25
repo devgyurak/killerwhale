@@ -86,6 +86,8 @@ impl Engine {
         self.changes.announce();
         let result = self.run_check(&job);
         self.checks.end(&job.workspace, result);
+        // Before the agent does more. When its turn is not noted yet, it is looked at again.
+        self.note_checks();
         self.changes.announce();
         true
     }

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kw_agents::{LoginShell, Programs};
+use kw_agents::{LoginShell, Programs, Theirs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
@@ -18,6 +18,7 @@ use kw_app::checks::Checks;
 use kw_app::comebacks::Comebacks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
+use kw_app::ledger::Ledger;
 use kw_app::radar::Radar;
 use kw_app::rewinds::Rewinds;
 use kw_app::sessions::{SessionPorts, Sessions};
@@ -106,10 +107,15 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let radar = Radar::open(git.clone(), store.clone());
     let checks = Checks::open(git.clone(), store.clone());
     let comebacks = Comebacks::open(store.clone());
+    let ledger = Ledger::open(store.clone());
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
-    let programs =
-        Arc::new(Programs { cli: std::env::current_exe()?, home: home.to_path_buf(), shell: LoginShell::of_user() });
+    let programs = Arc::new(Programs {
+        cli: std::env::current_exe()?,
+        home: home.to_path_buf(),
+        shell: LoginShell::of_user(),
+        theirs: Theirs::default(),
+    });
     let ports = Ports {
         store,
         git: git.clone(),
@@ -137,6 +143,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         checks,
         rewinds,
         comebacks,
+        ledger,
         programs,
         computer,
         changes,
@@ -237,6 +244,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
         loop {
             turning.follow_turns(since);
             std::thread::sleep(TURN_INTERVAL);
+        }
+    });
+    let counting = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            counting.follow_costs();
+            std::thread::sleep(LOOK_INTERVAL);
         }
     });
     let merging = engine.clone();

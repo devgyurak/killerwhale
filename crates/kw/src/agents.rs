@@ -8,7 +8,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use clap::{Subcommand, ValueEnum};
-use kw_agents::{HookState, Hooks, LoginShell, Programs};
+use kw_agents::{HookState, Hooks, LoginShell, Programs, Theirs};
 use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{Activity, Agent, AgentKind, Need, Outcome};
@@ -87,6 +87,9 @@ pub enum AgentCommand {
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]
         unsure: bool,
+        /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
+        #[arg(long)]
+        review: bool,
         /// Wait until the agent is done with it or needs you.
         #[arg(long)]
         wait: bool,
@@ -285,13 +288,13 @@ impl App {
                 self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
             }
-            AgentCommand::Send { agent, text, unsure, wait, timeout } => {
+            AgentCommand::Send { agent, text, unsure, review, wait, timeout } => {
                 let agent = self.agent_named(&agent)?;
                 let text = piped(text.or_else(|| Some("-".into())))?.unwrap_or_default();
                 if text.trim().is_empty() {
                     return Err("nothing to send: the text is empty".into());
                 }
-                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure })?;
+                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: review })?;
                 if wait {
                     return self.await_agent(Awaited::Agent(agent.id, Some(agent.status.since)), timeout);
                 }
@@ -415,7 +418,9 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
-            let installed = Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user() }.installed();
+            let installed =
+                Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
+                    .installed();
             installed.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect()
         }
         None => Hooks::SUPPORTED.to_vec(),

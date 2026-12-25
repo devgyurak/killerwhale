@@ -286,6 +286,8 @@ pub trait Checkpoints: Send + Sync {
         from: &str,
         to: &str,
     ) -> Result<Vec<Changed>, GitError>;
+    /// How many lines were added or deleted between two trees.
+    fn lines(&self, worktree: &CanonicalPath, stores: [&Path; 2], from: &str, to: &str) -> Result<u32, GitError>;
     /// Deletes a folder with files that were kept. One that is not there is as good.
     fn discard(&self, folder: &Path) -> Result<(), GitError>;
     /// Makes the files as they were `then`. Refuses when they are not as in `now`, or when something would be lost that is
@@ -639,6 +641,8 @@ pub trait AgentPrograms: Send + Sync {
         whole: bool,
         each: &mut dyn FnMut(Record),
     ) -> Result<bool, String>;
+    /// Something that is different after a conversation has got longer, without reading it. None when nothing was found.
+    fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String>;
 }
