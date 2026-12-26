@@ -23,6 +23,8 @@ const WORKSPACE: &str = "workspace";
 const ARCHIVE: &str = "archive";
 /// How many numbered names to try on a collision. Same as Orca worktree-remote.ts.
 const NAME_ATTEMPTS: u32 = 100;
+/// How often worktrees are listed when the repository changes meanwhile. One that never rests has to be shown, too.
+const LOOKS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
@@ -425,7 +427,26 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Git names the worktrees, and only then can one look which folder is where. A worktree that is moved in between, with
+    /// another one put in its place, would hand its id to that one.
     fn scan(&self, project: &Project) -> Result<Vec<Workspace>, WorkspaceError> {
+        let stamp = || self.ports.git.stamp(&project.root);
+        let mut before = stamp();
+        let mut seen = self.look(project)?;
+        for _ in 1..LOOKS {
+            let now = stamp();
+            if now == before {
+                break;
+            }
+            before = now;
+            seen = self.look(project)?;
+        }
+        let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
+        let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
+        Ok(project::reconcile(&project.id, known, seen, self.ports.clock.now(), fresh))
+    }
+
+    fn look(&self, project: &Project) -> Result<Vec<SeenWorktree>, WorkspaceError> {
         let listed = match project.kind {
             ProjectKind::Git => self.ports.git.worktrees(&project.root)?,
             ProjectKind::Folder => {
@@ -456,9 +477,7 @@ impl Workspaces {
             let identity = if listed.prunable { None } else { self.ports.files.identity(path.as_path()) };
             seen.push(SeenWorktree { path, listed, is_main: index == 0, ignores_case, identity });
         }
-        let known = self.workspaces.iter().filter(|w| w.project == project.id).cloned().collect();
-        let fresh = || WorkspaceId::new(format!("{}_{}", WorkspaceId::PREFIX, self.ports.ids.fresh()));
-        Ok(project::reconcile(&project.id, known, seen, self.ports.clock.now(), fresh))
+        Ok(seen)
     }
 
     /// The workspace a folder belongs to. The same rule applies to roots, subfolders and subfolders of linked worktrees.

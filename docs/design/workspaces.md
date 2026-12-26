@@ -27,6 +27,7 @@ A folder that is a worktree of a known repository belongs to that repository, al
 - When git says that a folder belongs to a worktree of a known project that is not listed, the project is read again before the folder gets an owner. The same happens when the folder of a deleted worktree was made again as an ordinary part of the repository around it, also when the worktree belonged to another project.
 - A worktree that has the place of one that was moved is told apart by its folder, so it does not get the id of the other.
 - While a window is open, the daemon also reads the few files of each repository that name its worktrees and their branches every two seconds, without running git, and lists the worktrees again when one of them has changed. <!-- sync: crates/kw-git/src/stamp.rs::stamp -->
+- When those files change while the worktrees are listed, they are listed again, up to three times: a worktree could have been moved meanwhile, and what took its place would get its id. <!-- sync: crates/kw-app/src/workspaces.rs::LOOKS -->
 - "Refresh" in the menu of a project does that at once.
 
 ## Removal
