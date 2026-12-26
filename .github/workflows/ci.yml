@@ -54,7 +54,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    # GitHub often has no Mac with Apple silicon free, so these are from Namespace.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'namespace-profile-killerwhale' || matrix.os }}
     timeout-minutes: 45
     env:
       # Whole debug information makes the linker need more memory than the computer has.
