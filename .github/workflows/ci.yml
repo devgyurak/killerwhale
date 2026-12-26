@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "release/*"]
   # Before a release.
   workflow_call:
 

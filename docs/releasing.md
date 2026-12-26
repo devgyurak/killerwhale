@@ -1,10 +1,21 @@
 # Releases
 
-A pull request from `develop` brings a version to `main`, and a tag there publishes it: packages for macOS and Linux, and the site. How the packages are made: [packages](design/packages.md).
+The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site. How the packages are made: [packages](design/packages.md).
 
 ## Steps
 
-1. Get the version ready on `develop`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it.
+1. Get the version ready on `release/v0.2.0`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it. Then bring it to `develop`:
+
+   ```bash
+   gh pr create --base develop --head release/v0.2.0 --title "Version 0.2.0" --body "Everything for 0.2.0"
+   ```
+
+   Wait until all checks on its page are green. GitHub does not wait by itself. Then merge:
+
+   ```bash
+   gh pr merge release/v0.2.0 --merge
+   ```
+
 2. Open the pull request of the release:
 
    ```bash
@@ -28,6 +39,16 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
 - The workflow can also be started by hand. Then the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
+
+## The branch of the next version
+
+Make it from `develop` once the last version is there:
+
+```bash
+git fetch origin && git push origin origin/develop:refs/heads/release/v0.3.0
+```
+
+This is the only push such a branch ever gets, and it brings no commit that is not on `develop` already. Then name the new branch in [AGENTS.md](../AGENTS.md), under Commits, by the first pull request into it. A branch of this name cannot be deleted while the rule of the repository covers it.
 
 ## When a job fails
 
