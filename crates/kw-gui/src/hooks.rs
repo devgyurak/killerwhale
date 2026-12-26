@@ -171,7 +171,7 @@ impl Shell {
 
     /// What somebody new should know about the settings of their agents. None when nothing is added to them.
     pub(crate) fn hooks_note(&self, kind: Option<AgentKind>, cx: &Context<Self>) -> Option<Div> {
-        let is_automatic = self.store.read(cx).settings.agents.adds_hooks;
+        let is_automatic = self.store.read(cx).state.adds_hooks;
         let about = "killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out.";
         let note = div().flex().flex_col().gap(dp(4.0)).text_size(theme::SMALL).text_color(Palette::get(cx).dim);
         is_automatic.then(|| note.child(about).children(kind.and_then(trust)))
@@ -259,11 +259,15 @@ impl Shell {
         };
         let close = self.button("close", "Close", false, cx);
         let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
-        let is_automatic = self.store.read(cx).settings.agents.adds_hooks;
-        let (label, about) = if is_automatic {
-            ("Turn off", "killerwhale adds them to installed agents by itself. What you remove stays out.")
-        } else {
-            ("Turn on", "killerwhale adds none by itself. Those that are there stay.")
+        let store = self.store.read(cx);
+        let is_automatic = store.settings.agents.adds_hooks;
+        let (label, about) = match (is_automatic, store.state.adds_hooks) {
+            (true, true) => {
+                ("Turn off", "killerwhale adds them to installed agents by itself. What you remove stays out.")
+            }
+            // The settings cannot be read, for example, or this is not the usual data folder.
+            (true, false) => ("Turn off", "killerwhale adds them by itself, but cannot at the moment."),
+            (false, _) => ("Turn on", "killerwhale adds none by itself. Those that are there stay."),
         };
         let automatic =
             self.button("automatic-hooks", label, false, cx).on_click(cx.listener(move |shell, _, _, cx| {

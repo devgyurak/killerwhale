@@ -107,29 +107,30 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
-/// Codex and Gemini are there. Of Cursor there are none, and Grok is not installed.
+/// Codex and Gemini are installed. Grok and Cursor run, and there are no hooks for Cursor.
 #[rstest]
-#[case::all_that_are_installed(".killerwhale", None, &["codex", "gemini"])]
-#[case::one_that_runs(".killerwhale", Some(&[AgentKind::Grok, AgentKind::Cursor][..]), &["grok"])]
-#[case::in_a_data_folder_for_a_try("kw", None, &[])]
+#[case::all_that_are_installed(".killerwhale", true, &["codex", "grok", "gemini"])]
+#[case::one_that_runs(".killerwhale", false, &["grok"])]
+#[case::in_a_data_folder_for_a_try("kw", true, &[])]
 fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_data_folder(
     #[case] data: &str,
-    #[case] kinds: Option<&[AgentKind]>,
+    #[case] with_installed: bool,
     #[case] expected: &[&str],
 ) {
     // Given
     let home = Home::new();
-    home.write(".profile", "export PATH=\"$HOME/tools:/usr/bin:/bin\"\n");
+    // Whoever runs the tests may have folders of their own for these.
+    home.write(".profile", "unset XDG_CONFIG_HOME CODEX_HOME GROK_HOME\nexport PATH=\"$HOME/tools:/usr/bin:/bin\"\n");
     ["codex", "gemini", "cursor-agent"].iter().for_each(|name| home.program(name, "exit 1\n"));
     let programs = Programs { home: home.path(data), ..home.programs("/bin/sh") };
 
     // When
-    programs.add_hooks(kinds);
+    let is_done = programs.add_hooks(&[AgentKind::Grok, AgentKind::Cursor], with_installed);
 
     // Then
     let hooks = programs.hooks();
     let with: Vec<_> = hooks.iter().filter(|h| h.state == Ok(HookState::Installed)).map(|h| h.kind.id()).collect();
-    assert_eq!(with, expected);
+    assert_eq!((is_done, with.as_slice()), (true, expected));
 }
 
 #[test]
@@ -140,9 +141,10 @@ fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_fi
     let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
 
     // When
-    programs.add_hooks(Some(&[AgentKind::Codex]));
+    let is_done = programs.add_hooks(&[AgentKind::Codex], false);
 
     // Then
+    assert!(!is_done);
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 

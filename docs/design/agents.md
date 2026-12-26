@@ -94,11 +94,12 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 ### Hooks that are added by themselves
 
-- The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
-- What the user has taken out stays out, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
+- The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date as long as they are as we wrote them. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
+- What the user has taken out or changed stays so, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place, also for when the file becomes a link later. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
 - `add_hooks = false` in `[agents]` of `settings.toml`, or the button in "Hooks of agents", turns it off. Hooks that are there stay. While something in the file cannot be read, none are added.
 - Only the daemon of the usual data folder, `~/.killerwhale`, does it. With another `KILLERWHALE_HOME` somebody tries something, and would change the settings for everything else. <!-- sync: crates/kw-agents/src/programs.rs::add_hooks -->
-- When it does not work, nothing is said by itself. The dialog tells why.
+- A folder outside of the home that only the environment of the daemon names, and not the profile of the user, is left alone: it may belong to another home.
+- When it does not work, it is tried again after two minutes, and then less and less often. The dialog tells why. <!-- sync: crates/kw-app/src/hook_turns.rs::HookTurns -->
 
 ### Files that change meanwhile
 
@@ -112,7 +113,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The daemon does it, and looks where the shell of the user says the agents have their settings. When that shell does not answer, nothing is written, because hooks in the wrong file would look as if they worked. <!-- sync: crates/kw-agents/src/programs.rs::set_hooks -->
 - Enter installs only for an agent the user has gone to in the list.
 - Only the user can ask for it, not an agent. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
-- Somebody new reads about the hooks where they choose their agent. They are asked for a consent there only when hooks are not added by themselves.
+- Somebody new reads about the hooks where they choose their agent. They are asked for a consent there only when the daemon says that it does not add any.
 
 ## What a hook does
 

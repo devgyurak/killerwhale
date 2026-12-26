@@ -83,10 +83,17 @@ pub struct Programs {
 impl Programs {
     /// Where agents that were started from here look for their settings, and whether that is certain.
     fn hooks_of_the_user(&self) -> (Hooks, bool) {
-        let is_certain = self.theirs.get(|| self.shell.variables()).is_some();
-        let theirs = self.theirs();
-        let variable = |name: &str| theirs(name).or_else(|| std::env::var_os(name));
-        (Hooks::of(variable, self.shell.home(), &self.cli, &self.home), is_certain)
+        let theirs = self.theirs.get(|| self.shell.variables());
+        // What the shell has told is all there is: agents are started from it.
+        let variable = |name: &str| match &theirs {
+            Some(theirs) => theirs.get(OsStr::new(name)).cloned(),
+            None => std::env::var_os(name),
+        };
+        (self.hooks_with(variable), theirs.is_some())
+    }
+
+    fn hooks_with(&self, variable: impl Fn(&str) -> Option<OsString>) -> Hooks {
+        Hooks::of(variable, self.shell.home(), &self.cli, &self.home)
     }
 
     /// Their files may be somewhere else, and hooks in the wrong one would look as if they worked.
@@ -150,21 +157,32 @@ impl AgentPrograms for Programs {
         })
     }
 
-    fn add_hooks(&self, kinds: Option<&[AgentKind]>) {
+    fn adds_hooks(&self) -> bool {
         // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
-        if resolved(&self.home) != resolved(&self.shell.home().join(DATA)) {
-            return;
-        }
-        let kinds = kinds.map_or_else(|| self.installed(), <[AgentKind]>::to_vec);
-        let kinds: Vec<_> = kinds.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect();
-        if kinds.is_empty() {
-            return;
+        resolved(&self.home) == resolved(&self.shell.home().join(DATA))
+    }
+
+    fn add_hooks(&self, running: &[AgentKind], with_installed: bool) -> bool {
+        if !self.adds_hooks() {
+            return true;
         }
         let (hooks, is_certain) = self.hooks_of_the_user();
-        for kind in kinds.into_iter().filter(|_| is_certain) {
-            // Whoever looks at the hooks of this agent is told why it has none.
-            let _ = hooks.add(kind);
+        if !is_certain {
+            return false;
         }
+        let home = resolved(self.shell.home());
+        let (inherited, usual) = (self.hooks_with(|name| std::env::var_os(name)), self.hooks_with(|_| None));
+        // A folder outside of the home that whoever started us has set may be that of another home.
+        let is_theirs = |kind: AgentKind| {
+            let Ok(file) = hooks.file(kind) else { return false };
+            let is_from = |other: &Hooks| other.file(kind).is_ok_and(|other| other == file);
+            resolved(&file).starts_with(&home) || is_from(&usual) || !is_from(&inherited)
+        };
+        let installed = if with_installed { self.installed() } else { Vec::new() };
+        let is_wanted = |kind: &AgentKind| installed.contains(kind) || running.contains(kind);
+        let kinds = Hooks::SUPPORTED.into_iter().filter(is_wanted).filter(|kind| is_theirs(*kind));
+        // Whoever looks at the hooks of an agent is told why it has none.
+        kinds.map(|kind| hooks.add(kind)).filter(Result::is_err).count() == 0
     }
 
     fn in_shell(&self, command: &[String]) -> Vec<String> {

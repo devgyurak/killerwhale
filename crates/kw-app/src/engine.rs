@@ -9,7 +9,7 @@ mod rewind;
 mod settings;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -36,6 +36,7 @@ use crate::changes::Changes;
 use crate::checks::Checks;
 use crate::comebacks::Comebacks;
 use crate::files::{self as work_files, WorkFiles};
+use crate::hook_turns::HookTurns;
 use crate::ledger::Ledger;
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
@@ -116,8 +117,7 @@ pub struct Engine {
     telling: Mutex<()>,
     /// When the agents are asked for their limits.
     turns: Mutex<Turns>,
-    /// Agents that have got our hooks, as far as they can have them. None before the first look.
-    given_hooks: Mutex<Option<HashSet<AgentKind>>>,
+    hook_turns: Mutex<HookTurns>,
     ticks: AtomicU32,
     /// What the repositories of the projects looked like when their worktrees were listed last.
     stamps: Mutex<HashMap<ProjectId, u64>>,
@@ -200,7 +200,7 @@ impl Engine {
             changes,
             telling: Mutex::default(),
             turns: Mutex::default(),
-            given_hooks: Mutex::default(),
+            hook_turns: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
@@ -329,6 +329,7 @@ impl Engine {
             limits_held_until: self.turns().held_until(self.sessions.agents().now()),
             teams: self.teams.overview(),
             awake: self.awake.state(),
+            adds_hooks: self.wants_hooks() && self.programs.adds_hooks() && self.hook_turns().is_working(),
             comebacks: self.comebacks.all(),
             has_comebacks: self.comebacks.is_on(),
             unasked_comebacks: self.comebacks.unasked(),
@@ -808,23 +809,25 @@ impl Engine {
         self.ask_for_limits(due);
     }
 
+    fn hook_turns(&self) -> MutexGuard<'_, HookTurns> {
+        self.hook_turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What cannot be read in the file may say that they are not wanted.
+    fn wants_hooks(&self) -> bool {
+        let view = self.preferences.view();
+        view.is_readable && view.problems.is_empty() && view.settings.agents.adds_hooks
+    }
+
     /// Gives installed agents our hooks, once, and later those that run for the first time. May wait for a shell.
     pub fn follow_hooks(&self) {
-        let view = self.preferences.view();
-        let running: HashSet<_> = self.sessions.agents().running().into_iter().collect();
-        let new = {
-            let mut given = self.given_hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            // What cannot be read in the file may say that they are not wanted.
-            if !view.is_readable || !view.problems.is_empty() || !view.settings.agents.adds_hooks {
-                *given = None;
-                return;
-            }
-            let new = given.as_ref().map(|given| running.difference(given).copied().collect::<Vec<_>>());
-            given.get_or_insert_default().extend(running);
-            new
-        };
-        if new.as_ref().is_none_or(|new| !new.is_empty()) {
-            self.programs.add_hooks(new.as_deref());
+        let agents = self.sessions.agents();
+        let round = self.hook_turns().begin(self.wants_hooks(), agents.running(), agents.now());
+        let Some(round) = round else { return };
+        let is_done = self.programs.add_hooks(&round.running, round.is_first);
+        let has_changed = self.hook_turns().end(round, is_done, agents.now());
+        if has_changed {
+            self.changes.announce();
         }
     }
 

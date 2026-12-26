@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use kw_agents::Hooks;
 use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const SETTINGS: &str = r#"{
   "model": "opus",
@@ -539,4 +539,67 @@ fn given_settings_that_could_not_be_written_when_adding_hooks_again_then_they_ar
 
     // Then
     assert!(failed.is_err() && added, "{failed:?}");
+}
+
+/// What somebody does to a file with our entries before killerwhale moves.
+#[rstest]
+#[case::nothing(|_: &mut Value| {}, true)]
+#[case::other_settings(|all: &mut Value| all["model"] = "haiku".into(), true)]
+#[case::another_hook_after_ours(|all: &mut Value| all["hooks"]["Stop"].as_array_mut().unwrap().push(json!({"hooks": []})), true)]
+#[case::an_event_taken_out(|all: &mut Value| drop(all["hooks"].as_object_mut().unwrap().remove("PreToolUse")), false)]
+#[case::another_time_limit(|all: &mut Value| all["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 60.into(), false)]
+fn given_settings_somebody_changed_when_killerwhale_moved_then_only_entries_as_we_wrote_them_are_brought_up_to_date(
+    #[case] change: fn(&mut Value),
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    let mut value: Value = serde_json::from_str(&read(&path)).unwrap();
+    change(&mut value);
+    s.write(".claude/settings.json", &value.to_string());
+    let at_home = s.hooks.add(AgentKind::Claude).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((at_home, added, read(&path).contains("/new/place/kw")), (false, expected, expected));
+}
+
+#[test]
+fn given_hooks_nobody_wants_when_the_file_becomes_a_link_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.hooks.set(AgentKind::Codex, false).unwrap();
+    let real = s.write("dotfiles/hooks.json", "{}");
+    std::fs::create_dir_all(s.path(".codex")).unwrap();
+    symlink(&real, s.path(".codex/hooks.json")).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!((added, read(&real).as_str()), (false, "{}"));
+}
+
+#[test]
+fn given_hooks_an_older_version_took_out_when_adding_them_unasked_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.write(".claude/settings.json", SETTINGS);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+    let notes = std::fs::read_dir(s.path("kw/backups")).unwrap().map(|entry| entry.unwrap().path());
+    notes
+        .filter(|path| path.extension().is_some_and(|end| end == "removed"))
+        .for_each(|path| std::fs::remove_file(path).unwrap());
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert!(!added);
 }

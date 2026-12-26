@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use gpui::MouseButton;
 use kw_app::api::{Reply, Request};
 use kw_core::agent::{AgentHooks, AgentKind, HookState};
-use kw_core::settings::{AgentCare, Settings};
+use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, Ui};
 use kw_gui::shell::{ShowHooks, StartAgent};
 use rstest::rstest;
@@ -50,9 +50,8 @@ fn newcomer(kind: AgentKind, refusal: Option<&'static str>) -> Desk {
 }
 
 fn newcomer_with(kind: AgentKind, refusal: Option<&'static str>, adds_hooks: bool) -> Desk {
-    let agents = AgentCare { adds_hooks, ..AgentCare::default() };
-    let settings = Settings { starts_with: Some(StartsWith::Agent(kind)), agents, ..Settings::default() };
-    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []});
+    let settings = Settings { starts_with: Some(StartsWith::Agent(kind)), ..Settings::default() };
+    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": [], "adds_hooks": adds_hooks});
     let mut desk = desk_of(Ui::default(), chosen(settings, nothing), refusal);
     desk.is_asked();
     // From the welcome to the first question.

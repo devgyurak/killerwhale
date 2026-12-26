@@ -9,6 +9,7 @@ pub mod comebacks;
 pub mod computer;
 pub mod engine;
 pub mod files;
+mod hook_turns;
 pub mod ledger;
 mod pace;
 pub mod ports;

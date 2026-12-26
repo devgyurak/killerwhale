@@ -219,7 +219,7 @@ impl Shell {
     /// Returns whether there is something to wait for before the next question.
     fn offer_hooks(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // The daemon does it.
-        let is_automatic = self.store.read(cx).settings.agents.adds_hooks;
+        let is_automatic = self.store.read(cx).state.adds_hooks;
         let Some(Modal::Welcome(open)) = &mut self.modal else { return false };
         let now = cx.background_executor().now();
         match open.offer {

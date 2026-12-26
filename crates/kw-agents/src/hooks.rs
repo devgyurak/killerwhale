@@ -1,5 +1,5 @@
-//! Our entries in the user's own agent configuration. Changed only when the user says so, with `kw hooks` or in the
-//! window.
+//! Our entries in the user's own agent configuration. The daemon adds them by itself, and the user decides about them with
+//! `kw hooks` or in the window.
 //! Everything else in those files stays as it is.
 
 use std::ffi::OsString;
@@ -21,6 +21,9 @@ const PI: &str = include_str!("pi.ts");
 const OPENCODE: &str = include_str!("opencode.js");
 /// How our extensions begin. A file without this belongs to somebody else.
 const SCRIPT_MARK: &[u8] = b"// Written by killerwhale.";
+/// Endings of what is kept about a file: what we wrote last, and that the user has taken it out.
+const NOTED: &str = "installed";
+const REFUSED: &str = "removed";
 /// Copilot's own form of a file with hooks, without any.
 const COPILOT_EMPTY: &[u8] = b"{\n  \"version\": 1,\n  \"hooks\": {}\n}\n";
 
@@ -261,6 +264,26 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// Our entries by event, without the order in which they stand among others.
+fn ours(settings: &Map<String, Value>) -> Map<String, Value> {
+    let is_own = |hook: &Value, field: &str| hook.get(field).and_then(Value::as_str).is_some_and(is_ours);
+    let own_part = |group: &Value| {
+        if is_own(group, "bash") {
+            return Some(group.clone());
+        }
+        let own = group.get("hooks")?.as_array()?.iter().filter(|hook| is_own(hook, "command"));
+        let own: Vec<_> = own.cloned().collect();
+        let mut group = group.as_object()?.clone();
+        group.insert("hooks".into(), own.into());
+        (group["hooks"] != json!([])).then(|| group.into())
+    };
+    let events = settings.get("hooks").and_then(Value::as_object).into_iter().flatten();
+    let own = events.map(|(event, groups)| {
+        (event.clone(), groups.as_array().into_iter().flatten().filter_map(own_part).collect::<Vec<_>>())
+    });
+    own.filter(|(_, groups)| !groups.is_empty()).map(|(event, groups)| (event, groups.into())).collect()
+}
+
 fn with_ours(settings: &mut Map<String, Value>, kind: AgentKind, cli: &Path) -> Result<(), String> {
     without_ours(settings)?;
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
@@ -418,13 +441,33 @@ impl Hooks {
         Ok(Some(format!("{{\n{}\n}}\n", lines.join(",\n")).into_bytes()))
     }
 
-    pub fn state(&self, kind: AgentKind) -> Result<HookState, HookError> {
-        let Some(content) = read(&self.file(kind)?)? else { return Ok(HookState::Missing) };
-        let is_same = |installed| Ok(self.edited(kind, Some(&content), installed)?.as_ref() == Some(&content));
-        if is_same(false)? {
-            return Ok(HookState::Missing);
+    /// What of this content is ours. None when nothing is.
+    fn own_part(&self, kind: AgentKind, content: &[u8]) -> Result<Option<Value>, HookError> {
+        if self.own_file(kind).is_some() {
+            let is_own = content.starts_with(SCRIPT_MARK) && content != empty(kind);
+            return Ok(is_own.then(|| String::from_utf8_lossy(content).into()));
         }
-        Ok(if is_same(true)? { HookState::Installed } else { HookState::Outdated })
+        let refuse = |e: serde_json::Error| HookError::Unreadable(self.file(kind).unwrap_or_default(), e.to_string());
+        let text = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content).trim_ascii();
+        let settings = if text.is_empty() { Map::new() } else { serde_json::from_slice(text).map_err(refuse)? };
+        let own = ours(&settings);
+        Ok((!own.is_empty()).then(|| own.into()))
+    }
+
+    /// What is ours in the file now, and what it would be after an installation.
+    fn own_parts(&self, kind: AgentKind) -> Result<Option<(Value, Option<Value>)>, HookError> {
+        let Some(content) = read(&self.file(kind)?)? else { return Ok(None) };
+        let Some(own) = self.own_part(kind, &content)? else { return Ok(None) };
+        let new = self.edited(kind, Some(&content), true)?.unwrap_or_default();
+        Ok(Some((own, self.own_part(kind, &new)?)))
+    }
+
+    pub fn state(&self, kind: AgentKind) -> Result<HookState, HookError> {
+        Ok(match self.own_parts(kind)? {
+            None => HookState::Missing,
+            Some((own, new)) if Some(&own) == new.as_ref() => HookState::Installed,
+            Some(_) => HookState::Outdated,
+        })
     }
 
     /// The same for somebody who has to decide about it. None when the agent has no hooks we can use.
@@ -440,12 +483,14 @@ impl Hooks {
 
     /// What we wrote last, after a line that says whether there was a file before.
     fn note(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
-        Ok(self.backup(kind)?.with_extension("installed"))
+        Ok(self.backup(kind)?.with_extension(NOTED))
     }
 
-    /// Is there when the user has taken our entries out.
-    fn refusal(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
-        Ok(self.backup(kind)?.with_extension("removed"))
+    /// What we keep about the file is under one of these names. The user may make it a link, or let it lead elsewhere.
+    fn names(&self, kind: AgentKind) -> Result<[PathBuf; 2], HookError> {
+        let file = self.file(kind)?;
+        let own = self.backups.join(format!("{}-hooks-{}", kind.id(), short_name(&file)));
+        Ok([self.backup(kind)?, own])
     }
 
     /// Held while files change, so that two of us do not take each other's result for that of the user.
@@ -469,32 +514,48 @@ impl Hooks {
     /// Adds or removes our entries as the user has said, and returns the file. What they take out, [`Self::add`] leaves
     /// out.
     pub fn set(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
-        let refusal = self.refusal(kind)?;
+        let refusals = self.names(kind)?.map(|name| name.with_extension(REFUSED));
         let _lock = self.lock()?;
         if !installed {
-            write_file(&refusal, b"", None)?;
+            refusals.iter().try_for_each(|refusal| write_file(refusal, b"", None))?;
+            return self.change(kind, installed);
         }
         let path = self.change(kind, installed)?;
-        if installed && let Err(e) = std::fs::remove_file(&refusal) {
-            // They would not be kept up to date.
-            return if e.kind() == ErrorKind::NotFound { Ok(path) } else { Err(HookError::Io(refusal, e)) };
+        for refusal in refusals {
+            match std::fs::remove_file(&refusal) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(HookError::Io(refusal, e)),
+                _ => {}
+            }
         }
         Ok(path)
     }
 
     /// Adds our entries, or brings them up to date, without having been asked. Returns whether something was written: not
-    /// when the user has taken them out, with us or by hand.
+    /// when the user has taken them out or changed them, with us or by hand.
     pub fn add(&self, kind: AgentKind) -> Result<bool, HookError> {
         let _lock = self.lock()?;
         let is_there = |path: PathBuf| path.try_exists().map_err(|e| HookError::Io(path, e));
-        if is_there(self.refusal(kind)?)? {
-            return Ok(false);
+        let names = self.names(kind)?;
+        for name in &names {
+            if is_there(name.with_extension(REFUSED))? {
+                return Ok(false);
+            }
         }
-        let is_wanted = match self.state(kind)? {
-            HookState::Installed => false,
-            HookState::Outdated => true,
-            // We have written them, and somebody else took them out.
-            HookState::Missing => !is_there(self.note(kind)?)?,
+        let is_wanted = match self.own_parts(kind)? {
+            Some((own, new)) if Some(&own) == new.as_ref() => false,
+            // Only what we wrote ourselves, to the letter.
+            Some((own, _)) => match self.noted(kind) {
+                Some((_, written)) => self.own_part(kind, &written)? == Some(own),
+                None => false,
+            },
+            None => {
+                // We have written them, and somebody took them out.
+                let mut was_there = false;
+                for name in names {
+                    was_there |= is_there(name.with_extension(NOTED))? || is_there(name)?;
+                }
+                !was_there
+            }
         };
         if is_wanted {
             self.change(kind, true)?;
@@ -515,21 +576,26 @@ impl Hooks {
         let is_untouched = noted.is_some_and(|(_, written)| before.as_ref() == Some(&written));
         if let (true, Some(after)) = (installed, &after) {
             let mut is_new = is_new;
+            let backup = self.backup(kind)?;
+            let had_backup = backup.exists();
             if !is_untouched {
                 // Without our entries, should there be some of another version.
                 let original = self.edited(kind, before.as_deref(), false)?;
                 is_new = original.is_none();
                 if let Some(original) = original {
-                    write_file(&self.backup(kind)?, &original, None)?;
+                    write_file(&backup, &original, None)?;
                 }
             }
             let note = [if is_new { &b"new\n"[..] } else { b"changed\n" }, after].concat();
-            write_file(&self.note(kind)?, &note, None)?;
             if let Err(e) = write_file(&path, after, Some(before.as_deref())) {
-                // It would say that they had been there.
-                let _ = std::fs::remove_file(self.note(kind)?);
+                // It would say that our entries had been there.
+                if !had_backup {
+                    let _ = std::fs::remove_file(backup);
+                }
                 return Err(e);
             }
+            // Last, for the same reason.
+            write_file(&self.note(kind)?, &note, None)?;
             return Ok(path);
         }
         let original = if is_untouched && !is_new { read(&self.backup(kind)?)? } else { None };

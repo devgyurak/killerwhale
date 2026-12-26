@@ -110,6 +110,7 @@ code = [
     "crates/kw-core/src/handover.rs",
     "crates/kw-app/src/prompts.rs",
     "crates/kw-app/src/comebacks.rs",
+    "crates/kw-app/src/hook_turns.rs",
     "crates/kw-app/src/engine/handover.rs",
     "crates/kw-app/src/engine/comebacks.rs",
     "crates/kw/src/hook.rs",

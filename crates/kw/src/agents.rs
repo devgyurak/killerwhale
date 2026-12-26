@@ -400,7 +400,8 @@ impl App {
 /// Runs without the daemon: the settings belong to the user who types this.
 pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let home = std::env::home_dir().ok_or("cannot find the home folder")?;
-    let cli = std::env::current_exe()?;
+    // By one name, however it was started.
+    let cli = std::env::current_exe().and_then(|own| own.canonicalize().or(Ok(own)))?;
     let hooks = Hooks::of(|name| std::env::var_os(name), &home, &cli, data);
     let (wanted, change) = match command {
         HooksCommand::Status { agent } => (agent, None),

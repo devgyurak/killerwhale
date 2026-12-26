@@ -114,7 +114,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs = Arc::new(Programs {
-        cli: std::env::current_exe()?,
+        // By one name, however it was started.
+        cli: std::env::current_exe().and_then(|own| own.canonicalize().or(Ok(own)))?,
         home: home.to_path_buf(),
         shell: LoginShell::of_user(),
         theirs: Theirs::default(),
