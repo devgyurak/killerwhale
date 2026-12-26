@@ -61,6 +61,12 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
     matches!(request, Request::OrderMerges { .. }).then(|| Ok(Reply::MergeOrder(order(&["rest", "commit"]))))
 }
 
+/// The same with every worktree looked at. The README and the site show this picture.
+fn answer_without_blind(request: &Request) -> Option<Result<Reply, Failure>> {
+    let order = MergeOrder { blind: Vec::new(), ..order(&["rest", "commit"]) };
+    matches!(request, Request::OrderMerges { .. }).then(|| Ok(Reply::MergeOrder(order)))
+}
+
 fn times_asked(desk: &Desk) -> usize {
     desk.daemon.count(|request| matches!(request, Request::OrderMerges { project } if project.as_str() == "pr_1"))
 }
@@ -73,7 +79,7 @@ fn starts_with_mine(request: &Request) -> bool {
 #[test]
 fn given_tab_with_the_order_when_the_conflicts_change_then_the_daemon_is_asked_again_and_only_then() {
     // Given
-    let mut desk = desk_with(selected("ws_2"), clashing(1), answer);
+    let mut desk = desk_with(selected("ws_2"), clashing(1), answer_without_blind);
     let before = times_asked(&desk);
 
     // When

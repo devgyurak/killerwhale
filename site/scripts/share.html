@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- The picture that a shared link shows: public/share.png, and public/share-ko.png with #ko. How to draw it anew: docs/architecture.md, "Site". -->
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../node_modules/@fontsource-variable/hanken-grotesk/index.css" />
+    <link rel="stylesheet" href="../node_modules/pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css" />
+    <link rel="stylesheet" href="../src/styles/tokens.css" />
+    <style>
+      body { position: relative; width: 1200px; height: 630px; margin: 0; overflow: hidden; background: var(--ground); color: var(--text); font-family: var(--font); }
+      .logo { position: absolute; top: 52px; left: 64px; height: 52px; }
+      h1 { position: absolute; top: 128px; left: 64px; margin: 0; font-size: 82px; font-weight: 650; line-height: 1.08; letter-spacing: -0.035em; white-space: nowrap; }
+      :lang(ko) h1 { font-size: 78px; line-height: 1.18; }
+      .water { position: absolute; inset: 452px 0 0; border-top: 1px solid var(--line); background: var(--water); }
+      .window { position: absolute; top: 366px; left: 64px; width: 1072px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 60px rgb(0 0 0 / 0.6); }
+    </style>
+  </head>
+  <body>
+    <img class="logo" src="../../assets/logo/svg/horizontal-reversed.svg" alt="" />
+    <h1>Agents keep working<br />below the surface.</h1>
+    <div class="water"></div>
+    <img class="window" src="../../assets/readme/merges-dark.png" alt="" />
+    <script>
+      if (location.hash === "#ko") {
+        document.documentElement.lang = "ko";
+        document.querySelector("h1").innerHTML = "창을 닫아도<br />에이전트는 계속 일합니다.";
+      }
+    </script>
+  </body>
+</html>

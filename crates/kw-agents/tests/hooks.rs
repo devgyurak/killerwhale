@@ -608,6 +608,7 @@ fn given_hooks_an_older_version_took_out_when_adding_them_unasked_then_they_stay
 #[case::as_written(AgentKind::Claude, "10", true)]
 #[case::changed(AgentKind::Claude, "60", false)]
 #[case::own_file(AgentKind::Pi, "10", true)]
+#[case::own_file_in_a_folder(AgentKind::Opencode, "10", true)]
 #[case::without_groups(AgentKind::Copilot, "10", true)]
 fn given_deleted_data_folder_when_killerwhale_moved_then_entries_as_we_write_them_are_brought_up_to_date(
     #[case] kind: AgentKind,
@@ -627,4 +628,22 @@ fn given_deleted_data_folder_when_killerwhale_moved_then_entries_as_we_write_the
 
     // Then
     assert_eq!((added, read(&path).contains("/new/place/kw")), (expected, expected));
+}
+
+#[test]
+fn given_extension_the_user_has_changed_and_deleted_data_folder_when_killerwhale_moved_then_it_stays() {
+    // Given
+    let mut s = setup();
+    s.hooks.add(AgentKind::Pi).unwrap();
+    let path = s.hooks.file(AgentKind::Pi).unwrap();
+    let changed = read(&path) + "// mine\n";
+    std::fs::write(&path, &changed).unwrap();
+    std::fs::remove_dir_all(s.path("kw")).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(AgentKind::Pi).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path)), (false, changed));
 }

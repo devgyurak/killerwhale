@@ -24,6 +24,8 @@ const SCRIPT_MARK: &[u8] = b"// Written by killerwhale.";
 /// Endings of what is kept about a file: what we wrote last, and that the user has taken it out.
 const NOTED: &str = "installed";
 const REFUSED: &str = "removed";
+/// Where the path of `kw` goes in our extensions.
+const CLI: &str = "\"@CLI@\"";
 /// Copilot's own form of a file with hooks, without any.
 const COPILOT_EMPTY: &[u8] = b"{\n  \"version\": 1,\n  \"hooks\": {}\n}\n";
 
@@ -144,7 +146,7 @@ pub(crate) fn status_command(cli: &Path) -> String {
 
 fn script(source: &str, cli: &Path) -> String {
     let quoted = Value::from(cli.to_string_lossy().into_owned()).to_string();
-    source.replace("\"@CLI@\"", &quoted)
+    source.replace(CLI, &quoted)
 }
 
 pub(crate) fn pi_extension(cli: &Path) -> String {
@@ -264,8 +266,13 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// The `kw` that our entries run. Every one of them asks whether it is there.
-fn named_program(own: &Value) -> Option<PathBuf> {
+/// The `kw` that our entries run. Every one of them asks whether it is there, and a script of ours has it as a text.
+fn named_program(kind: AgentKind, own: &Value) -> Option<PathBuf> {
+    if let Some(script) = own.as_str() {
+        let source = if kind == AgentKind::Pi { PI } else { OPENCODE };
+        let rest = script.strip_prefix(source.split_once(CLI)?.0)?;
+        return serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok().map(PathBuf::from);
+    }
     let group = own.as_object()?.values().next()?.get(0)?;
     let command = group.get("bash").or_else(|| group.get("hooks")?.get(0)?.get("command"))?.as_str()?;
     let quoted = command.split_once("[ -x '")?.1.split_once("' ]")?.0;
@@ -528,14 +535,18 @@ impl Hooks {
             refusals.iter().try_for_each(|refusal| write_file(refusal, b"", None))?;
             return self.change(kind, installed);
         }
-        let path = self.change(kind, installed)?;
+        let changed = self.change(kind, installed);
+        if changed.is_err() && !self.state(kind).is_ok_and(|state| state == HookState::Installed) {
+            return changed;
+        }
+        // They are there, also when only what we keep about them could not be written.
         for refusal in refusals {
             match std::fs::remove_file(&refusal) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(HookError::Io(refusal, e)),
                 _ => {}
             }
         }
-        Ok(path)
+        changed
     }
 
     /// Adds our entries, or brings them up to date, without having been asked. Returns whether something was written: not
@@ -574,11 +585,7 @@ impl Hooks {
     /// The same for entries whose note is gone, such as after the data folder was deleted: they are as we write them now,
     /// except for the place of `kw`.
     fn is_as_written(&self, kind: AgentKind, own: &Value) -> Result<bool, HookError> {
-        if self.own_file(kind).is_some() {
-            // It says itself that we have written it.
-            return Ok(true);
-        }
-        let Some(cli) = named_program(own) else { return Ok(false) };
+        let Some(cli) = named_program(kind, own) else { return Ok(false) };
         let there = Self { cli, ..self.clone() };
         let written = there.edited(kind, None, true)?.unwrap_or_default();
         Ok(self.own_part(kind, &written)?.as_ref() == Some(own))
