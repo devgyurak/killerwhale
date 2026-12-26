@@ -74,6 +74,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - `npm run sync` in `site/` copies its documentation from `README.md`, `docs/`, and `crates/kw/src/guide.md`, so every page has one source. Do not edit the copies: git ignores them. `dev`, `build`, and `check` run it first.
 - `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too.
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
+- A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
 - The gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it.
 
 ## Workspace settings

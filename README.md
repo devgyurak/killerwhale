@@ -200,7 +200,7 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!--
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-Claude Code and Pi report what they do when you start them from killerwhale. For the others, and for agents you start in other terminals, install the hooks:
+Claude Code and Pi report what they do when you start them from killerwhale. For the others except Cursor, and for agents you start in other terminals, install the hooks:
 
 ```bash
 kw hooks install    # Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode
@@ -208,6 +208,8 @@ kw hooks remove     # takes exactly those entries out again
 ```
 
 Codex runs them once you trust them with `/hooks`.
+
+There are no hooks for Cursor. It is found like the others, but what it is doing is only known when the title of its terminal shows it.
 
 ## Command line
 

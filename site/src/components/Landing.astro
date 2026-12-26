@@ -13,6 +13,8 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
+const address = new URL(Astro.url.pathname, Astro.site);
+const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
 const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
@@ -29,6 +31,18 @@ const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd k
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{t.title}</title>
     <meta name="description" content={t.lead} />
+    <link rel="canonical" href={address} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="killerwhale" />
+    <meta property="og:locale" content={lang === "ko" ? "ko_KR" : "en_US"} />
+    <meta property="og:url" content={address} />
+    <meta property="og:title" content={t.title} />
+    <meta property="og:description" content={t.lead} />
+    <meta property="og:image" content={picture} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={`${t.h1a} ${t.h1b}`} />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/repo/web/favicon.svg" type="image/svg+xml" />
     <script is:inline>
       // The same key as in the documentation, so that a choice holds for both.
