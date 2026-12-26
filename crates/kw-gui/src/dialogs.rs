@@ -723,7 +723,8 @@ impl Shell {
                 let Some(does) = found.get(*at).and_then(|at| entries.get(*at)).map(|entry| entry.does.clone()) else {
                     return;
                 };
-                self.dismiss(window, cx);
+                self.modal = None;
+                self.focus_tab(window, cx);
                 match does {
                     Does::Workspace(id) => {
                         self.store.update(cx, |store, cx| store.select(&id, cx));
@@ -732,6 +733,8 @@ impl Shell {
                     Does::Agent(id) => self.show_agent(&id, window, cx),
                     Does::Command(command) => window.dispatch_action(command.action(), cx),
                 }
+                // Behind the command, which would do nothing below the tour.
+                cx.defer_in(window, Self::show_around_new_user);
             }
             Some(Modal::Forget(project)) => {
                 let project = project.clone();

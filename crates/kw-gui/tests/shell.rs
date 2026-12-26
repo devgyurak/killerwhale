@@ -2059,6 +2059,27 @@ fn given_open_dialog_when_the_first_terminal_comes_then_the_tour_waits_until_it_
 }
 
 #[test]
+fn given_open_list_of_commands_when_the_first_terminal_comes_then_the_chosen_command_goes_before_the_tour() {
+    // Given
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { first_steps, ..Ui::default() }, nothing_yet());
+    desk.settle();
+    desk.press("cmd-k", "ctrl-shift-k");
+    desk.learns(busy());
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+
+    // When
+    desk.write("sidebar");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    // Without the sidebar it begins with the next card.
+    assert_eq!(stop(&desk), Some("Start an agent"));
+}
+
+#[test]
 fn given_folder_without_git_when_shown_around_then_nothing_is_said_about_worktrees_or_commits() {
     // Given
     let mut value = busy();
@@ -2132,11 +2153,14 @@ fn given_sidebar_over_the_content_when_going_on_from_it_then_it_does_not_cover_t
     desk.settle();
     let first = step(&mut desk, "over").0;
     desk.settle();
+    let count = desk.shell().read_with(&desk.cx, |shell, _| shell.tour_count());
     shot(&mut desk.cx, desk.window.into(), "tour-over-next");
     desk.press("left", "left");
 
     // Then
     assert_eq!((first, stop(&desk)), ("Your projects and agents", Some("Start an agent")));
+    // The sidebar is not there any more.
+    assert_eq!(count, Some((1, 6)));
 }
 
 #[test]

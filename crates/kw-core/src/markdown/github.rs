@@ -225,6 +225,14 @@ fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
+/// What stands for an empty line would end the comment, and show the rest of it.
+fn has_gap_in_a_comment(html: &str) -> bool {
+    let inside = html.split("<!--").skip(1).map(|rest| rest.split("-->").next().unwrap_or(rest));
+    // Nor is the last line an empty one, because the end of the comment is in it.
+    let mut between = inside.filter_map(|own| Some(own.split_once('\n')?.1.rsplit_once('\n')?.0));
+    between.any(|own| own.split('\n').any(|line| line.trim().is_empty()))
+}
+
 /// Another text for a part of the text.
 #[derive(Debug, Clone)]
 struct Edit {
@@ -597,14 +605,19 @@ impl<'a> Writer<'a> {
     /// Whether Markdown reads what is between two tags in the same way without the rest of the text.
     fn stands_alone(&self, first: &Tag, last: &Tag) -> bool {
         // The rest of its paragraph may say what the line is, and what is around it, such as <pre>, may go on behind empty
-        // lines.
+        // lines. A line right behind the part would become a part of the HTML, unless it is outside of the
+        // quote or item that the part is in.
         let piece = &self.pieces[last.piece];
         let until = if piece.is_in_line { piece.within.end } else { piece.place.end };
         let is_empty = |line: &str| self.blanks(line, last.piece) == line.len();
         let rest = self.text[last.place.end..until.max(last.place.end)].lines();
-        let is_end = if piece.is_in_line { rest.take(2).all(is_empty) } else { !rest.skip(1).any(is_empty) };
+        let is_end = if piece.is_in_line { rest.take(1).all(is_empty) } else { !rest.skip(1).any(is_empty) };
+        let end = if piece.is_in_line { last.place.end } else { until.max(last.place.end) };
+        let next = self.text[end..].find('\n').map_or(self.text.len(), |at| end + at + 1);
+        let is_outside = next >= self.pieces[first.piece].within.end;
+        let is_free = is_outside || self.text[end..].lines().nth(1).is_none_or(is_empty);
         let own = &self.text[first.place.start..self.pieces[first.piece].place.end];
-        is_end && own.lines().all(|line| self.blanks(line, first.piece) < line.len())
+        is_end && is_free && own.lines().all(|line| self.blanks(line, first.piece) < line.len())
     }
 
     /// HTML with Markdown in it as one block of HTML.
@@ -628,6 +641,9 @@ impl<'a> Writer<'a> {
             // Only MDX can be wrong.
             let html = attempt(|| to_html_with_options(&own, &Options { parse, compile }));
             let Some(Ok(html)) = html else { return };
+            if has_gap_in_a_comment(&html) {
+                return;
+            }
             // An empty line would end the block, also in the middle of some code.
             let lines = html.trim().lines().map(|line| if line.trim().is_empty() { "<!-- -->" } else { line });
             lines.collect::<Vec<_>>().join("\n")
@@ -1391,6 +1407,34 @@ mod tests {
     #[case::code_with_a_tab(
         "-\t<ul>\n\n\t```\n\t\tx\n\t```\n\n\t</ul>",
         "-\t<ul>\n    <pre><code>\tx\n    </code></pre>\n    </ul>"
+    )]
+    #[case::item_with_a_chapter_right_behind_it(
+        "<ul>\n\n- one\n- two</ul>\n## Heading `<b>`\n\nAfter",
+        "<ul>\n\n- one\n- two</ul>\n## Heading `<b>`\n\nAfter"
+    )]
+    #[case::code_with_a_line_right_behind_it(
+        "<blockquote>\n\na\n\n<pre>\nb\n</pre></blockquote>\nMore `<b>` and <https://e.com>.",
+        "<blockquote>\n\na\n\n<pre>\nb\n</pre></blockquote>\nMore `<b>` and <https://e.com>."
+    )]
+    #[case::comment_with_an_empty_line(
+        "<table><tr><td>\n\n<!--\na\n\nb\n-->\n\n**c**\n\n</td></tr></table>",
+        "<table><tr><td>\n\n<!--\na\n\nb\n-->\n\n**c**\n\n</td></tr></table>"
+    )]
+    #[case::comment_over_several_lines(
+        "<table><tr><td>\n\n<!--\na\n-->\n\n**c**\n\n</td></tr></table>",
+        "<table><tr><td>\n<!--\na\n-->\n<p><strong>c</strong></p>\n</td></tr></table>"
+    )]
+    #[case::comment_with_blanks_before_its_end(
+        "<table><tr><td>\n\n<!--\na\n  -->\n\n**c**\n\n</td></tr></table>",
+        "<table><tr><td>\n<!--\na\n  -->\n<p><strong>c</strong></p>\n</td></tr></table>"
+    )]
+    #[case::list_in_an_item_before_the_next_one(
+        "1. a\n\n   <ul>\n\n   **b**\n\n   </ul>\n2. c",
+        "1. a\n\n   <ul>\n   <p><strong>b</strong></p>\n   </ul>\n2. c"
+    )]
+    #[case::list_in_a_quote_before_a_chapter(
+        "> <ul>\n>\n> **b**\n>\n> </ul>\n## c",
+        "> <ul>\n> <p><strong>b</strong></p>\n> </ul>\n## c"
     )]
     #[case::table_in_code(
         "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>",

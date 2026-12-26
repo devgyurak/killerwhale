@@ -134,6 +134,10 @@ impl Spots {
         self.0.borrow().get(&stop).copied()
     }
 
+    fn count(&self) -> usize {
+        self.0.borrow().len()
+    }
+
     /// The parts that were there, before all of them are drawn again.
     pub(crate) fn take(&self) -> Vec<Stop> {
         std::mem::take(&mut *self.0.borrow_mut()).into_keys().collect()
@@ -253,6 +257,12 @@ impl Shell {
         self.tour_now().map(|(stop, ..)| (stop.title(has_git), stop.lines(has_git).join(" ")))
     }
 
+    /// Which card is shown, from 1, and of how many.
+    #[must_use]
+    pub fn tour_count(&self) -> Option<(usize, usize)> {
+        self.tour_now().map(|(_, at, count)| (at + 1, count))
+    }
+
     pub(crate) fn step_tour(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, at, _)) = self.tour_now() else { return self.dismiss(window, cx) };
         match at.checked_add_signed(step).map(|next| self.stops.get(next)) {
@@ -288,14 +298,17 @@ impl Shell {
         let palette = Palette::get(cx);
         let scale = theme::scale(cx);
         let card = self.tour_card(stop, at, count, window, cx);
-        let spots = self.spots.clone();
+        let (spots, shell) = (self.spots.clone(), cx.weak_entity());
         let whole = window.viewport_size();
         let arrange = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let Some(spot) = spots.find(stop) else {
-                // It has just gone. The next frame points at another one.
-                window.request_animation_frame();
-                return None;
-            };
+            let spot = spots.find(stop);
+            if spot.is_none() || spots.count() != count {
+                // A part came or went, so it is drawn once more with what is there now.
+                let shell = shell.clone();
+                // An error means that the window is gone.
+                cx.defer(move |cx| drop(shell.update(cx, |_, cx| cx.notify())));
+            }
+            let spot = spot?;
             let mut card = card;
             let free = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
             let own = card.layout_as_root(free, window, cx);
