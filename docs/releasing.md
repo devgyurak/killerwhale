@@ -23,7 +23,7 @@ A pull request from `develop` brings a version to `main`, and a tag there publis
    git fetch origin && git tag v0.2.0 origin/main && git push origin v0.2.0
    ```
 
-The workflow `release` then runs all tests, builds, signs, publishes the release on GitHub, and puts the site online at [killerwhale.devgyurak.com](https://killerwhale.devgyurak.com).
+The workflow `release` then runs all tests, builds (for Apple silicon on a Mac of Namespace), signs on computers of GitHub, publishes the release on GitHub, and puts the site online at [killerwhale.devgyurak.com](https://killerwhale.devgyurak.com).
 
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.

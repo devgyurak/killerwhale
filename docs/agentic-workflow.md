@@ -75,7 +75,7 @@ The settings of the repository enforce these. They are not in a file, so change 
 - `develop` and `main` take only pull requests, with a merge commit. Nobody can push to them, force a push, or delete them, and there is no exception for the maintainer.
 - Only collaborators can open pull requests, which is the maintainer alone. Everybody can open issues, with the forms in `.github/ISSUE_TEMPLATE/`.
 - No approval is asked for, because nobody can approve their own pull request.
-- CI runs on every pull request: the gates, the Rust tests on macOS and Linux, computer use on a real desktop, and the build of the site.
+- CI runs on every pull request: the gates, the Rust tests on macOS and Linux, computer use on a real desktop, and the build of the site. The Macs with Apple silicon are from [Namespace](https://namespace.so) (its profile `killerwhale`), because GitHub often has none free.
 
 ## Language
 
