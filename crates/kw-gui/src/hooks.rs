@@ -1,6 +1,7 @@
 //! Lets agents report what they do, which most of them only do with hooks in their settings.
 //!
-//! Those settings are the user's, so nothing is changed without a click or Enter on a button that names the file.
+//! The daemon adds them by itself unless the user has turned that off. Then nothing is changed without a click or Enter on
+//! a button that names the file.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -30,6 +31,10 @@ enum Change {
     Running,
     Installed(AgentKind),
     Failed(AgentKind, String),
+}
+
+fn trust(kind: AgentKind) -> Option<&'static str> {
+    (kind == AgentKind::Codex).then_some("Codex runs them once you trust them: type /hooks in Codex.")
 }
 
 impl Reports {
@@ -62,6 +67,11 @@ impl Reports {
         let is_new = matches!(self.last, Change::Installed(installed) if installed == kind);
         (is_new && kind == AgentKind::Codex)
             .then_some("Installed. Codex runs them once you trust them: type /hooks in Codex.")
+    }
+
+    /// For somebody who may not know that they are there, because the daemon has added them.
+    fn trust(&self, kind: AgentKind) -> Option<&'static str> {
+        self.of(kind).filter(|hooks| hooks.state == Ok(HookState::Installed)).and_then(|_| trust(kind))
     }
 }
 
@@ -159,6 +169,14 @@ impl Shell {
         }
     }
 
+    /// What somebody new should know about the settings of their agents. None when nothing is added to them.
+    pub(crate) fn hooks_note(&self, kind: Option<AgentKind>, cx: &Context<Self>) -> Option<Div> {
+        let is_automatic = self.store.read(cx).state.adds_hooks;
+        let about = "killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out.";
+        let note = div().flex().flex_col().gap(dp(4.0)).text_size(theme::SMALL).text_color(Palette::get(cx).dim);
+        is_automatic.then(|| note.child(about).children(kind.and_then(trust)))
+    }
+
     /// For whoever starts an agent that cannot report yet.
     pub(crate) fn hooks_remark(&self, kind: AgentKind, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
@@ -219,7 +237,7 @@ impl Shell {
                 .min_w_0()
                 .child(div().flex().gap(dp(8.0)).child(kind.label()).child(div().text_color(palette.dim).child(state)))
                 .child(small(hooks.file.clone()))
-                .children(self.reports.rest(kind).map(|rest| div().text_size(theme::SMALL).child(rest)))
+                .children(self.reports.trust(kind).map(|trust| div().text_size(theme::SMALL).child(trust)))
                 .children(Self::problem(self.reports.problem(kind), palette));
             div()
                 .id(("hooks", at))
@@ -241,12 +259,37 @@ impl Shell {
         };
         let close = self.button("close", "Close", false, cx);
         let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
+        let store = self.store.read(cx);
+        let is_automatic = store.settings.agents.adds_hooks;
+        let (label, about) = match (is_automatic, store.state.adds_hooks) {
+            (true, true) => {
+                ("Turn off", "killerwhale adds them to installed agents by itself. What you remove stays out.")
+            }
+            // The settings cannot be read, for example, or this is not the usual data folder.
+            (true, false) => ("Turn off", "killerwhale adds them by itself, but cannot at the moment."),
+            (false, _) => ("Turn on", "killerwhale adds none by itself. Those that are there stay."),
+        };
+        let automatic =
+            self.button("automatic-hooks", label, false, cx).on_click(cx.listener(move |shell, _, _, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.change_settings(|settings| settings.agents.adds_hooks = !is_automatic, cx);
+                });
+                cx.notify();
+            }));
+        let automatic = div()
+            .flex()
+            .items_center()
+            .gap(dp(10.0))
+            .px(dp(8.0))
+            .child(div().flex_1().min_w_0().text_color(palette.dim).child(about))
+            .child(automatic);
         Self::sheet("Hooks of agents")
             .child(div().text_color(palette.dim).child(
                 "Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays.",
             ))
             .children(remark.map(|text| div().text_color(palette.faint).child(text)))
             .child(div().id("hooks-list").flex().flex_col().max_h(high).overflow_y_scroll().children(rows))
+            .child(automatic)
             .child(div().flex().justify_end().pt(dp(6.0)).child(close))
             .into_any_element()
     }

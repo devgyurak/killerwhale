@@ -218,10 +218,12 @@ impl Shell {
 
     /// Returns whether there is something to wait for before the next question.
     fn offer_hooks(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The daemon does it.
+        let is_automatic = self.store.read(cx).state.adds_hooks;
         let Some(Modal::Welcome(open)) = &mut self.modal else { return false };
         let now = cx.background_executor().now();
         match open.offer {
-            _ if kind.reports_by_itself() => return false,
+            _ if is_automatic || kind.reports_by_itself() => return false,
             Some(Offer::Installed) => return false,
             // An Enter for the choice, held a little too long, is no consent.
             Some(Offer::Asked) if now.saturating_duration_since(self.asked_at) < NOTICED => {}
@@ -463,6 +465,10 @@ impl Shell {
     fn agent_choices(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let installed = open.installed.as_deref().unwrap_or_default();
+        let chosen = open.chosen.and_then(|chosen| match chosen {
+            StartsWith::Agent(kind) => Some(kind),
+            StartsWith::Terminal => None,
+        });
         let choice = |id: SharedString, own: StartsWith, name: &'static str, about: &'static str, is_there: bool| {
             let is_chosen = open.chosen == Some(own);
             let color = if is_chosen { palette.text } else { palette.dim };
@@ -519,6 +525,7 @@ impl Shell {
             .gap(dp(12.0))
             .children(remark.map(|text| div().text_color(palette.dim).child(text)))
             .child(div().flex().flex_wrap().gap(dp(8.0)).children(agents).child(terminal))
+            .children(self.hooks_note(chosen, cx))
     }
 
     fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {

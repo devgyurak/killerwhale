@@ -47,7 +47,7 @@ You have to agree to a check for each project, because it runs the code of the r
 - **You see who needs you.** Orange means that an agent waits for you, and nothing else in the window has that color.
 - **Agents are found wherever they start.** Deep in a monorepo, or in a terminal of another program, they belong to the right worktree.
 - **Work is hard to lose.** Removing a worktree archives it with everything that is not committed. When something cannot be checked, nothing is removed.
-- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents change only when you install the hooks.
+- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks. Take them out, and they stay out.
 
 ## Get started
 
@@ -200,12 +200,15 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!--
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-Claude Code and Pi report what they do when you start them from killerwhale. For the others except Cursor, and for agents you start in other terminals, install the hooks:
+So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. Everything else in these files stays. You can also decide that yourself:
 
 ```bash
-kw hooks install    # Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode
-kw hooks remove     # takes exactly those entries out again
+kw hooks status           # where hooks are
+kw hooks remove codex     # takes exactly those entries out, and they stay out
+kw hooks install codex    # puts them back
 ```
+
+With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
 
 Codex runs them once you trust them with `/hooks`.
 

@@ -698,6 +698,9 @@ pub struct State {
     pub teams: Overview,
     #[serde(default)]
     pub awake: Awake,
+    /// Whether installed agents get our hooks without anybody asking for it.
+    #[serde(default)]
+    pub adds_hooks: bool,
     /// Worktrees that would conflict, by project.
     #[serde(default)]
     pub conflicts: Vec<Findings>,

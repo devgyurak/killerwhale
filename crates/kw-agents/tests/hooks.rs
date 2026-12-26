@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use kw_agents::Hooks;
 use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const SETTINGS: &str = r#"{
   "model": "opus",
@@ -463,4 +463,187 @@ fn given_grok_when_installing_then_it_also_tells_about_subagents() {
     let command =
         |event: &str| value["hooks"][event][0]["hooks"][0]["command"].as_str().map(|c| c.contains("hook grok"));
     assert_eq!((command("SubagentStart"), command("SubagentStop")), (Some(true), Some(true)));
+}
+
+/// What an agent without hooks went through before they are added unasked.
+#[rstest]
+#[case::nothing(&[], true, HookState::Installed)]
+#[case::never_had_any_and_wants_none(&[false], false, HookState::Missing)]
+#[case::the_user_took_them_out(&[true, false], false, HookState::Missing)]
+#[case::the_user_wants_them_again(&[true, false, true], false, HookState::Installed)]
+fn given_choice_of_the_user_when_adding_hooks_unasked_then_what_they_took_out_stays_out(
+    #[case] choices: &[bool],
+    #[case] is_added: bool,
+    #[case] expected: HookState,
+) {
+    // Given
+    let s = setup();
+    s.write(".claude/settings.json", SETTINGS);
+    choices.iter().for_each(|installed| drop(s.hooks.set(AgentKind::Claude, *installed).unwrap()));
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, s.hooks.state(AgentKind::Claude).unwrap()), (is_added, expected));
+}
+
+#[test]
+fn given_hooks_somebody_took_out_by_hand_when_adding_them_unasked_then_they_stay_out() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    s.write(".claude/settings.json", SETTINGS);
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).as_str()), (false, SETTINGS));
+}
+
+#[rstest]
+#[case::kept(None, true)]
+#[case::taken_out(Some(false), false)]
+fn given_killerwhale_that_moved_when_adding_hooks_unasked_then_only_those_that_are_there_are_brought_up_to_date(
+    #[case] choice: Option<bool>,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    choice.iter().for_each(|installed| drop(s.hooks.set(AgentKind::Claude, *installed).unwrap()));
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!(read(&path).contains("/new/place/kw"), expected);
+}
+
+#[test]
+fn given_settings_that_could_not_be_written_when_adding_hooks_again_then_they_are_added() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    let folder = path.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = s.hooks.add(AgentKind::Claude);
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert!(failed.is_err() && added, "{failed:?}");
+}
+
+/// What somebody does to a file with our entries before killerwhale moves.
+#[rstest]
+#[case::nothing(|_: &mut Value| {}, true)]
+#[case::other_settings(|all: &mut Value| all["model"] = "haiku".into(), true)]
+#[case::another_hook_after_ours(|all: &mut Value| all["hooks"]["Stop"].as_array_mut().unwrap().push(json!({"hooks": []})), true)]
+#[case::an_event_taken_out(|all: &mut Value| drop(all["hooks"].as_object_mut().unwrap().remove("PreToolUse")), false)]
+#[case::another_time_limit(|all: &mut Value| all["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 60.into(), false)]
+fn given_settings_somebody_changed_when_killerwhale_moved_then_only_entries_as_we_wrote_them_are_brought_up_to_date(
+    #[case] change: fn(&mut Value),
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    let mut value: Value = serde_json::from_str(&read(&path)).unwrap();
+    change(&mut value);
+    s.write(".claude/settings.json", &value.to_string());
+    let at_home = s.hooks.add(AgentKind::Claude).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((at_home, added, read(&path).contains("/new/place/kw")), (false, expected, expected));
+}
+
+#[test]
+fn given_hooks_nobody_wants_when_the_file_becomes_a_link_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.hooks.set(AgentKind::Codex, false).unwrap();
+    let real = s.write("dotfiles/hooks.json", "{}");
+    std::fs::create_dir_all(s.path(".codex")).unwrap();
+    symlink(&real, s.path(".codex/hooks.json")).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!((added, read(&real).as_str()), (false, "{}"));
+}
+
+#[test]
+fn given_hooks_an_older_version_took_out_when_adding_them_unasked_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.write(".claude/settings.json", SETTINGS);
+    s.hooks.set(AgentKind::Claude, true).unwrap();
+    s.hooks.set(AgentKind::Claude, false).unwrap();
+    let notes = std::fs::read_dir(s.path("kw/backups")).unwrap().map(|entry| entry.unwrap().path());
+    notes
+        .filter(|path| path.extension().is_some_and(|end| end == "removed"))
+        .for_each(|path| std::fs::remove_file(path).unwrap());
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert!(!added);
+}
+
+#[rstest]
+#[case::as_written(AgentKind::Claude, "10", true)]
+#[case::changed(AgentKind::Claude, "60", false)]
+#[case::own_file(AgentKind::Pi, "10", true)]
+#[case::own_file_in_a_folder(AgentKind::Opencode, "10", true)]
+#[case::without_groups(AgentKind::Copilot, "10", true)]
+fn given_deleted_data_folder_when_killerwhale_moved_then_entries_as_we_write_them_are_brought_up_to_date(
+    #[case] kind: AgentKind,
+    #[case] seconds: &str,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    s.hooks.add(kind).unwrap();
+    let path = s.hooks.file(kind).unwrap();
+    std::fs::write(&path, read(&path).replacen("\"timeout\": 10", &format!("\"timeout\": {seconds}"), 1)).unwrap();
+    std::fs::remove_dir_all(s.path("kw")).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(kind).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).contains("/new/place/kw")), (expected, expected));
+}
+
+#[test]
+fn given_extension_the_user_has_changed_and_deleted_data_folder_when_killerwhale_moved_then_it_stays() {
+    // Given
+    let mut s = setup();
+    s.hooks.add(AgentKind::Pi).unwrap();
+    let path = s.hooks.file(AgentKind::Pi).unwrap();
+    let changed = read(&path) + "// mine\n";
+    std::fs::write(&path, &changed).unwrap();
+    std::fs::remove_dir_all(s.path("kw")).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(AgentKind::Pi).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path)), (false, changed));
 }

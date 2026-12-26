@@ -13,7 +13,7 @@ use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
 
-use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, status_command, write_file};
+use crate::hooks::{EVENTS, HookError, Hooks, hook_command, pi_extension, resolved, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::transcripts::{self, Folders};
 use crate::usage;
@@ -23,6 +23,8 @@ use crate::{claude, codex};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a shell is left alone that has not answered.
 const SILENT: Duration = Duration::from_secs(60);
+/// The usual data folder, in the home folder.
+const DATA: &str = ".killerwhale";
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
 /// Where programs often are, for when the shell of the user does not tell.
@@ -81,10 +83,17 @@ pub struct Programs {
 impl Programs {
     /// Where agents that were started from here look for their settings, and whether that is certain.
     fn hooks_of_the_user(&self) -> (Hooks, bool) {
-        let is_certain = self.theirs.get(|| self.shell.variables()).is_some();
-        let theirs = self.theirs();
-        let variable = |name: &str| theirs(name).or_else(|| std::env::var_os(name));
-        (Hooks::of(variable, self.shell.home(), &self.cli, &self.home), is_certain)
+        let theirs = self.theirs.get(|| self.shell.variables());
+        // What the shell has told is all there is: agents are started from it.
+        let variable = |name: &str| match &theirs {
+            Some(theirs) => theirs.get(OsStr::new(name)).cloned(),
+            None => std::env::var_os(name),
+        };
+        (self.hooks_with(variable), theirs.is_some())
+    }
+
+    fn hooks_with(&self, variable: impl Fn(&str) -> Option<OsString>) -> Hooks {
+        Hooks::of(variable, self.shell.home(), &self.cli, &self.home)
     }
 
     /// Their files may be somewhere else, and hooks in the wrong one would look as if they worked.
@@ -148,6 +157,35 @@ impl AgentPrograms for Programs {
         })
     }
 
+    fn adds_hooks(&self) -> bool {
+        // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
+        resolved(&self.home) == resolved(&self.shell.home().join(DATA))
+    }
+
+    fn add_hooks(&self, running: &[AgentKind], with_installed: bool) -> bool {
+        if !self.adds_hooks() {
+            return true;
+        }
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        if !is_certain {
+            return false;
+        }
+        let home = resolved(self.shell.home());
+        let (inherited, usual) = (self.hooks_with(|name| std::env::var_os(name)), self.hooks_with(|_| None));
+        // A folder outside of the home that whoever started us has set may be that of another home.
+        let is_theirs = |kind: AgentKind| {
+            let Ok(file) = hooks.file(kind) else { return false };
+            let is_from = |other: &Hooks| other.file(kind).is_ok_and(|other| other == file);
+            resolved(&file).starts_with(&home) || is_from(&usual) || !is_from(&inherited)
+        };
+        let installed = if with_installed { self.installed() } else { Vec::new() };
+        let is_wanted = |kind: &AgentKind| installed.contains(kind) || running.contains(kind);
+        let kinds = Hooks::SUPPORTED.into_iter().filter(is_wanted).filter(|kind| is_theirs(*kind));
+        // Whoever looks at the hooks of an agent is told why it has none. A file in a form we do not touch stays so.
+        let may_pass = |added: &_| matches!(added, Err(HookError::Io(..) | HookError::Changed(_)));
+        kinds.map(|kind| hooks.add(kind)).filter(may_pass).count() == 0
+    }
+
     fn in_shell(&self, command: &[String]) -> Vec<String> {
         self.shell.wrap(command)
     }
@@ -184,7 +222,7 @@ impl AgentPrograms for Programs {
                     Vec::new()
                 }
             }
-            // Others can only be told in the user's own configuration, which `kw hooks install` does on request.
+            // Others can only be told in the user's own configuration. See `add_hooks`.
             _ => Vec::new(),
         }
     }

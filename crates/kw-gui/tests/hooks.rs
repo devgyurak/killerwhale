@@ -6,6 +6,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use gpui::MouseButton;
 use kw_app::api::{Reply, Request};
 use kw_core::agent::{AgentHooks, AgentKind, HookState};
 use kw_core::settings::Settings;
@@ -43,10 +44,14 @@ fn desk_of(ui: Ui, value: serde_json::Value, refusal: Option<&'static str>) -> D
     })
 }
 
-/// Somebody new who is asked for their agent and would answer with this one.
+/// Somebody new who is asked for their agent and would answer with this one. Nothing is added by itself.
 fn newcomer(kind: AgentKind, refusal: Option<&'static str>) -> Desk {
+    newcomer_with(kind, refusal, false)
+}
+
+fn newcomer_with(kind: AgentKind, refusal: Option<&'static str>, adds_hooks: bool) -> Desk {
     let settings = Settings { starts_with: Some(StartsWith::Agent(kind)), ..Settings::default() };
-    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []});
+    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": [], "adds_hooks": adds_hooks});
     let mut desk = desk_of(Ui::default(), chosen(settings, nothing), refusal);
     desk.is_asked();
     // From the welcome to the first question.
@@ -72,6 +77,10 @@ fn installs(desk: &Desk) -> Vec<AgentKind> {
 
 fn starts_codex(request: &Request) -> bool {
     matches!(request, Request::StartAgent(new) if new.kind == AgentKind::Codex)
+}
+
+fn turns_off(request: &Request) -> bool {
+    matches!(request, Request::ChangeSettings { to, .. } if !to.agents.adds_hooks)
 }
 
 fn any_set(request: &Request) -> bool {
@@ -182,5 +191,36 @@ fn given_agent_without_hooks_when_about_to_start_it_then_enter_starts_it_and_lea
 
     // Then
     desk.asked("the agent", starts_codex);
+    assert!(!desk.daemon.asked(any_set));
+}
+
+#[test]
+fn given_hooks_that_are_added_by_themselves_when_choosing_an_agent_that_needs_them_then_nothing_is_offered() {
+    // Given
+    let mut desk = newcomer_with(AgentKind::Codex, None, true);
+    shot(&mut desk.cx, desk.window.into(), "hooks-automatic-welcome");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!((done(&desk), desk.daemon.asked(any_set)), (1, false));
+}
+
+#[test]
+fn given_list_of_hooks_when_turning_the_automatic_ones_off_then_that_is_a_setting_and_no_agent_loses_any() {
+    // Given
+    let mut desk = desk_of(selected("ws_2"), busy(), None);
+    desk.does(ShowHooks);
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, 785.0, 391.0);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "hooks-automatic-off");
+
+    // Then
+    desk.asked("the setting", turns_off);
     assert!(!desk.daemon.asked(any_set));
 }

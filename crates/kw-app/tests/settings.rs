@@ -100,7 +100,8 @@ fn older() -> MemoryStore {
     store
 }
 
-const CARE: AgentCare = AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always };
+const CARE: AgentCare =
+    AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always, adds_hooks: true };
 
 #[test]
 fn given_switches_an_older_version_kept_when_opening_then_they_move_into_the_file_of_the_user_once() {
@@ -179,7 +180,10 @@ fn given_nothing_chosen_when_opening_then_agents_do_not_go_on_after_a_limit_and_
     let settings = opened(&file).view().settings;
 
     // Then
-    assert_eq!(settings.agents, AgentCare { watches: RadarMode::Tell, goes_on: None, awake: AwakeMode::Agents });
+    assert_eq!(
+        settings.agents,
+        AgentCare { watches: RadarMode::Tell, goes_on: None, awake: AwakeMode::Agents, adds_hooks: true }
+    );
     assert_eq!(*file.text.lock().unwrap(), None);
 }
 

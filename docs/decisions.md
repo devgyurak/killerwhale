@@ -42,7 +42,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing, and nothing is written when the shell of the user does not tell where the settings are. Claude Code and Pi report without them when they are started from killerwhale |
+| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Limits of agents that do not run | Asked only when the user asks. Grok, Cursor and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |

@@ -19,7 +19,7 @@ const KEYS: &str = "keys";
 const MOST_PROBLEMS: usize = 20;
 
 /// What is done around agents without being asked each time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentCare {
     /// About worktrees that would conflict.
@@ -30,6 +30,14 @@ pub struct AgentCare {
     pub goes_on: Option<bool>,
     #[serde(deserialize_with = "or_none")]
     pub awake: AwakeMode,
+    /// Whether installed agents get our hooks into their settings, so that they report wherever they are started.
+    pub adds_hooks: bool,
+}
+
+impl Default for AgentCare {
+    fn default() -> Self {
+        Self { watches: RadarMode::default(), goes_on: None, awake: AwakeMode::default(), adds_hooks: true }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,7 +138,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 17] = [
+const ENTRIES: [Entry; 18] = [
     Entry {
         table: None,
         name: "text_size",
@@ -230,6 +238,7 @@ const ENTRIES: [Entry; 17] = [
             Some(())
         },
     },
+    switch!("agents", "add_hooks", agents.adds_hooks),
 ];
 
 /// One shortcut, or a list of them. An empty list takes them all away.
@@ -619,14 +628,15 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
     #[test]
     fn given_care_for_agents_when_writing_and_reading_it_then_it_is_the_same() {
         // Given
-        let agents = AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always };
+        let agents =
+            AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always, adds_hooks: false };
         let to = Settings { agents, ..Settings::default() };
 
         // When
         let text = edited("", &Settings::default(), &to).unwrap();
 
         // Then
-        let expected = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\n";
+        let expected = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\nadd_hooks = false\n";
         assert!(text.ends_with(expected), "{text}");
         assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
     }
