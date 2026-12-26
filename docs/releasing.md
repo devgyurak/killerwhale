@@ -5,12 +5,14 @@ A pull request from `develop` brings a version to `main`, and a tag there publis
 ## Steps
 
 1. Get the version ready on `develop`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it.
-2. Open the pull request of the release, and merge it with a merge commit once CI has passed:
+2. Open the pull request of the release. Merge it with a merge commit once all checks on its page are green:
 
    ```bash
    gh pr create --base main --head develop --title "release: 0.2.0" --body "Version 0.2.0"
-   gh pr checks develop --watch && gh pr merge develop --merge
+   gh pr merge develop --merge
    ```
+
+   The checks of the last push to `develop` are shown there too. When one of those is red, run it again first.
 
 3. Tag that merge:
 
@@ -27,7 +29,7 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 
 ## When a job fails
 
-"Re-run failed jobs" on the page of the run goes on where it stopped, as long as the packages and the site it has built are kept: 30 days at most. After that, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
+"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
 
 ## Secrets
 
