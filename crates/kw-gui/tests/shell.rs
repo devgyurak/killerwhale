@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use gpui::MouseButton;
+use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
@@ -29,7 +29,7 @@ use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{LargerText, NextDecision, ShowAround, ToggleSidebar, UsualText};
+use kw_gui::shell::{LargerText, NextDecision, ShowAround, ShowKeys, ToggleSidebar, UsualText};
 use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
@@ -1917,7 +1917,24 @@ fn given_first_questions_when_pressing_escape_then_they_are_left_only_after_anot
 }
 
 fn stop(desk: &Desk) -> Option<&'static str> {
-    desk.shell().read_with(&desk.cx, |shell, _| shell.tour_title())
+    desk.shell().read_with(&desk.cx, |shell, cx| shell.tour_words(cx)).map(|(title, _)| title)
+}
+
+/// Draws the card that is shown, and goes on to the next one. Returns what it said.
+fn step(desk: &mut Desk, name: &str) -> (&'static str, String) {
+    shot(&mut desk.cx, desk.window.into(), &format!("tour-{name}"));
+    let words = desk.shell().read_with(&desk.cx, |shell, cx| shell.tour_words(cx));
+    desk.press("enter", "enter");
+    words.unwrap_or_default()
+}
+
+/// The same key again and again, as the system tells it while the user holds it.
+fn hold(desk: &mut Desk, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    let event = KeyDownEvent { keystroke, is_held: true, prefer_character_input: false };
+    let window = desk.window.into();
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx)).unwrap();
+    desk.cx.run_until_parked();
 }
 
 /// Somebody new, whose first project has just come with a terminal in it.
@@ -1938,12 +1955,15 @@ fn given_first_project_when_its_terminal_opens_then_every_part_of_the_window_is_
     let mut desk = beginner(Ui::default());
 
     // When
-    let seen = ["projects", "agent", "more", "views", "panel", "tabs", "status"].map(|name| {
-        shot(&mut desk.cx, desk.window.into(), &format!("tour-{name}"));
-        let title = stop(&desk);
-        desk.press("enter", "enter");
-        title.unwrap_or_default()
-    });
+    let seen = [
+        step(&mut desk, "projects").0,
+        step(&mut desk, "agent").0,
+        step(&mut desk, "more").0,
+        step(&mut desk, "views").0,
+        step(&mut desk, "panel").0,
+        step(&mut desk, "tabs").0,
+        step(&mut desk, "status").0,
+    ];
     desk.write("ls");
 
     // Then
@@ -1989,6 +2009,8 @@ fn given_tour_when_clicking_then_only_its_buttons_do_something(#[case] x: f32, #
     let mut desk = beginner(Ui::default());
 
     // When
+    // First on the button for an agent, below the tour.
+    desk.click(MouseButton::Left, 800.0, 17.0);
     desk.click(MouseButton::Left, x, 450.0);
 
     // Then
@@ -2017,6 +2039,107 @@ fn given_small_window_with_large_letters_when_shown_around_then_the_buttons_are_
 }
 
 #[test]
+fn given_open_dialog_when_the_first_terminal_comes_then_the_tour_waits_until_it_is_closed() {
+    // Given
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { first_steps, ..Ui::default() }, nothing_yet());
+    desk.settle();
+    desk.does(ShowKeys);
+
+    // When
+    desk.learns(busy());
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+    let behind = stop(&desk);
+    desk.press("escape", "escape");
+    desk.settle();
+
+    // Then
+    assert_eq!((behind, stop(&desk)), (None, Some("Your projects and agents")));
+}
+
+#[test]
+fn given_folder_without_git_when_shown_around_then_nothing_is_said_about_worktrees_or_commits() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["kind"] = json!("folder");
+    let mut desk = desk(Ui { is_shown_around: true, ..selected("ws_2") }, value);
+    desk.opened("se_1");
+
+    // When
+    desk.does(ShowAround);
+    desk.settle();
+    let words = [
+        step(&mut desk, "plain-projects").1,
+        step(&mut desk, "plain-agent").1,
+        step(&mut desk, "plain-more").1,
+        step(&mut desk, "plain-views").1,
+        step(&mut desk, "plain-panel").1,
+        step(&mut desk, "plain-tabs").1,
+        step(&mut desk, "plain-status").1,
+    ]
+    .join(" ");
+
+    // Then
+    assert!(words.contains("Agents shows who works on what"), "{words}");
+    assert!(!words.contains("worktree") && !words.contains("branch") && !words.contains("commit"), "{words}");
+}
+
+#[test]
+fn given_tour_when_a_key_is_held_then_it_does_not_run_through_all_of_it() {
+    // Given
+    let mut desk = beginner(Ui::default());
+
+    // When
+    desk.press("enter", "enter");
+    hold(&mut desk, "enter");
+    hold(&mut desk, "enter");
+
+    // Then
+    assert_eq!(stop(&desk), Some("Start an agent"));
+}
+
+#[test]
+fn given_window_without_a_project_when_asking_to_be_shown_around_then_it_comes_again_with_the_first_one() {
+    // Given
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { first_steps, ..Ui::default() }, nothing_yet());
+    desk.settle();
+
+    // When
+    desk.does(ShowAround);
+    desk.settle();
+    desk.press("escape", "escape");
+    let between = stop(&desk);
+    desk.learns(busy());
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+
+    // Then
+    assert_eq!((between, stop(&desk)), (None, Some("Your projects and agents")));
+}
+
+#[test]
+fn given_sidebar_over_the_content_when_going_on_from_it_then_it_does_not_cover_the_next_part() {
+    // Given
+    let ui = Ui { is_shown_around: true, sidebar_width: Some(420), ..selected("ws_2") };
+    let mut desk = desk_of((640.0, 480.0), ui, busy(), |_| None);
+    desk.opened("se_1");
+    desk.does(ToggleSidebar);
+
+    // When
+    desk.does(ShowAround);
+    desk.settle();
+    let first = step(&mut desk, "over").0;
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "tour-over-next");
+    desk.press("left", "left");
+
+    // Then
+    assert_eq!((first, stop(&desk)), ("Your projects and agents", Some("Start an agent")));
+}
+
+#[test]
 fn given_closed_sidebar_when_asking_to_be_shown_around_then_it_begins_with_what_is_there() {
     // Given
     let mut desk = desk(Ui { is_shown_around: true, ..selected("ws_2") }, busy());
@@ -2038,6 +2161,26 @@ fn given_user_who_was_shown_around_when_a_first_project_comes_then_nothing_is_ex
 
     // When
     let desk = beginner(ui);
+
+    // Then
+    assert_eq!(stop(&desk), None);
+}
+
+#[test]
+fn given_user_with_projects_when_the_daemon_comes_late_then_nothing_is_explained() {
+    // Given
+    let reply = |request: &Request| matches!(request, Request::Ui).then(|| Ok(Reply::Ui(Box::new(selected("ws_2")))));
+    let kept = Rc::new(RefCell::new(None));
+    let own = kept.clone();
+    let mut desk = opening(reply, busy(), move |daemon| *own.borrow_mut() = daemon.states.lock().unwrap().take());
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the loss", |cx| {
+        store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+
+    // When
+    *desk.daemon.states.lock().unwrap() = kept.take();
+    desk.opened("se_1");
 
     // Then
     assert_eq!(stop(&desk), None);

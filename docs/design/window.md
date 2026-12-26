@@ -88,8 +88,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Tour
 
 - When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
-- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, worktrees are not mentioned. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
-- It comes once, and not to anybody who had a project before. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
+- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, nothing is said about worktrees and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
+- It comes once, to whoever has no project yet when they open the window or has taken the last one away. A dialog that is open comes first. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
 
 ## Around the tabs
 

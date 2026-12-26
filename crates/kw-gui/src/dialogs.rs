@@ -357,6 +357,8 @@ impl Shell {
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
         self.focus_tab(window, cx);
+        // Whoever is new here and had a dialog open when their first terminal came would else see it while they type.
+        cx.defer_in(window, Self::show_around_new_user);
     }
 
     /// A question without a text field has the keyboard itself.

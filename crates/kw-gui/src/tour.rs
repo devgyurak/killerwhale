@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, AnyElement, AvailableSpace, Bounds, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PathBuilder, Pixels, Point, Size, StatefulInteractiveElement, Styled, Window, canvas, div, fill,
-    outline, point, px, size,
+    Action, AnyElement, App, AvailableSpace, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathBuilder, Pixels, Point, ScrollHandle, Size, StatefulInteractiveElement, Styled,
+    Window, canvas, div, fill, outline, point, px, size,
 };
 use gpui_component::kbd::Kbd;
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_core::project::ProjectKind;
 
 use crate::dialogs::Modal;
@@ -40,7 +41,8 @@ impl Stop {
             Self::More if has_git => "Make a worktree or a terminal",
             Self::More => "Open more terminals",
             Self::Views => "See all of it at once",
-            Self::Panel => "Files and changes",
+            Self::Panel if has_git => "Files and changes",
+            Self::Panel => "Your files",
             Self::Tabs => "Work side by side",
             Self::Status => "What is left of your plans",
         }
@@ -65,11 +67,16 @@ impl Stop {
                 "It also opens terminals, and leads to all commands and shortcuts.",
             ],
             Self::More => &["This menu opens terminals, and leads to all commands and shortcuts."],
+            Self::Views if !has_git => &[
+                "Agents shows who works on what, and who started whom.",
+                "Classes and Merges are about changes, and need a git repository.",
+            ],
             Self::Views => &[
                 "Agents shows who works on what, and who started whom.",
                 "Classes draws the classes that were changed.",
                 "Merges tells in which order to merge the worktrees, and where they conflict.",
             ],
+            Self::Panel if !has_git => &["This button shows the files, and a search in them."],
             Self::Panel => &[
                 "This button shows the files, a search in them, and the changes, which you can review and commit there.",
             ],
@@ -114,7 +121,7 @@ impl Spots {
     /// Goes into the part it is about, which has to be `relative`.
     pub(crate) fn mark(&self, stop: Stop) -> impl IntoElement + use<> {
         let own = self.clone();
-        let learn = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut gpui::App| {
+        let learn = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
             if !bounds.is_empty() {
                 // Of several parts with the same buttons the first one will do.
                 own.0.borrow_mut().entry(stop).or_insert(bounds);
@@ -133,6 +140,9 @@ impl Spots {
     }
 }
 
+/// The part it is about, the card with its place, and on which side of the part it is.
+type Arranged = (Bounds<Pixels>, AnyElement, Bounds<Pixels>, Option<Beside>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
     Below,
@@ -147,8 +157,13 @@ const GAP: f32 = 12.0;
 const MARGIN: f32 = 8.0;
 const WIDE: f32 = 340.0;
 
-/// Where a card goes, so that it is in the window and leaves free what it is about, if that is possible.
-fn place(spot: Bounds<Pixels>, card: Size<Pixels>, window: Size<Pixels>, scale: f32) -> (Point<Pixels>, Beside) {
+/// Where a card goes, so that it is in the window, and on which side of what it is about. None when it covers that.
+fn place(
+    spot: Bounds<Pixels>,
+    card: Size<Pixels>,
+    window: Size<Pixels>,
+    scale: f32,
+) -> (Point<Pixels>, Option<Beside>) {
     let (gap, margin) = (px(GAP * scale), px(MARGIN * scale));
     let left = spot.center().x - card.width / 2.0;
     let top = spot.center().y - card.height / 2.0;
@@ -162,9 +177,15 @@ fn place(spot: Bounds<Pixels>, card: Size<Pixels>, window: Size<Pixels>, scale: 
         Beside::Below | Beside::Above => at.y >= margin && at.y + card.height + margin <= window.height,
         Beside::Right | Beside::Left => at.x >= margin && at.x + card.width + margin <= window.width,
     };
-    let (beside, at) = choices.into_iter().find(fits).unwrap_or(choices[0]);
+    let found = choices.into_iter().find(fits);
+    // It covers some of it anyway, so it goes to the side with more room.
+    let is_low = spot.top() > window.height - spot.bottom();
+    let (_, at) = found.unwrap_or(choices[usize::from(is_low)]);
     let inside = |at: Pixels, long: Pixels, all: Pixels| at.min(all - margin - long).max(margin);
-    (point(inside(at.x, card.width, window.width), inside(at.y, card.height, window.height)), beside)
+    (
+        point(inside(at.x, card.width, window.width), inside(at.y, card.height, window.height)),
+        found.map(|(beside, _)| beside),
+    )
 }
 
 /// The tip of the arrow and its two other ends, at the edge of the card.
@@ -199,10 +220,13 @@ impl Shell {
     }
 
     pub(crate) fn show_around(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            store.ui.is_shown_around = true;
-            store.save(cx);
-        });
+        // Without a project there is little to see yet, and it comes again with the first one.
+        if !self.store.read(cx).state.projects.is_empty() {
+            self.store.update(cx, |store, cx| {
+                store.ui.is_shown_around = true;
+                store.save(cx);
+            });
+        }
         self.ask_plain(Modal::Tour(Stop::Projects), window, cx);
     }
 
@@ -214,10 +238,19 @@ impl Shell {
         Some((self.stops[at], at, self.stops.len()))
     }
 
-    /// The title of the card that is shown.
+    fn has_git(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let own = store
+            .selected()
+            .and_then(|workspace| store.state.projects.iter().find(|project| project.id == workspace.project));
+        own.is_none_or(|project| project.kind == ProjectKind::Git)
+    }
+
+    /// The title of the card that is shown, and what it says.
     #[must_use]
-    pub fn tour_title(&self) -> Option<&'static str> {
-        self.tour_now().map(|(stop, ..)| stop.title(true))
+    pub fn tour_words(&self, cx: &App) -> Option<(&'static str, String)> {
+        let has_git = self.has_git(cx);
+        self.tour_now().map(|(stop, ..)| (stop.title(has_git), stop.lines(has_git).join(" ")))
     }
 
     pub(crate) fn step_tour(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +258,9 @@ impl Shell {
         match at.checked_add_signed(step).map(|next| self.stops.get(next)) {
             Some(Some(next)) => {
                 self.modal = Some(Modal::Tour(*next));
+                self.modal_scroll = ScrollHandle::new();
+                // It would cover some of the others.
+                self.is_sidebar_over = false;
                 cx.notify();
             }
             // Behind the last one.
@@ -234,6 +270,10 @@ impl Shell {
     }
 
     fn tour_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A key that is held would run through all of it, and go on in the terminal.
+        if event.is_held {
+            return cx.stop_propagation();
+        }
         match event.keystroke.key.as_str() {
             "escape" => self.dismiss(window, cx),
             "enter" | "right" | "down" => self.step_tour(1, window, cx),
@@ -250,7 +290,7 @@ impl Shell {
         let card = self.tour_card(stop, at, count, window, cx);
         let spots = self.spots.clone();
         let whole = window.viewport_size();
-        let arrange = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App| {
+        let arrange = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let Some(spot) = spots.find(stop) else {
                 // It has just gone. The next frame points at another one.
                 window.request_animation_frame();
@@ -264,11 +304,9 @@ impl Shell {
             Some((spot, card, Bounds::new(at, own), beside))
         };
         let shade = gpui::black().opacity(if palette.is_dark { 0.5 } else { 0.25 });
-        let draw = move |_: Bounds<Pixels>, arranged: Option<_>, window: &mut Window, cx: &mut gpui::App| {
+        let draw = move |_: Bounds<Pixels>, arranged: Option<_>, window: &mut Window, cx: &mut App| {
             let all = Bounds::new(point(px(0.0), px(0.0)), whole);
-            let Some((spot, mut card, own, beside)): Option<(Bounds<Pixels>, AnyElement, Bounds<Pixels>, Beside)> =
-                arranged
-            else {
+            let Some((spot, mut card, own, beside)): Option<Arranged> = arranged else {
                 return window.paint_quad(fill(all, shade));
             };
             // Everything but the part it is about steps back.
@@ -282,6 +320,7 @@ impl Shell {
             rest.into_iter().for_each(|part| window.paint_quad(fill(part, shade)));
             window.paint_quad(outline(lit, palette.text, gpui::BorderStyle::Solid));
             card.paint(window, cx);
+            let Some(beside) = beside else { return };
             let [tip, one, other] = arrow(spot, own, beside, scale);
             let mut inside = PathBuilder::fill();
             inside.move_to(tip);
@@ -306,11 +345,7 @@ impl Shell {
 
     fn tour_card(&self, stop: Stop, at: usize, count: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let store = self.store.read(cx);
-        let own = store
-            .selected()
-            .and_then(|workspace| store.state.projects.iter().find(|project| project.id == workspace.project));
-        let has_git = own.is_none_or(|project| project.kind == ProjectKind::Git);
+        let has_git = self.has_git(cx);
         let keys = Kbd::binding_for_action(stop.action(has_git).as_ref(), None, window);
         let does = if stop == Stop::More && !has_git { Stop::Status.key_does() } else { stop.key_does() };
         let keys = keys.map(|keys| {
@@ -340,8 +375,9 @@ impl Shell {
             })
             .child(next.on_click(cx.listener(|shell, _, window, cx| shell.step_tour(1, window, cx))));
         // With large letters in a small window the text gives way, and not the buttons.
-        let lines = div().id("tour-lines").flex().flex_col().gap(dp(10.0)).min_h_0().overflow_y_scroll();
-        let lines = lines.text_color(palette.dim);
+        let lines =
+            div().id("tour-lines").flex().flex_col().gap(dp(10.0)).overflow_y_scroll().track_scroll(&self.modal_scroll);
+        let lines = lines.text_color(palette.dim).max_h_full();
         let room = window.viewport_size().map(|side| side - theme::pixels(MARGIN * 2.0, cx));
         div()
             .id("tour-card")
@@ -362,7 +398,15 @@ impl Shell {
             .text_size(theme::BODY)
             .font_family(theme::UI_FONT)
             .child(div().text_size(theme::TITLE).font_weight(FontWeight::SEMIBOLD).child(stop.title(has_git)))
-            .child(lines.children(stop.lines(has_git).iter().map(|line| div().child(*line))))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(lines.children(stop.lines(has_git).iter().map(|line| div().child(*line))))
+                    .child(Scrollbar::vertical(&self.modal_scroll).mode(ScrollbarMode::Always)),
+            )
             .children(keys)
             .child(buttons.pt(dp(4.0)))
             .into_any_element()
@@ -380,16 +424,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::button_at_the_top(bounds(400.0, 10.0, 100.0, 20.0), (300.0, 42.0), Beside::Below)]
-    #[case::button_in_the_corner(bounds(960.0, 10.0, 30.0, 20.0), (692.0, 42.0), Beside::Below)]
-    #[case::line_at_the_bottom(bounds(700.0, 670.0, 290.0, 20.0), (692.0, 458.0), Beside::Above)]
-    #[case::bar_at_the_left(bounds(0.0, 40.0, 280.0, 630.0), (292.0, 255.0), Beside::Right)]
-    #[case::bar_at_the_right(bounds(700.0, 40.0, 300.0, 630.0), (388.0, 255.0), Beside::Left)]
-    #[case::whole_window(bounds(0.0, 0.0, 1000.0, 700.0), (350.0, 492.0), Beside::Below)]
+    #[case::button_at_the_top(bounds(400.0, 10.0, 100.0, 20.0), (300.0, 42.0), Some(Beside::Below))]
+    #[case::button_in_the_corner(bounds(960.0, 10.0, 30.0, 20.0), (692.0, 42.0), Some(Beside::Below))]
+    #[case::line_at_the_bottom(bounds(700.0, 670.0, 290.0, 20.0), (692.0, 458.0), Some(Beside::Above))]
+    #[case::bar_at_the_left(bounds(0.0, 40.0, 280.0, 630.0), (292.0, 255.0), Some(Beside::Right))]
+    #[case::bar_at_the_right(bounds(700.0, 40.0, 300.0, 630.0), (388.0, 255.0), Some(Beside::Left))]
+    #[case::whole_window(bounds(0.0, 0.0, 1000.0, 700.0), (350.0, 492.0), None)]
+    #[case::most_of_it_below_a_gap(bounds(10.0, 150.0, 980.0, 545.0), (350.0, 8.0), None)]
     fn given_part_of_the_window_when_placing_its_card_then_it_stands_beside_it_and_in_the_window(
         #[case] spot: Bounds<Pixels>,
         #[case] expected: (f32, f32),
-        #[case] side: Beside,
+        #[case] side: Option<Beside>,
     ) {
         // Given
         let (card, window) = (size(px(300.0), px(200.0)), size(px(1000.0), px(700.0)));
