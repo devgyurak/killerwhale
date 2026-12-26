@@ -15,6 +15,7 @@ use kw_core::settings::Settings;
 use kw_core::source_control::{Area, ChangedFile, Content, Versions, WorkingTree};
 use kw_core::ui::ReviewStyle;
 use kw_gui::shell::ReviewChanges;
+use rstest::rstest;
 use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
@@ -326,6 +327,46 @@ fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_
     let after = shot(&mut desk.cx, desk.window.into(), "classes-pulled");
     assert_eq!(differ(&before, &after, 100, 20), 0);
     assert!(shows_classes(&desk));
+}
+
+/// The bars at the edges of the diagram.
+const BAR_BELOW: (f32, f32) = (400.0, 660.0);
+const BAR_BESIDE: (f32, f32) = (1167.0, 150.0);
+
+#[test]
+fn given_diagram_larger_than_its_place_when_scrolling_sideways_then_the_classes_go_along() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.scroll_by(GROUND.0, GROUND.1, (-100.0, 0.0));
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-sideways");
+    assert_eq!(differ(&before, &after, 100, 0), 0);
+}
+
+#[rstest]
+#[case::below(BAR_BELOW, (BAR_BELOW.0 + 60.0, BAR_BELOW.1))]
+#[case::beside(BAR_BESIDE, (BAR_BESIDE.0, BAR_BESIDE.1 + 60.0))]
+fn given_diagram_larger_than_its_place_when_dragging_a_bar_there_and_back_then_the_classes_go_along(
+    #[case] bar: (f32, f32),
+    #[case] end: (f32, f32),
+) {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(bar, end, "classes-bar");
+    let there = shot(&mut desk.cx, desk.window.into(), "classes-bar-there");
+    desk.drag(end, (bar.0 - 200.0, bar.1 - 200.0), "classes-bar");
+
+    // Then
+    let back = shot(&mut desk.cx, desk.window.into(), "classes-bar-back");
+    assert!(differ(&before, &there, 0, 0) > 5);
+    assert_eq!(differ(&before, &back, 0, 0), 0);
 }
 
 #[test]

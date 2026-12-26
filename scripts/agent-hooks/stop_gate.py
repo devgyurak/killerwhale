@@ -205,12 +205,19 @@ def last_change(root: Path) -> list[tuple[str, int]]:
 
 
 def develop_ref(root: Path) -> str | None:
-    """The branch the work starts from. A fresh clone has it only as a branch of the remote."""
-    for ref in ("refs/heads/develop", "refs/remotes/origin/develop"):
-        cmd = ["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]
-        if subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0:
-            return ref
-    return None
+    """The branch the work starts from. A fresh clone has it only as a branch of the remote.
+
+    Pull requests are merged there, so the local one is behind until somebody updates it.
+    """
+
+    def works(*args: str) -> bool:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, check=False).returncode == 0
+
+    refs = ("refs/heads/develop", "refs/remotes/origin/develop")
+    there = [ref for ref in refs if works("rev-parse", "-q", "--verify", f"{ref}^{{commit}}")]
+    if len(there) == 2 and works("merge-base", "--is-ancestor", *there):
+        return there[1]
+    return there[0] if there else None
 
 
 def _words_of_git(root: Path, *args: str) -> list[str]:

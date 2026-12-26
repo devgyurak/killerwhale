@@ -79,10 +79,17 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### First questions
 
+- Who opens the window for the first time is welcomed with the logo and a sentence about what killerwhale is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
 - Who has no project yet is asked which agent they use most, how terminals look, and for the first project. <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
 - Every answer counts at once, and who closes the window in between is asked the rest the next time.
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
 - "Set up killerwhale" in the list of commands asks again.
+
+### Tour
+
+- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
+- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, nothing is said about worktrees and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
+- It comes once, to whoever has no project yet when they open the window or has taken the last one away. A dialog that is open comes first, and so does a command that is chosen in it. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
 
 ## Around the tabs
 
@@ -124,7 +131,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Pictures of owners
 
 - The daemon reads from the remotes of a repository who owns it, without passwords that an address may contain; a fork with the name of its `upstream` counts as that one. <!-- sync: crates/kw-core/src/forge.rs::Forge -->
-- For repositories on github.com the window asks `https://github.com/<owner>.png` with `curl`, which is the only thing it takes from the network, and keeps the picture for a week in `avatars` in the data folder. <!-- sync: crates/kw-gui/src/faces.rs::from_github -->
+- For repositories on github.com the window asks `https://github.com/<owner>.png` with `curl`, without being asked to, and keeps the picture for a week in `avatars` in the data folder. <!-- sync: crates/kw-gui/src/faces.rs::from_github -->
 - Everybody else has the first letter of the owner or project, and a plain folder has the sign of a folder.
 
 ### Status bar
@@ -138,7 +145,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - Trees of who works for whom in the project, with subagents below who started them.
 - A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
 - The trees and the diagram of classes are moved and magnified in the same way. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
-  - A picture that is larger than its place is pulled by the ground between its boxes.
+  - A picture that is larger than its place is pulled by the ground between its boxes, scrolled in both directions, or moved with the bars at its edges.
   - Holding Control and dragging magnifies, on boxes as well: up or to the right makes it larger, and what was below the mouse stays there. The wheel with Control or Cmd, and two fingers on a trackpad, do the same.
   - The magnifiers below the picture go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
   - The size of the trees is forgotten when the window is closed, and that of a diagram when its tab is.

@@ -51,6 +51,7 @@ use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
+use crate::tour::{Spots, Stop};
 use crate::trees::Trees;
 
 const SIDEBAR: u32 = 280;
@@ -107,6 +108,7 @@ actions!(
         ShowArchives,
         ChangeLook,
         SetUp,
+        ShowAround,
         ShowPermissions,
         ShowHooks,
         ShowKeys,
@@ -120,6 +122,7 @@ actions!(
         OpenFileByName,
         SaveAll,
         TogglePreviewFirst,
+        ToggleWebPictures,
         ToggleSaveAlone,
         ToggleServers,
         ToggleComebacks,
@@ -150,6 +153,8 @@ const LEAST_CONTENT: f32 = 354.0;
 const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
 /// In a narrower window the numbers in the status bar stand without words.
 const ROOM_FOR_WORDS: f32 = 480.0;
+/// Below it the status bar shows only the limits that stop an agent next.
+const ROOM_FOR_LIMITS: f32 = 900.0;
 
 /// Widths are kept as they are at the usual size of the text, and grow with it.
 fn pixels(width: u32, cx: &App) -> Pixels {
@@ -278,6 +283,11 @@ pub struct Shell {
     pub(crate) look: TerminalLook,
     /// Whoever is new here has been asked their questions, or need not be.
     pub(crate) is_welcomed: bool,
+    /// Had no project when they came, or has taken the last one away.
+    pub(crate) is_new_here: bool,
+    /// Parts of the window that somebody new is shown, as they are drawn, and those of the last frame.
+    pub(crate) spots: Spots,
+    pub(crate) stops: Vec<Stop>,
     /// Until when nobody may ask for the limits, and a timer is set for it.
     pub(crate) limits_held_until: Option<Millis>,
     /// A project that was just added, and is opened when its folder is known here.
@@ -467,6 +477,9 @@ impl Shell {
             agents_ground: Ground::default(),
             look: TerminalLook::default(),
             is_welcomed: false,
+            is_new_here: false,
+            spots: Spots::default(),
+            stops: Vec::new(),
             limits_held_until: None,
             awaited: None,
             panes: HashMap::new(),
@@ -574,6 +587,7 @@ impl Shell {
         self.follow_settings(window, cx);
         self.enter_awaited(window, cx);
         self.welcome_new_user(window, cx);
+        self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -1265,7 +1279,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let (side, width) = self.side(cx)?;
         let edge = div().id("side-edge").absolute().top_0().left(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize();
-        let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
+        // A scrollbar of the content may be below it.
+        let edge = edge.occlude().on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
         let content = match side {
             Side::Files => self.explorer.clone().into_any_element(),
             Side::Search => self.finder.clone().into_any_element(),
@@ -1335,13 +1350,14 @@ impl Shell {
         }));
     }
 
-    fn status_bar(&self, has_words: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn status_bar(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let kinds = STANDINGS.iter().map(|standing| (standing, store.agents_like(standing.is_like).len()));
         let kinds: Vec<_> = kinds.filter(|(_, count)| *count > 0).collect();
         let questions = store.state.teams.decisions.len();
-        let limits = self.limits(cx);
+        let has_words = width >= theme::pixels(ROOM_FOR_WORDS, cx);
+        let limits = self.limits(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some("connecting\u{2026}".to_owned()),
@@ -1385,13 +1401,21 @@ impl Shell {
                     .child(text)
             }))
             .child(div().flex_1())
-            // They may be cut off when the window is narrow, and nothing else may.
-            .children(
-                (!limits.is_empty())
-                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)),
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(dp(16.0))
+                    .child(self.spots.mark(Stop::Status))
+                    // They may be cut off when the window is narrow, and nothing else may.
+                    .children((!limits.is_empty()).then(|| {
+                        div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)
+                    }))
+                    .child(self.refresh_button(cx))
+                    .child(self.awake(cx)),
             )
-            .child(self.refresh_button(cx))
-            .child(self.awake(cx))
     }
 
     /// Tells whether the computer may fall asleep. A click goes to the next choice.
@@ -1498,6 +1522,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
+        self.stops = self.spots.take();
         self.watch_tree(cx);
         self.watch_files(cx);
         self.breathe(window, cx);
@@ -1525,7 +1550,7 @@ impl Render for Shell {
             } else {
                 sidebar.absolute().left_0().top_0().max_w(OVER).shadow_lg()
             };
-            sidebar.occlude().child(self.sidebar(cx)).child(edge)
+            sidebar.occlude().child(self.sidebar(cx)).child(self.spots.mark(Stop::Projects)).child(edge)
         });
         let (beside, over) = if fits.sidebar { (sidebar, None) } else { (None, sidebar) };
         let has_beside = beside.is_some();
@@ -1628,6 +1653,9 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &editor::ToggleFileWrap, _, cx| {
                 shell.change_edit(|edit| edit.wraps = !edit.wraps, cx);
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleWebPictures, _, cx| {
+                shell.change_edit(|edit| edit.web_pictures = !edit.web_pictures, cx);
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &TogglePreviewFirst, _, cx| {
                 shell.change_edit(|edit| edit.previews = !edit.previews, cx);
             }))
@@ -1662,6 +1690,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ChangeLook, window, cx| shell.ask_look(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetUp, window, cx| shell.show_welcome(0, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowAround, window, cx| shell.show_around(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::Larger, _, cx| shell.enlarge(1, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::Smaller, _, cx| shell.enlarge(-1, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
@@ -1732,8 +1761,9 @@ impl Render for Shell {
                     )
                     .children(over),
             )
-            .child(self.status_bar(window.viewport_size().width >= theme::pixels(ROOM_FOR_WORDS, cx), cx))
+            .child(self.status_bar(window.viewport_size().width, cx))
             .children(self.modal(window, cx))
+            .children(self.tour(window, cx))
     }
 }
 

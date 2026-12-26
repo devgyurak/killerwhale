@@ -91,7 +91,7 @@ You also need git and at least one coding agent.
 
 ### First start
 
-The window asks which agent you use most, how terminals should look, and for your first project. After that, **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most, how terminals should look, and for your first project. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 
@@ -137,7 +137,7 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 Review changes line by line and leave notes that go back to the agent. Or switch to a class diagram that shows which classes, members, and relations are new or gone.
 
-The diagram reads Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust, and Go.
+The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
 
 </td>
 <td width="55%">
@@ -209,7 +209,7 @@ kw hooks remove     # takes exactly those entries out again
 
 Codex runs them once you trust them with `/hooks`.
 
-There are no hooks for Cursor. It is found like the others, but what it is doing is only known when the title of its terminal shows it.
+`kw hooks install` writes nothing for Cursor. It is found like the others, but what it is doing is usually only known when the title of its terminal shows it.
 
 ## Command line
 
@@ -256,6 +256,8 @@ By itself, killerwhale uses the network for three things:
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
+
+Pictures from the web in a Markdown file are loaded only when you click "Load" or turn them on in the settings.
 
 Computer use needs your permission. On macOS the window asks for it under "Permissions for computer use" in the command palette. Password managers are refused, and password fields are never read.
 

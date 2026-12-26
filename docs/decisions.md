@@ -44,6 +44,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing, and nothing is written when the shell of the user does not tell where the settings are. Claude Code and Pi report without them when they are started from killerwhale |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
+| Limits of agents that do not run | Asked only when the user asks. Grok, Cursor and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
 | Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, the older Cursor CLI, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
@@ -93,7 +94,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
-| Pictures from the web in Markdown | Not loaded, and there is no setting for it yet. Orca loads them. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| Pictures from the web in Markdown | Loaded after a click for one text, or always with a setting that is off at first. Orca loads them without asking. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
 
@@ -105,7 +107,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
-| First questions | Agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
+| First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
+| Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
 | Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
 | Closing the dialog of a new worktree while it is made | Goes on: the worktree is made and its agent starts there with the prompt, and the dialog says so. Stopping halfway would leave a worktree nobody knows of |
@@ -136,6 +139,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
 | Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
 | License | MIT, in the name of "The killerwhale authors" |
+| Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
+| When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
+| Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 
 ## Ideas from other tools
 

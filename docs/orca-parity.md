@@ -110,7 +110,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Files cannot be dropped into the explorer from other applications | Not yet done |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
-| Pictures from the web are not loaded in a preview | The address could carry away what an agent has read |
+| Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |
 | Animated pictures stand still in a preview, and pictures in a drawing are left out | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
 | A preview has no search, table of contents, formulas, Mermaid diagrams, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
@@ -122,6 +122,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Groups of projects have one level and are made by hand; Orca has groups in groups, and imports a folder as one | One level answers "which kind of project is this"; more can follow when somebody misses it |
 | The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
 | The first questions are about the agent, the look, and the project; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
+| One tour goes through the whole window, darkens the rest of it, and leaves out what is not there; Orca has several short ones that point at a tab, a split, or a new worktree while the window can be used, and end when their part goes away | The user asked for every button to be explained at the first project |
 | Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
 

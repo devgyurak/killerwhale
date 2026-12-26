@@ -222,7 +222,10 @@ function drawTabs() {
     }),
   );
   if (hadFocus) list.querySelector<HTMLElement>(".is-front button")?.focus({ preventScroll: true });
-  list.querySelector(".is-front")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // Only sideways, and only the list: scrollIntoView would move the page as well, already when it opens.
+  const shown = list.querySelector(".is-front")?.getBoundingClientRect();
+  const room = list.getBoundingClientRect();
+  if (shown) list.scrollLeft += Math.min(0, shown.left - room.left) || Math.max(0, shown.right - room.right);
 }
 
 function drawTerminal() {

@@ -32,6 +32,9 @@ pub const CREW: &str = "crew.svg";
 pub const DOWN: &str = "down.svg";
 pub const FOLDER: &str = "folder.svg";
 pub const KEYS: &str = "keys.svg";
+/// The killer whale of the logo, for light and for dark backgrounds.
+pub const LOGO: &str = "logo.svg";
+pub const LOGO_REVERSED: &str = "logo-reversed.svg";
 pub const MERGES: &str = "merges.svg";
 pub const MINUS: &str = "minus.svg";
 pub const NEW_FOLDER: &str = "new-folder.svg";
@@ -85,6 +88,8 @@ fn find(path: &str) -> Option<&'static [u8]> {
         DOWN => include_bytes!("../assets/down.svg"),
         FOLDER => include_bytes!("../assets/folder.svg"),
         KEYS => include_bytes!("../assets/keys.svg"),
+        LOGO => include_bytes!("../../../assets/logo/svg/symbol.svg"),
+        LOGO_REVERSED => include_bytes!("../../../assets/logo/svg/symbol-reversed.svg"),
         MERGES => include_bytes!("../assets/merges.svg"),
         MINUS => include_bytes!("../assets/minus.svg"),
         NEW_FOLDER => include_bytes!("../assets/new-folder.svg"),

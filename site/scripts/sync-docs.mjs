@@ -30,7 +30,14 @@ function link(target, from) {
   const [file, hash] = target.split("#");
   const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(from), file));
   const anchor = hash ? `#${hash}` : "";
-  return FILES[resolved] ? `/docs/${FILES[resolved]}/${anchor}` : `${GITHUB}/blob/develop/${resolved}${anchor}`;
+  return FILES[resolved] ? `/docs/${FILES[resolved]}/${anchor}` : `${GITHUB}/blob/main/${resolved}${anchor}`;
+}
+
+// Forms of Markdown that link() does not see would lead nowhere on the site, so they stop the build.
+function assertCarried(text, from) {
+  const prose = text.replace(/^(```|~~~)[\s\S]*?^\1/gm, "").replace(/`[^`\n]*`/g, "");
+  const lost = prose.match(/!\[[^\]]*\]\([^)]*\)|\]\((?!https?:|mailto:|\/docs\/|#)[^)]*\)|\]\([^)\s]+\s[^)]*\)|(?:href|src)=["'](?!https?:|#)[^"']*["']|^\[[^\]]+\]:.*$|<!--.*$/m);
+  if (lost) throw new Error(`${from}: the site cannot take along ${JSON.stringify(lost[0])}`);
 }
 
 function page(title, body, from) {
@@ -44,7 +51,9 @@ function page(title, body, from) {
             .replace(/\]\(([^)\s]+)\)/g, (_, target) => `](${link(target, from)})`),
     )
     .join("");
-  const front = { title, editUrl: `${GITHUB}/edit/develop/${from}` };
+  assertCarried(text, from);
+  // Changes come from the maintainer only, so no page asks for one.
+  const front = { title, editUrl: false };
   return `---\n${Object.entries(front).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join("\n")}\n---\n\n${text.trim()}\n`;
 }
 
@@ -52,7 +61,14 @@ await rm(CONTENT, { recursive: true, force: true });
 await mkdir(CONTENT, { recursive: true });
 
 const readme = await readFile(path.join(REPO, "README.md"), "utf8");
-const parts = new Map(readme.split(/^## /m).slice(1).map((part) => {
+// A line in a block of code may begin like a heading.
+let fence = "";
+const marked = readme.split("\n").map((line) => {
+  const [mark] = line.match(/^(```|~~~)/) ?? [];
+  if (mark && (!fence || fence === mark)) fence = fence ? "" : mark;
+  return !fence && line.startsWith("## ") ? `\0${line.slice(3)}` : line;
+});
+const parts = new Map(marked.join("\n").split("\0").slice(1).map((part) => {
   const end = part.indexOf("\n");
   // On a page of its own, what was below the heading moves up by one level.
   return [part.slice(0, end).trim(), part.slice(end + 1).replace(/^###/gm, "##")];

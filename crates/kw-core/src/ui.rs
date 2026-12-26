@@ -58,11 +58,13 @@ pub struct EditStyle {
     pub previews: bool,
     /// Language servers and linters look at open files. Some of them run code of the project for that.
     pub asks_servers: bool,
+    /// Pictures from the web are loaded in files with Markdown. Whoever wrote the file can learn from that who reads it.
+    pub web_pictures: bool,
 }
 
 impl Default for EditStyle {
     fn default() -> Self {
-        Self { wraps: true, saves_alone: false, previews: true, asks_servers: true }
+        Self { wraps: true, saves_alone: false, previews: true, asks_servers: true, web_pictures: false }
     }
 }
 
@@ -190,6 +192,9 @@ pub struct Ui {
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     #[serde(deserialize_with = "or_none")]
     pub first_steps: FirstSteps,
+    /// Has seen what the parts of the window do.
+    #[serde(deserialize_with = "or_none")]
+    pub is_shown_around: bool,
     /// Commit messages that are not finished.
     #[serde(deserialize_with = "readable")]
     pub messages: BTreeMap<WorkspaceId, String>,

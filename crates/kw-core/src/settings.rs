@@ -130,7 +130,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 16] = [
+const ENTRIES: [Entry; 17] = [
     Entry {
         table: None,
         name: "text_size",
@@ -194,6 +194,7 @@ const ENTRIES: [Entry; 16] = [
     switch!("editor", "wrap", edit.wraps),
     switch!("editor", "save_automatically", edit.saves_alone),
     switch!("editor", "markdown_preview", edit.previews),
+    switch!("editor", "web_pictures", edit.web_pictures),
     switch!("editor", "language_servers", edit.asks_servers),
     switch!("changes", "side_by_side", review.is_split),
     switch!("changes", "wrap", review.wraps),

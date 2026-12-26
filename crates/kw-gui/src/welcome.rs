@@ -1,4 +1,4 @@
-//! The questions a new user is asked: which agent they use most, how the terminals look, and the first project.
+//! What a new user sees first, and the questions they are asked then: which agent they use most, how the terminals look, and the first project.
 //!
 //! What is answered counts at once. Whoever closes the window in between is asked the rest the next time.
 
@@ -14,7 +14,7 @@ use kw_core::agent::AgentKind;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::ui::{FirstSteps, StartsWith};
 
-use crate::assets::{icon, icon_of};
+use crate::assets::{LOGO, LOGO_REVERSED, icon, icon_of};
 use crate::dialogs::{Briefing, Modal, NOTICED};
 use crate::link::off_thread;
 use crate::look::LookForm;
@@ -64,6 +64,8 @@ enum Offer {
 }
 
 pub(crate) struct Welcome {
+    /// Says where the user is, before the first question.
+    greets: bool,
     at: usize,
     offer: Option<Offer>,
     /// Installed agents. None while the daemon looks for them.
@@ -123,6 +125,7 @@ impl Shell {
     pub(crate) fn show_welcome(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let look = self.look_form(window, cx);
         let welcome = Welcome {
+            greets: at == 0,
             at: at.min(STEPS.len() - 1),
             offer: None,
             installed: None,
@@ -186,6 +189,10 @@ impl Shell {
         }
         if open.is_leaving {
             open.is_leaving = false;
+            return cx.notify();
+        }
+        if open.greets {
+            open.greets = false;
             return cx.notify();
         }
         let (step, at) = (open.step(), open.at);
@@ -337,6 +344,9 @@ impl Shell {
     }
 
     pub(crate) fn welcome_sheet(&self, open: &Welcome, cx: &Context<Self>) -> AnyElement {
+        if open.greets {
+            return self.greeting(open, cx).into_any_element();
+        }
         let palette = Palette::get(cx);
         let step = open.step();
         let marks = STEPS.iter().enumerate().map(|(at, step)| {
@@ -378,17 +388,23 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(dp(6.0))
-                    .children(
-                        (open.at == 0).then(|| {
-                            div().text_size(theme::SMALL).text_color(palette.dim).child("Welcome to killerwhale")
-                        }),
-                    )
                     .child(div().text_size(theme::TITLE).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
                     .children(open.offered().is_none().then(|| div().text_color(palette.dim).child(step.about()))),
             )
             .child(div().id("welcome-content").min_h(dp(210.0)).max_h(dp(380.0)).overflow_y_scroll().child(content))
             .child(self.welcome_buttons(open, cx))
             .into_any_element()
+    }
+
+    fn greeting(&self, open: &Welcome, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let logo = if palette.is_dark { LOGO_REVERSED } else { LOGO };
+        let title = div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to killerwhale");
+        let about = "Run many coding agents side by side, each in a worktree of its own, and see which one needs you.";
+        let about = div().max_w(dp(420.0)).text_center().text_color(palette.dim).child(about);
+        let greeting = div().flex().flex_col().items_center().pt(dp(36.0)).pb(dp(28.0));
+        let greeting = greeting.child(icon(logo, dp(132.0), palette.text)).child(title.pt(dp(20.0)).pb(dp(10.0)));
+        div().flex().flex_col().gap(dp(20.0)).child(greeting.child(about)).child(self.welcome_buttons(open, cx))
     }
 
     fn welcome_buttons(&self, open: &Welcome, cx: &Context<Self>) -> Div {
@@ -412,6 +428,7 @@ impl Shell {
         let has_projects = !self.store.read(cx).state.projects.is_empty();
         let is_changing = self.reports.is_changing();
         let label = match open.step() {
+            _ if open.greets => "Get started",
             Step::Agent if open.offer == Some(Offer::Asked) && is_changing => "Installing\u{2026}",
             Step::Agent if open.offer == Some(Offer::Asked) => "Install hooks",
             Step::Look if has_projects => "Done",
@@ -435,7 +452,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, window, cx| shell.ask_next(at, window, cx)))
         });
         let is_looking = open.chosen.is_none() || open.offer == Some(Offer::Looking) || is_changing;
-        let is_waiting = open.is_busy || open.step() == Step::Agent && is_looking;
+        let is_waiting = !open.greets && (open.is_busy || open.step() == Step::Agent && is_looking);
         row.child(later("later", "Set up later"))
             .child(div().flex_1())
             .children(back)

@@ -31,7 +31,7 @@ use crate::assets::{CLOSE, MINUS, WARNING, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::links;
-use crate::preview::{self, Checked, Preview};
+use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
 use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
 use crate::theme::{self, Palette, dp};
@@ -912,7 +912,8 @@ impl FileView {
             return;
         }
         self.is_outdated = false;
-        let checked = preview::check(open.editor.read(cx).text().to_string());
+        let look = self.preview.as_ref().map(|preview| preview.look(cx)).unwrap_or_else(|| preview::first_look(cx));
+        let checked = preview::check(open.editor.read(cx).text().to_string(), look);
         self.checking = Some(cx.spawn(async move |view, cx| {
             let checked = checked.await;
             // Without a view nobody reads it.
@@ -927,7 +928,14 @@ impl FileView {
                 self.obstacle = None;
                 match &mut self.preview {
                     Some(preview) => preview.show(checked, cx),
-                    None => self.preview = Some(Preview::new(checked, cx)),
+                    None => {
+                        let view = cx.weak_entity();
+                        let tell = move |signal, cx: &mut App| {
+                            // Without a view nobody has clicked.
+                            let _ = view.update(cx, |view, cx| view.hear_reader(signal, cx));
+                        };
+                        self.preview = Some(Preview::new(checked, tell, cx));
+                    }
                 }
             }
             Err(obstacle) => (self.preview, self.obstacle) = (None, Some(obstacle)),
@@ -936,10 +944,19 @@ impl FileView {
             self.refresh_preview(cx);
         } else if let Some(name) = self.wanted.take()
             && let Some(preview) = &mut self.preview
-            && !preview.go(&name)
         {
-            let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
-            cx.emit(EditorSignal::Trouble(trouble.into()));
+            match preview.go(&name) {
+                Way::There => {}
+                Way::Hidden => {
+                    // What hides it opens first.
+                    self.wanted = Some(name);
+                    self.refresh_preview(cx);
+                }
+                Way::Nowhere => {
+                    let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
+                    cx.emit(EditorSignal::Trouble(trouble.into()));
+                }
+            }
         }
         cx.notify();
     }
@@ -969,6 +986,21 @@ impl FileView {
         }
         self.refresh_preview(cx);
         cx.notify();
+    }
+
+    fn hear_reader(&mut self, signal: ReaderSignal, cx: &mut Context<Self>) {
+        match signal {
+            ReaderSignal::Follow(address) => self.follow_link(&address, cx),
+            ReaderSignal::Turn(fold) => {
+                if self.preview.as_mut().is_some_and(|preview| preview.turn(fold)) {
+                    self.refresh_preview(cx);
+                }
+            }
+            ReaderSignal::LoadPictures => {
+                self.preview.iter_mut().for_each(Preview::load_pictures);
+                cx.notify();
+            }
+        }
     }
 
     fn follow_link(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -1002,10 +1034,11 @@ impl FileView {
             .child(button("preview", "Preview", Reading::Preview))
     }
 
-    fn draw_preview(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The setting may have been changed since the text came.
         let is_ready = self.preview.is_some() || self.obstacle.is_some();
-        if (self.is_outdated || !is_ready) && self.checking.is_none() {
+        let is_for_others = self.preview.as_ref().is_some_and(|preview| preview.look(cx) != *preview.shown_look());
+        if (self.is_outdated || is_for_others || !is_ready) && self.checking.is_none() {
             self.refresh_preview(cx);
         }
         if let Some(obstacle) = &self.obstacle {
@@ -1013,14 +1046,10 @@ impl FileView {
         }
         let place = self.place.borrow().clone();
         let mono = self.font.family.clone();
-        let view = cx.weak_entity();
-        let follow = move |address: &SharedString, _: &mut Window, cx: &mut App| {
-            // Without a view there is no link.
-            let _ = view.update(cx, |view, cx| view.follow_link(address, cx));
-        };
+        let has_web = self.store.read(cx).settings.edit.web_pictures;
         let folder = place.parent().unwrap_or(&self.root);
         let Some(preview) = &mut self.preview else { return div().into_any_element() };
-        preview.draw(folder, &self.root, mono, follow, window, cx)
+        preview.draw(folder, &self.root, has_web, mono, window, cx)
     }
 
     /// Stands where a text would.

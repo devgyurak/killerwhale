@@ -87,12 +87,15 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm run build
+      # A release looks for this to see that its own site is online.
+      - run: git rev-parse HEAD > dist/commit.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
           path: site/dist
           if-no-files-found: error
-          retention-days: 3
+          # As long as a release can be continued with it.
+          retention-days: 30
 
   # Computer use with real windows, on a screen of its own.
   desktop:

@@ -8,8 +8,8 @@ A pull request from `develop` brings a version to `main`, and a tag there publis
 2. Open the pull request of the release, and merge it with a merge commit once CI has passed:
 
    ```bash
-   gh pr create --base main --head develop --title "release: 0.2.0"
-   gh pr merge --merge
+   gh pr create --base main --head develop --title "release: 0.2.0" --body "Version 0.2.0"
+   gh pr checks develop --watch && gh pr merge develop --merge
    ```
 
 3. Tag that merge:
@@ -24,6 +24,10 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
 - The workflow can also be started by hand. Then the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
 - Before the first release, take out what `README.md` and `site/src/pages/` say about there being none.
+
+## When a job fails
+
+"Re-run failed jobs" on the page of the run goes on where it stopped, as long as the packages and the site it has built are kept: 30 days at most. After that, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
 
 ## Secrets
 
@@ -50,4 +54,4 @@ Without these the release is published, but the site stays as it was:
 
 The Worker is the one named in `site/wrangler.jsonc`. Its domain is set in the dashboard of Cloudflare, under Domains & Routes of the Worker.
 
-Whoever may push tags can use these secrets. When others get write access, limit who may make tags named `v*` with a rule of the repository.
+Whoever may push a branch can use these secrets, with a workflow they put there. That is only the maintainer. Before others get write access, move the secrets to an environment of the repository that takes only tags named `v*`, and limit with a rule who may make those.
