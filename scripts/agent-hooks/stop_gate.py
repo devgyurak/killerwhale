@@ -205,7 +205,7 @@ def last_change(root: Path) -> list[tuple[str, int]]:
 
 
 def develop_ref(root: Path) -> str | None:
-    """The branch the work starts from.
+    """The branch of finished versions, which everything is compared with.
 
     Only pull requests get into it, on the remote. A local one can be behind, or have what nobody has reviewed.
     """
@@ -232,7 +232,7 @@ def base_of_direct(root: Path) -> str | None:
 
 
 def is_merged(root: Path) -> bool:
-    """Is everything committed here already in develop, where both reviews have passed?"""
+    """Is everything committed here already in develop? What is only on the branch of a version is checked again."""
     if not (develop := develop_ref(root)) or base_of_direct(root):
         return False
     cmd = ["git", "merge-base", "--is-ancestor", "HEAD", develop]
