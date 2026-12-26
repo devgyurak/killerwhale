@@ -24,6 +24,7 @@ watched = [
     ".pre-commit-config.yaml",
     "site/package.json",
     "site/astro.config.mjs",
+    "site/wrangler.jsonc",
     "site/scripts/**",
 ]
 ignored = ["**/__pycache__/**", "**/.DS_Store", "**/Cargo.lock"]
@@ -307,8 +308,8 @@ code = [
 docs = ["docs/design/packages.md"]
 
 [[rule]]
-why = "How the site is built, and what it takes from the repository"
-code = ["site/package.json", "site/astro.config.mjs", "site/scripts/**"]
+why = "How the site is built, what it takes from the repository, and where it goes"
+code = ["site/package.json", "site/astro.config.mjs", "site/wrangler.jsonc", "site/scripts/**"]
 docs = ["docs/architecture.md"]
 
 [[rule]]

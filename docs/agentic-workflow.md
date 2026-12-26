@@ -68,6 +68,15 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 - The guard judges a deletion by the folder it names, after `~`, `$HOME`, `$PWD`, `cd`, and the folder a tool names for its command. The folder the command starts in counts as work, also a subfolder. `_shell.py` reads the command for that as a shell would, with quotes, subshells, pipes, wrappers such as `sudo`, and each `cd` in its place. When a `cd` may not have happened, as in `make && cd docs; rm …`, both folders count. After 16 such folders the rest counts as a folder nobody knows, where deleting everything is refused. The one the command starts in is never given up. What `ls` and `find` pass on to `rm` counts, too. Variables only the shell knows, scripts, other programs that delete, and parts of `.git` are let through, and so is `git rm -r .`: git refuses it by itself when anything is not committed. More spellings of the same mistake are not findings unless an agent is likely to write them.
 - When Rust code changes while the Stop gate checks it, the gate blocks once more and checks the new state. A program that keeps writing a file that is not ignored does the same; the message names the file. A process that a finished test left running is ended with `cargo test`, but not with nextest, which gives every test a group of its own. Only code that was really tested can be exempt after repeated failures.
 
+## Branches on GitHub
+
+The settings of the repository enforce these. They are not in a file, so change this list together with them.
+
+- `develop` and `main` take only pull requests, with a merge commit. Nobody can push to them, force a push, or delete them, and there is no exception for the maintainer.
+- Only collaborators can open pull requests, which is the maintainer alone. Everybody can open issues, with the forms in `.github/ISSUE_TEMPLATE/`.
+- No approval is asked for, because nobody can approve their own pull request.
+- CI runs on every pull request: the gates, the Rust tests on macOS and Linux, computer use on a real desktop, and the build of the site.
+
 ## Language
 
 `lint_language.py` fails on Hangul in tracked and untracked (not ignored) `.md`, `.toml`, `.yml`, `.yaml`, `.sh`, `.py`, `.ts`, `.mjs`, and `.json` files, and in comments of `.rs` files (string literals are allowed because tests use Korean input). A line containing `lang-ok` is allowed, for unicode test data and trigger phrases; `description:` lines in Markdown frontmatter are allowed without it. The Stop gate, pre-commit, and CI run it. The rule is in `.claude/rules/docs.md`.

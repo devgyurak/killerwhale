@@ -1,0 +1,19 @@
+name: Idea
+description: Something you would like killerwhale to do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: English and Korean are both fine. An issue is the way to propose something. Pull requests from outside are not accepted.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to get done
+      description: The situation you are in, and what is in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: If you have something in mind, also from another program.

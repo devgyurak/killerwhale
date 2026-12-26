@@ -1,4 +1,4 @@
-# A tag `v<version>` on `main` becomes a release with packages for macOS and Linux.
+# A tag `v<version>` on `main` becomes a release with packages for macOS and Linux, and puts the site of that version online.
 # Started by hand it makes the same packages, also approved by Apple, but publishes nothing.
 # The secrets it needs: docs/releasing.md.
 name: release
@@ -170,3 +170,51 @@ jobs:
           # A version like 1.0.0-rc.1 is one to try.
           case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$kind" killerwhale-* SHA256SUMS
+
+  # After the release, because the site leads to its packages. A version to try leaves the site as it is.
+  site:
+    needs: publish
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: site
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+      - run: npm ci --ignore-scripts
+      # What the tests have built. Nothing is built where the secrets are.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site/dist
+      - name: Put it online
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [ -n "${!name}" ] || { echo "::error::The secret $name is missing. See docs/releasing.md."; exit 1; }
+          done
+          npx --no-install wrangler deploy
+      - name: It is there
+        run: |
+          # The names of these files change with what is in them.
+          files() { grep -o '/_astro/[^"]*' | sort -u; }
+          wanted=$(files < dist/index.html)
+          [ -n "$wanted" ]
+          for _ in $(seq 20); do
+            if [ "$(curl -fsS "https://killerwhale.devgyurak.com/?commit=$GITHUB_SHA" | files)" = "$wanted" ]; then exit 0; fi
+            sleep 6
+          done
+          echo "::error::https://killerwhale.devgyurak.com does not show this version. Is the domain set for the Worker in site/wrangler.jsonc?"
+          exit 1
