@@ -228,7 +228,9 @@ fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
 /// What stands for an empty line would end the comment, and show the rest of it.
 fn has_gap_in_a_comment(html: &str) -> bool {
     let inside = html.split("<!--").skip(1).map(|rest| rest.split("-->").next().unwrap_or(rest));
-    inside.into_iter().any(|own| own.lines().skip(1).any(|line| line.trim().is_empty()))
+    // Nor is the last line an empty one, because the end of the comment is in it.
+    let mut between = inside.filter_map(|own| Some(own.split_once('\n')?.1.rsplit_once('\n')?.0));
+    between.any(|own| own.split('\n').any(|line| line.trim().is_empty()))
 }
 
 /// Another text for a part of the text.
@@ -603,14 +605,17 @@ impl<'a> Writer<'a> {
     /// Whether Markdown reads what is between two tags in the same way without the rest of the text.
     fn stands_alone(&self, first: &Tag, last: &Tag) -> bool {
         // The rest of its paragraph may say what the line is, and what is around it, such as <pre>, may go on behind empty
-        // lines. A line right behind the part, whatever it belongs to, would become a part of the HTML.
+        // lines. A line right behind the part would become a part of the HTML, unless it is outside of the
+        // quote or item that the part is in.
         let piece = &self.pieces[last.piece];
         let until = if piece.is_in_line { piece.within.end } else { piece.place.end };
         let is_empty = |line: &str| self.blanks(line, last.piece) == line.len();
         let rest = self.text[last.place.end..until.max(last.place.end)].lines();
         let is_end = if piece.is_in_line { rest.take(1).all(is_empty) } else { !rest.skip(1).any(is_empty) };
         let end = if piece.is_in_line { last.place.end } else { until.max(last.place.end) };
-        let is_free = self.text[end..].lines().nth(1).is_none_or(is_empty);
+        let next = self.text[end..].find('\n').map_or(self.text.len(), |at| end + at + 1);
+        let is_outside = next >= self.pieces[first.piece].within.end;
+        let is_free = is_outside || self.text[end..].lines().nth(1).is_none_or(is_empty);
         let own = &self.text[first.place.start..self.pieces[first.piece].place.end];
         is_end && is_free && own.lines().all(|line| self.blanks(line, first.piece) < line.len())
     }
@@ -1418,6 +1423,18 @@ mod tests {
     #[case::comment_over_several_lines(
         "<table><tr><td>\n\n<!--\na\n-->\n\n**c**\n\n</td></tr></table>",
         "<table><tr><td>\n<!--\na\n-->\n<p><strong>c</strong></p>\n</td></tr></table>"
+    )]
+    #[case::comment_with_blanks_before_its_end(
+        "<table><tr><td>\n\n<!--\na\n  -->\n\n**c**\n\n</td></tr></table>",
+        "<table><tr><td>\n<!--\na\n  -->\n<p><strong>c</strong></p>\n</td></tr></table>"
+    )]
+    #[case::list_in_an_item_before_the_next_one(
+        "1. a\n\n   <ul>\n\n   **b**\n\n   </ul>\n2. c",
+        "1. a\n\n   <ul>\n   <p><strong>b</strong></p>\n   </ul>\n2. c"
+    )]
+    #[case::list_in_a_quote_before_a_chapter(
+        "> <ul>\n>\n> **b**\n>\n> </ul>\n## c",
+        "> <ul>\n> <p><strong>b</strong></p>\n> </ul>\n## c"
     )]
     #[case::table_in_code(
         "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>",
