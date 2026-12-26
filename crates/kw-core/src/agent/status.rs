@@ -279,7 +279,10 @@ impl Status {
         let is_cancelled = source == Source::Program
             && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
             && self.escaped.is_some_and(|at| now.saturating_sub(at) <= CANCELLED);
-        self.escaped = None;
+        // A dialog that is closed can be followed by a moment of work before the rest.
+        if !(is_cancelled && signal == Signal::Working) {
+            self.escaped = None;
+        }
         self.source = source;
         self.updated = now;
         match signal {
@@ -668,6 +671,20 @@ mod tests {
 
         // Then
         assert_eq!(status.activity, Activity::Done(expected));
+    }
+
+    #[test]
+    fn given_question_of_a_program_when_a_key_closes_it_then_a_moment_of_work_does_not_make_it_done() {
+        // Given
+        let mut status = after(&[(1_000, Source::Program, ASKS)]);
+        status.interrupt(9_000);
+
+        // When
+        status.apply(Signal::Working, Source::Program, 9_050);
+        status.apply(Signal::Resting, Source::Program, 9_100);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
     }
 
     #[rstest]

@@ -71,7 +71,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 
 - What nobody has told us is shown as unknown, never as idle.
 - Not every end is reported, so a question also ends when the title shows work again or when the user pressed Escape or Ctrl-C and nothing followed, and work ends when the title rests. A key alone ends nothing for a program that reports through the terminal, because it reports only changes. <!-- sync: crates/kw-core/src/agent/status.rs::settle -->
-- When such a program rests within 1.5 seconds after the key, the turn was interrupted, and later it was done. When it withdraws its report, what it had told becomes unknown. <!-- sync: crates/kw-core/src/agent/status.rs::apply_call -->
+- When such a program rests within 1.5 seconds after the key, also with a moment of work in between, the turn was interrupted, and later it was done. When it withdraws its report, what it had told becomes unknown. <!-- sync: crates/kw-core/src/agent/status.rs::apply_call -->
 - Work nobody has reported on for 30 minutes becomes unknown, and so does a question in another application.
 - A question in our terminals stays.
 
