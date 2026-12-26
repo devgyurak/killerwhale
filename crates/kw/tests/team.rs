@@ -4,7 +4,8 @@
 
 mod support;
 
-use std::process::Command;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::thread::ScopedJoinHandle;
 
 use serde_json::Value;
@@ -96,6 +97,21 @@ impl Team {
 
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.kw(&[&["--json"], args].concat())).unwrap()
+    }
+
+    /// A worker for a new task whose worktree is not done before the file is there that is returned.
+    fn start_slowly(&self) -> (Child, PathBuf) {
+        let task = self.task("wait");
+        let (hook, go) = (self.world.path("app/.git/hooks/post-checkout"), self.world.path("go"));
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        // It ends with the test, too.
+        let wait = format!("#!/bin/sh\nwhile [ -e \"$0\" ] && ! [ -e '{}' ]; do sleep 0.05; done\n", go.display());
+        std::fs::write(&hook, wait).unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let start = ["worker", "start", &task, "--agent", "claude", "--new-worktree", "slow"];
+        let starting = self.command(&start).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        self.world.until("the worker is starting", || self.states().1 == ["starting"]);
+        (starting, go)
     }
 
     /// States of all tasks and workers, in the order they were made.
@@ -353,26 +369,34 @@ fn given_run_when_another_terminal_takes_it_over_then_it_can_give_up_the_worker_
 }
 
 #[test]
+fn given_worker_whose_worktree_is_being_made_when_something_else_changes_then_it_does_not_wait_for_git() {
+    // Given
+    let team = Team::new(&["terminal", "create"]);
+    let (mut starting, go) = team.start_slowly();
+    let notes = team.world.path("notes");
+    std::fs::create_dir(&notes).unwrap();
+
+    // When
+    let mut adding = team.command(&["project", "add", "--folder", notes.to_str().unwrap()]).spawn().unwrap();
+
+    // Then
+    team.world.until("the project is added", || team.kw(&["project", "list"]).contains("notes"));
+    assert_eq!(team.states().1, ["starting"]);
+    std::fs::write(&go, "").unwrap();
+    assert!(adding.wait().unwrap().success() && starting.wait().unwrap().success());
+}
+
+#[test]
 fn given_worker_whose_worktree_is_being_made_when_it_is_stopped_then_no_agent_is_left_running() {
     // Given
     let team = Team::new(&["terminal", "create"]);
-    let task = team.task("wait");
-    let hook = team.world.path("app/.git/hooks/post-checkout");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    let go = team.world.path("go");
-    std::fs::write(&hook, format!("#!/bin/sh\nuntil [ -e '{}' ]; do sleep 0.05; done\n", go.display())).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let start = ["worker", "start", &task, "--agent", "claude", "--new-worktree", "slow"];
+    let (mut starting, go) = team.start_slowly();
 
     // When
-    std::thread::scope(|scope| {
-        let starting = scope.spawn(|| team.command(&start).output().unwrap());
-        team.world.until("the worker is starting", || team.states().1 == ["starting"]);
-        let workers = team.json(&["worker", "list"]);
-        team.kw(&["worker", "stop", workers[0]["id"].as_str().unwrap()]);
-        std::fs::write(&go, "").unwrap();
-        starting.join().unwrap()
-    });
+    let workers = team.json(&["worker", "list"]);
+    team.kw(&["worker", "stop", workers[0]["id"].as_str().unwrap()]);
+    std::fs::write(&go, "").unwrap();
+    starting.wait().unwrap();
 
     // Then
     team.world

@@ -83,6 +83,7 @@ fn signal(report: ProgramStatus<'_>) -> Option<Signal> {
         ProgramStatusState::Done => finished(Outcome::Completed),
         ProgramStatusState::Error => finished(Outcome::Failed),
         ProgramStatusState::Idle => Signal::Resting,
+        ProgramStatusState::Clear => Signal::Withdrawn,
         _ => return None,
     })
 }

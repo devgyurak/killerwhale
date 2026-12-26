@@ -17,6 +17,8 @@ In short:
 
 git makes a worktree while nothing is locked, because a checkout hook may start a terminal in it or ask `kw` something. Its place is reserved until then. <!-- sync: crates/kw-app/src/workspaces.rs::Reserved -->
 
+Everything else goes on while git makes a worktree, also one for a worker of a run: the hook of the user that git runs in it can take minutes. <!-- sync: crates/kw-app/src/engine.rs::make_worktree -->
+
 ## One owner
 
 A folder that is a worktree of a known repository belongs to that repository, also when it was added as a folder project before or after. It keeps its id then, and with it its terminals, tabs, and unsaved text.

@@ -300,6 +300,16 @@ impl Engine {
         &self.changes
     }
 
+    /// Everything else goes on meanwhile: git runs a hook of the user in the new worktree, which can take minutes.
+    fn make_worktree(&self, project: &ProjectId, request: &CreateWorktree) -> Result<Workspace, Failure> {
+        let place = self.change(|w| w.reserve(project, request))?;
+        let made = self.git.add_worktree(&place.new_worktree());
+        self.change(|w| {
+            let id = w.finish(place, made)?;
+            w.workspace(&id).cloned()
+        })
+    }
+
     /// Waits until no worktree is being created, removed or committed from, but not forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
@@ -655,7 +665,7 @@ impl Engine {
             WorkPlace::Workspace(id) => (None, Some(id)),
             WorkPlace::NewWorktree { project, name, base } => {
                 let request = CreateWorktree { name, base, exact: false };
-                (None, Some(self.change(|w| w.create_worktree(&project, &request))?))
+                (None, Some(self.make_worktree(&project, &request)?.id))
             }
         };
         let new = NewAgent {
@@ -906,12 +916,7 @@ impl Engine {
             }
             Request::CreateWorktree { project, name, base, exact } => {
                 let request = CreateWorktree { name, base, exact };
-                let place = self.change(|w| w.reserve(&project, &request))?;
-                let made = self.git.add_worktree(&place.new_worktree());
-                Reply::Workspace(self.change(|w| {
-                    let id = w.finish(place, made)?;
-                    w.workspace(&id).cloned()
-                })?)
+                Reply::Workspace(self.make_worktree(&project, &request)?)
             }
             Request::PlanRemoval { workspace, mode } => {
                 self.assign();

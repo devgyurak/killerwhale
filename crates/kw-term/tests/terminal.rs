@@ -366,7 +366,13 @@ fn given_program_when_it_runs_and_ends_then_its_leader_is_known_only_while_it_ru
 fn given_program_that_reports_its_status_when_reading_then_only_reports_about_all_of_it_count() {
     // Given
     let report = |fields: &str| format!("printf '\\033]7501;{fields}\\007'");
-    let script = [report("state=working"), report("state=done:id=tests"), report("state=blocked:kind=permission")];
+    let script = [
+        report("state=working"),
+        report("state=done:id=tests"),
+        report("state=blocked:kind=permission"),
+        report("state=clear:id=tests"),
+        report("state=clear"),
+    ];
 
     // When
     let (_terminal, notices) = start(&script.join("; "));
@@ -377,6 +383,10 @@ fn given_program_that_reports_its_status_when_reading_then_only_reports_about_al
         .collect();
     assert_eq!(
         signals,
-        [TerminalNotice::Program(Signal::Working), TerminalNotice::Program(Signal::NeedsYou(Need::Permission))]
+        [
+            TerminalNotice::Program(Signal::Working),
+            TerminalNotice::Program(Signal::NeedsYou(Need::Permission)),
+            TerminalNotice::Program(Signal::Withdrawn),
+        ]
     );
 }
