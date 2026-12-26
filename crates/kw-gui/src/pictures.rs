@@ -19,7 +19,7 @@ use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
 
-use crate::drawings::{draw, painter};
+use crate::drawings::{dense, draw, painter};
 use crate::web::web;
 
 /// The largest file.
@@ -373,8 +373,8 @@ pub async fn on_deep_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 
     result.recv().await.ok()
 }
 
-/// The file with a picture. None for those in the web, which only the user can ask for: whoever wrote the text would learn from the request that and when
-/// somebody reads it, and an agent could put what it has read into the address.
+/// The file with a picture. None for those in the web, which only the user can ask for: whoever wrote the text would
+/// learn from the request that and when somebody reads it, and an agent could put what it has read into the address.
 fn picture(address: &str, folder: &Path, root: &Path) -> Option<PathBuf> {
     match link(address, folder)? {
         Link::File(FileLink { path, .. }) if path.starts_with(root) => Some(path),
@@ -406,11 +406,10 @@ fn load(address: &str, file: Option<&Stamp>, painter: Option<&Path>) -> Option<A
 }
 
 fn of_bytes(bytes: &[u8], painter: Option<&Path>) -> Option<Arc<RenderImage>> {
-    let image = match image::guess_format(bytes) {
-        Ok(format) => still(bytes, format)?,
-        Err(_) => draw(bytes, painter?)?,
-    };
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
+    match image::guess_format(bytes) {
+        Ok(format) => Some(Arc::new(RenderImage::new([Frame::new(still(bytes, format)?)]))),
+        Err(_) => dense(draw(bytes, painter?)?),
+    }
 }
 
 /// The first frame, as the graphics card wants it.

@@ -3736,6 +3736,7 @@ name = "kw-gui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64",
  "data-url",
  "gpui",
  "gpui-base",

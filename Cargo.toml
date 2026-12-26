@@ -85,7 +85,8 @@ markdown = "1.0"
 html5ever = "0.27"
 # The names of emoji on GitHub, such as `:rocket:`. A table of about 1,900 without code of its own.
 emojis = "0.9"
-# These two are also built in by gpui: pictures inside of a text, and drawings before it gets them.
+# These three are also built in by gpui: pictures inside of a text, and drawings before it gets them.
+base64 = "0.23"
 data-url = "0.3"
 usvg = "0.49"
 markup5ever_rcdom = "0.3"

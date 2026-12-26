@@ -19,10 +19,17 @@ use super::{Obstacle, Places, examine};
 const FOLD: &str = "<div data-fold=";
 /// What stands in the summary when nobody has written one.
 const DETAILS: &str = "Details";
+/// A letter without a width.
+const NOTHING: &str = "\u{200b}";
 /// Tables with more cells are left to the parser of the window.
 const MOST_CELLS: usize = 400;
 /// Wider columns do not become wider with more letters.
 const WIDEST: usize = 60;
+/// The width of the column with the text at the usual size. Longer lines are hard to read.
+pub const COLUMN: f32 = 820.0;
+/// About the width of a letter, and what a cell has beside its text, in the same measure.
+pub const LETTER: f32 = 7.4;
+pub const BESIDE: f32 = 27.0;
 /// Blocks that hold others, and that GitHub shows in one piece whatever stands between their tags.
 const HOLDERS: [&str; 5] = ["table", "ul", "ol", "dl", "blockquote"];
 
@@ -203,6 +210,12 @@ fn is_web(address: &str) -> bool {
     address.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"))
 }
 
+/// What `50%` and the like are of the whole.
+fn share(value: &str) -> Option<f32> {
+    let share = value.trim().strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+    (share > 0.0).then_some(share.min(1.0))
+}
+
 /// The first of several addresses for screens that are more or less dense.
 fn first_address(set: &str) -> &str {
     set.split_whitespace().next().unwrap_or_default().trim_end_matches(',')
@@ -259,7 +272,10 @@ impl<'a> Writer<'a> {
             (Node::Text(_), Some(place)) => self.name_emoji(place),
             _ => {}
         }
-        let is_in_line = is_in_line || matches!(node, Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_));
+        // A tag over several lines is a paragraph, but nothing stands beside it.
+        let is_alone = matches!(node.children().map(Vec::as_slice), Some([Node::Html(_)]));
+        let is_line = matches!(node, Node::Heading(_) | Node::TableCell(_));
+        let is_in_line = is_in_line || is_line || (matches!(node, Node::Paragraph(_)) && !is_alone);
         node.children().into_iter().flatten().for_each(|child| self.collect(child, is_in_line));
     }
 
@@ -305,7 +321,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn picture(&mut self, place: Range<usize>, attributes: &str, address: &str) {
+    /// Whether a picture stands beside something else in a block of HTML. There it would be a line of its own.
+    fn is_beside(&self, place: &Range<usize>, piece: usize) -> bool {
+        let Piece { place: whole, is_in_line } = &self.pieces[piece];
+        !is_in_line && self.text[whole.clone()].trim().len() > place.len()
+    }
+
+    fn picture(&mut self, place: Range<usize>, piece: usize, attributes: &str, address: &str) {
         if self.is_for_others(address) {
             return self.small.push(Edit { place, text: String::new() });
         }
@@ -313,13 +335,30 @@ impl<'a> Writer<'a> {
             self.web.insert(address.replace("&amp;", "&"));
         }
         let own = attribute(attributes, "src").unwrap_or_default();
-        if own != address || self.text.get(place.clone()) != Some(format!("<img{attributes}>").as_str()) {
+        let is_part = ["width", "height"].map(|name| attribute(attributes, name).is_some_and(|own| own.ends_with('%')));
+        let mut text = self.text[place.clone()].to_owned();
+        if own != address || is_part.contains(&true) || text != format!("<img{attributes}>") {
             let kept = ["alt", "width", "height", "align", "title"].into_iter().filter_map(|name| {
                 let value = attribute(attributes, name)?.replace('"', "&quot;");
+                // The window would take it as a part of the height of a line.
+                let value = match (name, share(&value)) {
+                    ("width", Some(share)) => format!("{:.0}", share * COLUMN),
+                    ("height", _) if value.ends_with('%') => return None,
+                    _ => value,
+                };
                 Some(format!(" {name}=\"{value}\""))
             });
             let address = address.replace('"', "&quot;");
-            let text = format!("<img src=\"{address}\"{}>", kept.collect::<String>());
+            text = format!("<img src=\"{address}\"{}>", kept.collect::<String>());
+        }
+        if self.is_beside(&place, piece) {
+            let whole = &self.pieces[piece].place;
+            let is_first = self.text[whole.start..place.start].trim().is_empty();
+            // Only a tag alone in its line begins a block of HTML.
+            let end = if is_first { format!("\n{}", self.margin(piece)) } else { String::new() };
+            text = format!("<span>{end}{text}</span>");
+        }
+        if text != self.text[place.clone()] {
             self.small.push(Edit { place, text });
         }
     }
@@ -337,7 +376,22 @@ impl<'a> Writer<'a> {
         let own = tags.iter().find(is_own).and_then(|tag| attribute(tag.attributes, "srcset")).map(first_address);
         let address = own.or_else(|| attribute(shown.attributes, "src")).unwrap_or_default();
         let place = self.tags[start].place.start..self.tags[end].place.end;
-        self.picture(place, shown.attributes, address);
+        self.picture(place, self.tags[start].piece, shown.attributes, address);
+    }
+
+    /// The parser of the window forgets every blank between pictures but the first one, as long as there is no text.
+    fn part(&mut self, last: usize) {
+        let tag = &self.tags[last];
+        let next = self.tags.get(last + 1).filter(|next| next.is_end && next.name == "a");
+        let is_near = |next: &&Tag| self.text[tag.place.end..next.place.start].trim().is_empty();
+        // In a link it would be underlined.
+        let at = next.filter(is_near).unwrap_or(tag).place.end;
+        let Piece { place, is_in_line } = &self.pieces[tag.piece];
+        let after = self.text.get(at..place.end).unwrap_or_default();
+        let is_followed = after.contains("<img") || after.contains("<picture");
+        if !is_in_line && is_followed && after.starts_with(char::is_whitespace) {
+            self.small.push(Edit { place: at..at, text: NOTHING.to_owned() });
+        }
     }
 
     /// Pictures, wherever they are.
@@ -349,12 +403,14 @@ impl<'a> Writer<'a> {
                 ("picture", false) => {
                     if let Some(end) = self.ends[at] {
                         self.choose(at, end);
+                        self.part(end);
                         at = end;
                     }
                 }
                 ("img", _) => {
                     let address = attribute(tag.attributes, "src").unwrap_or_default();
-                    self.picture(tag.place, tag.attributes, address);
+                    self.picture(tag.place, tag.piece, tag.attributes, address);
+                    self.part(at);
                 }
                 _ => {}
             }
@@ -726,6 +782,21 @@ fn cell(node: &Handle, row_side: Option<Side>, column: usize, most_rows: usize) 
     Some(Cell { column, columns, rows, is_head, html, text: words(node) })
 }
 
+/// Gives columns the part of the table that they want. The table is as wide as it has to be for that, and no wider than
+/// the text.
+fn give_shares(widths: &mut [usize], shares: &[Option<f32>]) {
+    let sum = shares.iter().flatten().sum::<f32>().max(1.0);
+    let whole = |letters: usize| letters as f32 * LETTER + BESIDE;
+    let letters = |width: f32| ((width - BESIDE) / LETTER).round().max(1.0) as usize;
+    let wanted = widths.iter().zip(shares).filter_map(|(own, share)| Some(whole(*own) / ((*share)? / sum)));
+    let width = wanted.fold(0.0, f32::max).min(COLUMN);
+    for (own, share) in widths.iter_mut().zip(shares) {
+        if let Some(share) = share {
+            *own = letters(share / sum * width);
+        }
+    }
+}
+
 /// Reads a block of HTML that is a table and nothing else.
 pub fn table(html: &str) -> Option<Table> {
     let html = html.trim();
@@ -744,6 +815,7 @@ pub fn table(html: &str) -> Option<Table> {
     let mut lines = Vec::new();
     below(own, "tr", &mut lines);
     let mut widths: Vec<usize> = Vec::new();
+    let mut shares: Vec<Option<f32>> = Vec::new();
     let mut rows = Vec::new();
     // Until which row the cells above reach.
     let mut taken: Vec<usize> = Vec::new();
@@ -764,15 +836,19 @@ pub fn table(html: &str) -> Option<Table> {
             taken.resize(taken.len().max(end), 0);
             taken[column..end].fill(row + cell.rows);
             widths.resize(widths.len().max(end), 1);
+            shares.resize(widths.len(), None);
             if cell.columns == 1 {
                 let own = cell.text.chars().count().max(width_of_pictures(child)).min(WIDEST);
                 widths[column] = widths[column].max(own);
+                let share = value_of(child, "width").and_then(|own| share(&own));
+                shares[column] = shares[column].or(share);
             }
             column = end;
             cells.push(cell);
         }
         rows.push(cells);
     }
+    give_shares(&mut widths, &shares);
     (!widths.is_empty()).then_some(Table { widths, rows })
 }
 
@@ -809,7 +885,7 @@ mod tests {
     #[case::address_with_a_sign_in_html(
         "<p><img src=\"d.png#gh-dark-mode-only\"></p>",
         "<p></p>",
-        "<p><img src=\"d.png#gh-dark-mode-only\"></p>"
+        "<p><span><img src=\"d.png#gh-dark-mode-only\"></span></p>"
     )]
     #[case::plain_picture("<img src='a.png' width=9 />", "<img src='a.png' width=9 />", "<img src='a.png' width=9 />")]
     fn given_pictures_for_two_kinds_of_pages_when_showing_a_text_then_the_one_for_this_page_is_there(
@@ -1047,6 +1123,59 @@ mod tests {
 
         // Then
         assert_eq!(table, None);
+    }
+
+    #[rstest]
+    #[case::part_of_the_column("<img src=\"a.png\" width=\"50%\">", "<img src=\"a.png\" width=\"410\">")]
+    #[case::part_of_the_height("<img src=\"a.png\" height=\"50%\">", "<img src=\"a.png\">")]
+    #[case::beside_a_link(
+        "<p>\n<a href=\"b\"><img src=\"b.png\"></a>\n<img src=\"a.png\">\n</p>",
+        "<p>\n<a href=\"b\"><span><img src=\"b.png\"></span></a>\u{200b}\n<span><img src=\"a.png\"></span>\n</p>"
+    )]
+    #[case::first_of_a_block(
+        "> <img src=\"a.png\">\n> <a href=\"b\">b</a>",
+        "> <span>\n> <img src=\"a.png\"></span>\n> <a href=\"b\">b</a>"
+    )]
+    #[case::beside_the_text_over_several_lines(
+        "<img\n  src=\"a.png\"\n  align=\"right\"\n/>\n\nText",
+        "<div align=\"right\"><img\n  src=\"a.png\"\n  align=\"right\"\n/></div>\n\nText"
+    )]
+    #[case::in_a_line("a <img src=\"a.png\"> b", "a <img src=\"a.png\"> b")]
+    #[case::alone("<img src=\"a.png\">", "<img src=\"a.png\">")]
+    fn given_picture_in_html_when_showing_a_text_then_it_has_its_size_and_stays_in_its_line(
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let written = text;
+
+        // When
+        let shown = shown(written).text;
+
+        // Then
+        assert_eq!(shown, expected);
+    }
+
+    #[rstest]
+    #[case::halves_with_little_in_them("50%", "50%", "ab", [4, 4])]
+    #[case::halves_with_much_in_them("50%", "50%", "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz", [52, 52])]
+    #[case::more_than_everything("100%", "300%", "ab", [4, 4])]
+    #[case::no_number("wide", "-3%", "ab", [2, 4])]
+    fn given_columns_that_want_a_part_of_the_table_when_reading_it_then_they_get_it(
+        #[case] first: &str,
+        #[case] second: &str,
+        #[case] content: &str,
+        #[case] expected: [usize; 2],
+    ) {
+        // Given
+        let html =
+            format!("<table><tr><td width=\"{first}\">{content}</td><td width=\"{second}\">abcd</td></tr></table>");
+
+        // When
+        let table = table(&html).unwrap();
+
+        // Then
+        assert_eq!(table.widths, expected);
     }
 
     #[test]

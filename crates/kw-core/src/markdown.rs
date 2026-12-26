@@ -12,7 +12,7 @@ use crate::path::decoded;
 
 mod github;
 
-pub use github::{Cell, Fold, FoldHead, Look, Shown, Table, fold_head, show, table};
+pub use github::{BESIDE, COLUMN, Cell, Fold, FoldHead, LETTER, Look, Shown, Table, fold_head, show, table};
 
 const EXTENSIONS: [&str; 3] = ["md", "mdx", "markdown"];
 

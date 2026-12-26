@@ -15,7 +15,7 @@ use gpui_base::{TextView, TextViewStyle};
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{FrontmatterPlugin, MarkdownExtensions, MarkdownNode, TextViewState, markdown_ast};
 use gpui_component::tooltip::Tooltip;
-use kw_core::markdown::{self, FoldHead, Look, Obstacle, Shown, Table};
+use kw_core::markdown::{self, BESIDE, COLUMN, FoldHead, LETTER, Look, Obstacle, Shown, Table};
 use kw_core::path::one_line;
 
 use crate::assets::{COPY, arrow};
@@ -24,8 +24,6 @@ use crate::theme::{self, Palette, dp};
 use crate::tool::{toggle, tool};
 
 const TEXT: f32 = 14.0;
-/// Longer lines are hard to read.
-const WIDEST: f32 = 820.0;
 const MARGIN: f32 = 28.0;
 /// How far an arrow key goes.
 const STEP: f32 = 40.0;
@@ -36,9 +34,6 @@ const MOST_WAITED: u8 = 5;
 
 /// Between the line below a heading and the text.
 const GAP: f32 = 10.0;
-/// About the width of a letter, and what a cell has beside its text.
-const LETTER: f32 = 7.4;
-const BESIDE: f32 = 27.0;
 /// Fine enough for columns of any width.
 const TRACKS: f32 = 240.0;
 
@@ -455,7 +450,7 @@ impl Preview {
         let scope = Scope { folder: folder.to_path_buf(), root: root.to_path_buf(), web };
         let pictures = pictures(scope, &self.state, window, cx).downgrade();
         *self.parts.look.lock().unwrap_or_else(PoisonError::into_inner) = (pictures, mono);
-        let widest = dp(WIDEST).to_pixels(window.rem_size());
+        let widest = dp(COLUMN).to_pixels(window.rem_size());
         let margin = ((self.width.get() - widest) / 2.0).max(dp(MARGIN).to_pixels(window.rem_size()));
         let view = self
             .parts

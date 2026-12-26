@@ -590,10 +590,13 @@ fn given_text_with_a_drawing_when_opening_it_then_the_drawing_is_shown() {
 
     // When
     shop.open("README.md", None);
-    let reds = shop.wait_for_color(GREEN, [250, 0, 0]);
+    shop.wait_for_color(GREEN, LIGHT);
+    let window = shop.desk.window.into();
+    let picture = shot(&mut shop.desk.cx, window, "markdown-drawing");
 
     // Then
-    assert_eq!(reds, 0);
+    // As large as it says, with two pixels for each point of the window.
+    assert_eq!(picture.pixels().filter(|pixel| pixel.0[..3] == GREEN).count(), 120 * 80);
 }
 
 /// A README as projects on GitHub have it.
