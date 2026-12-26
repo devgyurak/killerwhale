@@ -117,7 +117,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search, and the keys for editing stay with the fields. Orca only does the last for its chat |
 | Pictures of owners | Fetched from github.com, as in Orca, which tells GitHub that this computer has a repository of that owner. There is no switch for it yet |
 | Icons of harnesses | Shapes of the brands in the color of the text. Those of Gemini and Cursor are drawn by us after theirs, because Orca has only pixels for them |
-| Icons of files | Those of Material Icon Theme (MIT), one for each language and tool, in their colors. Orca has one drawing for each kind of file, all in one color, which says little about a list of sources |
+| Icons of files | Those of Material Icon Theme (MIT), one for each language and tool, in the color of quiet text. Their own colors were too loud beside the rest of the window. Orca has one drawing for each kind of file, which says little about a list of sources |
 
 ## Computer use
 

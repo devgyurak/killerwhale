@@ -1482,7 +1482,7 @@ impl Shell {
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .when(at == chosen, |row| row.bg(palette.selected))
-                .child(file_icon(path))
+                .child(file_icon(path, palette.dim))
                 .child(div().flex_none().max_w(dp(280.0)).truncate().child(title(path)))
                 .child(
                     div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.dim).child(folder),

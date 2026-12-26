@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, div, point, px,
+    PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
+    point, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use kw_app::api::{Failure, Look, Reply, Request};
@@ -22,6 +22,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::source_control::Scope;
 
 use crate::assets::{MINUS, PLUS};
+use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
 use crate::palette::search;
 use crate::theme::{self, Palette};
@@ -105,7 +106,7 @@ pub struct ClassView {
     names: Vec<ClassName>,
     finder: Option<Finder>,
     zoom: usize,
-    scroll: ScrollHandle,
+    ground: Ground,
     is_asking: bool,
     /// Something changed after the question.
     is_outdated: bool,
@@ -287,7 +288,7 @@ impl ClassView {
             names: Vec::new(),
             finder: None,
             zoom: 4,
-            scroll: ScrollHandle::new(),
+            ground: Ground::default(),
             is_asking: false,
             is_outdated: false,
             error: None,
@@ -601,6 +602,7 @@ impl ClassView {
             .top(px((corner.y + MARGIN) * zoom))
             .w(px(card.size.width * zoom))
             .h(px(card.size.height * zoom))
+            .block_mouse_except_scroll()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -619,7 +621,7 @@ impl ClassView {
 
     /// Is any of this box on the screen, or near it?
     fn is_near(&self, at: usize) -> bool {
-        let (bounds, offset, zoom) = (self.scroll.bounds(), self.scroll.offset(), ZOOMS[self.zoom]);
+        let (bounds, offset, zoom) = (self.ground.scroll.bounds(), self.ground.scroll.offset(), ZOOMS[self.zoom]);
         // Before the first time it is drawn nobody knows.
         if bounds.size.width <= px(0.0) {
             return true;
@@ -736,8 +738,7 @@ impl Render for ClassView {
                 .child(canvas(|_, _, _| (), lines).absolute().size_full())
                 .children(near.into_iter().map(|at| self.card(at, cx)))
                 .children(self.amounts(palette));
-            let sheet = div().id("classes").size_full().overflow_scroll().track_scroll(&self.scroll).child(sheet);
-            sheet.into_any_element()
+            self.ground.under("classes", sheet)
         };
         div()
             .size_full()

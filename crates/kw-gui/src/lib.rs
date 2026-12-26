@@ -23,6 +23,7 @@ pub mod finder;
 mod forms;
 pub mod ghostty;
 pub mod graph;
+mod ground;
 mod handover;
 mod hangul;
 mod hooks;

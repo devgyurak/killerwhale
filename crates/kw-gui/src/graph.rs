@@ -133,7 +133,7 @@ impl Shell {
             .h(far.y + px(HEIGHT + MARGIN) * scale)
             .child(canvas(|_, _, _| (), lines).absolute().size_full())
             .children(nodes);
-        div().id("agents-graph").size_full().overflow_scroll().child(sheet).into_any_element()
+        self.agents_ground.under("agents-graph", sheet)
     }
 
     fn graph_node(&self, placed: &Placed<'_>, now: Millis, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -159,6 +159,7 @@ impl Shell {
             .top(at.y)
             .w(dp(WIDTH))
             .h(dp(HEIGHT))
+            .block_mouse_except_scroll()
             .flex()
             .flex_col()
             .justify_center()

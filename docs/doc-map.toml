@@ -130,6 +130,7 @@ code = [
     "crates/kw/src/team.rs",
     "crates/kw/src/guide.md",
     "crates/kw-gui/src/graph.rs",
+    "crates/kw-gui/src/ground.rs",
     "crates/kw-gui/src/questions.rs",
 ]
 docs = ["docs/design/orchestration.md"]

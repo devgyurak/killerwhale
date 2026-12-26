@@ -136,6 +136,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 - Trees of who works for whom in the project, with subagents below who started them.
 - A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
+- When the trees are larger than their place, the ground between them can be held and pulled, as in the diagram of classes. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
 
 ### Questions of a run
 
@@ -170,9 +171,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Icons
 
 - Icons of buttons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
-- Before the name of a file stands the icon of its language or tool, in its own colors, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
-- These pictures are from Material Icon Theme. Their orange is a little darker here, so that Rust and Swift do not look like something that calls the user.
-- They have three quiet colors: one for code, one for data and settings, one for pictures, sound, and fonts. Everything else has the color of quiet text, and what git ignores is fainter.
+- Before the name of a file stands the icon of its language or tool, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
+- These pictures are from Material Icon Theme, but all in the color of quiet text, and fainter for what git ignores. Color is kept for what calls the user.
 - Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
 
 ### Motion
