@@ -57,6 +57,7 @@ pub mod terminal;
 pub mod theme;
 mod title_bar;
 mod tool;
+mod tour;
 pub mod trees;
 mod turns;
 pub mod web;

@@ -29,7 +29,7 @@ use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{LargerText, NextDecision, UsualText};
+use kw_gui::shell::{LargerText, NextDecision, ShowAround, ToggleSidebar, UsualText};
 use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
@@ -1818,7 +1818,7 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     // Then
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
     assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
-    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert_eq!(stop(&desk), Some("Your projects and agents"));
 }
 
 #[test]
@@ -1914,6 +1914,146 @@ fn given_first_questions_when_pressing_escape_then_they_are_left_only_after_anot
     // Then
     assert!(is_open);
     assert_eq!(steps(&desk), FirstSteps::default());
+}
+
+fn stop(desk: &Desk) -> Option<&'static str> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.tour_title())
+}
+
+/// Somebody new, whose first project has just come with a terminal in it.
+fn beginner(ui: Ui) -> Desk {
+    let first_steps = FirstSteps { done: 3, are_over: true };
+    let mut desk = desk(Ui { first_steps, ..ui }, nothing_yet());
+    desk.settle();
+    desk.learns(busy());
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.opened("se_1");
+    desk.settle();
+    desk
+}
+
+#[test]
+fn given_first_project_when_its_terminal_opens_then_every_part_of_the_window_is_explained_once() {
+    // Given
+    let mut desk = beginner(Ui::default());
+
+    // When
+    let seen = ["projects", "agent", "more", "views", "panel", "tabs", "status"].map(|name| {
+        shot(&mut desk.cx, desk.window.into(), &format!("tour-{name}"));
+        let title = stop(&desk);
+        desk.press("enter", "enter");
+        title.unwrap_or_default()
+    });
+    desk.write("ls");
+
+    // Then
+    let expected = [
+        "Your projects and agents",
+        "Start an agent",
+        "Make a worktree or a terminal",
+        "See all of it at once",
+        "Files and changes",
+        "Work side by side",
+        "What is left of your plans",
+    ];
+    assert_eq!(seen, expected);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert_eq!(desk.daemon.typed("se_1"), "ls");
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.ui.is_shown_around));
+}
+
+#[test]
+fn given_tour_when_going_back_and_leaving_it_then_the_terminal_has_the_keys() {
+    // Given
+    let mut desk = beginner(Ui::default());
+
+    // When
+    desk.press("right", "right");
+    desk.press("right", "right");
+    desk.press("left", "left");
+    let back = stop(&desk);
+    desk.press("escape", "escape");
+    desk.write("ls");
+
+    // Then
+    assert_eq!((back, stop(&desk)), (Some("Start an agent"), None));
+    assert_eq!(desk.daemon.typed("se_1"), "ls");
+}
+
+#[rstest]
+#[case::next(587.0, Some("Start an agent"))]
+#[case::skip(525.0, None)]
+#[case::beside_the_card(900.0, Some("Your projects and agents"))]
+fn given_tour_when_clicking_then_only_its_buttons_do_something(#[case] x: f32, #[case] expected: Option<&str>) {
+    // Given
+    let mut desk = beginner(Ui::default());
+
+    // When
+    desk.click(MouseButton::Left, x, 450.0);
+
+    // Then
+    assert_eq!(stop(&desk), expected);
+}
+
+#[test]
+fn given_small_window_with_large_letters_when_shown_around_then_the_buttons_are_still_there() {
+    // Given
+    let ui = Ui { is_shown_around: true, ..selected("ws_2") };
+    let mut desk = desk_of((640.0, 400.0), ui, busy(), |_| None);
+    desk.opened("se_1");
+    desk.chooses(|settings| settings.text = Some(175));
+
+    // When
+    desk.does(ShowAround);
+    desk.settle();
+    // To the one with the longest text.
+    desk.press("right", "right");
+    desk.press("right", "right");
+    shot(&mut desk.cx, desk.window.into(), "tour-small");
+    desk.click(MouseButton::Left, 550.0, 345.0);
+
+    // Then
+    assert_eq!(stop(&desk), Some("Files and changes"));
+}
+
+#[test]
+fn given_closed_sidebar_when_asking_to_be_shown_around_then_it_begins_with_what_is_there() {
+    // Given
+    let mut desk = desk(Ui { is_shown_around: true, ..selected("ws_2") }, busy());
+    desk.opened("se_1");
+    desk.does(ToggleSidebar);
+
+    // When
+    desk.does(ShowAround);
+    desk.settle();
+
+    // Then
+    assert_eq!(stop(&desk), Some("Start an agent"));
+}
+
+#[test]
+fn given_user_who_was_shown_around_when_a_first_project_comes_then_nothing_is_explained_again() {
+    // Given
+    let ui = Ui { is_shown_around: true, ..Ui::default() };
+
+    // When
+    let desk = beginner(ui);
+
+    // Then
+    assert_eq!(stop(&desk), None);
+}
+
+#[test]
+fn given_user_with_projects_when_the_window_opens_then_nothing_is_explained() {
+    // Given
+    let ui = selected("ws_2");
+
+    // When
+    let mut desk = desk(ui, busy());
+    desk.opened("se_1");
+
+    // Then
+    assert_eq!(stop(&desk), None);
 }
 
 #[rstest]

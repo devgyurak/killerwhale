@@ -89,7 +89,7 @@ python3 scripts/package.py    # prints where the package is
 
 ### First start
 
-The window asks which agent you use most, how terminals should look, and for your first project. After that, **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most, how terminals should look, and for your first project. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 

@@ -85,6 +85,12 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
 - "Set up killerwhale" in the list of commands asks again.
 
+### Tour
+
+- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
+- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, worktrees are not mentioned. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
+- It comes once, and not to anybody who had a project before. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
+
 ## Around the tabs
 
 ### Title bar

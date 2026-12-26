@@ -158,6 +158,7 @@ pub const COMMANDS: &[Command] = commands! {
     Changes set_test_command: "Set the test command of the project\u{2026}", Everywhere [] [] => shell::SetCheck;
     Changes class_diagram: "Class diagram of the changes", Everywhere ["cmd+alt+c"] ["ctrl+alt+c"] => shell::ReviewClasses;
     App set_up: "Set up killerwhale: default agent, look, first project\u{2026}", Everywhere [] [] => shell::SetUp;
+    App show_around: "Show me around", Everywhere [] [] => shell::ShowAround;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App shortcuts: "Keyboard shortcuts\u{2026}", Everywhere [] [] => shell::ShowKeys;
     App settings_file: "Open the file with the settings", Everywhere [] [] => shell::OpenSettings;

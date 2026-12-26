@@ -192,6 +192,9 @@ pub struct Ui {
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     #[serde(deserialize_with = "or_none")]
     pub first_steps: FirstSteps,
+    /// Has seen what the parts of the window do.
+    #[serde(deserialize_with = "or_none")]
+    pub is_shown_around: bool,
     /// Commit messages that are not finished.
     #[serde(deserialize_with = "readable")]
     pub messages: BTreeMap<WorkspaceId, String>,

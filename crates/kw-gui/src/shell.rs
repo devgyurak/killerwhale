@@ -51,6 +51,7 @@ use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
+use crate::tour::{Spots, Stop};
 use crate::trees::Trees;
 
 const SIDEBAR: u32 = 280;
@@ -107,6 +108,7 @@ actions!(
         ShowArchives,
         ChangeLook,
         SetUp,
+        ShowAround,
         ShowPermissions,
         ShowHooks,
         ShowKeys,
@@ -281,6 +283,11 @@ pub struct Shell {
     pub(crate) look: TerminalLook,
     /// Whoever is new here has been asked their questions, or need not be.
     pub(crate) is_welcomed: bool,
+    /// Had no project when they came, or has taken the last one away.
+    pub(crate) is_new_here: bool,
+    /// Parts of the window that somebody new is shown, as they are drawn, and those of the last frame.
+    pub(crate) spots: Spots,
+    pub(crate) stops: Vec<Stop>,
     /// Until when nobody may ask for the limits, and a timer is set for it.
     pub(crate) limits_held_until: Option<Millis>,
     /// A project that was just added, and is opened when its folder is known here.
@@ -470,6 +477,9 @@ impl Shell {
             agents_ground: Ground::default(),
             look: TerminalLook::default(),
             is_welcomed: false,
+            is_new_here: false,
+            spots: Spots::default(),
+            stops: Vec::new(),
             limits_held_until: None,
             awaited: None,
             panes: HashMap::new(),
@@ -577,6 +587,7 @@ impl Shell {
         self.follow_settings(window, cx);
         self.enter_awaited(window, cx);
         self.welcome_new_user(window, cx);
+        self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
             self.focus_tab(window, cx);
@@ -1390,13 +1401,21 @@ impl Shell {
                     .child(text)
             }))
             .child(div().flex_1())
-            // They may be cut off when the window is narrow, and nothing else may.
-            .children(
-                (!limits.is_empty())
-                    .then(|| div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)),
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(dp(16.0))
+                    .child(self.spots.mark(Stop::Status))
+                    // They may be cut off when the window is narrow, and nothing else may.
+                    .children((!limits.is_empty()).then(|| {
+                        div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)
+                    }))
+                    .child(self.refresh_button(cx))
+                    .child(self.awake(cx)),
             )
-            .child(self.refresh_button(cx))
-            .child(self.awake(cx))
     }
 
     /// Tells whether the computer may fall asleep. A click goes to the next choice.
@@ -1503,6 +1522,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
+        self.stops = self.spots.take();
         self.watch_tree(cx);
         self.watch_files(cx);
         self.breathe(window, cx);
@@ -1530,7 +1550,7 @@ impl Render for Shell {
             } else {
                 sidebar.absolute().left_0().top_0().max_w(OVER).shadow_lg()
             };
-            sidebar.occlude().child(self.sidebar(cx)).child(edge)
+            sidebar.occlude().child(self.sidebar(cx)).child(self.spots.mark(Stop::Projects)).child(edge)
         });
         let (beside, over) = if fits.sidebar { (sidebar, None) } else { (None, sidebar) };
         let has_beside = beside.is_some();
@@ -1670,6 +1690,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ChangeLook, window, cx| shell.ask_look(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetUp, window, cx| shell.show_welcome(0, window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowAround, window, cx| shell.show_around(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::Larger, _, cx| shell.enlarge(1, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::Smaller, _, cx| shell.enlarge(-1, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &terminal::UsualSize, _, cx| {
@@ -1742,6 +1763,7 @@ impl Render for Shell {
             )
             .child(self.status_bar(window.viewport_size().width, cx))
             .children(self.modal(window, cx))
+            .children(self.tour(window, cx))
     }
 }
 

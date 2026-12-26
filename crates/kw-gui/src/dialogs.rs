@@ -42,6 +42,7 @@ use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
 use crate::shortcuts::KeysForm;
 use crate::store::state_of;
 use crate::theme::{self, Palette, doing, dp};
+use crate::tour::Stop;
 use crate::turns::TurnsForm;
 use crate::welcome::Welcome;
 
@@ -120,6 +121,8 @@ pub(crate) enum Modal {
     },
     /// What somebody new is asked.
     Welcome(Box<Welcome>),
+    /// Points at a part of the window, and says what it does.
+    Tour(Stop),
     Computer(Allowed),
     /// Whether agents report through their settings.
     Hooks {
@@ -223,7 +226,7 @@ impl Modal {
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
             Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
-            Self::Costs(_) | Self::Look { .. } => true,
+            Self::Costs(_) | Self::Look { .. } | Self::Tour(_) => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -767,6 +770,7 @@ impl Shell {
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
+            Some(Modal::Tour(_)) => self.step_tour(1, window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
             Some(Modal::Keys(_)) => self.accept_keys(window, cx),
@@ -1024,6 +1028,8 @@ impl Shell {
             Modal::Costs(open) => self.costs_sheet(open, cx),
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),
+            // It stands beside what it is about, and not in a sheet.
+            Modal::Tour(_) => return None,
             Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Hooks { chosen } => self.hooks_sheet(*chosen, high, cx),
             Modal::Keys(form) => self.keys_sheet(form, high, cx),

@@ -24,6 +24,7 @@ use crate::shell::{Shell, Zoom};
 use crate::store::state_of;
 use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
+use crate::tour::Stop;
 
 /// The border after part `at` of the split that `path` leads to, while it is dragged.
 struct Border {
@@ -321,6 +322,8 @@ impl Shell {
             .flex_none()
             .items_center()
             .h_full()
+            .relative()
+            .child(self.spots.mark(Stop::Tabs))
             .child(button("tab", "New terminal", None, PLUS))
             .child(button("right", "New terminal on the right", Some(Edge::Right), SPLIT_RIGHT))
             .child(button("down", "New terminal below", Some(Edge::Down), SPLIT_DOWN))
