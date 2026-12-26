@@ -180,7 +180,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
-| Agents that go on by themselves when a usage limit is over | User decision. `kw limits --resume on\|off`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
+| Agents that go on by themselves when a usage limit is over | User decision. Off until the user says so; the window asks once. `kw limits --resume on\|off`, `settings.toml`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
 | Another agent or model goes on in the middle of a conversation | User decision. `kw agent replace`, and "Continue with another agent" | done; formats of transcripts not checked with all real agents |
 | What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |

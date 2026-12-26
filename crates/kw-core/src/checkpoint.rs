@@ -1,6 +1,6 @@
 //! How the files of a worktree were before and after the turns of its agents.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,40 @@ pub enum Moment {
     After,
     /// The user has gone back to another checkpoint, and this is what was there.
     Rewind,
+}
+
+/// What going back does to files, sorted for the user: one they have made since then would be missed most.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effect {
+    pub deleted: Vec<FileName>,
+    pub restored: Vec<FileName>,
+    /// Nobody has told which of the two it is.
+    pub changed: Vec<FileName>,
+}
+
+impl Effect {
+    /// `gone` are those of the files that are deleted, if that is known.
+    pub fn of(files: Vec<FileName>, gone: Option<&[FileName]>) -> Self {
+        let Some(gone) = gone else { return Self { changed: files, ..Self::default() } };
+        let gone: HashSet<_> = gone.iter().collect();
+        let (deleted, restored) = files.into_iter().partition(|file| gone.contains(file));
+        Self { deleted, restored, changed: Vec::new() }
+    }
+
+    /// Those with files in them, and what happens to these.
+    pub fn groups(&self) -> impl Iterator<Item = (&'static str, &[FileName])> {
+        let all = [("deleted", &self.deleted), ("restored", &self.restored), ("changed", &self.changed)];
+        all.into_iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| (what, files.as_slice()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups().next().is_none()
+    }
+}
+
+/// `1 file`, `2 files`.
+pub fn count(files: usize) -> String {
+    if files == 1 { "1 file".to_owned() } else { format!("{files} files") }
 }
 
 /// The files of a worktree, as git would store them.
@@ -218,5 +252,23 @@ mod tests {
 
         // Then
         assert_eq!(moment, expected);
+    }
+
+    #[rstest]
+    #[case::told(Some(&["later.txt"][..]), vec![("deleted", 1), ("restored", 2)])]
+    #[case::none_is_deleted(Some(&[][..]), vec![("restored", 3)])]
+    #[case::older_daemon(None, vec![("changed", 3)])]
+    fn given_files_that_going_back_changes_when_sorting_them_then_nobody_calls_a_deleted_one_restored(
+        #[case] gone: Option<&[&str]>,
+        #[case] expected: Vec<(&str, usize)>,
+    ) {
+        // Given
+        let named = |names: &[&str]| names.iter().map(|name| FileName(name.into())).collect::<Vec<_>>();
+
+        // When
+        let effect = Effect::of(named(&["a.ts", "later.txt", "z.ts"]), gone.map(named).as_deref());
+
+        // Then
+        assert_eq!(effect.groups().map(|(what, files)| (what, files.len())).collect::<Vec<_>>(), expected);
     }
 }

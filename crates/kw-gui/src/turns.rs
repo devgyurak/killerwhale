@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kw_app::api::{Failure, FailureKind, Reply, Request};
-use kw_core::checkpoint::{Checkpoint, Moment};
+use kw_core::checkpoint::{Checkpoint, Effect, Moment, count};
 use kw_core::id::WorkspaceId;
 use kw_core::path::{FileName, one_line};
 
@@ -17,6 +17,8 @@ use crate::theme::{self, Palette, dp};
 
 /// Names of files that are shown. More would hide the buttons.
 const NAMED: usize = 8;
+/// Before what belongs to the line above.
+const INDENT: &str = "\u{2003}";
 
 pub(crate) struct TurnsForm {
     workspace: WorkspaceId,
@@ -25,7 +27,7 @@ pub(crate) struct TurnsForm {
     scroll: ScrollHandle,
     chosen: Option<u32>,
     /// What would be different. None while the daemon looks.
-    files: Option<Vec<FileName>>,
+    effect: Option<Effect>,
     /// Too large to be kept, so they stay as they are.
     staying: Vec<FileName>,
     /// Why the last turn could not be kept.
@@ -38,7 +40,7 @@ pub(crate) struct TurnsForm {
 
 impl TurnsForm {
     pub(crate) fn is_ready(&self) -> bool {
-        !self.is_busy && self.files.as_ref().is_some_and(|files| !files.is_empty())
+        !self.is_busy && self.effect.as_ref().is_some_and(|effect| !effect.is_empty())
     }
 
     /// The next or previous one in the list, which ends at both ends.
@@ -57,8 +59,24 @@ impl TurnsForm {
     }
 }
 
-fn count(files: usize) -> String {
-    if files == 1 { "1 file".to_owned() } else { format!("{files} files") }
+/// How many files of each group are named: a half each, and what one does not need goes to the others.
+fn shares(sizes: &[usize]) -> Vec<usize> {
+    let half = NAMED / sizes.len().max(1);
+    let spare = NAMED.saturating_sub(sizes.iter().map(|size| half.min(*size)).sum());
+    sizes.iter().map(|size| (*size).min(half + spare)).collect()
+}
+
+/// What will be different, for the user.
+fn told(effect: &Effect) -> Vec<String> {
+    let groups: Vec<_> = effect.groups().collect();
+    let shares = shares(&groups.iter().map(|(_, files)| files.len()).collect::<Vec<_>>());
+    let lines = groups.into_iter().zip(shares).flat_map(|((what, files), share)| {
+        let more = files.len() - share;
+        let more = (more > 0).then(|| format!("{INDENT}and {} more", count(more)));
+        let names = files.iter().take(share).map(|file| format!("{INDENT}{}", file.shown()));
+        std::iter::once(format!("{} will be {what}:", count(files.len()))).chain(names).chain(more)
+    });
+    lines.collect()
 }
 
 impl Shell {
@@ -69,7 +87,7 @@ impl Shell {
             checkpoints: None,
             scroll: ScrollHandle::new(),
             chosen: None,
-            files: None,
+            effect: None,
             staying: Vec::new(),
             trouble: None,
             is_sure: false,
@@ -110,7 +128,7 @@ impl Shell {
         if open.is_busy {
             return;
         }
-        (open.chosen, open.files, open.error, open.is_sure) = (Some(number), None, None, false);
+        (open.chosen, open.effect, open.error, open.is_sure) = (Some(number), None, None, false);
         let request = Request::PreviewRewind { workspace: open.workspace.clone(), to: number };
         let preview = self.store.read(cx).request(request, cx);
         cx.spawn(async move |shell, cx| {
@@ -123,7 +141,9 @@ impl Shell {
                     return;
                 }
                 match preview {
-                    Ok(Reply::Rewound { files, staying, .. }) => (open.files, open.staying) = (Some(files), staying),
+                    Ok(Reply::Rewound { files, gone, staying, .. }) => {
+                        (open.effect, open.staying) = (Some(Effect::of(files, gone.as_deref())), staying);
+                    }
                     Ok(_) => {}
                     Err(failure) => open.fail(failure),
                 }
@@ -176,18 +196,13 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
             .children(rows);
-        let result = match (&open.files, open.chosen) {
-            (Some(files), _) if files.is_empty() => vec!["The files are like that now.".to_owned()],
-            (Some(files), _) => {
-                let names = files.iter().take(NAMED).map(FileName::shown);
-                let more = files.len().saturating_sub(NAMED);
-                let more = (more > 0).then(|| format!("and {} more", count(more)));
-                std::iter::once(format!("{} will change:", count(files.len()))).chain(names).chain(more).collect()
-            }
+        let result = match (&open.effect, open.chosen) {
+            (Some(effect), _) if effect.is_empty() => vec!["The files are like that now.".to_owned()],
+            (Some(effect), _) => told(effect),
             (None, Some(_)) if open.error.is_none() => vec!["Comparing\u{2026}".to_owned()],
             (None, _) => Vec::new(),
         };
-        let staying = open.files.as_ref().and(open.staying.first()).map(|first| {
+        let staying = open.effect.as_ref().and(open.staying.first()).map(|first| {
             let more = open.staying.len() - 1;
             let more = if more > 0 { format!(" and {} more", count(more)) } else { String::new() };
             format!("Too large to be kept, so unchanged: {}{more}", first.shown())
@@ -195,7 +210,7 @@ impl Shell {
         let trouble = open.trouble.as_ref().map(|why| format!("The last turn could not be kept: {}", one_line(why)));
         let result = result.into_iter().chain(staying).map(|line| plain(line).truncate());
         let about = "Only files go back. Commits and what the agent remembers stay. \
-                     The files as they are now are kept, so you can return to them.";
+                     The files as they are now are kept, so you can return to them, and deleted ones come back then.";
         let action = match (open.is_busy, open.is_sure) {
             (true, _) => "Going back\u{2026}",
             (false, true) => "Go back anyway",
@@ -216,5 +231,56 @@ impl Shell {
             .children(Self::problem(open.error.as_deref(), palette))
             .child(self.buttons(action, open.is_ready(), cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::one_group(&[13], &[8])]
+    #[case::two_long_ones(&[20, 30], &[4, 4])]
+    #[case::few_deleted(&[2, 30], &[2, 6])]
+    #[case::few_restored(&[30, 1], &[7, 1])]
+    #[case::few_of_both(&[2, 5], &[2, 5])]
+    #[case::nothing(&[], &[])]
+    fn given_groups_of_files_when_there_is_little_room_then_each_has_its_share(
+        #[case] sizes: &[usize],
+        #[case] expected: &[usize],
+    ) {
+        // Given
+        let is_much = sizes.iter().sum::<usize>() > NAMED;
+
+        // When
+        let shares = shares(sizes);
+
+        // Then
+        assert_eq!(shares, expected);
+        assert!(!is_much || shares.iter().sum::<usize>() == 8);
+    }
+
+    #[test]
+    fn given_files_of_which_some_are_deleted_when_telling_then_these_come_first() {
+        // Given
+        let files = |names: &[&str]| names.iter().map(|name| FileName(name.into())).collect::<Vec<_>>();
+        let effect = Effect::of(files(&["a.ts", "later.txt", "z.ts"]), Some(&files(&["later.txt"])));
+
+        // When
+        let told = told(&effect);
+
+        // Then
+        assert_eq!(
+            told,
+            [
+                "1 file will be deleted:",
+                "\u{2003}later.txt",
+                "2 files will be restored:",
+                "\u{2003}a.ts",
+                "\u{2003}z.ts",
+            ]
+        );
     }
 }

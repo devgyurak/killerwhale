@@ -46,7 +46,7 @@ Changes to workspaces happen one at a time; readers see the state as of the last
 ## Staying awake
 
 - While an agent in one of our terminals works, and for a minute after, the computer does not fall asleep. <!-- sync: crates/kw-app/src/awake.rs::LINGER -->
-- `kw awake off|agents|always` and the right end of the status bar change that. One that worked when it was heard last counts for two more hours, because a tool can run that long without a word, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
+- `kw awake off|agents|always`, the right end of the status bar, and `stay_awake` in `[agents]` of `settings.toml` change that. One that worked when it was heard last counts for two more hours, because a tool can run that long without a word, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
 - The daemon runs `caffeinate` on macOS and `systemd-inhibit` on Linux, which end with it however it ends, and tries again later, less and less often, when they fail. <!-- sync: crates/kw-host/src/power.rs::SystemPower --> It says that the computer is kept awake only once that program was still there at a second look, since a refused one ends at once.
 - `KILLERWHALE_AWAKE_WITH` names another program that does it.
 - The screen may turn off.

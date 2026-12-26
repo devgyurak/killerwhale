@@ -1,0 +1,45 @@
+//! What the user has chosen, and those who keep to it.
+
+use kw_core::settings::Settings;
+
+use super::Engine;
+use crate::api::{Caller, Failure};
+
+impl Engine {
+    /// Tells everybody who keeps to the settings what they are now. After every change, whoever has made it.
+    pub(super) fn keep_to_settings(&self) {
+        // Read while nobody else tells, so that the last one to tell knows the newest.
+        let _one = self.telling.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let care = self.preferences.view().settings.agents;
+        self.awake.set(care.awake);
+        self.radar.set(care.watches);
+        self.comebacks.set(care.goes_on);
+    }
+
+    /// Looks whether the user has edited the file.
+    pub(super) fn follow_settings(&self) {
+        if self.preferences.look() {
+            self.keep_to_settings();
+            self.changes.announce();
+        }
+    }
+
+    pub(super) fn change_settings(&self, caller: &Caller, from: &Settings, to: &Settings) -> Result<(), Failure> {
+        if from.agents.goes_on != to.agents.goes_on {
+            // It spends their usage.
+            self.check_user(caller, "choose whether agents go on by themselves")?;
+        }
+        let result = self.preferences.change(from, to);
+        // Also when it has failed: what somebody else has written meanwhile was read.
+        self.keep_to_settings();
+        self.changes.announce();
+        result
+    }
+
+    pub(super) fn choose(&self, caller: &Caller, choice: impl FnOnce(&mut Settings)) -> Result<(), Failure> {
+        let from = self.preferences.view().settings;
+        let mut to = from.clone();
+        choice(&mut to);
+        self.change_settings(caller, &from, &to)
+    }
+}

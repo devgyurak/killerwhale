@@ -26,9 +26,13 @@ echo "heard $line"
 read -r line
 "#;
 
-fn comebacks(world: &World) -> Vec<Value> {
+fn listed(world: &World, list: &str) -> Vec<Value> {
     let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
-    state["comebacks"].as_array().unwrap().clone()
+    state[list].as_array().unwrap().clone()
+}
+
+fn comebacks(world: &World) -> Vec<Value> {
+    listed(world, "comebacks")
 }
 
 fn start(world: &World) -> String {
@@ -44,6 +48,7 @@ fn given_agents_that_a_limit_has_stopped_when_it_is_over_then_only_the_one_that_
     let world = World::new();
     world.tool("claude", AGENT);
     world.kw("app", &["project", "add"]);
+    world.kw("", &["limits", "--resume", "on"]);
     let free = start(&world);
     std::fs::write(world.path(WEB).join("asks"), "").unwrap();
     let asking = start(&world);
@@ -86,4 +91,48 @@ fn given_user_who_does_not_want_it_when_a_limit_stops_an_agent_then_it_does_not_
             .any(|agent| agent["session"] == *terminal && agent["limited"] != Value::Null)
     });
     assert_eq!(comebacks(&world), Vec::<Value>::new());
+}
+
+#[test]
+fn given_user_who_was_never_asked_when_a_limit_stops_an_agent_then_it_waits_for_their_answer_in_the_settings() {
+    // Given
+    let world = World::new();
+    world.tool("claude", AGENT);
+    world.kw("app", &["project", "add"]);
+
+    // When
+    start(&world);
+    world.until("somebody could be asked", || listed(&world, "unasked_comebacks").len() == 1);
+    let before = (comebacks(&world), world.kw("", &["limits"]));
+    std::fs::write(world.path("kw/settings.toml"), "[agents]\ngo_on_after_limit = true\n").unwrap();
+
+    // Then
+    world.until("it goes on later", || comebacks(&world).len() == 1);
+    assert_eq!(before.0, Vec::<Value>::new());
+    assert!(before.1.contains("was stopped by a limit") && before.1.contains("--resume on"), "{}", before.1);
+    assert_eq!(listed(&world, "unasked_comebacks"), Vec::<Value>::new());
+}
+
+/// It would spend the usage of the user.
+#[test]
+fn given_agent_when_it_wants_to_let_agents_go_on_by_any_request_then_it_is_refused() {
+    // Given
+    let world = World::new();
+    let asks = r#"#!/bin/sh
+echo ready
+"$KILLERWHALE_CLI" limits --resume on 2>&1
+echo finished
+read -r line
+"#;
+    world.tool("claude", asks);
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let terminal = world.id(WEB, &["agent", "start", "claude"]);
+    world.until_shown(&terminal, "finished");
+
+    // Then
+    let text = world.kw("", &["terminal", "read", &terminal]);
+    assert!(text.contains("only the user can choose whether agents go on by themselves"), "{text}");
+    assert!(!world.path("kw/settings.toml").exists());
 }

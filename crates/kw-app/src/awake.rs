@@ -7,11 +7,8 @@ use kw_core::agent::{Activity, Agent};
 use kw_core::awake::{Awake, AwakeMode};
 use kw_core::project::Millis;
 
-use crate::api::{Failure, FailureKind};
-use crate::ports::{Change, Hold, Power, Store};
+use crate::ports::{Hold, Power};
 
-const KIND: &str = "awake";
-const ID: &str = "mode";
 /// An agent that is told to go on right after it has finished must find the computer awake.
 const LINGER: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(30);
@@ -30,7 +27,6 @@ struct Inner {
 }
 
 pub struct Wakefulness {
-    store: Arc<dyn Store>,
     power: Arc<dyn Power>,
     inner: Mutex<Inner>,
 }
@@ -50,11 +46,8 @@ pub fn is_at_work(agent: &Agent, now: Millis) -> bool {
 }
 
 impl Wakefulness {
-    pub fn open(store: Arc<dyn Store>, power: Arc<dyn Power>) -> Self {
-        let stored = store.load(KIND).unwrap_or_default();
-        let mode = stored.iter().find(|(id, _)| id == ID).and_then(|(_, json)| serde_json::from_str(json).ok());
-        let inner = Inner { mode: mode.unwrap_or_default(), ..Inner::default() };
-        Self { store, power, inner: Mutex::new(inner) }
+    pub fn new(power: Arc<dyn Power>) -> Self {
+        Self { power, inner: Mutex::default() }
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -67,14 +60,18 @@ impl Wakefulness {
     }
 
     /// Takes effect with the next look at the agents.
-    pub fn set(&self, mode: AwakeMode) -> Result<(), Failure> {
-        let failed = |e: String| Failure::new(FailureKind::Unavailable, format!("cannot save when to stay awake: {e}"));
+    pub fn set(&self, mode: AwakeMode) {
         let mut inner = self.inner();
-        let json = serde_json::to_string(&mode).map_err(|e| failed(e.to_string()))?;
-        self.store.commit(&[Change::Put { kind: KIND, id: ID.into(), json }]).map_err(|e| failed(e.to_string()))?;
-        // What was held for another reason ends at once, and the user has asked, so a failure is no reason to wait.
-        *inner = Inner { mode, hold: inner.hold.take(), is_sure: inner.is_sure, ..Inner::default() };
-        Ok(())
+        if inner.mode != mode {
+            // What was held for another reason ends at once.
+            *inner = Inner { mode, hold: inner.hold.take(), is_sure: inner.is_sure, ..Inner::default() };
+        }
+    }
+
+    /// The user has asked, so that it has failed before is no reason to wait.
+    pub fn hurry(&self) {
+        let mut inner = self.inner();
+        (inner.failures, inner.not_before) = (0, None);
     }
 
     /// Called every few seconds. Returns whether something has changed.

@@ -1,19 +1,13 @@
 //! Lets agents go on that a usage limit has stopped, once it is over.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::Agent;
 use kw_core::comeback::{Comeback, stopped_since, time_of};
 use kw_core::id::AgentId;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
-
-use crate::api::{Failure, FailureKind};
-use crate::ports::{Change, Store};
-
-const KIND: &str = "comebacks";
-const ID: &str = "own";
 
 struct Wait {
     since: Millis,
@@ -22,46 +16,50 @@ struct Wait {
     is_done: bool,
 }
 
+#[derive(Default)]
 struct Inner {
-    is_on: bool,
+    /// None while the user has not said whether they want it.
+    choice: Option<bool>,
     waits: HashMap<AgentId, Wait>,
 }
 
+#[derive(Default)]
 pub struct Comebacks {
-    store: Arc<dyn Store>,
     inner: Mutex<Inner>,
 }
 
 impl Comebacks {
-    pub fn open(store: Arc<dyn Store>) -> Self {
-        let is_on = store.load(KIND).unwrap_or_default().iter().all(|(_, json)| json != "false");
-        Self { store, inner: Mutex::new(Inner { is_on, waits: HashMap::new() }) }
-    }
-
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn is_on(&self) -> bool {
-        self.inner().is_on
+        self.inner().choice == Some(true)
     }
 
-    pub fn turn(&self, is_on: bool) -> Result<(), Failure> {
+    pub fn set(&self, choice: Option<bool>) {
         let mut inner = self.inner();
-        let change = Change::Put { kind: KIND, id: ID.into(), json: is_on.to_string() };
-        self.store
-            .commit(&[change])
-            .map_err(|e| Failure::new(FailureKind::Unavailable, format!("cannot save the setting: {e}")))?;
-        inner.is_on = is_on;
-        if !is_on {
+        inner.choice = choice;
+        if choice == Some(false) {
             inner.waits.clear();
         }
-        Ok(())
     }
 
-    /// Those that wait, the next one first.
+    /// Those that go on by themselves, the next one first.
     pub fn all(&self) -> Vec<Comeback> {
+        self.waiting(Some(true))
+    }
+
+    /// Those that would if the user wanted it, who has not said so yet.
+    pub fn unasked(&self) -> Vec<Comeback> {
+        self.waiting(None)
+    }
+
+    fn waiting(&self, choice: Option<bool>) -> Vec<Comeback> {
         let inner = self.inner();
+        if inner.choice != choice {
+            return Vec::new();
+        }
         let mut all: Vec<_> =
             inner.waits.values().filter(|wait| !wait.is_done).map(|wait| wait.comeback.clone()).collect();
         all.sort_by(|a, b| (a.at, &a.agent).cmp(&(b.at, &b.agent)));
@@ -72,7 +70,7 @@ impl Comebacks {
     /// so the time is kept as it was.
     pub fn follow(&self, agents: &[Agent], limits: &[Limits], now: Millis) -> Vec<AgentId> {
         let mut inner = self.inner();
-        if !inner.is_on {
+        if inner.choice == Some(false) {
             return Vec::new();
         }
         let mut before = std::mem::take(&mut inner.waits);
@@ -87,6 +85,9 @@ impl Comebacks {
             if let Some(wait) = known.or_else(new) {
                 inner.waits.insert(agent.id.clone(), wait);
             }
+        }
+        if inner.choice.is_none() {
+            return Vec::new();
         }
         let due = inner.waits.values().filter(|wait| !wait.is_done && wait.comeback.at <= now);
         due.map(|wait| wait.comeback.agent.clone()).collect()

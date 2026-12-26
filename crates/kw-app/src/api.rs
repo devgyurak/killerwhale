@@ -31,6 +31,8 @@ use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::rewinds::Changes;
+
 /// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
 
@@ -710,6 +712,9 @@ pub struct State {
     pub comebacks: Vec<Comeback>,
     #[serde(default)]
     pub has_comebacks: bool,
+    /// Agents that a usage limit has stopped, while the user has not said whether such agents go on by themselves.
+    #[serde(default)]
+    pub unasked_comebacks: Vec<Comeback>,
     /// Of the worktrees that are there.
     #[serde(default)]
     pub costs: Vec<WorktreeCost>,
@@ -794,7 +799,11 @@ pub enum Reply {
     /// `undo` is the checkpoint with what was there before. None when nothing was done.
     Rewound {
         undo: Option<u32>,
+        /// All that are different.
         files: Vec<FileName>,
+        /// Those of them that are deleted, because they were not there then. None from a daemon that does not tell.
+        #[serde(default)]
+        gone: Option<Vec<FileName>>,
         /// Too large to be kept, so they stay as they are.
         #[serde(default)]
         staying: Vec<FileName>,
@@ -818,6 +827,14 @@ pub enum Reply {
     Attached {
         size: GridSize,
     },
+}
+
+impl Reply {
+    pub(crate) fn rewound(undo: Option<u32>, changes: Changes) -> Self {
+        let gone = changes.files.iter().filter(|file| file.is_gone).map(|file| file.path.clone()).collect();
+        let files = changes.files.into_iter().map(|file| file.path).collect();
+        Self::Rewound { undo, files, gone: Some(gone), staying: changes.staying }
+    }
 }
 
 /// Parts of a terminal stream that are not output.

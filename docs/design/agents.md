@@ -200,7 +200,13 @@ Only the user: it ends an agent, and tells another provider what was said.
 
 ## After a usage limit
 
-An agent whose turn has ended because a usage limit was reached is told to go on when the limit is over. The sidebar and `kw limits` show when that will be.
+An agent whose turn has ended because a usage limit was reached is told to go on when the limit is over, if the user wants that. The sidebar and `kw limits` show when that will be.
+
+### Consent
+
+- It uses the plan of the user, so nobody goes on before they have said so. The first time a limit stops an agent the window asks, and `kw limits` names the command. <!-- sync: crates/kw-app/src/comebacks.rs::unasked -->
+- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer.
+- An agent in one of our terminals cannot give it. <!-- sync: crates/kw-app/src/engine/settings.rs::change_settings -->
 
 ### Who
 

@@ -10,7 +10,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::agent::{Activity, Agent, Need};
@@ -1424,17 +1424,41 @@ impl Shell {
     }
 
     /// Something above everything else that the user can act on.
-    fn banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let palette = Palette::get(cx);
+    fn banner(&self, cx: &Context<Self>) -> Option<Div> {
         let store = self.store.read(cx);
-        let is_lost = matches!(store.connection, Connection::Lost(_));
-        let text = match (&store.connection, &self.trouble) {
-            (Connection::Lost(why), _) => format!("Not connected: {why}").into(),
-            (_, Some(trouble)) => trouble.clone(),
-            _ => return None,
+        let (text, action) = match (&store.connection, &self.trouble) {
+            (Connection::Lost(why), _) => {
+                let start = Self::answer("banner-action", "Start", cx, |shell, cx| {
+                    shell.store.read(cx).start_daemon();
+                    shell.trouble = None;
+                });
+                (format!("Not connected: {why}").into(), start)
+            }
+            (_, Some(trouble)) => {
+                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _| shell.trouble = None))
+            }
+            _ => return self.comeback_question(cx),
         };
-        let action = div()
-            .id("banner-action")
+        Some(Self::strip(NodeState::Failed, text, cx).child(action))
+    }
+
+    fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
+        let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
+        banner.child(palette.mark(state)).child(div().flex_1().min_w_0().child(text))
+    }
+
+    fn answer(
+        id: &'static str,
+        text: &'static str,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let palette = Palette::get(cx);
+        div()
+            .id(id)
+            .flex_none()
             .px(dp(8.0))
             .border_1()
             .border_color(palette.line)
@@ -1442,16 +1466,32 @@ impl Shell {
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                if is_lost {
-                    shell.store.read(cx).start_daemon();
-                }
-                shell.trouble = None;
+                act(shell, cx);
                 cx.notify();
             }))
-            .child(if is_lost { "Start" } else { "Dismiss" });
-        let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
-        let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
-        Some(banner.child(palette.mark(NodeState::Failed)).child(div().flex_1().min_w_0().child(text)).child(action))
+            .child(text)
+    }
+
+    /// Asked once, when a limit has stopped an agent for the first time. It would use up the plan of somebody who may have
+    /// forgotten the agent by then.
+    fn comeback_question(&self, cx: &Context<Self>) -> Option<Div> {
+        let state = &self.store.read(cx).state;
+        let first = state.unasked_comebacks.first()?;
+        let agent = state.agents.iter().find(|agent| agent.id == first.agent)?;
+        let when = match first.at.saturating_sub(crate::store::now()) {
+            0 => "It is over now".to_owned(),
+            _ => format!("It ends in {}", crate::sidebar::left(first.at, crate::store::now())),
+        };
+        let text = format!(
+            "A usage limit has stopped {}. {when}. Should agents go on by themselves after a limit? That uses your plan.",
+            agent.kind.label()
+        );
+        let choose = |is_on: bool| {
+            move |shell: &mut Self, cx: &mut Context<Self>| shell.ask(Request::TurnComebacks { is_on }, cx)
+        };
+        let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
+        let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));
+        Some(strip.child(no).child(Self::answer("comebacks-on", "Go on by themselves", cx, choose(true))))
     }
 }
 

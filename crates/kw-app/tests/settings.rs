@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::ports::{Change, SettingsFile, Store};
 use kw_app::settings::Preferences;
-use kw_core::settings::Settings;
+use kw_core::awake::AwakeMode;
+use kw_core::radar::RadarMode;
+use kw_core::settings::{AgentCare, Settings};
 use support::MemoryStore;
 
 /// A file, and what somebody else saves right before our next writing.
@@ -18,6 +20,7 @@ use support::MemoryStore;
 struct Shared {
     text: Mutex<Option<String>>,
     meanwhile: Mutex<Option<String>>,
+    is_read_only: bool,
 }
 
 impl Shared {
@@ -44,6 +47,9 @@ impl SettingsFile for Shared {
     }
 
     fn write(&self, before: Option<&str>, new: &str) -> Result<(), String> {
+        if self.is_read_only {
+            return Err("it is read-only".into());
+        }
         if let Some(theirs) = self.meanwhile.lock().unwrap().take() {
             self.save(&theirs);
         }
@@ -82,6 +88,63 @@ fn given_choices_kept_with_the_window_when_opening_for_the_first_time_then_they_
     assert!(taken_over.ends_with("\ntext_size = 130\n\n[editor]\nsave_automatically = true\n"), "{taken_over}");
     assert_eq!((first.settings.text, first.settings.edit.saves_alone), (Some(130), true));
     assert_eq!(second.settings, Settings::default());
+}
+
+/// What a version before these settings has kept.
+fn older() -> MemoryStore {
+    let store = MemoryStore::default();
+    let put = |kind, id: &str, json: &str| Change::Put { kind, id: id.into(), json: json.into() };
+    let all = [put("radar", "mode", "\"show\""), put("comebacks", "own", "false"), put("awake", "mode", "\"always\"")];
+    store.commit(&all).unwrap();
+    store
+}
+
+const CARE: AgentCare = AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always };
+
+#[test]
+fn given_switches_an_older_version_kept_when_opening_then_they_move_into_the_file_of_the_user_once() {
+    // Given
+    let store = older();
+    let file = Shared::with("text_size = 115 # mine\n");
+
+    // When
+    let first = Preferences::open(file.clone(), &store).view().settings;
+    let moved = file.text();
+    file.save("");
+    let second = Preferences::open(file, &store).view().settings;
+
+    // Then
+    let agents = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\n";
+    assert_eq!(moved, format!("text_size = 115 # mine\n\n{agents}"));
+    assert_eq!((first.text, first.agents), (Some(115), CARE));
+    assert_eq!(second, Settings::default());
+}
+
+#[test]
+fn given_file_nobody_may_write_when_opening_then_the_switches_of_an_older_version_count_and_are_not_lost() {
+    // Given
+    let store = older();
+    let file = Arc::new(Shared { is_read_only: true, ..Shared::default() });
+
+    // When
+    let first = Preferences::open(file.clone(), &store).view().settings;
+    let second = Preferences::open(file, &store).view().settings;
+
+    // Then
+    assert_eq!((first.agents, second.agents), (CARE, CARE));
+}
+
+#[test]
+fn given_nothing_chosen_when_opening_then_agents_do_not_go_on_after_a_limit_and_no_file_is_made() {
+    // Given
+    let file = Arc::new(Shared::default());
+
+    // When
+    let settings = opened(&file).view().settings;
+
+    // Then
+    assert_eq!(settings.agents, AgentCare { watches: RadarMode::Tell, goes_on: None, awake: AwakeMode::Agents });
+    assert_eq!(*file.text.lock().unwrap(), None);
 }
 
 #[test]

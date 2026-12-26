@@ -6,6 +6,7 @@ mod conflicts;
 mod handover;
 mod ledger;
 mod rewind;
+mod settings;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -111,6 +112,8 @@ pub struct Engine {
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
+    /// Held while the parts are told what the user has chosen.
+    telling: Mutex<()>,
     /// When the agents are asked for their limits.
     turns: Mutex<Turns>,
     ticks: AtomicU32,
@@ -193,11 +196,13 @@ impl Engine {
             programs,
             computer,
             changes,
+            telling: Mutex::default(),
             turns: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
         };
+        engine.keep_to_settings();
         engine.look_again();
         engine.publish(&engine.workspaces());
         // Worktrees that were created meanwhile around the folder of an old terminal or agent.
@@ -323,6 +328,7 @@ impl Engine {
             awake: self.awake.state(),
             comebacks: self.comebacks.all(),
             has_comebacks: self.comebacks.is_on(),
+            unasked_comebacks: self.comebacks.unasked(),
             costs: self.ledger.worktrees(&view.workspaces.iter().map(|w| w.id.clone()).collect()),
             task_costs: self.ledger.tasks(&self.teams.board()),
             conflicts: self.radar.findings(),
@@ -721,10 +727,8 @@ impl Engine {
         if self.changes.is_watched() {
             self.follow_worktrees();
         }
+        self.follow_settings();
         self.stay_awake();
-        if self.preferences.look() {
-            self.changes.announce();
-        }
     }
 
     /// Lists the worktrees of a project again after somebody else has made, removed, or switched one.
@@ -870,7 +874,8 @@ impl Engine {
                 Reply::Done
             }
             Request::StayAwake { mode } => {
-                self.awake.set(mode)?;
+                self.choose(caller, |settings| settings.agents.awake = mode)?;
+                self.awake.hurry();
                 self.stay_awake();
                 // One that is refused ends at once, and whoever asked wants to know whether it worked.
                 std::thread::sleep(REFUSED_BY);
@@ -971,8 +976,7 @@ impl Engine {
                 Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
             }
             Request::WatchConflicts { mode } => {
-                self.radar.set(mode)?;
-                self.changes.announce();
+                self.choose(caller, |settings| settings.agents.watches = mode)?;
                 Reply::Done
             }
             Request::SetCheck(plan) => {
@@ -986,7 +990,7 @@ impl Engine {
             Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
             Request::HandOver { agent, to, accepted } => Reply::Session(self.hand_over(caller, &agent, to, &accepted)?),
             Request::TurnComebacks { is_on } => {
-                self.turn_comebacks(caller, is_on)?;
+                self.choose(caller, |settings| settings.agents.goes_on = Some(is_on))?;
                 Reply::Done
             }
             Request::KeepTurns { is_on } => {
@@ -996,13 +1000,11 @@ impl Engine {
             Request::ShowTurns { workspace } => Reply::Turns(self.show_turns(&workspace)?),
             Request::PreviewRewind { workspace, to } => {
                 let changes = self.preview_rewind(&workspace, to)?;
-                let files = changes.files.into_iter().map(|file| file.path).collect();
-                Reply::Rewound { undo: None, files, staying: changes.staying }
+                Reply::rewound(None, changes)
             }
             Request::Rewind { workspace, to, is_sure } => {
                 let done = self.rewind(caller, &workspace, to, is_sure)?;
-                let files = done.changes.files.into_iter().map(|file| file.path).collect();
-                Reply::Rewound { undo: Some(done.undo), files, staying: done.changes.staying }
+                Reply::rewound(Some(done.undo), done.changes)
             }
             Request::ShowCheck { workspace } => Reply::Check(Box::new(self.show_check(&workspace)?)),
             Request::CreatePullRequest { workspace, base, title, body, draft, push, agreed } => {
@@ -1161,8 +1163,7 @@ impl Engine {
                 Reply::Done
             }
             Request::ChangeSettings { from, to } => {
-                self.preferences.change(&from, &to)?;
-                self.changes.announce();
+                self.change_settings(caller, &from, &to)?;
                 Reply::Settings(Box::new(self.preferences.view()))
             }
             Request::ListRuns => Reply::Runs(self.teams.runs()),

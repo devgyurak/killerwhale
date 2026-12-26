@@ -368,9 +368,10 @@ impl App {
         }
         let state = self.state()?;
         let (limits, untold, comebacks) = (state.limits, state.untold_limits, state.comebacks);
-        let value = serde_json::json!({"limits": limits, "untold": untold, "comebacks": comebacks});
+        let unasked = state.unasked_comebacks;
+        let value = serde_json::json!({"limits": limits, "untold": untold, "comebacks": comebacks, "unasked": unasked});
         self.show(&value, || {
-            if limits.is_empty() && untold.is_empty() && comebacks.is_empty() {
+            if limits.is_empty() && untold.is_empty() && comebacks.is_empty() && unasked.is_empty() {
                 return "nothing known yet; agents tell while they work, or try --refresh".into();
             }
             let line = |l: &kw_core::limits::Limits| {
@@ -382,7 +383,15 @@ impl App {
                 Some(why) => format!("{}  should go on, but {why}", comeback.agent),
                 None => format!("{}  goes on in {}", comeback.agent, ago_of(comeback.at.saturating_sub(now()))),
             };
+            let waits = |one: &Comeback| match one.at.saturating_sub(now()) {
+                0 => format!("{}  was stopped by a limit that is over", one.agent),
+                left => format!("{}  was stopped by a limit that ends in {}", one.agent, ago_of(left)),
+            };
+            let hint =
+                "`kw limits --resume on` lets agents go on by themselves then, which uses your plan; `off` does not";
+            let hint = (!unasked.is_empty()).then(|| hint.to_owned());
             let lines = limits.iter().map(line).chain(untold.iter().map(why)).chain(comebacks.iter().map(comeback));
+            let lines = lines.chain(unasked.iter().map(waits)).chain(hint);
             lines.collect::<Vec<_>>().join("\n")
         })
     }
