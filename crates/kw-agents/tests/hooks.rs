@@ -603,3 +603,28 @@ fn given_hooks_an_older_version_took_out_when_adding_them_unasked_then_they_stay
     // Then
     assert!(!added);
 }
+
+#[rstest]
+#[case::as_written(AgentKind::Claude, "10", true)]
+#[case::changed(AgentKind::Claude, "60", false)]
+#[case::own_file(AgentKind::Pi, "10", true)]
+#[case::without_groups(AgentKind::Copilot, "10", true)]
+fn given_deleted_data_folder_when_killerwhale_moved_then_entries_as_we_write_them_are_brought_up_to_date(
+    #[case] kind: AgentKind,
+    #[case] seconds: &str,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    s.hooks.add(kind).unwrap();
+    let path = s.hooks.file(kind).unwrap();
+    std::fs::write(&path, read(&path).replacen("\"timeout\": 10", &format!("\"timeout\": {seconds}"), 1)).unwrap();
+    std::fs::remove_dir_all(s.path("kw")).unwrap();
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    let added = s.hooks.add(kind).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).contains("/new/place/kw")), (expected, expected));
+}

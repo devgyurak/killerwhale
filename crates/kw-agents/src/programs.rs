@@ -13,7 +13,7 @@ use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
 
-use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, resolved, status_command, write_file};
+use crate::hooks::{EVENTS, HookError, Hooks, hook_command, pi_extension, resolved, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::transcripts::{self, Folders};
 use crate::usage;
@@ -181,8 +181,9 @@ impl AgentPrograms for Programs {
         let installed = if with_installed { self.installed() } else { Vec::new() };
         let is_wanted = |kind: &AgentKind| installed.contains(kind) || running.contains(kind);
         let kinds = Hooks::SUPPORTED.into_iter().filter(is_wanted).filter(|kind| is_theirs(*kind));
-        // Whoever looks at the hooks of an agent is told why it has none.
-        kinds.map(|kind| hooks.add(kind)).filter(Result::is_err).count() == 0
+        // Whoever looks at the hooks of an agent is told why it has none. A file in a form we do not touch stays so.
+        let may_pass = |added: &_| matches!(added, Err(HookError::Io(..) | HookError::Changed(_)));
+        kinds.map(|kind| hooks.add(kind)).filter(may_pass).count() == 0
     }
 
     fn in_shell(&self, command: &[String]) -> Vec<String> {

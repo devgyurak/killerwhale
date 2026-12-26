@@ -134,6 +134,22 @@ fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_
 }
 
 #[test]
+fn given_settings_in_a_form_we_do_not_touch_when_adding_hooks_unasked_then_the_others_get_them_and_it_is_done() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "unset CODEX_HOME\n");
+    home.write(".gemini/settings.json", "{ // mine\n}");
+    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+
+    // When
+    let is_done = programs.add_hooks(&[AgentKind::Gemini, AgentKind::Codex], false);
+
+    // Then
+    assert!(is_done && home.path(".codex/hooks.json").exists());
+    assert_eq!(home.read(".gemini/settings.json"), "{ // mine\n}");
+}
+
+#[test]
 fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_file_is_guessed() {
     // Given
     let home = Home::new();

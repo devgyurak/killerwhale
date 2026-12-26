@@ -264,6 +264,14 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The `kw` that our entries run. Every one of them asks whether it is there.
+fn named_program(own: &Value) -> Option<PathBuf> {
+    let group = own.as_object()?.values().next()?.get(0)?;
+    let command = group.get("bash").or_else(|| group.get("hooks")?.get(0)?.get("command"))?.as_str()?;
+    let quoted = command.split_once("[ -x '")?.1.split_once("' ]")?.0;
+    Some(quoted.replace(r"'\''", "'").into())
+}
+
 /// Our entries by event, without the order in which they stand among others.
 fn ours(settings: &Map<String, Value>) -> Map<String, Value> {
     let is_own = |hook: &Value, field: &str| hook.get(field).and_then(Value::as_str).is_some_and(is_ours);
@@ -546,7 +554,7 @@ impl Hooks {
             // Only what we wrote ourselves, to the letter.
             Some((own, _)) => match self.noted(kind) {
                 Some((_, written)) => self.own_part(kind, &written)? == Some(own),
-                None => false,
+                None => self.is_as_written(kind, &own)?,
             },
             None => {
                 // We have written them, and somebody took them out.
@@ -563,6 +571,19 @@ impl Hooks {
         Ok(is_wanted)
     }
 
+    /// The same for entries whose note is gone, such as after the data folder was deleted: they are as we write them now,
+    /// except for the place of `kw`.
+    fn is_as_written(&self, kind: AgentKind, own: &Value) -> Result<bool, HookError> {
+        if self.own_file(kind).is_some() {
+            // It says itself that we have written it.
+            return Ok(true);
+        }
+        let Some(cli) = named_program(own) else { return Ok(false) };
+        let there = Self { cli, ..self.clone() };
+        let written = there.edited(kind, None, true)?.unwrap_or_default();
+        Ok(self.own_part(kind, &written)?.as_ref() == Some(own))
+    }
+
     /// Nothing is written when the file is already as it should be. The lock must be held.
     fn change(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
         let path = self.file(kind)?;
@@ -576,25 +597,19 @@ impl Hooks {
         let is_untouched = noted.is_some_and(|(_, written)| before.as_ref() == Some(&written));
         if let (true, Some(after)) = (installed, &after) {
             let mut is_new = is_new;
-            let backup = self.backup(kind)?;
-            let had_backup = backup.exists();
+            let mut backup = None;
             if !is_untouched {
                 // Without our entries, should there be some of another version.
                 let original = self.edited(kind, before.as_deref(), false)?;
                 is_new = original.is_none();
-                if let Some(original) = original {
-                    write_file(&backup, &original, None)?;
-                }
+                backup = original;
             }
             let note = [if is_new { &b"new\n"[..] } else { b"changed\n" }, after].concat();
-            if let Err(e) = write_file(&path, after, Some(before.as_deref())) {
-                // It would say that our entries had been there.
-                if !had_backup {
-                    let _ = std::fs::remove_file(backup);
-                }
-                return Err(e);
+            write_file(&path, after, Some(before.as_deref()))?;
+            // Afterwards, because they say that our entries have been there.
+            if let Some(original) = backup {
+                write_file(&self.backup(kind)?, &original, None)?;
             }
-            // Last, for the same reason.
             write_file(&self.note(kind)?, &note, None)?;
             return Ok(path);
         }

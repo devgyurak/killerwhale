@@ -94,12 +94,12 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 ### Hooks that are added by themselves
 
-- The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date as long as they are as we wrote them. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
+- The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date as long as they are as we wrote them. When `backups/` is gone, that is told from their form. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
 - What the user has taken out or changed stays so, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place, also for when the file becomes a link later. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
 - `add_hooks = false` in `[agents]` of `settings.toml`, or the button in "Hooks of agents", turns it off. Hooks that are there stay. While something in the file cannot be read, none are added.
 - Only the daemon of the usual data folder, `~/.killerwhale`, does it. With another `KILLERWHALE_HOME` somebody tries something, and would change the settings for everything else. <!-- sync: crates/kw-agents/src/programs.rs::add_hooks -->
-- A folder outside of the home that only the environment of the daemon names, and not the profile of the user, is left alone: it may belong to another home.
-- When it does not work, it is tried again after two minutes, and then less and less often. The dialog tells why. <!-- sync: crates/kw-app/src/hook_turns.rs::HookTurns -->
+- A folder outside of the home that is in the environment of the daemon already, such as with `XDG_CONFIG_HOME`, is left alone: it may belong to another home. The dialog installs there.
+- When the shell does not answer or a file cannot be written, it is tried again after two minutes, and then less and less often. The dialog tells why. <!-- sync: crates/kw-app/src/hook_turns.rs::HookTurns -->
 
 ### Files that change meanwhile
 
