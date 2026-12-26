@@ -1,10 +1,16 @@
 # Releases
 
-A pull request from `develop` brings a version to `main`, and a tag there publishes it: packages for macOS and Linux, and the site. How the packages are made: [packages](design/packages.md).
+The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site. How the packages are made: [packages](design/packages.md).
 
 ## Steps
 
-1. Get the version ready on `develop`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it.
+1. Get the version ready on `release/v0.2.0`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it. Then bring it to `develop`, and merge when all checks are green:
+
+   ```bash
+   gh pr create --base develop --head release/v0.2.0 --title "Version 0.2.0" --body "Everything for 0.2.0"
+   gh pr merge release/v0.2.0 --merge
+   ```
+
 2. Open the pull request of the release:
 
    ```bash
