@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use kw_core::diff::{CONTEXT, Hunk, Marks, Pair, Row, Text, Whitespace, compare, marks, rows, side_by_side};
 use kw_core::source_control::{Area, ChangedFile, Comparison, Content, Versions};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::syntax::{Ink, inks};
 
@@ -23,7 +24,7 @@ pub struct Body {
     pub marks: Vec<Option<Marks>>,
     pub before_inks: Vec<Ink>,
     pub after_inks: Vec<Ink>,
-    /// Letters of the longest line.
+    /// Of the longest line, in narrow letters. Korean ones count as two.
     pub widest: usize,
 }
 
@@ -77,7 +78,7 @@ pub fn load(versions: Versions, path: &Path, whitespace: Whitespace, is_dark: bo
             false => "Only whitespace changed",
         });
     }
-    let widest = |text: &Text| (0..text.len()).map(|line| text.line(line).chars().count()).max().unwrap_or(0);
+    let widest = |text: &Text| (0..text.len()).map(|line| text.line(line).width()).max().unwrap_or(0);
     Load::Ready(Arc::new(Body {
         marks: hunks.iter().map(|hunk| marks(&before, &after, hunk)).collect(),
         before_inks: inks(before.content(), path, is_dark),
@@ -418,6 +419,24 @@ mod tests {
         sheet.update(vec![file("a", 1), file("b", 1)]);
         sheet.change(0, |section| section.load = body());
         sheet
+    }
+
+    #[rstest]
+    #[case::narrow("abc", 3)]
+    #[case::korean("\u{ac00}\u{b098} a", 6)]
+    fn given_long_line_when_loading_it_then_one_can_scroll_as_far_as_its_letters_go(
+        #[case] line: &str,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut sheet = sheet();
+
+        // When
+        sheet.change(1, |section| section.load = compared(text("x"), text(line)));
+        sheet.change(0, |section| section.load = Load::Waiting);
+
+        // Then
+        assert_eq!(sheet.widest(), expected);
     }
 
     #[test]
