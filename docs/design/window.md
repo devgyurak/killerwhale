@@ -136,7 +136,11 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 - Trees of who works for whom in the project, with subagents below who started them.
 - A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
-- When the trees are larger than their place, the ground between them can be held and pulled, as in the diagram of classes. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
+- The trees and the diagram of classes are moved and magnified in the same way. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
+  - A picture that is larger than its place is pulled by the ground between its boxes.
+  - Holding Control and dragging magnifies, on boxes as well: up or to the right makes it larger, and what was below the mouse stays there. The wheel with Control or Cmd, and two fingers on a trackpad, do the same.
+  - The magnifiers in the lower right corner go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
+  - The size is forgotten when the window is closed.
 
 ### Questions of a run
 
@@ -172,7 +176,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 - Icons of buttons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
 - Before the name of a file stands the icon of its language or tool, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
-- These pictures are from Material Icon Theme, but all in the color of quiet text, and fainter for what git ignores. Color is kept for what calls the user.
+- These pictures are from Material Icon Theme, but all in the color of quiet text, and fainter for what git ignores. Color is kept for what calls the user. A few that differed only in color look the same now, such as Markdown and MDX, or C and Objective-C.
 - Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
 
 ### Motion

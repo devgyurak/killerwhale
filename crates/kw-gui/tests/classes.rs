@@ -222,7 +222,7 @@ fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn()
 /// Where things of `report` are drawn.
 const REMOVED_MEMBER: (f32, f32) = (430.0, 309.0);
 const LINKS_OF_BASE: (f32, f32) = (499.0, 162.0);
-const FIND: (f32, f32) = (1040.0, 78.0);
+const FIND: (f32, f32) = (1130.0, 78.0);
 
 fn shows_classes(desk: &Desk) -> bool {
     desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes)
@@ -285,12 +285,11 @@ fn given_nothing_changed_when_finding_a_class_by_name_then_it_is_drawn_with_what
     assert_eq!(around(&desk), [["shop.order/Customer"]]);
 }
 
-const LARGER: (f32, f32) = (1151.0, 78.0);
 /// Left of all classes, also when they are large.
 const GROUND: (f32, f32) = (286.0, 140.0);
 
 /// On the name of the first class, and not on what can be clicked there.
-const CLASS: (f32, f32) = (560.0, 169.0);
+const CLASS: (f32, f32) = (610.0, 161.0);
 
 /// How many of a hundred places in the middle look different after it went this far to the left and up?
 fn differ(before: &image::RgbaImage, after: &image::RgbaImage, left: u32, up: u32) -> usize {
@@ -304,8 +303,7 @@ fn differ(before: &image::RgbaImage, after: &image::RgbaImage, left: u32, up: u3
 fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_go_along() {
     // Given
     let mut desk = window(crowd());
-    click(&mut desk, LARGER.0, LARGER.1);
-    let before = shot(&mut desk.cx, desk.window.into(), "classes-large");
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
 
     // When
     desk.drag(GROUND, (GROUND.0 - 100.0, GROUND.1 - 20.0), "classes-held");
@@ -320,8 +318,7 @@ fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_
 fn given_diagram_larger_than_its_place_when_pulling_a_class_then_nothing_moves() {
     // Given
     let mut desk = window(crowd());
-    click(&mut desk, LARGER.0, LARGER.1);
-    let before = shot(&mut desk.cx, desk.window.into(), "classes-large");
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
 
     // When
     desk.drag(CLASS, (CLASS.0 - 100.0, CLASS.1 - 20.0), "classes-held");
@@ -329,4 +326,21 @@ fn given_diagram_larger_than_its_place_when_pulling_a_class_then_nothing_moves()
     // Then
     let after = shot(&mut desk.cx, desk.window.into(), "classes-stay");
     assert_eq!(differ(&before, &after, 0, 0), 0);
+}
+
+/// The magnifier in the lower right corner.
+const LARGER: (f32, f32) = (1142.0, 673.0);
+
+#[test]
+fn given_diagram_when_clicking_the_magnifier_then_it_is_drawn_larger() {
+    // Given
+    let mut desk = window(report());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes");
+
+    // When
+    click(&mut desk, LARGER.0, LARGER.1);
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-large");
+    assert!(differ(&before, &after, 0, 0) > 10);
 }

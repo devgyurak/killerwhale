@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
-    point, px,
+    point, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use kw_app::api::{Failure, Look, Reply, Request};
@@ -21,12 +21,10 @@ use kw_core::classes::{
 use kw_core::id::WorkspaceId;
 use kw_core::source_control::Scope;
 
-use crate::assets::{MINUS, PLUS};
 use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
 use crate::palette::search;
 use crate::theme::{self, Palette};
-use crate::tool::tool;
 
 const MARGIN: f32 = 28.0;
 const GAPS: Gaps = Gaps { boxes: 34.0, rows: 58.0, widest: 2400.0 };
@@ -41,7 +39,6 @@ const STUB: f32 = 16.0;
 /// Members of a class before somebody asks for the others.
 const MOST_ROWS: usize = 14;
 const MOST_FOUND: usize = 12;
-const ZOOMS: [f32; 6] = [0.4, 0.55, 0.7, 0.85, 1.0, 1.2];
 /// Shortest time between two looks. After a slow one it is longer.
 const PAUSE: Duration = Duration::from_secs(2);
 
@@ -105,7 +102,6 @@ pub struct ClassView {
     size: Size,
     names: Vec<ClassName>,
     finder: Option<Finder>,
-    zoom: usize,
     ground: Ground,
     is_asking: bool,
     /// Something changed after the question.
@@ -287,7 +283,6 @@ impl ClassView {
             size: Size::default(),
             names: Vec::new(),
             finder: None,
-            zoom: 4,
             ground: Ground::default(),
             is_asking: false,
             is_outdated: false,
@@ -458,10 +453,6 @@ impl ClassView {
             let button = button.text_color(palette.dim);
             button.hover(|style| style.text_color(palette.text)).child(label)
         };
-        let zoom = |view: &mut Self, zoom: usize, cx: &mut Context<Self>| {
-            view.zoom = zoom.min(ZOOMS.len() - 1);
-            cx.notify();
-        };
         let bar = div().flex().flex_1().items_center().gap(px(6.0)).child(div().flex_none().child(count));
         bar.child(div().flex_1())
             .when(!self.chosen.is_empty(), |bar| {
@@ -473,18 +464,10 @@ impl ClassView {
             .child(
                 button("classes-find", "Find class").on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
             )
-            .child(tool("classes-smaller", MINUS, "Smaller", palette).on_click(cx.listener(move |view, _, _, cx| {
-                zoom(view, view.zoom.saturating_sub(1), cx);
-            })))
-            .child(div().flex_none().text_color(palette.faint).child(format!("{:.0}%", ZOOMS[self.zoom] * 100.0)))
-            .child(
-                tool("classes-larger", PLUS, "Larger", palette)
-                    .on_click(cx.listener(move |view, _, _, cx| zoom(view, view.zoom + 1, cx))),
-            )
     }
 
     fn card(&self, at: usize, cx: &Context<Self>) -> AnyElement {
-        let (card, corner, zoom) = (&self.cards[at], self.boxes[at], ZOOMS[self.zoom]);
+        let (card, corner, zoom) = (&self.cards[at], self.boxes[at], self.ground.zoom());
         let palette = Palette::get(cx);
         let (id, change) = (card.id.clone(), card.change);
         let is_chosen = self.chosen.contains(&id);
@@ -596,13 +579,13 @@ impl ClassView {
                 }))
                 .child(format!("{} more", card.more))
         });
-        div()
+        self.ground
+            .stands(div())
             .absolute()
             .left(px((corner.x + MARGIN) * zoom))
             .top(px((corner.y + MARGIN) * zoom))
             .w(px(card.size.width * zoom))
             .h(px(card.size.height * zoom))
-            .block_mouse_except_scroll()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -621,7 +604,7 @@ impl ClassView {
 
     /// Is any of this box on the screen, or near it?
     fn is_near(&self, at: usize) -> bool {
-        let (bounds, offset, zoom) = (self.ground.scroll.bounds(), self.ground.scroll.offset(), ZOOMS[self.zoom]);
+        let (bounds, offset, zoom) = (self.ground.scroll.bounds(), self.ground.scroll.offset(), self.ground.zoom());
         // Before the first time it is drawn nobody knows.
         if bounds.size.width <= px(0.0) {
             return true;
@@ -636,7 +619,7 @@ impl ClassView {
     }
 
     fn amounts(&self, palette: Palette) -> Vec<Div> {
-        let zoom = ZOOMS[self.zoom];
+        let zoom = self.ground.zoom();
         let label = |edge: &Edge| {
             let (last, amount) = (edge.points.last()?, edge.amount.filter(|amount| *amount != "1")?);
             let label = div()
@@ -701,7 +684,7 @@ impl ClassView {
 
 impl Render for ClassView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, zoom) = (Palette::get(cx), ZOOMS[self.zoom]);
+        let (palette, zoom) = (Palette::get(cx), self.ground.zoom());
         let notes = self.gaps().into_iter().map(|note| {
             let strip = div().flex_none().px(px(12.0)).py(px(4.0)).text_size(theme::SMALL).text_color(palette.dim);
             strip.border_b_1().border_color(palette.line).child(note)
@@ -738,7 +721,8 @@ impl Render for ClassView {
                 .child(canvas(|_, _, _| (), lines).absolute().size_full())
                 .children(near.into_iter().map(|at| self.card(at, cx)))
                 .children(self.amounts(palette));
-            self.ground.under("classes", sheet)
+            let whole = size(px(self.size.width + MARGIN * 2.0), px(self.size.height + MARGIN * 2.0));
+            self.ground.under("classes", whole, sheet, palette)
         };
         div()
             .size_full()

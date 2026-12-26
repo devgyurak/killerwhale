@@ -5,12 +5,13 @@ use std::collections::HashSet;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
 use kw_core::graph::{Node, NodeKind, NodeState, forest};
 use kw_core::project::Millis;
 
 use crate::assets::{icon, icon_of};
+use crate::ground::Magnified;
 use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
@@ -112,7 +113,8 @@ impl Shell {
             return div().size_full().flex().items_center().justify_center().child(text).into_any_element();
         }
         let placed = place(&trees);
-        let scale = theme::scale(cx);
+        let zoom = self.agents_ground.zoom();
+        let scale = theme::scale(cx) * zoom;
         let far = placed.iter().fold(point(px(0.0), px(0.0)), |far, placed| far.max(&corner(placed, scale)));
         let edges: Vec<_> = placed
             .iter()
@@ -127,19 +129,21 @@ impl Shell {
         };
         let now = now();
         let nodes: Vec<_> = placed.iter().map(|placed| self.graph_node(placed, now, cx)).collect();
+        let whole = size(far.x + px(WIDTH + MARGIN) * scale, far.y + px(HEIGHT + MARGIN) * scale);
         let sheet = div()
             .relative()
-            .w(far.x + px(WIDTH + MARGIN) * scale)
-            .h(far.y + px(HEIGHT + MARGIN) * scale)
+            .w(whole.width)
+            .h(whole.height)
             .child(canvas(|_, _, _| (), lines).absolute().size_full())
             .children(nodes);
-        self.agents_ground.under("agents-graph", sheet)
+        let sheet = Magnified { zoom, picture: sheet.into_any_element() };
+        self.agents_ground.under("agents-graph", whole.map(|side| side / zoom), sheet, palette)
     }
 
     fn graph_node(&self, placed: &Placed<'_>, now: Millis, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let node = placed.node;
-        let at = corner(placed, theme::scale(cx));
+        let at = corner(placed, theme::scale(cx) * self.agents_ground.zoom());
         let is_over = node.ended_at.is_some();
         let workspace = node.workspace.as_ref().and_then(|id| {
             let store = self.store.read(cx);
@@ -152,14 +156,13 @@ impl Shell {
         let detail = node.task.clone().or(workspace).unwrap_or_default();
         let session = node.session.clone();
         let border = if node.state == NodeState::NeedsYou { palette.signal } else { palette.line };
-        div()
-            .id(SharedString::from(format!("node-{}", node.id)))
+        self.agents_ground
+            .stands(div().id(SharedString::from(format!("node-{}", node.id))))
             .absolute()
             .left(at.x)
             .top(at.y)
             .w(dp(WIDTH))
             .h(dp(HEIGHT))
-            .block_mouse_except_scroll()
             .flex()
             .flex_col()
             .justify_center()
@@ -167,7 +170,7 @@ impl Shell {
             .px(dp(10.0))
             .bg(if node.kind == NodeKind::Subagent { palette.ground } else { palette.panel })
             .border_1()
-            .rounded(theme::ROUND)
+            .rounded(theme::ROUND * self.agents_ground.zoom())
             .border_color(border)
             // A run is a goal and not somebody.
             .when(node.kind == NodeKind::Run, |node| node.border_l_4())

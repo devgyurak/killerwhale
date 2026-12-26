@@ -1,12 +1,16 @@
-//! Pictures that are larger than their place, pulled with the mouse.
+//! Pictures that are pulled and magnified with the mouse.
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
 mod support;
 
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, point, px,
+};
 use image::RgbaImage;
-use kw_gui::shell::ShowAgents;
+use kw_core::layout::Node;
+use kw_gui::shell::{ShowAgents, SplitRight};
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk, selected};
@@ -126,4 +130,206 @@ fn given_agents_when_pulling_what_does_not_move_then_they_stay(#[case] from: (f3
 
     // Then
     assert!(went(&before, &picture(&mut desk, "ground-stays"), 0, 0));
+}
+
+const SUBAGENT: (f32, f32) = (640.0, 96.0);
+/// Between two parts of the window that are equally wide, on the side of the first one and beside no agent.
+const BORDER: (f32, f32) = (724.0, 515.0);
+/// Agents below the mouse have another color.
+const NOWHERE: (f32, f32) = (100.0, 600.0);
+
+/// In the lower right corner.
+const SMALLER: (f32, f32) = (1080.0, 673.0);
+const AS_IT_IS: (f32, f32) = (1111.0, 673.0);
+const LARGER: (f32, f32) = (1142.0, 673.0);
+
+const CONTROL: Modifiers = Modifiers { control: true, alt: false, shift: false, platform: false, function: false };
+
+/// How much there is to see of the boxes of agents, in pixels. Those of subagents have no color of their own.
+fn seen(picture: &RgbaImage) -> usize {
+    // The bar of the tabs has the same one.
+    let ground = picture.get_pixel(1600, 100);
+    let content = picture.enumerate_pixels().filter(|(x, y, _)| *x > 562 && *y > 130 && *y < 1300);
+    content.filter(|(_, _, color)| *color == ground).count()
+}
+
+/// Presses a button, moves with Control, and lets go again.
+fn magnifies(desk: &mut Desk, button: MouseButton, held: Modifiers, moved: Modifiers, up: f32) {
+    let position = point(px(AGENT.0), px(AGENT.1));
+    let down = MouseDownEvent { button, position, modifiers: held, click_count: 1, first_mouse: false };
+    send(desk, PlatformInput::MouseDown(down));
+    let to = point(px(AGENT.0), px(AGENT.1 - up));
+    let pressed_button = Some(MouseButton::Left);
+    send(desk, PlatformInput::MouseMove(MouseMoveEvent { position: to, pressed_button, modifiers: moved }));
+    send(desk, PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers: held, click_count: 1 }));
+    moves(desk, NOWHERE, None);
+}
+
+/// macOS turns the press with Control into one of the right button, and leaves Control out.
+#[rstest]
+#[case::on_linux(MouseButton::Left, CONTROL)]
+#[case::on_macos(MouseButton::Right, Modifiers::default())]
+fn given_agents_when_dragging_up_with_control_then_they_grow(#[case] button: MouseButton, #[case] held: Modifiers) {
+    // Given
+    let mut desk = window(many());
+    let before = seen(&picture(&mut desk, "ground"));
+
+    // When
+    magnifies(&mut desk, button, held, CONTROL, 80.0);
+
+    // Then
+    let after = seen(&picture(&mut desk, "ground-large"));
+    assert!(after * 10 > before * 15, "{before} {after}");
+}
+
+#[test]
+fn given_agents_when_dragging_down_with_control_then_they_shrink_and_more_are_seen() {
+    // Given
+    let mut desk = window(many());
+    let before = seen(&picture(&mut desk, "ground"));
+
+    // When
+    magnifies(&mut desk, MouseButton::Left, CONTROL, CONTROL, -400.0);
+
+    // Then
+    let after = seen(&picture(&mut desk, "ground-small"));
+    assert!(after * 2 < before, "{before} {after}");
+}
+
+#[test]
+fn given_agents_when_dragging_with_the_right_button_alone_then_they_stay_as_they_are() {
+    // Given
+    let mut desk = window(many());
+    let before = picture(&mut desk, "ground");
+
+    // When
+    magnifies(&mut desk, MouseButton::Right, Modifiers::default(), Modifiers::default(), 80.0);
+
+    // Then
+    assert!(went(&before, &picture(&mut desk, "ground-stays"), 0, 0));
+}
+
+fn wheel(up: f32) -> PlatformInput {
+    let (position, delta) = (point(px(AGENT.0), px(AGENT.1)), ScrollDelta::Pixels(point(px(0.0), px(up))));
+    PlatformInput::Scroll(ScrollEvent { position, delta, modifiers: CONTROL, ..ScrollEvent::default() })
+}
+
+fn pinch(delta: f32) -> PlatformInput {
+    PlatformInput::Pinch(PinchEvent { position: point(px(AGENT.0), px(AGENT.1)), delta, ..PinchEvent::default() })
+}
+
+#[rstest]
+#[case::wheel_with_control(wheel(80.0))]
+#[case::two_fingers(pinch(0.4))]
+fn given_agents_when_magnifying_with_a_gesture_then_they_grow(#[case] gesture: PlatformInput) {
+    // Given
+    let mut desk = window(many());
+    let before = seen(&picture(&mut desk, "ground"));
+
+    // When
+    moves(&mut desk, AGENT, None);
+    send(&mut desk, gesture);
+    moves(&mut desk, NOWHERE, None);
+
+    // Then
+    let after = seen(&picture(&mut desk, "ground-gesture"));
+    assert!(after * 10 > before * 15, "{before} {after}");
+}
+
+fn clicks(desk: &mut Desk, place: (f32, f32)) {
+    moves(desk, place, None);
+    desk.click(MouseButton::Left, place.0, place.1);
+}
+
+/// The size in percent, as it is written between the magnifiers, while the mouse is somewhere else.
+fn size(desk: &mut Desk, name: &str) -> RgbaImage {
+    moves(desk, NOWHERE, None);
+    image::imageops::crop_imm(&picture(desk, name), 2194, 1322, 78, 36).to_image()
+}
+
+#[test]
+fn given_agents_when_clicking_the_magnifiers_then_they_change_step_by_step_and_come_back() {
+    // Given
+    let mut desk = window(many());
+    let whole = seen(&picture(&mut desk, "ground"));
+    let before = size(&mut desk, "ground");
+
+    // When
+    clicks(&mut desk, SMALLER);
+    let smaller = size(&mut desk, "ground-step");
+    clicks(&mut desk, SMALLER);
+    let small = seen(&picture(&mut desk, "ground-steps"));
+    clicks(&mut desk, LARGER);
+    let larger = size(&mut desk, "ground-step-back");
+    clicks(&mut desk, AS_IT_IS);
+    let after = size(&mut desk, "ground-as-it-is");
+
+    // Then
+    assert!(small * 10 < whole * 6, "{whole} {small}");
+    assert!(smaller != before);
+    assert!(larger == smaller);
+    assert!(after == before);
+}
+
+/// Agents on the left, and on the right a new terminal, which the user was in last.
+fn beside_a_terminal() -> Desk {
+    let mut desk = window(many());
+    desk.starts("se_9");
+    desk.does(SplitRight);
+    desk.opened("se_9");
+    desk.settle();
+    desk
+}
+
+fn is_in_the_first_part(desk: &Desk) -> bool {
+    desk.store.read_with(&desk.cx, |store, _| {
+        let layout = store.layout().unwrap();
+        layout.groups()[0].id == layout.focus
+    })
+}
+
+/// Or the terminal of the agent would open in the other part, and keys would go there.
+#[test]
+fn given_terminal_beside_agents_when_pressing_on_an_agent_then_the_user_is_in_the_part_of_the_agents() {
+    // Given
+    let mut desk = beside_a_terminal();
+    let was_in_the_first_part = is_in_the_first_part(&desk);
+
+    // When
+    moves(&mut desk, SUBAGENT, None);
+    presses(&mut desk, SUBAGENT);
+
+    // Then
+    assert!(!was_in_the_first_part);
+    assert!(is_in_the_first_part(&desk));
+}
+
+fn is_first_part_smaller(desk: &Desk) -> bool {
+    desk.store.read_with(&desk.cx, |store, _| match &store.layout().unwrap().root {
+        Node::Split { parts, .. } => parts[0].share < parts[1].share,
+        Node::Group(_) => false,
+    })
+}
+
+/// The part of the picture that is seen before and after.
+fn left(desk: &mut Desk, name: &str) -> RgbaImage {
+    image::imageops::crop_imm(&picture(desk, name), 562, 130, 700, 1000).to_image()
+}
+
+#[test]
+fn given_agents_beside_another_part_when_pulling_the_border_then_only_the_border_moves() {
+    // Given
+    // The part where the user is not is paler.
+    let mut desk = beside_a_terminal();
+    clicks(&mut desk, GROUND);
+    moves(&mut desk, NOWHERE, None);
+    let before = left(&mut desk, "ground-parts");
+
+    // When
+    desk.drag(BORDER, (BORDER.0 - 70.0, BORDER.1), "ground-border");
+
+    // Then
+    moves(&mut desk, NOWHERE, None);
+    assert!(is_first_part_smaller(&desk));
+    assert!(left(&mut desk, "ground-parts-after") == before);
 }

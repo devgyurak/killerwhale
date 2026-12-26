@@ -41,7 +41,7 @@ Before and after are read from git and from the disk, each file that stayed the 
 - A changed class lists its changed members and counts the others.
 - A click on a class or a member goes to its lines.
 - Any class can be found by name and shown with what is around it, also when nothing has changed.
-- A picture that is larger than its place is scrolled, or pulled by the ground between the classes. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
+- It is moved and magnified as described in [the window](window.md#agents-tab). <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
 - What the picture leaves out is said above it. <!-- sync: crates/kw-gui/src/classes.rs::ClassView -->
 
 ## When it is read

@@ -1,83 +1,341 @@
-//! What a picture stands on when it is larger than its place. It can be held and pulled.
+//! What a picture stands on. It can be held and pulled when the picture is larger than its place, and magnified.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    AnyElement, App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, Size, Window, canvas, div, point, px,
 };
+use gpui_component::tooltip::Tooltip;
 
-/// Where the mouse and the picture were when the user took hold of it.
-#[derive(Clone, Copy)]
-struct Held {
-    mouse: Point<Pixels>,
-    picture: Point<Pixels>,
+use crate::assets::{ZOOM_IN, ZOOM_OUT};
+use crate::theme::{self, Palette, dp};
+use crate::tool::tool;
+
+/// Where the buttons stop. Everything else goes through all sizes between the first and the last.
+const STEPS: [f32; 9] = [0.25, 0.4, 0.55, 0.7, 0.85, 1.0, 1.25, 1.6, 2.0];
+/// So far has the mouse to go, in points, until the picture is about 2.7 times as large.
+const REACH: f32 = 250.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    Pull,
+    Magnify,
 }
 
-/// Whatever stands on it and takes clicks has to block the mouse, or holding that would pull the ground as well.
-#[derive(Default, Clone)]
+/// How everything was when the user pressed the button.
+#[derive(Clone, Copy)]
+struct Held {
+    hold: Hold,
+    mouse: Point<Pixels>,
+    picture: Point<Pixels>,
+    zoom: f32,
+}
+
+/// Whatever stands on it has to say so with `stands`, or holding that would pull the ground as well.
+#[derive(Clone)]
 pub struct Ground {
     pub scroll: ScrollHandle,
+    zoom: Rc<Cell<f32>>,
+    /// Of the picture when it is not magnified.
+    size: Rc<Cell<Size<Pixels>>>,
     held: Rc<Cell<Option<Held>>>,
+    /// The button was pressed on something that stands here, and not on the ground.
+    is_taken: Rc<Cell<bool>>,
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Self {
+            scroll: ScrollHandle::new(),
+            zoom: Rc::new(Cell::new(1.0)),
+            size: Rc::default(),
+            held: Rc::default(),
+            is_taken: Rc::default(),
+        }
+    }
+}
+
+/// Where a picture has to be so that what is at `fixed` stays there.
+fn around(fixed: Point<Pixels>, picture: Point<Pixels>, times: f32) -> Point<Pixels> {
+    fixed - (fixed - picture) * times
 }
 
 impl Ground {
+    /// How large the picture has to be drawn.
+    pub fn zoom(&self) -> f32 {
+        self.zoom.get()
+    }
+
+    /// Something on the ground. It does not block the mouse, because the part of the window around it wants to know that
+    /// somebody clicked there.
+    pub fn stands<E: InteractiveElement + Styled>(&self, thing: E) -> E {
+        let is_taken = self.is_taken.clone();
+        thing.cursor_default().on_mouse_down(MouseButton::Left, move |_, _, _| is_taken.set(true))
+    }
+
     fn can_move(&self) -> bool {
         let most = self.scroll.max_offset();
         most.x > px(0.0) || most.y > px(0.0)
     }
 
-    fn pull(&self, event: &MouseMoveEvent, window: &mut Window) {
-        let Some(Held { mouse, picture }) = self.held.get() else { return };
-        // The button may have been let go of outside the window.
-        if event.pressed_button == Some(MouseButton::Left) {
-            // Not left to the next drawing: what is out of sight is left out by this offset before that.
-            let (to, most) = (picture + (event.position - mouse), self.scroll.max_offset());
-            self.scroll.set_offset(Point { x: to.x.clamp(-most.x, px(0.0)), y: to.y.clamp(-most.y, px(0.0)) });
-        } else {
+    /// Not left to the next drawing: what is out of sight is left out by this offset before that.
+    fn put(&self, picture: Point<Pixels>) {
+        let (size, place) = (self.size.get(), self.scroll.bounds().size);
+        let within =
+            |at: Pixels, size: Pixels, place: Pixels| at.clamp((place - size * self.zoom.get()).min(px(0.0)), px(0.0));
+        let (x, y) = (within(picture.x, size.width, place.width), within(picture.y, size.height, place.height));
+        self.scroll.set_offset(point(x, y));
+    }
+
+    fn magnify(&self, before: Held, zoom: f32) {
+        let zoom = zoom.clamp(STEPS[0], STEPS[STEPS.len() - 1]);
+        self.zoom.set(zoom);
+        self.put(around(before.mouse - self.scroll.bounds().origin, before.picture, zoom / before.zoom));
+    }
+
+    fn now(&self, hold: Hold, mouse: Point<Pixels>) -> Held {
+        Held { hold, mouse, picture: self.scroll.offset(), zoom: self.zoom.get() }
+    }
+
+    fn press(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+        // macOS makes a right click of a click with Control and does not say so before the mouse moves.
+        let is_left = event.button == MouseButton::Left && event.modifiers.control;
+        if is_left || event.button == MouseButton::Right {
+            self.held.set(Some(self.now(Hold::Magnify, event.position)));
+            window.refresh();
+        }
+        if is_left {
+            cx.stop_propagation();
+        }
+    }
+
+    fn drag(&self, event: &MouseMoveEvent, window: &mut Window, cx: &App) {
+        let Some(held) = self.held.get() else { return };
+        // The border of a part of the window lies over the ground, and the user has taken hold of that.
+        if cx.has_active_drag() {
             self.held.set(None);
+            self.put(held.picture);
+            window.refresh();
+            return;
+        }
+        let way = event.position - held.mouse;
+        match (held.hold, event.pressed_button) {
+            (Hold::Pull, Some(MouseButton::Left)) => self.put(held.picture + way),
+            (Hold::Magnify, Some(_)) if event.modifiers.control => {
+                self.magnify(held, held.zoom * (f32::from(way.x - way.y) / REACH).exp());
+            }
+            (Hold::Magnify, Some(_)) => return,
+            // The button may have been let go of outside the window.
+            _ => self.held.set(None),
         }
         window.refresh();
     }
 
-    pub fn under(&self, id: &'static str, picture: impl IntoElement) -> AnyElement {
-        let (own, held) = (self.clone(), self.held.clone());
-        // The mouse may leave the place while it pulls.
-        let watch = move |_, place: Hitbox, window: &mut Window, _: &mut App| {
-            if own.held.get().is_some() {
-                window.set_window_cursor_style(CursorStyle::ClosedHand);
-            } else if own.can_move() {
-                window.set_cursor_style(CursorStyle::OpenHand, &place);
+    /// The mouse may leave the place while it holds the ground, so this listens to all of the window.
+    fn watch(&self, place: &Hitbox, window: &mut Window) {
+        match self.held.get().map(|held| held.hold) {
+            Some(Hold::Pull) => window.set_window_cursor_style(CursorStyle::ClosedHand),
+            Some(Hold::Magnify) if window.modifiers().control => {
+                window.set_window_cursor_style(CursorStyle::ResizeUpDown);
             }
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture {
-                    own.pull(event, window);
-                }
-            });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left && held.take().is_some() {
-                    window.refresh();
-                }
-            });
-        };
+            _ if self.can_move() => window.set_cursor_style(CursorStyle::OpenHand, place),
+            _ => {}
+        }
+        let (own, on) = (self.clone(), place.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            // Also on what stands on the ground.
+            if phase == DispatchPhase::Capture && on.should_handle_scroll(window) {
+                own.press(event, window, cx);
+            }
+        });
+        let own = self.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                own.drag(event, window, cx);
+            }
+        });
+        let own = self.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+            if phase == DispatchPhase::Capture && own.held.take().is_some() {
+                window.refresh();
+            }
+        });
+        let (own, on) = (self.clone(), place.clone());
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            let Modifiers { control, platform, .. } = event.modifiers;
+            if phase == DispatchPhase::Capture && (control || platform) && on.should_handle_scroll(window) {
+                let way = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                own.magnify(own.now(Hold::Magnify, event.position), own.zoom() * (way / REACH).exp());
+                cx.stop_propagation();
+                window.refresh();
+            }
+        });
+        let (own, on) = (self.clone(), place.clone());
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && on.should_handle_scroll(window) {
+                own.magnify(own.now(Hold::Magnify, event.position), own.zoom() * (1.0 + event.delta));
+                cx.stop_propagation();
+                window.refresh();
+            }
+        });
+    }
+
+    /// Goes to another size around the middle of the place.
+    fn to(&self, choose: fn(f32) -> f32) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let own = self.clone();
+        move |_, window, _| {
+            own.magnify(own.now(Hold::Magnify, own.scroll.bounds().center()), choose(own.zoom()));
+            window.refresh();
+        }
+    }
+
+    fn magnifier(&self, palette: Palette) -> Div {
+        // Sizes between the steps count as the step they are shown as.
+        let smaller = |zoom: f32| STEPS.into_iter().rev().find(|step| *step < zoom - 0.005).unwrap_or(STEPS[0]);
+        let larger = |zoom: f32| STEPS.into_iter().find(|step| *step > zoom + 0.005).unwrap_or(STEPS[STEPS.len() - 1]);
+        let size = div()
+            .id("zoom-none")
+            .w(dp(38.0))
+            .text_center()
+            .text_size(theme::SMALL)
+            .text_color(palette.dim)
+            .cursor_pointer()
+            .hover(|style| style.text_color(palette.text))
+            .tooltip(|window, cx| Tooltip::new("Back to 100%").build(window, cx))
+            .on_click(self.to(|_| 1.0))
+            .child(format!("{:.0}%", self.zoom() * 100.0));
+        div()
+            .absolute()
+            .bottom(dp(12.0))
+            .right(dp(12.0))
+            .occlude()
+            .flex()
+            .items_center()
+            .p(dp(2.0))
+            .rounded(theme::ROUND)
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.ground)
+            .child(
+                tool("zoom-out", ZOOM_OUT, "Zoom out, or hold Control and drag down", palette)
+                    .on_click(self.to(smaller)),
+            )
+            .child(size)
+            .child(tool("zoom-in", ZOOM_IN, "Zoom in, or hold Control and drag up", palette).on_click(self.to(larger)))
+    }
+
+    /// `size` is that of the picture when it is not magnified.
+    pub fn under(
+        &self,
+        id: &'static str,
+        size: Size<Pixels>,
+        picture: impl IntoElement,
+        palette: Palette,
+    ) -> AnyElement {
+        self.size.set(size);
         let own = self.clone();
         let place = div()
-            .id(id)
+            .id("ground")
             .size_full()
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, _| {
-                if own.can_move() {
-                    own.held.set(Some(Held { mouse: event.position, picture: own.scroll.offset() }));
+                if !own.is_taken.take() && own.can_move() {
+                    own.held.set(Some(own.now(Hold::Pull, event.position)));
                     window.refresh();
                 }
             })
             .child(picture);
         // Below the picture, so that whatever stands on it keeps its own cursor. It is painted when the size of the
         // picture is known.
-        let watch = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), watch);
-        div().relative().size_full().child(watch.absolute().size_full()).child(place).into_any_element()
+        let own = self.clone();
+        let watch = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, place, window, _| own.watch(&place, window),
+        );
+        let all = div().id(id).relative().size_full().child(watch.absolute().size_full()).child(place);
+        all.child(self.magnifier(palette)).into_any_element()
+    }
+}
+
+/// Draws everything in it that is measured with `dp` larger or smaller.
+pub struct Magnified {
+    pub zoom: f32,
+    pub picture: AnyElement,
+}
+
+impl Magnified {
+    fn within<R>(&mut self, window: &mut Window, act: impl FnOnce(&mut AnyElement, &mut Window) -> R) -> R {
+        let size = window.rem_size() * self.zoom;
+        window.with_rem_size(Some(size), |window| act(&mut self.picture, window))
+    }
+}
+
+impl Element for Magnified {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.within(window, |picture, window| picture.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.within(window, |picture, window| picture.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.within(window, |picture, window| picture.paint(window, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_scrolled_picture_when_magnifying_then_what_is_below_the_mouse_stays_there() {
+        // Given
+        let (mouse, picture) = (point(px(100.0), px(50.0)), point(px(-20.0), px(-10.0)));
+
+        // When
+        let after = around(mouse, picture, 2.0);
+
+        // Then
+        assert_eq!(after, point(px(-140.0), px(-70.0)));
     }
 }
