@@ -12,6 +12,7 @@ use gpui::{
     ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions,
     div, list, px,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::diff::{Pair, Row, Whitespace};
 use kw_core::git::ChangeKind;
@@ -26,6 +27,7 @@ use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
 use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
+use crate::sideways::Sideways;
 use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::{self, Palette, dp};
@@ -39,6 +41,8 @@ const TEXT: f32 = 12.5;
 const MOST_AT_ONCE: usize = 3;
 /// Items that are drawn beyond what is visible.
 const BEYOND: f32 = 300.0;
+/// Room for what stands before a line: its number, its sign, and some air.
+const BEFORE_LINE: f32 = 84.0;
 
 actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses, AddNote]);
 
@@ -59,8 +63,8 @@ pub struct Review {
     font: Font,
     /// Files whose versions are on their way.
     loading: HashSet<Key>,
-    /// How far long lines are pushed to the left.
-    left: Pixels,
+    /// Where long lines are.
+    sideways: Sideways,
     /// The change the user stepped to last.
     cursor: Option<usize>,
     /// Shown as soon as it is in the list.
@@ -177,7 +181,7 @@ impl Review {
             style,
             font,
             loading: HashSet::new(),
-            left: px(0.0),
+            sideways: Sideways::default(),
             cursor: None,
             goal: None,
             wanted: None,
@@ -474,7 +478,7 @@ impl Review {
             self.keep_place(|sheet| sheet.split(is_split));
         }
         if self.style.wraps != before.wraps {
-            self.left = px(0.0);
+            self.sideways.go(px(0.0));
             self.list.remeasure();
         }
         if self.style.shows_whitespace != before.shows_whitespace {
@@ -497,15 +501,19 @@ impl Review {
         }
     }
 
-    fn scroll_sideways(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+    fn scroll_sideways(&self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
         }
-        #[expect(clippy::cast_precision_loss, reason = "lines are far shorter")]
-        let widest = self.letter(window) * self.sheet.widest() as f32;
-        self.left = (self.left - delta.x).clamp(px(0.0), (widest - theme::pixels(200.0, cx)).max(px(0.0)));
+        self.sideways.go(self.sideways.left() - delta.x);
         cx.notify();
+    }
+
+    fn measure_sideways(&self, window: &Window, cx: &Context<Self>) {
+        #[expect(clippy::cast_precision_loss, reason = "lines are far shorter")]
+        let widest = self.letter(window) * self.sheet.widest() as f32 + theme::pixels(BEFORE_LINE, cx);
+        self.sideways.holds(if self.style.wraps { px(0.0) } else { widest }, 1 + u16::from(self.style.is_split));
     }
 
     fn letter(&self, window: &Window) -> Pixels {
@@ -705,8 +713,11 @@ impl Review {
         let drawn = draw(text.line(line), text.start(line), inks, marks, word);
         let content = StyledText::new(drawn.text).with_highlights(drawn.styles);
         let content = div().text_color(palette.text).child(content);
-        let content =
-            if self.style.wraps { content.w_full() } else { content.flex_none().whitespace_nowrap().ml(-self.left) };
+        let content = if self.style.wraps {
+            content.w_full()
+        } else {
+            content.flex_none().whitespace_nowrap().ml(-self.sideways.left())
+        };
         let number = div().w(gutter).flex_none().pr(dp(6.0)).text_right().text_color(palette.faint);
         let number = number.child((line + 1).to_string());
         let number = match path {
@@ -814,7 +825,7 @@ impl Review {
 }
 
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         if self.is_dark != palette.is_dark {
             self.is_dark = palette.is_dark;
@@ -844,9 +855,14 @@ impl Render for Review {
                 let pinned = at.map(|item| {
                     div().absolute().top_0().left_0().w_full().child(self.heading(item.section(), "pinned", cx))
                 });
-                let content = div().relative().flex_1().min_h_0().child(items.size_full()).children(pinned);
+                self.measure_sideways(window, cx);
+                // The scrollbar lies over the end of the list.
+                let items = items.size_full().when(!self.style.wraps, |items| items.pb(dp(16.0)));
+                let content = div().relative().flex_1().min_h_0().child(self.sideways.place()).child(items);
                 content
-                    .on_scroll(cx.listener(|review, event, window, cx| review.scroll_sideways(event, window, cx)))
+                    .children(pinned)
+                    .child(Scrollbar::horizontal(&self.sideways).mode(ScrollbarMode::Always))
+                    .on_scroll(cx.listener(|review, event, _, cx| review.scroll_sideways(event, cx)))
                     .into_any_element()
             }
         };

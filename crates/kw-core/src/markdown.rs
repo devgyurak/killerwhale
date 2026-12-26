@@ -10,6 +10,10 @@ use markup5ever_rcdom::RcDom;
 
 use crate::path::decoded;
 
+mod github;
+
+pub use github::{BESIDE, COLUMN, Cell, Fold, FoldHead, LETTER, Look, Shown, Table, fold_head, show, table};
+
 const EXTENSIONS: [&str; 3] = ["md", "mdx", "markdown"];
 
 pub fn is_markdown(path: &Path) -> bool {
@@ -405,7 +409,7 @@ fn shift(node: &mut Node, by: usize) {
 }
 
 /// Reads a text that is to be shown, and says where its places are. Needs a thread with a stack of `STACK`.
-pub fn read(text: &str) -> Result<Places, Obstacle> {
+fn examine(text: &str) -> Result<(Option<Node>, Places), Obstacle> {
     let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
     if text.len() > LARGEST || lines > MOST_LINES {
         return Err(Obstacle::Large);
@@ -417,7 +421,7 @@ pub fn read(text: &str) -> Result<Places, Obstacle> {
         return Err(Obstacle::Long);
     }
     let mut places = Places::default();
-    let Some(root) = tree(text, true) else { return Ok(places) };
+    let Some(root) = tree(text, true) else { return Ok((None, places)) };
     check_all(&root)?;
     // gpui-component reads a new text before it hears of front matter, and only the end of one that has grown.
     let first = root.children().and_then(|parts| parts.first());
@@ -427,7 +431,7 @@ pub fn read(text: &str) -> Result<Places, Obstacle> {
         check_all(&root)?;
     }
     places.walk(&root);
-    Ok(places)
+    Ok((Some(root), places))
 }
 
 #[cfg(test)]
@@ -435,6 +439,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    fn read(text: &str) -> Result<Places, Obstacle> {
+        examine(text).map(|(_, places)| places)
+    }
 
     fn place(text: &str, name: &str) -> Option<usize> {
         read(text).unwrap().find(name)

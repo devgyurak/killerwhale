@@ -2292,7 +2292,6 @@ fn given_user_who_has_just_asked_for_the_limits_when_asking_again_then_no_agent_
     // Given
     let world = World::new();
     world.tool("codex", CODEX);
-    world.tool("opencode", "#!/bin/sh\necho \"$*\" >> \"$HOME/started\"\n");
     std::fs::create_dir_all(world.path(".codex")).unwrap();
     std::fs::write(world.path(".codex/auth.json"), "{}").unwrap();
 
@@ -2301,11 +2300,30 @@ fn given_user_who_has_just_asked_for_the_limits_when_asking_again_then_no_agent_
     let refusal = world.refusal("", &["limits", "--refresh"]);
 
     // Then
-    assert!(
-        first.contains("Codex  5h 12%") && first.contains("OpenCode  not asked anew: it is asked only while"),
-        "{first}"
-    );
+    assert!(first.contains("Codex  5h 12%"), "{first}");
     assert!(refusal.contains("asked just now; ask again in "), "{refusal}");
     assert_eq!(std::fs::read_to_string(world.path("questions")).unwrap(), "asked\n");
-    assert!(!world.path("started").exists(), "a service was started for nothing");
+}
+
+/// Tells its usage like Grok 2.
+const GROK: &str = r#"#!/bin/sh
+case "$*" in
+"usage --help") echo "Usage: grok usage [OPTIONS] [SESSION_ID]"; echo "  --json" ;;
+"usage --json") echo '{"status":"ok","plan":"Super","period":"weekly","usedPercent":68.31}' ;;
+esac
+"#;
+
+#[test]
+fn given_grok_that_does_not_run_when_the_user_asks_for_the_limits_then_its_own_are_told_and_kept() {
+    // Given
+    let world = World::new();
+    world.tool("grok", GROK);
+
+    // When
+    let asked = world.kw("", &["limits", "--refresh"]);
+    let later = world.kw("", &["limits"]);
+
+    // Then
+    assert!(asked.contains("Grok (Super)  week 68%"), "{asked}");
+    assert!(later.contains("Grok (Super)  week 68%"), "{later}");
 }

@@ -360,7 +360,12 @@ impl Desk {
 
     /// A dialog has everything it shows.
     pub fn scroll(&mut self, x: f32, y: f32, down: f32) {
-        let delta = ScrollDelta::Pixels(point(px(0.0), px(down)));
+        self.scroll_by(x, y, (0.0, down));
+    }
+
+    /// To the right and down, as far as the content goes along.
+    pub fn scroll_by(&mut self, x: f32, y: f32, way: (f32, f32)) {
+        let delta = ScrollDelta::Pixels(point(px(way.0), px(way.1)));
         let event = ScrollEvent { position: point(px(x), px(y)), delta, ..ScrollEvent::default() };
         self.cx
             .update_window(self.window.into(), |_, window, cx| {

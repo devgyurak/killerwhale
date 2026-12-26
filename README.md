@@ -89,7 +89,7 @@ python3 scripts/package.py    # prints where the package is
 
 ### First start
 
-The window asks which agent you use most, how terminals should look, and for your first project. After that, **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most, how terminals should look, and for your first project. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 
@@ -252,6 +252,8 @@ By itself, killerwhale uses the network for three things:
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
+
+Pictures from the web in a Markdown file are loaded only when you click "Load" or turn them on in the settings.
 
 Computer use needs your permission. On macOS the window asks for it under "Permissions for computer use" in the command palette. Password managers are refused, and password fields are never read.
 

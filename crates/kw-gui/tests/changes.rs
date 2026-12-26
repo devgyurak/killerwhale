@@ -48,6 +48,7 @@ fn versions(path: &Path) -> Versions {
     match path.extension().and_then(|end| end.to_str()) {
         Some("rs") => Versions { before: text(BEFORE), after: text(AFTER) },
         Some("png") => Versions { before: Content::Missing, after: Content::Binary },
+        Some("csv") => Versions { before: text("a, b\n"), after: text(&"0123456789, ".repeat(30)) },
         _ => Versions { before: Content::Missing, after: text("# Sign in\n\nOnly paths of this site.\n") },
     }
 }
@@ -152,6 +153,39 @@ fn given_choice_to_see_both_sides_when_reviewing_then_they_are_next_to_each_othe
 
     // Then
     assert_eq!(desk.tabs().iter().filter(|tab| *tab == "review").count(), 1);
+}
+
+/// Whether two pictures of the lines are the same, without the bar below them.
+fn same_lines(one: &image::RgbaImage, other: &image::RgbaImage) -> bool {
+    let lines = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 562, 190, 1100, 1100).to_image();
+    lines(one) == lines(other)
+}
+
+/// The bar below the lines, and a place on them.
+const BAR: (f32, f32) = (330.0, 690.0);
+const ON_LINES: (f32, f32) = (500.0, 300.0);
+
+#[rstest]
+#[case::in_one_column(false)]
+#[case::side_by_side(true)]
+fn given_line_that_is_too_long_when_scrolling_sideways_then_it_moves_and_the_bar_brings_it_back(
+    #[case] is_split: bool,
+) {
+    // Given
+    let long = vec![file("numbers.csv", Area::Changes, ChangeKind::Modified, 1, 1)];
+    let (mut desk, _) = changed(selected("ws_2"), long);
+    desk.chooses(|settings| settings.review.is_split = is_split);
+    review(&mut desk);
+    let before = shot(&mut desk.cx, desk.window.into(), "review-long");
+
+    // When
+    desk.scroll_by(ON_LINES.0, ON_LINES.1, (-120.0, 0.0));
+    let moved = shot(&mut desk.cx, desk.window.into(), "review-long-moved");
+    desk.drag(BAR, (BAR.0 - 300.0, BAR.1), "review-long-held");
+    let back = shot(&mut desk.cx, desk.window.into(), "review-long-back");
+
+    // Then
+    assert_eq!((same_lines(&before, &moved), same_lines(&before, &back)), (false, true));
 }
 
 /// Where the message is typed, from the right and from the top.

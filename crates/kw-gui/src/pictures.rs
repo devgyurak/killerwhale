@@ -3,7 +3,7 @@
 //! They are read here and not by gpui, which loads what a drawing names, keeps every frame of an animation, and has no
 //! limit for the size of one in the text itself.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
@@ -11,15 +11,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use data_url::DataUrl;
-use gpui::prelude::*;
 use gpui::{
-    AnyImageCache, App, Context, ElementId, Entity, EntityId, ImageCache, ImageCacheError, ImageCacheProvider,
-    RenderImage, Resource, SharedString, SharedUri, Task, WeakEntity, Window,
+    App, Context, ElementId, Entity, EntityId, ImageCacheError, ImageSource, RenderImage, SharedString, SharedUri,
+    Task, WeakEntity, Window,
 };
+use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
 
-use crate::drawings::{draw, painter};
+use crate::drawings::{dense, draw, painter};
+use crate::web::web;
 
 /// The largest file.
 const LARGEST: u64 = 20 * 1024 * 1024;
@@ -33,6 +34,8 @@ const WIDEST: u32 = 3000;
 const HIGHEST: u32 = 8192;
 /// For all files of a text that turn out to be no picture. A text could name many drawings that need too much.
 const MOST_WASTED: Duration = Duration::from_secs(20);
+/// Requests at the same time.
+const MOST_FETCHING: usize = 4;
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -54,14 +57,33 @@ struct Picture {
     image: Option<Arc<RenderImage>>,
 }
 
+/// Where a text is, and what may be shown in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    pub folder: PathBuf,
+    pub root: PathBuf,
+    pub web: Wanted,
+}
+
+/// Which pictures from the web may be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    These(Arc<BTreeSet<String>>),
+    All,
+}
+
 /// The pictures of one view. None is kept while nobody looks.
-struct Pictures {
-    folder: PathBuf,
-    root: PathBuf,
+pub struct Pictures {
+    scope: Scope,
+    /// The text they are in, which has to be laid out again with every new one.
+    text: WeakEntity<TextViewState>,
     items: HashMap<SharedUri, Picture>,
     /// What is read next, in the order of the text, and what is looked at again after that.
     fresh: VecDeque<SharedUri>,
     again: VecDeque<SharedUri>,
+    /// Those in the web, which are fetched beside the files.
+    far: VecDeque<SharedUri>,
+    fetching: usize,
     frame: u64,
     wasted: Duration,
     views: HashSet<EntityId>,
@@ -72,27 +94,28 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn new(folder: PathBuf, root: PathBuf, cx: &mut App) -> Entity<Self> {
-        let pictures = cx.new(|cx| Self {
-            folder,
-            root,
+    fn new(scope: Scope, text: WeakEntity<TextViewState>, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|pictures, cx| {
+            for image in pictures.items.drain().filter_map(|(_, picture)| picture.image) {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        Self {
+            scope,
+            text,
             items: HashMap::new(),
             fresh: VecDeque::new(),
             again: VecDeque::new(),
+            far: VecDeque::new(),
+            fetching: 0,
             frame: 0,
             wasted: Duration::ZERO,
             views: HashSet::new(),
             is_waiting: true,
             reading: None,
             own: cx.weak_entity(),
-        });
-        cx.observe_release(&pictures, |pictures, cx| {
-            for image in pictures.items.drain().filter_map(|(_, picture)| picture.image) {
-                cx.drop_image(image, None);
-            }
-        })
-        .detach();
-        pictures
+        }
     }
 
     /// Reads one picture after the other, and again when a file has changed.
@@ -117,7 +140,7 @@ impl Pictures {
                     continue;
                 };
                 let work = pictures.update(cx, |pictures, cx| {
-                    let (folder, root) = (pictures.folder.clone(), pictures.root.clone());
+                    let Scope { folder, root, .. } = pictures.scope.clone();
                     let painter = painter(cx).filter(|_| pictures.wasted < MOST_WASTED);
                     let address = address.clone();
                     cx.background_executor().spawn(async move {
@@ -149,6 +172,59 @@ impl Pictures {
         }));
     }
 
+    fn is_far(&self, address: &str) -> bool {
+        let is_wanted = match &self.scope.web {
+            Wanted::These(own) => own.contains(address),
+            Wanted::All => true,
+        };
+        is_wanted && address.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"))
+    }
+
+    /// Whatever was not there gets another chance when more may be loaded.
+    fn look_from(&mut self, scope: Scope) {
+        if self.scope == scope {
+            return;
+        }
+        let gone =
+            self.items.iter().filter(|(address, own)| own.image.is_none() && !(own.is_new && self.is_far(address)));
+        let gone: Vec<_> = gone.map(|(address, _)| address.clone()).collect();
+        gone.iter().for_each(|address| {
+            self.items.remove(address);
+        });
+        self.scope = scope;
+    }
+
+    /// Fetches some at the same time, each only once.
+    fn fetch(&mut self, cx: &mut App) {
+        while self.fetching < MOST_FETCHING
+            && let Some(address) = self.far.pop_front()
+        {
+            self.fetching += 1;
+            let pictures = self.own.clone();
+            let web = web(cx).0;
+            let painter = painter(cx).filter(|_| self.wasted < MOST_WASTED);
+            let wanted = address.to_string();
+            let work = cx.background_executor().spawn(async move {
+                let bytes = web(&wanted)?;
+                let start = Instant::now();
+                let image = on_deep_stack(move || of_bytes(&bytes, painter.as_deref())).await.flatten();
+                let wasted = if image.is_none() { start.elapsed() } else { Duration::ZERO };
+                Some((image, wasted))
+            });
+            cx.spawn(async move |cx| {
+                let (image, wasted) = work.await.unwrap_or_default();
+                // Without a view nobody waits for it.
+                let _ = pictures.update(cx, |pictures, cx| {
+                    pictures.fetching -= 1;
+                    pictures.wasted += wasted;
+                    pictures.keep(&address, None, image, cx);
+                    pictures.fetch(cx);
+                });
+            })
+            .detach();
+        }
+    }
+
     /// New ones first, then what is looked at again, with the stamp it had.
     #[allow(clippy::option_option, reason = "nobody has looked, or there was no file")]
     fn next(&mut self) -> Option<(SharedUri, Option<Option<Stamp>>)> {
@@ -165,7 +241,7 @@ impl Pictures {
     fn look_again(&mut self) {
         let frame = self.frame;
         self.items.retain(|_, picture| picture.wanted == frame || picture.image.is_some());
-        let seen = self.items.iter().filter(|(_, picture)| picture.wanted == frame);
+        let seen = self.items.iter().filter(|(address, picture)| picture.wanted == frame && !self.is_far(address));
         self.again = seen.map(|(address, _)| address.clone()).collect();
     }
 
@@ -196,6 +272,8 @@ impl Pictures {
         for view in &self.views {
             App::notify(cx, *view);
         }
+        // Without a text nobody looks. Its lines are as high as they were without the picture.
+        let _ = self.text.update(cx, TextViewState::invalidate_inline_layout);
     }
 }
 
@@ -226,16 +304,14 @@ fn pixels(image: &RenderImage) -> u64 {
     u64::try_from(i64::from(size.width.0) * i64::from(size.height.0)).unwrap_or(u64::MAX)
 }
 
-impl ImageCache for Pictures {
-    fn load(
+impl Pictures {
+    /// What a drawing gets for an address: nothing as long as it is not known.
+    fn find(
         &mut self,
-        resource: &Resource,
-        window: &mut Window,
+        address: &SharedUri,
+        window: &Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        // The text that stands for the picture is shown instead.
-        let missing = || Some(Err(ImageCacheError::Asset("there is no such picture in the workspace".into())));
-        let Resource::Uri(address) = resource else { return missing() };
         self.views.insert(window.current_view());
         if let Some(picture) = self.items.get_mut(address) {
             picture.wanted = self.frame;
@@ -245,8 +321,13 @@ impl ImageCache for Pictures {
                 None => missing(),
             };
         }
-        self.fresh.push_back(address.clone());
         self.items.insert(address.clone(), Picture { wanted: self.frame, is_new: true, ..Picture::default() });
+        if self.is_far(address) {
+            self.far.push_back(address.clone());
+            self.fetch(cx);
+            return None;
+        }
+        self.fresh.push_back(address.clone());
         if self.is_waiting {
             self.read(cx);
         }
@@ -254,27 +335,29 @@ impl ImageCache for Pictures {
     }
 }
 
-/// Keeps the pictures as long as the text is drawn.
-pub struct ShownPictures {
-    pub folder: PathBuf,
-    pub root: PathBuf,
+/// The text that stands for the picture is shown instead.
+fn missing() -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    Some(Err(ImageCacheError::Asset("there is no such picture in the workspace".into())))
 }
 
-impl ImageCacheProvider for ShownPictures {
-    /// The state of an element ends with the first frame without it.
-    fn provide(&mut self, window: &mut Window, cx: &mut App) -> AnyImageCache {
-        let id: ElementId = SharedString::from(self.folder.to_string_lossy().into_owned()).into();
-        window
-            .with_global_id(id, |id, window| {
-                window.with_element_state::<Entity<Pictures>, _>(id, |pictures, _| {
-                    let pictures =
-                        pictures.unwrap_or_else(|| Pictures::new(self.folder.clone(), self.root.clone(), cx));
-                    pictures.update(cx, |pictures, _| pictures.frame += 1);
-                    (pictures.clone(), pictures)
-                })
-            })
-            .into()
-    }
+/// The pictures of a text, as long as it is drawn: the state of an element ends with the first frame without it.
+pub fn pictures(scope: Scope, text: &Entity<TextViewState>, window: &mut Window, cx: &mut App) -> Entity<Pictures> {
+    let text = text.downgrade();
+    let id: ElementId = SharedString::from(scope.folder.to_string_lossy().into_owned()).into();
+    let pictures = window.use_keyed_state(id, cx, |_, cx| Pictures::new(scope.clone(), text, cx));
+    pictures.update(cx, |pictures, _| {
+        pictures.look_from(scope);
+        pictures.frame += 1;
+    });
+    pictures
+}
+
+/// An address as something that can be drawn. gpui itself would ask the disk or the web for it.
+pub fn source(pictures: WeakEntity<Pictures>, address: &SharedUri) -> ImageSource {
+    let address = address.clone();
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        pictures.update(cx, |pictures, cx| pictures.find(&address, window, cx)).unwrap_or_else(|_| missing())
+    }))
 }
 
 /// Runs what goes down with every level of a text that somebody else has written. The threads for other work have a
@@ -290,8 +373,8 @@ pub async fn on_deep_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 
     result.recv().await.ok()
 }
 
-/// The file with a picture. None for those in the web: whoever wrote the text would learn from the request that and when
-/// somebody reads it, and an agent could put what it has read into the address.
+/// The file with a picture. None for those in the web, which only the user can ask for: whoever wrote the text would
+/// learn from the request that and when somebody reads it, and an agent could put what it has read into the address.
 fn picture(address: &str, folder: &Path, root: &Path) -> Option<PathBuf> {
     match link(address, folder)? {
         Link::File(FileLink { path, .. }) if path.starts_with(root) => Some(path),
@@ -319,11 +402,14 @@ fn load(address: &str, file: Option<&Stamp>, painter: Option<&Path>) -> Option<A
         // The text with it has passed a limit already.
         DataUrl::process(address).ok()?.decode_to_vec().ok()?.0
     };
-    let image = match image::guess_format(&bytes) {
-        Ok(format) => still(&bytes, format)?,
-        Err(_) => draw(&bytes, painter?)?,
-    };
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
+    of_bytes(&bytes, painter)
+}
+
+fn of_bytes(bytes: &[u8], painter: Option<&Path>) -> Option<Arc<RenderImage>> {
+    match image::guess_format(bytes) {
+        Ok(format) => Some(Arc::new(RenderImage::new([Frame::new(still(bytes, format)?)]))),
+        Err(_) => dense(draw(bytes, painter?)?),
+    }
 }
 
 /// The first frame, as the graphics card wants it.

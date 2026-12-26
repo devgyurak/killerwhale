@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kw_gui::drawings::{draw, draw_within};
+use kw_gui::drawings::{dense, draw, draw_within};
 use rstest::rstest;
 
 fn svg(about: &str, content: &str) -> String {
@@ -53,6 +53,43 @@ fn given_drawing_when_drawing_it_then_the_pixels_are_what_the_graphics_card_want
 
     // Then
     assert_eq!(image.get_pixel(50, 20).0, [20, 10, 250, 255]);
+}
+
+/// Such as the logo in a badge.
+#[rstest]
+#[case::drawing("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='90'%20height='20'%3E%3Cpath%20fill='%23fa0a14'%20d='M0%200h90v20H0z'/%3E%3C/svg%3E", [20, 10, 250, 255])]
+#[case::file_that_a_drawing_in_it_names("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='90'%20height='20'%3E%3Cimage%20width='90'%20height='20'%20href='SECRET'/%3E%3C/svg%3E", [0, 0, 0, 0])]
+fn given_picture_in_a_drawing_when_drawing_it_then_only_what_is_in_the_drawing_is_seen(
+    #[case] address: &str,
+    #[case] expected: [u8; 4],
+) {
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let secret = folder.path().join("secret.png");
+    image::RgbImage::from_pixel(90, 20, image::Rgb([250, 0, 0])).save(&secret).unwrap();
+    let address = address.replace("SECRET", secret.to_str().unwrap());
+    let drawing = small(&format!(r#"<image width="90" height="20" href="{address}"/>"#));
+
+    // When
+    let image = draw(drawing.as_bytes(), Path::new(env!("CARGO_BIN_EXE_killerwhale"))).unwrap();
+
+    // Then
+    assert_eq!(image.get_pixel(50, 20).0, expected);
+}
+
+/// Seen through half of the pixels of a line, which are not mixed with those beside them.
+#[test]
+fn given_pixels_of_a_drawing_when_making_a_picture_then_each_of_them_stays() {
+    // Given
+    let pixels =
+        image::RgbaImage::from_fn(31, 7, |x, y| image::Rgba([(x * 8) as u8, (y * 30) as u8, (x % 2 * 250) as u8, 255]));
+
+    // When
+    let image = dense(pixels.clone()).unwrap();
+
+    // Then
+    assert_eq!((image.size(0).width.0, image.size(0).height.0), (31, 7));
+    assert_eq!(image.as_bytes(0), Some(pixels.as_raw().as_slice()));
 }
 
 /// Copies of copies in markers, one after the other. A few hundred bytes for gigabytes.

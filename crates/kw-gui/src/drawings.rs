@@ -11,8 +11,11 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Global, SvgRenderer, SvgSize};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use gpui::{App, Global, RenderImage, SvgRenderer, SvgSize};
 use image::RgbaImage;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use kw_core::markdown::STACK;
 use usvg::{ImageHrefResolver, Options, Tree, WriteOptions, fontdb};
 
@@ -107,6 +110,22 @@ pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<Rg
     RgbaImage::from_raw(width, height, pixels.to_vec())
 }
 
+/// The pixels of a drawing as a picture of its real size, with two of them for each point. gpui knows that only of
+/// drawings that it has drawn by itself, so it draws one with nothing but these pixels.
+pub fn dense(mut pixels: RgbaImage) -> Option<Arc<RenderImage>> {
+    pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    let (width, height) = pixels.dimensions();
+    let mut file = Vec::new();
+    let encoder = PngEncoder::new_with_quality(&mut file, CompressionType::Fast, FilterType::NoFilter);
+    pixels.write_with_encoder(encoder).ok()?;
+    let (across, down) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{across}" height="{down}"><image width="{across}" height="{down}" image-rendering="optimizeSpeed" preserveAspectRatio="none" href="data:image/png;base64,{}"/></svg>"#,
+        STANDARD.encode(file)
+    );
+    SvgRenderer::new(Arc::new(())).render_single_frame(drawing.as_bytes(), 1.0).ok()
+}
+
 /// Draws what comes in, writes the pixels, and ends. For the other process.
 pub fn serve() -> ExitCode {
     std::thread::spawn(watch);
@@ -123,11 +142,15 @@ pub fn serve() -> ExitCode {
 }
 
 fn pixels(text: &str) -> Option<Vec<u8>> {
-    // It would open every file that the drawing names.
-    let nothing = ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) };
+    // It would open every file that the drawing names. Pictures in the drawing itself, such as the logo in a badge, are
+    // read by this process, within its limits.
+    let own = ImageHrefResolver {
+        resolve_data: ImageHrefResolver::default_data_resolver(),
+        resolve_string: Box::new(|_, _| None),
+    };
     // Reading the fonts of the computer takes a moment.
     let fonts = if text.contains("text") { FONTS.clone() } else { Arc::default() };
-    let options = Options { image_href_resolver: nothing, fontdb: fonts, ..Options::default() };
+    let options = Options { image_href_resolver: own, fontdb: fonts, ..Options::default() };
     let tree = Tree::from_str(text, &options).ok()?;
     // gpui draws each twice as large, for dense screens.
     let scale = (MOST_PIXELS / (tree.size().width() * 2.0 * tree.size().height() * 2.0)).sqrt().min(1.0);

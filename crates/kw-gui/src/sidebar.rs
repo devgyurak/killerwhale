@@ -182,8 +182,8 @@ impl Shell {
             .child(add.flex_none())
     }
 
-    /// How much of their plans the agents have used, beside each other.
-    pub(crate) fn limits(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// How much of their plans the agents have used, beside each other. Without room only what matters most.
+    pub(crate) fn limits(&self, has_room: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let palette = Palette::get(cx);
         let state = &self.store.read(cx).state;
         let (all, untold) = (&state.limits, &state.untold_limits);
@@ -191,8 +191,9 @@ impl Shell {
         let most = all.iter().filter_map(fullest).map(|window| window.used_percent).max().unwrap_or_default();
         let rows = all.iter().map(|limits| {
             let (now, known) = (now(), limits.current(now()));
-            // The others are in the tooltip.
-            let gauges = limits.shown(now).into_iter().map(|window| {
+            // The tooltip has all of them.
+            let gauges = if has_room { known.clone() } else { limits.shown(now) };
+            let gauges = gauges.into_iter().map(|window| {
                 let used = f32::from(window.used_percent) / 100.0;
                 let is_urgent = window.used_percent >= 90 && window.used_percent == most;
                 let color = if is_urgent { palette.danger } else { palette.dim };
@@ -215,7 +216,8 @@ impl Shell {
             let about = about.collect::<Vec<_>>().join(" \u{b7} ");
             let why = untold.iter().find(|untold| untold.kind == limits.kind);
             let why = why.map(|untold| format!(" (not asked anew: {})", untold.why)).unwrap_or_default();
-            let about = format!("{}: {about}{why}", limits.kind.label());
+            let plan = limits.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default();
+            let about = format!("{}{plan}: {about}{why}", limits.kind.label());
             div()
                 .id(limits.kind.label())
                 .flex()

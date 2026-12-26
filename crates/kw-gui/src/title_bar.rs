@@ -17,6 +17,7 @@ use crate::shell::{
     SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
+use crate::tour::Stop;
 
 const HIGH: f32 = 24.0;
 /// Of each view, so that they stay in place whatever they are called.
@@ -124,7 +125,11 @@ impl Shell {
             .child(div().flex_1())
             .child(self.maker(cx))
             .child(self.views(window.viewport_size().width >= theme::pixels(ROOM, cx), cx))
-            .child(side.on_click(cx.listener(|shell, _, window, cx| shell.flip_panel(window, cx))))
+            .child(
+                side.relative()
+                    .child(self.spots.mark(Stop::Panel))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.flip_panel(window, cx))),
+            )
     }
 
     /// One click starts an agent, which is what one makes most. Everything else is in the menu beside it.
@@ -133,7 +138,9 @@ impl Shell {
         let half = |id, about, action| hinted(id, about, action).h_full().hover(|style| style.bg(palette.hover));
         let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(dp(8.0));
         let agent = agent.child(icon(PLUS, dp(12.0), palette.dim)).child("Agent");
+        let agent = agent.relative().child(self.spots.mark(Stop::Agent));
         let more = half("make-more", "More to make, and all commands", None).w(dp(22.0));
+        let more = more.relative().child(self.spots.mark(Stop::More));
         let shell = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let make = |label,
@@ -218,6 +225,8 @@ impl Shell {
             .border_1()
             .border_color(palette.line)
             .rounded(theme::ROUND)
+            .relative()
+            .child(self.spots.mark(Stop::Views))
             .child(agents.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))))
             .child(classes.on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))))
             .child(merges.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))))
