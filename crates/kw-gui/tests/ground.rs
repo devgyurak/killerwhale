@@ -6,7 +6,7 @@ mod support;
 
 use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, point, px,
+    ScrollEvent, TouchPhase, point, px,
 };
 use image::RgbaImage;
 use kw_core::layout::Node;
@@ -138,10 +138,10 @@ const BORDER: (f32, f32) = (724.0, 515.0);
 /// Agents below the mouse have another color.
 const NOWHERE: (f32, f32) = (100.0, 600.0);
 
-/// In the lower right corner.
-const SMALLER: (f32, f32) = (1080.0, 673.0);
-const AS_IT_IS: (f32, f32) = (1111.0, 673.0);
-const LARGER: (f32, f32) = (1142.0, 673.0);
+/// Below the picture, on the right.
+const SMALLER: (f32, f32) = (1091.0, 681.0);
+const AS_IT_IS: (f32, f32) = (1121.0, 681.0);
+const LARGER: (f32, f32) = (1151.0, 681.0);
 
 const CONTROL: Modifiers = Modifiers { control: true, alt: false, shift: false, platform: false, function: false };
 
@@ -214,6 +214,65 @@ fn wheel(up: f32) -> PlatformInput {
     PlatformInput::Scroll(ScrollEvent { position, delta, modifiers: CONTROL, ..ScrollEvent::default() })
 }
 
+/// The fingers begin to scroll with or without Control, and Control is held while it coasts.
+fn coasts(desk: &mut Desk, began: Modifiers) {
+    let position = point(px(AGENT.0), px(AGENT.1));
+    let start = ScrollEvent { position, touch_phase: TouchPhase::Started, modifiers: began, ..ScrollEvent::default() };
+    moves(desk, AGENT, None);
+    send(desk, PlatformInput::Scroll(start));
+    send(desk, wheel(80.0));
+}
+
+#[rstest]
+#[case::without_control(Modifiers::default(), true)]
+#[case::with_control(CONTROL, false)]
+fn given_scrolling_that_coasts_when_holding_control_then_only_how_it_began_counts(
+    #[case] began: Modifiers,
+    #[case] stays: bool,
+) {
+    // Given
+    let mut desk = window(many());
+    let before = size(&mut desk, "ground");
+
+    // When
+    coasts(&mut desk, began);
+
+    // Then
+    assert_eq!(size(&mut desk, "ground-coasted") == before, stays);
+}
+
+/// Each of them is less than one step of what is drawn.
+#[test]
+fn given_agents_when_pinching_very_slowly_then_the_small_movements_add_up() {
+    // Given
+    let mut desk = window(many());
+    let before = size(&mut desk, "ground");
+
+    // When
+    send(&mut desk, pinch(0.01));
+    let first = size(&mut desk, "ground-first");
+    send(&mut desk, pinch(0.01));
+    send(&mut desk, pinch(0.01));
+
+    // Then
+    assert!(first == before);
+    assert!(size(&mut desk, "ground-third") != before);
+}
+
+/// It would open the terminal of the agent.
+#[test]
+fn given_agents_when_only_clicking_on_one_with_control_then_they_are_still_shown() {
+    // Given
+    let mut desk = window(many());
+    let before = picture(&mut desk, "ground");
+
+    // When
+    magnifies(&mut desk, MouseButton::Left, CONTROL, CONTROL, 0.0);
+
+    // Then
+    assert!(went(&before, &picture(&mut desk, "ground-stays"), 0, 0));
+}
+
 fn pinch(delta: f32) -> PlatformInput {
     PlatformInput::Pinch(PinchEvent { position: point(px(AGENT.0), px(AGENT.1)), delta, ..PinchEvent::default() })
 }
@@ -244,7 +303,7 @@ fn clicks(desk: &mut Desk, place: (f32, f32)) {
 /// The size in percent, as it is written between the magnifiers, while the mouse is somewhere else.
 fn size(desk: &mut Desk, name: &str) -> RgbaImage {
     moves(desk, NOWHERE, None);
-    image::imageops::crop_imm(&picture(desk, name), 2194, 1322, 78, 36).to_image()
+    image::imageops::crop_imm(&picture(desk, name), 2206, 1344, 72, 36).to_image()
 }
 
 #[test]
@@ -271,6 +330,8 @@ fn given_agents_when_clicking_the_magnifiers_then_they_change_step_by_step_and_c
     assert!(after == before);
 }
 
+const LARGER_IN_THE_FIRST_PART: (f32, f32) = (703.0, 681.0);
+
 /// Agents on the left, and on the right a new terminal, which the user was in last.
 fn beside_a_terminal() -> Desk {
     let mut desk = window(many());
@@ -289,15 +350,17 @@ fn is_in_the_first_part(desk: &Desk) -> bool {
 }
 
 /// Or the terminal of the agent would open in the other part, and keys would go there.
-#[test]
-fn given_terminal_beside_agents_when_pressing_on_an_agent_then_the_user_is_in_the_part_of_the_agents() {
+#[rstest]
+#[case::an_agent(SUBAGENT)]
+#[case::a_magnifier(LARGER_IN_THE_FIRST_PART)]
+fn given_terminal_beside_agents_when_pressing_on_them_then_the_user_is_in_their_part(#[case] place: (f32, f32)) {
     // Given
     let mut desk = beside_a_terminal();
     let was_in_the_first_part = is_in_the_first_part(&desk);
 
     // When
-    moves(&mut desk, SUBAGENT, None);
-    presses(&mut desk, SUBAGENT);
+    moves(&mut desk, place, None);
+    presses(&mut desk, place);
 
     // Then
     assert!(!was_in_the_first_part);

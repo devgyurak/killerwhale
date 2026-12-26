@@ -268,7 +268,7 @@ fn draw(edge: &Edge, origin: Spot, zoom: f32, palette: &Palette, window: &mut Wi
 }
 
 impl ClassView {
-    pub fn new(workspace: WorkspaceId, scope: Scope, backend: Shared, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: WorkspaceId, scope: Scope, backend: Shared, ground: Ground, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             workspace,
             scope,
@@ -283,7 +283,7 @@ impl ClassView {
             size: Size::default(),
             names: Vec::new(),
             finder: None,
-            ground: Ground::default(),
+            ground,
             is_asking: false,
             is_outdated: false,
             error: None,

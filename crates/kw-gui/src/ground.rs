@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, Size, Window, canvas, div, point, px,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, Size, TouchPhase, Window, canvas, div, point, px,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -19,6 +19,8 @@ use crate::tool::tool;
 const STEPS: [f32; 9] = [0.25, 0.4, 0.55, 0.7, 0.85, 1.0, 1.25, 1.6, 2.0];
 /// So far has the mouse to go, in points, until the picture is about 2.7 times as large.
 const REACH: f32 = 250.0;
+/// Every size of a letter is drawn once and then kept until the window is closed, so there are only so many of them.
+const SIZES_IN_ONE: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
@@ -39,12 +41,16 @@ struct Held {
 #[derive(Clone)]
 pub struct Ground {
     pub scroll: ScrollHandle,
+    /// As the user wants it. Small movements add up here before anything is drawn in another size.
     zoom: Rc<Cell<f32>>,
     /// Of the picture when it is not magnified.
     size: Rc<Cell<Size<Pixels>>>,
     held: Rc<Cell<Option<Held>>>,
     /// The button was pressed on something that stands here, and not on the ground.
     is_taken: Rc<Cell<bool>>,
+    /// The fingers began to scroll without a key. What comes until they begin again belongs to that, also when a key is
+    /// pressed while it still coasts.
+    is_plain: Rc<Cell<bool>>,
 }
 
 impl Default for Ground {
@@ -55,6 +61,7 @@ impl Default for Ground {
             size: Rc::default(),
             held: Rc::default(),
             is_taken: Rc::default(),
+            is_plain: Rc::default(),
         }
     }
 }
@@ -67,7 +74,7 @@ fn around(fixed: Point<Pixels>, picture: Point<Pixels>, times: f32) -> Point<Pix
 impl Ground {
     /// How large the picture has to be drawn.
     pub fn zoom(&self) -> f32 {
-        self.zoom.get()
+        (self.zoom.get() * SIZES_IN_ONE).round() / SIZES_IN_ONE
     }
 
     /// Something on the ground. It does not block the mouse, because the part of the window around it wants to know that
@@ -86,19 +93,18 @@ impl Ground {
     fn put(&self, picture: Point<Pixels>) {
         let (size, place) = (self.size.get(), self.scroll.bounds().size);
         let within =
-            |at: Pixels, size: Pixels, place: Pixels| at.clamp((place - size * self.zoom.get()).min(px(0.0)), px(0.0));
+            |at: Pixels, size: Pixels, place: Pixels| at.clamp((place - size * self.zoom()).min(px(0.0)), px(0.0));
         let (x, y) = (within(picture.x, size.width, place.width), within(picture.y, size.height, place.height));
         self.scroll.set_offset(point(x, y));
     }
 
     fn magnify(&self, before: Held, zoom: f32) {
-        let zoom = zoom.clamp(STEPS[0], STEPS[STEPS.len() - 1]);
-        self.zoom.set(zoom);
-        self.put(around(before.mouse - self.scroll.bounds().origin, before.picture, zoom / before.zoom));
+        self.zoom.set(zoom.clamp(STEPS[0], STEPS[STEPS.len() - 1]));
+        self.put(around(before.mouse - self.scroll.bounds().origin, before.picture, self.zoom() / before.zoom));
     }
 
     fn now(&self, hold: Hold, mouse: Point<Pixels>) -> Held {
-        Held { hold, mouse, picture: self.scroll.offset(), zoom: self.zoom.get() }
+        Held { hold, mouse, picture: self.scroll.offset(), zoom: self.zoom() }
     }
 
     fn press(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
@@ -166,10 +172,17 @@ impl Ground {
         });
         let (own, on) = (self.clone(), place.clone());
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            let Modifiers { control, platform, .. } = event.modifiers;
-            if phase == DispatchPhase::Capture && (control || platform) && on.should_handle_scroll(window) {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let has_key = event.modifiers.control || event.modifiers.platform;
+            if event.touch_phase == TouchPhase::Started {
+                own.is_plain.set(!has_key);
+            }
+            let is_plain = event.delta.precise() && own.is_plain.get();
+            if has_key && !is_plain && on.should_handle_scroll(window) {
                 let way = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                own.magnify(own.now(Hold::Magnify, event.position), own.zoom() * (way / REACH).exp());
+                own.magnify(own.now(Hold::Magnify, event.position), own.zoom.get() * (way / REACH).exp());
                 cx.stop_propagation();
                 window.refresh();
             }
@@ -177,7 +190,7 @@ impl Ground {
         let (own, on) = (self.clone(), place.clone());
         window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture && on.should_handle_scroll(window) {
-                own.magnify(own.now(Hold::Magnify, event.position), own.zoom() * (1.0 + event.delta));
+                own.magnify(own.now(Hold::Magnify, event.position), own.zoom.get() * (1.0 + event.delta));
                 cx.stop_propagation();
                 window.refresh();
             }
@@ -193,10 +206,11 @@ impl Ground {
         }
     }
 
+    /// Below the picture and not on it. There it would have to hide the click from the boxes, and with them from the part
+    /// of the window around it.
     fn magnifier(&self, palette: Palette) -> Div {
-        // Sizes between the steps count as the step they are shown as.
-        let smaller = |zoom: f32| STEPS.into_iter().rev().find(|step| *step < zoom - 0.005).unwrap_or(STEPS[0]);
-        let larger = |zoom: f32| STEPS.into_iter().find(|step| *step > zoom + 0.005).unwrap_or(STEPS[STEPS.len() - 1]);
+        let smaller = |zoom: f32| STEPS.into_iter().rev().find(|step| *step < zoom - 0.01).unwrap_or(STEPS[0]);
+        let larger = |zoom: f32| STEPS.into_iter().find(|step| *step > zoom + 0.01).unwrap_or(STEPS[STEPS.len() - 1]);
         let size = div()
             .id("zoom-none")
             .w(dp(38.0))
@@ -209,17 +223,14 @@ impl Ground {
             .on_click(self.to(|_| 1.0))
             .child(format!("{:.0}%", self.zoom() * 100.0));
         div()
-            .absolute()
-            .bottom(dp(12.0))
-            .right(dp(12.0))
-            .occlude()
             .flex()
+            .flex_none()
             .items_center()
-            .p(dp(2.0))
-            .rounded(theme::ROUND)
-            .border_1()
+            .justify_end()
+            .h(dp(30.0))
+            .px(dp(12.0))
+            .border_t_1()
             .border_color(palette.line)
-            .bg(palette.ground)
             .child(
                 tool("zoom-out", ZOOM_OUT, "Zoom out, or hold Control and drag down", palette)
                     .on_click(self.to(smaller)),
@@ -257,8 +268,8 @@ impl Ground {
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, place, window, _| own.watch(&place, window),
         );
-        let all = div().id(id).relative().size_full().child(watch.absolute().size_full()).child(place);
-        all.child(self.magnifier(palette)).into_any_element()
+        let place = div().relative().flex_1().min_h_0().child(watch.absolute().size_full()).child(place);
+        div().id(id).size_full().flex().flex_col().child(place).child(self.magnifier(palette)).into_any_element()
     }
 }
 

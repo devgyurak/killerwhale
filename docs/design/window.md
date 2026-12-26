@@ -139,8 +139,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - The trees and the diagram of classes are moved and magnified in the same way. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
   - A picture that is larger than its place is pulled by the ground between its boxes.
   - Holding Control and dragging magnifies, on boxes as well: up or to the right makes it larger, and what was below the mouse stays there. The wheel with Control or Cmd, and two fingers on a trackpad, do the same.
-  - The magnifiers in the lower right corner go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
-  - The size is forgotten when the window is closed.
+  - The magnifiers below the picture go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
+  - The size of the trees is forgotten when the window is closed, and that of a diagram when its tab is.
 
 ### Questions of a run
 

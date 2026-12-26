@@ -328,8 +328,8 @@ fn given_diagram_larger_than_its_place_when_pulling_a_class_then_nothing_moves()
     assert_eq!(differ(&before, &after, 0, 0), 0);
 }
 
-/// The magnifier in the lower right corner.
-const LARGER: (f32, f32) = (1142.0, 673.0);
+/// The magnifier below the picture.
+const LARGER: (f32, f32) = (1151.0, 681.0);
 
 #[test]
 fn given_diagram_when_clicking_the_magnifier_then_it_is_drawn_larger() {
