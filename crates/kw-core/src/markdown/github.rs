@@ -194,21 +194,27 @@ fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<
     place.end
 }
 
-/// As many blanks as these letters are wide, and the signs of quotes.
-fn columns(letters: impl Iterator<Item = char>) -> String {
-    letters.fold(String::new(), |margin, own| match own {
+/// What stands in front of something, with one more letter: as many blanks as it is wide, or the sign of a quote.
+fn widened(margin: String, own: char) -> String {
+    match own {
         '>' => margin + ">",
         // Up to the next column that four goes into.
         '\t' => format!("{margin}{}", " ".repeat(4 - margin.len() % 4)),
         _ => margin + " ",
-    })
+    }
 }
 
-/// A line without what every line of its block begins with.
+/// A line without what every line of its block begins with. What comes behind that stays as it is.
 fn without_margin(line: &str, margin: &str) -> String {
-    let rest = line.trim_start_matches(|letter: char| letter.is_whitespace() || letter == '>');
-    let start = &line[..line.len() - rest.len()];
-    let line = if start.contains('\t') && !margin.is_empty() { columns(start.chars()) + rest } else { line.to_owned() };
+    let mut rest = line.chars();
+    let mut start = String::new();
+    while start.len() < margin.len()
+        && let Some(own) = rest.clone().next().filter(|own| *own == '>' || own.is_whitespace())
+    {
+        start = widened(start, own);
+        rest.next();
+    }
+    let line = start + rest.as_str();
     let own = line.strip_prefix(margin).or_else(|| line.strip_prefix(margin.trim_end()));
     own.unwrap_or(&line).to_owned()
 }
@@ -511,7 +517,7 @@ impl<'a> Writer<'a> {
         let line = self.text[..place.start].rfind('\n').map_or(0, |end| end + 1);
         let before = self.text[line..place.start].chars();
         let is_sign = |letter: &char| *letter == '>' || letter.is_whitespace();
-        columns(before.take_while(|letter| !is_in_line || is_sign(letter)))
+        before.take_while(|letter| !is_in_line || is_sign(letter)).fold(String::new(), widened)
     }
 
     /// Ends the block of HTML that is in front, unless nothing is.
@@ -590,11 +596,13 @@ impl<'a> Writer<'a> {
 
     /// Whether Markdown reads what is between two tags in the same way without the rest of the text.
     fn stands_alone(&self, first: &Tag, last: &Tag) -> bool {
-        // What comes behind the tag in the same line may say what the line is.
-        let rest = &self.text[last.place.end..self.pieces[last.piece].within.end.max(last.place.end)];
-        let is_end =
-            !self.pieces[last.piece].is_in_line || rest.lines().next().is_none_or(|rest| rest.trim().is_empty());
-        // Something around it, such as <pre>, keeps the empty lines from ending the block.
+        // The rest of its paragraph may say what the line is, and what is around it, such as <pre>, may go on behind empty
+        // lines.
+        let piece = &self.pieces[last.piece];
+        let until = if piece.is_in_line { piece.within.end } else { piece.place.end };
+        let is_empty = |line: &str| self.blanks(line, last.piece) == line.len();
+        let rest = self.text[last.place.end..until.max(last.place.end)].lines();
+        let is_end = if piece.is_in_line { rest.take(2).all(is_empty) } else { !rest.skip(1).any(is_empty) };
         let own = &self.text[first.place.start..self.pieces[first.piece].place.end];
         is_end && own.lines().all(|line| self.blanks(line, first.piece) < line.len())
     }
@@ -667,12 +675,14 @@ impl<'a> Writer<'a> {
             let gap = self.gap(last.piece);
             let mut text = head + &gap;
             let mut until = first.place.start;
-            // The rest of the text needs them, and they are not a part of what is hidden.
-            for own in self.shared_in(&(first.place.start..last.place.end)) {
-                if own.start >= until && self.text[own.clone()].contains("]:") {
-                    text += self.text[own.clone()].trim_end();
+            // The rest of the text needs them, and they are not a part of what is hidden. Over several lines they have the
+            // signs of what they are in.
+            for place in self.shared_in(&(first.place.start..last.place.end)) {
+                let own = self.text[place.clone()].trim_end();
+                if place.start >= until && own.contains("]:") && !own.contains('\n') {
+                    text += own;
                     text += &gap;
-                    until = own.end;
+                    until = place.end;
                 }
             }
             self.large.push(Edit { place: first.place.start..after, text });
@@ -1366,6 +1376,22 @@ mod tests {
         "<ul>\n\n[a </ul> b](https://e.com)",
         "<ul>\n\n[a </ul> b](https://e.com)"
     )]
+    #[case::paragraph_that_goes_on_in_the_next_line(
+        "<ul>\n\na </ul>\n`<b>` and <https://e.com>\n\nAfter",
+        "<ul>\n\na </ul>\n`<b>` and <https://e.com>\n\nAfter"
+    )]
+    #[case::code_that_goes_on_behind_the_tag(
+        "<ul>\n\n<pre>\nx </ul>\n\n[url]: a\n</pre>",
+        "<ul>\n\n<pre>\nx </ul>\n\n[url]: a\n</pre>"
+    )]
+    #[case::end_of_a_paragraph_in_a_quote(
+        "> <ul>\n>\n> **a** </ul>\n>\n> b",
+        "> <ul>\n> <p><strong>a</strong> </ul></p>\n>\n> b"
+    )]
+    #[case::code_with_a_tab(
+        "-\t<ul>\n\n\t```\n\t\tx\n\t```\n\n\t</ul>",
+        "-\t<ul>\n    <pre><code>\tx\n    </code></pre>\n    </ul>"
+    )]
     #[case::table_in_code(
         "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>",
         "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>"
@@ -1400,7 +1426,7 @@ mod tests {
     #[test]
     fn given_names_in_a_part_that_is_closed_when_showing_a_text_then_the_rest_of_the_text_still_knows_them() {
         // Given
-        let text = "<details>\n<summary>S</summary>\n\nhidden\n\n[url]: https://e.com\n\n[^1]: Note.\n\n</details>\n\n[docs][url] [^1]";
+        let text = "<details>\n<summary>S</summary>\n\nhidden\n\n[url]: https://e.com\n\n[^1]: Note.\n\n[^2]: Long\n    note.\n\n</details>\n\n[docs][url] [^1]";
 
         // When
         let shown = shown(text).text;
