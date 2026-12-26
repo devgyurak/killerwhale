@@ -125,6 +125,7 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .also dt { font-weight: 650; } .also dd { margin: 4px 0 0; color: var(--dim); font-size: 16px; text-wrap: pretty; }
 
 .start { row-gap: 32px; padding-bottom: calc(var(--space) - 60px); scroll-margin-top: 40px; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin: 0 0 20px; font-size: 15px; color: var(--dim); }
 .step { margin: 0 0 8px; font-size: 15px; color: var(--dim); } .code + .step { margin-top: 20px; }
 .code { display: flex; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .code pre { flex: 1; min-width: 0; margin: 0; padding: 22px 24px; overflow-x: auto; font: 14px/1.75 var(--mono); }
