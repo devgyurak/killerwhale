@@ -51,21 +51,9 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## Get started
 
-### Download
-
-[Releases](https://github.com/devgyurak/killerwhale/releases) have packages for these systems:
-
-| System | At least | Packages |
-| --- | --- | --- |
-| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
-| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
-
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
-- **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs `libxkbcommon-x11` and Vulkan.
-
-You also need git and at least one coding agent.
-
 ### Build it yourself
+
+There is no release yet, so you build the app on your own computer.
 
 You need git, [Rust](https://rustup.rs) (the version comes from `rust-toolchain.toml`), Python 3.11 or later, and at least one coding agent.
 
@@ -86,6 +74,20 @@ python3 scripts/package.py    # prints where the package is
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
 - **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
+
+### Packages (planned)
+
+With the first release, [Releases](https://github.com/devgyurak/killerwhale/releases) will have packages for these systems:
+
+| System | At least | Packages |
+| --- | --- | --- |
+| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
+| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
+
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
+- **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs `libxkbcommon-x11` and Vulkan.
+
+You also need git and at least one coding agent.
 
 ### First start
 
