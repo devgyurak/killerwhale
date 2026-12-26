@@ -636,6 +636,9 @@ pub trait AgentPrograms: Send + Sync {
     /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have
     /// none.
     fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks>;
+    /// Adds our entries for these agents without having been asked, or for all that are installed, and brings old ones up
+    /// to date. Not where the user has taken them out.
+    fn add_hooks(&self, kinds: Option<&[AgentKind]>);
     /// The conversation a program that runs is in, where it can be found out without its hooks. `known` is the one it had
     /// before. What was written down before the program `began` is about another one with the same number.
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String>;

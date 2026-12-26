@@ -74,3 +74,42 @@ fn given_no_file_when_choosing_what_is_so_already_then_none_is_made() {
     // Then
     assert!(!world.path("kw/settings.toml").exists());
 }
+
+/// Agents have our hooks in their own settings once the daemon runs with the usual data folder.
+fn world_with_usual_folder(settings: &str) -> World {
+    let world = World::new();
+    std::fs::create_dir_all(world.path("kw")).unwrap();
+    std::fs::write(world.path("kw/settings.toml"), settings).unwrap();
+    std::os::unix::fs::symlink("kw", world.path(".killerwhale")).unwrap();
+    world
+}
+
+#[test]
+fn given_usual_data_folder_when_the_daemon_starts_then_installed_agents_get_hooks() {
+    // Given
+    let world = world_with_usual_folder("");
+
+    // When
+    world.kw("", &["status"]);
+
+    // Then
+    world.until("Claude Code has hooks", || world.path(".claude/settings.json").exists());
+    world.until("Codex has hooks", || world.path(".codex/hooks.json").exists());
+}
+
+#[test]
+fn given_automatic_hooks_that_are_off_when_turning_them_on_then_agents_get_them_except_where_they_were_removed() {
+    // Given
+    let world = world_with_usual_folder("[agents]\nadd_hooks = false\n");
+    world.kw("", &["hooks", "remove", "claude"]);
+    world.kw("", &["status"]);
+    let was_there = world.path(".codex/hooks.json").exists();
+
+    // When
+    std::fs::write(world.path("kw/settings.toml"), "[agents]\nadd_hooks = true\n").unwrap();
+    // Claude Code comes before it.
+    world.until("Codex has hooks", || world.path(".codex/hooks.json").exists());
+
+    // Then
+    assert!(!was_there && !world.path(".claude/settings.json").exists());
+}

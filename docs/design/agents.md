@@ -92,6 +92,14 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - In one that was changed, only the hooks are written anew, without lists that are empty then.
 - Links are followed and never deleted: a file of ours behind one is emptied, files that cannot be parsed and a file of somebody else in the place of ours are refused, and `backups/` keeps the file as it was without our entries, one copy for each place, because an agent can have several folders (`CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`).
 
+### Hooks that are added by themselves
+
+- The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
+- What the user has taken out stays out, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
+- `add_hooks = false` in `[agents]` of `settings.toml`, or the button in "Hooks of agents", turns it off. Hooks that are there stay. While something in the file cannot be read, none are added.
+- Only the daemon of the usual data folder, `~/.killerwhale`, does it. With another `KILLERWHALE_HOME` somebody tries something, and would change the settings for everything else. <!-- sync: crates/kw-agents/src/programs.rs::add_hooks -->
+- When it does not work, nothing is said by itself. The dialog tells why.
+
 ### Files that change meanwhile
 
 - Two changes at the same time wait for each other.
@@ -104,6 +112,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The daemon does it, and looks where the shell of the user says the agents have their settings. When that shell does not answer, nothing is written, because hooks in the wrong file would look as if they worked. <!-- sync: crates/kw-agents/src/programs.rs::set_hooks -->
 - Enter installs only for an agent the user has gone to in the list.
 - Only the user can ask for it, not an agent. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
+- Somebody new reads about the hooks where they choose their agent. They are asked for a consent there only when hooks are not added by themselves.
 
 ## What a hook does
 

@@ -199,7 +199,7 @@ fn take_away(path: &Path, expected: &[u8]) -> Result<(), HookError> {
 }
 
 /// The path without links, also when the end of it does not exist yet.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     // Otherwise a folder would get another name once it is there.
     let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let found = path.ancestors().find_map(|place| Some((place, std::fs::canonicalize(place).ok()?)));
@@ -443,6 +443,11 @@ impl Hooks {
         Ok(self.backup(kind)?.with_extension("installed"))
     }
 
+    /// Is there when the user has taken our entries out.
+    fn refusal(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
+        Ok(self.backup(kind)?.with_extension("removed"))
+    }
+
     /// Held while files change, so that two of us do not take each other's result for that of the user.
     fn lock(&self) -> Result<File, HookError> {
         let failed = |e| HookError::Io(self.backups.clone(), e);
@@ -461,10 +466,45 @@ impl Hooks {
         Some((note.starts_with(b"new"), note.get(end + 1..)?.to_vec()))
     }
 
-    /// Adds or removes our entries and returns the file. Nothing is written when it is already as it should be.
+    /// Adds or removes our entries as the user has said, and returns the file. What they take out, [`Self::add`] leaves
+    /// out.
     pub fn set(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
-        let path = self.file(kind)?;
+        let refusal = self.refusal(kind)?;
         let _lock = self.lock()?;
+        if !installed {
+            write_file(&refusal, b"", None)?;
+        }
+        let path = self.change(kind, installed)?;
+        if installed && let Err(e) = std::fs::remove_file(&refusal) {
+            // They would not be kept up to date.
+            return if e.kind() == ErrorKind::NotFound { Ok(path) } else { Err(HookError::Io(refusal, e)) };
+        }
+        Ok(path)
+    }
+
+    /// Adds our entries, or brings them up to date, without having been asked. Returns whether something was written: not
+    /// when the user has taken them out, with us or by hand.
+    pub fn add(&self, kind: AgentKind) -> Result<bool, HookError> {
+        let _lock = self.lock()?;
+        let is_there = |path: PathBuf| path.try_exists().map_err(|e| HookError::Io(path, e));
+        if is_there(self.refusal(kind)?)? {
+            return Ok(false);
+        }
+        let is_wanted = match self.state(kind)? {
+            HookState::Installed => false,
+            HookState::Outdated => true,
+            // We have written them, and somebody else took them out.
+            HookState::Missing => !is_there(self.note(kind)?)?,
+        };
+        if is_wanted {
+            self.change(kind, true)?;
+        }
+        Ok(is_wanted)
+    }
+
+    /// Nothing is written when the file is already as it should be. The lock must be held.
+    fn change(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
+        let path = self.file(kind)?;
         let before = read(&path)?;
         let after = self.edited(kind, before.as_deref(), installed)?;
         if after == before {
@@ -485,7 +525,11 @@ impl Hooks {
             }
             let note = [if is_new { &b"new\n"[..] } else { b"changed\n" }, after].concat();
             write_file(&self.note(kind)?, &note, None)?;
-            write_file(&path, after, Some(before.as_deref()))?;
+            if let Err(e) = write_file(&path, after, Some(before.as_deref())) {
+                // It would say that they had been there.
+                let _ = std::fs::remove_file(self.note(kind)?);
+                return Err(e);
+            }
             return Ok(path);
         }
         let original = if is_untouched && !is_new { read(&self.backup(kind)?)? } else { None };

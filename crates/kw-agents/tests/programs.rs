@@ -107,6 +107,45 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
+/// Codex and Gemini are there. Of Cursor there are none, and Grok is not installed.
+#[rstest]
+#[case::all_that_are_installed(".killerwhale", None, &["codex", "gemini"])]
+#[case::one_that_runs(".killerwhale", Some(&[AgentKind::Grok, AgentKind::Cursor][..]), &["grok"])]
+#[case::in_a_data_folder_for_a_try("kw", None, &[])]
+fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_data_folder(
+    #[case] data: &str,
+    #[case] kinds: Option<&[AgentKind]>,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export PATH=\"$HOME/tools:/usr/bin:/bin\"\n");
+    ["codex", "gemini", "cursor-agent"].iter().for_each(|name| home.program(name, "exit 1\n"));
+    let programs = Programs { home: home.path(data), ..home.programs("/bin/sh") };
+
+    // When
+    programs.add_hooks(kinds);
+
+    // Then
+    let hooks = programs.hooks();
+    let with: Vec<_> = hooks.iter().filter(|h| h.state == Ok(HookState::Installed)).map(|h| h.kind.id()).collect();
+    assert_eq!(with, expected);
+}
+
+#[test]
+fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_file_is_guessed() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
+    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+
+    // When
+    programs.add_hooks(Some(&[AgentKind::Codex]));
+
+    // Then
+    assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
+}
+
 #[rstest]
 #[case::unreadable(AgentKind::Codex, Some(false))]
 #[case::has_none(AgentKind::Cursor, None)]

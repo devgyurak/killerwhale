@@ -464,3 +464,79 @@ fn given_grok_when_installing_then_it_also_tells_about_subagents() {
         |event: &str| value["hooks"][event][0]["hooks"][0]["command"].as_str().map(|c| c.contains("hook grok"));
     assert_eq!((command("SubagentStart"), command("SubagentStop")), (Some(true), Some(true)));
 }
+
+/// What an agent without hooks went through before they are added unasked.
+#[rstest]
+#[case::nothing(&[], true, HookState::Installed)]
+#[case::never_had_any_and_wants_none(&[false], false, HookState::Missing)]
+#[case::the_user_took_them_out(&[true, false], false, HookState::Missing)]
+#[case::the_user_wants_them_again(&[true, false, true], false, HookState::Installed)]
+fn given_choice_of_the_user_when_adding_hooks_unasked_then_what_they_took_out_stays_out(
+    #[case] choices: &[bool],
+    #[case] is_added: bool,
+    #[case] expected: HookState,
+) {
+    // Given
+    let s = setup();
+    s.write(".claude/settings.json", SETTINGS);
+    choices.iter().for_each(|installed| drop(s.hooks.set(AgentKind::Claude, *installed).unwrap()));
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, s.hooks.state(AgentKind::Claude).unwrap()), (is_added, expected));
+}
+
+#[test]
+fn given_hooks_somebody_took_out_by_hand_when_adding_them_unasked_then_they_stay_out() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    s.write(".claude/settings.json", SETTINGS);
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).as_str()), (false, SETTINGS));
+}
+
+#[rstest]
+#[case::kept(None, true)]
+#[case::taken_out(Some(false), false)]
+fn given_killerwhale_that_moved_when_adding_hooks_unasked_then_only_those_that_are_there_are_brought_up_to_date(
+    #[case] choice: Option<bool>,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    choice.iter().for_each(|installed| drop(s.hooks.set(AgentKind::Claude, *installed).unwrap()));
+    s.hooks.cli = "/new/place/kw".into();
+
+    // When
+    s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!(read(&path).contains("/new/place/kw"), expected);
+}
+
+#[test]
+fn given_settings_that_could_not_be_written_when_adding_hooks_again_then_they_are_added() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    let folder = path.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = s.hooks.add(AgentKind::Claude);
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert!(failed.is_err() && added, "{failed:?}");
+}

@@ -9,7 +9,7 @@ mod rewind;
 mod settings;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -116,6 +116,8 @@ pub struct Engine {
     telling: Mutex<()>,
     /// When the agents are asked for their limits.
     turns: Mutex<Turns>,
+    /// Agents that have got our hooks, as far as they can have them. None before the first look.
+    given_hooks: Mutex<Option<HashSet<AgentKind>>>,
     ticks: AtomicU32,
     /// What the repositories of the projects looked like when their worktrees were listed last.
     stamps: Mutex<HashMap<ProjectId, u64>>,
@@ -198,6 +200,7 @@ impl Engine {
             changes,
             telling: Mutex::default(),
             turns: Mutex::default(),
+            given_hooks: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
@@ -803,6 +806,26 @@ impl Engine {
             running.into_iter().filter(|kind| turns.is_due(*kind, now)).collect()
         };
         self.ask_for_limits(due);
+    }
+
+    /// Gives installed agents our hooks, once, and later those that run for the first time. May wait for a shell.
+    pub fn follow_hooks(&self) {
+        let view = self.preferences.view();
+        let running: HashSet<_> = self.sessions.agents().running().into_iter().collect();
+        let new = {
+            let mut given = self.given_hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            // What cannot be read in the file may say that they are not wanted.
+            if !view.is_readable || !view.problems.is_empty() || !view.settings.agents.adds_hooks {
+                *given = None;
+                return;
+            }
+            let new = given.as_ref().map(|given| running.difference(given).copied().collect::<Vec<_>>());
+            given.get_or_insert_default().extend(running);
+            new
+        };
+        if new.as_ref().is_none_or(|new| !new.is_empty()) {
+            self.programs.add_hooks(new.as_deref());
+        }
     }
 
     /// All at once, because each may take its time. One that is still being asked is left out.

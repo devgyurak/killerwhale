@@ -13,7 +13,7 @@ use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
 
-use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, status_command, write_file};
+use crate::hooks::{EVENTS, Hooks, hook_command, pi_extension, resolved, status_command, write_file};
 use crate::shell::{LoginShell, run};
 use crate::transcripts::{self, Folders};
 use crate::usage;
@@ -23,6 +23,8 @@ use crate::{claude, codex};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a shell is left alone that has not answered.
 const SILENT: Duration = Duration::from_secs(60);
+/// The usual data folder, in the home folder.
+const DATA: &str = ".killerwhale";
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
 /// Where programs often are, for when the shell of the user does not tell.
@@ -148,6 +150,23 @@ impl AgentPrograms for Programs {
         })
     }
 
+    fn add_hooks(&self, kinds: Option<&[AgentKind]>) {
+        // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
+        if resolved(&self.home) != resolved(&self.shell.home().join(DATA)) {
+            return;
+        }
+        let kinds = kinds.map_or_else(|| self.installed(), <[AgentKind]>::to_vec);
+        let kinds: Vec<_> = kinds.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect();
+        if kinds.is_empty() {
+            return;
+        }
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        for kind in kinds.into_iter().filter(|_| is_certain) {
+            // Whoever looks at the hooks of this agent is told why it has none.
+            let _ = hooks.add(kind);
+        }
+    }
+
     fn in_shell(&self, command: &[String]) -> Vec<String> {
         self.shell.wrap(command)
     }
@@ -184,7 +203,7 @@ impl AgentPrograms for Programs {
                     Vec::new()
                 }
             }
-            // Others can only be told in the user's own configuration, which `kw hooks install` does on request.
+            // Others can only be told in the user's own configuration. See `add_hooks`.
             _ => Vec::new(),
         }
     }

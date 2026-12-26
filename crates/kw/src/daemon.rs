@@ -250,6 +250,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
             std::thread::sleep(TURN_INTERVAL);
         }
     });
+    let hooking = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            hooking.follow_hooks();
+            std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
     let counting = engine.clone();
     std::thread::spawn(move || {
         loop {
