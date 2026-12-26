@@ -1402,6 +1402,31 @@ class ScratchRepo(unittest.TestCase):
         self.commit("no docs")
         self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
 
+    def test_given_pull_request_merged_on_the_remote_when_looking_then_the_older_local_develop_does_not_count(self) -> None:
+        self.git("checkout", "-q", "-B", "develop")
+        self.git("checkout", "-q", "-b", "topic")
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as script:
+            script.write("# x\n")
+        self.commit("work")
+        self.assertFalse(stop_gate.is_merged(self.repo))
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "more")
+        self.assertFalse(stop_gate.is_merged(self.repo))
+        self.git("switch", "-q", "--detach", "HEAD^")
+        self.assertEqual(stop_gate.develop_ref(self.repo), "refs/remotes/origin/develop")
+
+    def test_given_merge_into_the_local_develop_only_when_looking_then_the_work_does_not_count_as_merged(self) -> None:
+        self.git("checkout", "-q", "-B", "develop")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        with (self.repo / "scripts/agentic/orca_ref.sh").open("a") as script:
+            script.write("# x\n")
+        self.commit("no docs")
+        self.git("checkout", "-q", "develop")
+        self.git("merge", "-q", "--no-ff", "--no-gpg-sign", "-m", "merge", "topic")
+        self.assertFalse(stop_gate.is_merged(self.repo))
+        self.assertIn("docs/agentic-workflow.md", self.stop(self.repo, "a")["reason"])
+
     def test_given_no_develop_anywhere_when_stopping_then_it_says_what_was_not_checked(self) -> None:
         self.assertIn("neither develop nor origin/develop", self.stop(self.repo, "a").get("systemMessage", ""))
 

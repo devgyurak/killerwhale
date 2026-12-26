@@ -205,8 +205,11 @@ def last_change(root: Path) -> list[tuple[str, int]]:
 
 
 def develop_ref(root: Path) -> str | None:
-    """The branch the work starts from. A fresh clone has it only as a branch of the remote."""
-    for ref in ("refs/heads/develop", "refs/remotes/origin/develop"):
+    """The branch the work starts from.
+
+    Only pull requests get into it, on the remote. A local one can be behind, or have what nobody has reviewed.
+    """
+    for ref in ("refs/remotes/origin/develop", "refs/heads/develop"):
         cmd = ["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]
         if subprocess.run(cmd, cwd=root, capture_output=True, check=False).returncode == 0:
             return ref

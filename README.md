@@ -276,6 +276,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [Open decisions](docs/decisions.md): what was chosen while building, and why
 - [Orca parity](docs/orca-parity.md): what is ported, what differs, and why
 - [Agentic workflow](docs/agentic-workflow.md): the checks that run on every change
+- [Contributing](CONTRIBUTING.md): issues are welcome, pull requests from outside are not accepted
 - [Releases](docs/releasing.md): how to publish one
 - [AGENTS.md](AGENTS.md): the rules for everybody who changes code here, people and agents
 

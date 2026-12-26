@@ -33,5 +33,6 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 - `scripts/release_macos.sh` puts the certificate into a keychain of its own.
 - The secrets for that are given only to a job that builds nothing, on a computer of its own, because building runs code of others.
 - The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
+- After the release its site goes online, unless it is a version to try. It counts as online when the domain names the commit of the release. When that fails, the release stays, and the job can be run again for 30 days, or until there is a newer release.
 - Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04.
 - A Linux program needs at least the glibc it was built with.

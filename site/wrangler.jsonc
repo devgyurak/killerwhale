@@ -1,0 +1,13 @@
+// Where a release puts the site: a Worker of Cloudflare that only serves the files of `npm run build`.
+// Its domain, killerwhale.devgyurak.com, is set in the dashboard of Cloudflare.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "killerwhale",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}

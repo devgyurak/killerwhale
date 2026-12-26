@@ -139,6 +139,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
 | Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
 | License | MIT, in the name of "The killerwhale authors" |
+| Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
+| When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
+| Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 
 ## Ideas from other tools
 

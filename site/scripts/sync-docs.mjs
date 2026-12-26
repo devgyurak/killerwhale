@@ -30,7 +30,7 @@ function link(target, from) {
   const [file, hash] = target.split("#");
   const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(from), file));
   const anchor = hash ? `#${hash}` : "";
-  return FILES[resolved] ? `/docs/${FILES[resolved]}/${anchor}` : `${GITHUB}/blob/develop/${resolved}${anchor}`;
+  return FILES[resolved] ? `/docs/${FILES[resolved]}/${anchor}` : `${GITHUB}/blob/main/${resolved}${anchor}`;
 }
 
 // Forms of Markdown that link() does not see would lead nowhere on the site, so they stop the build.
@@ -52,7 +52,8 @@ function page(title, body, from) {
     )
     .join("");
   assertCarried(text, from);
-  const front = { title, editUrl: `${GITHUB}/edit/develop/${from}` };
+  // Changes come from the maintainer only, so no page asks for one.
+  const front = { title, editUrl: false };
   return `---\n${Object.entries(front).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join("\n")}\n---\n\n${text.trim()}\n`;
 }
 
