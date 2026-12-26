@@ -142,6 +142,23 @@ impl World {
         self.service_with(git_adapter().with_write_limit(limit))
     }
 
+    /// `then` is a shell command that runs once, right after git has listed the worktrees for the first time.
+    pub fn service_after_listing(&self, then: &str) -> Workspaces {
+        let path = std::env::var("PATH").unwrap();
+        let (bin, once) = (self.path("bin"), self.path("once"));
+        write(&once, "");
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'\ngit \"$@\"\ncode=$?\ncase \"$*\" in *'worktree list'*)\n\
+             rm '{}' 2>/dev/null && {{ {then}; }} >/dev/null 2>&1 ;;\nesac\nexit $code\n",
+            once.display()
+        );
+        write(&bin.join("git"), &script);
+        std::fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut env = isolated();
+        env.push(("PATH".to_owned(), format!("{}:{path}", bin.display()).into()));
+        self.service_with(SystemGit::with_env(env))
+    }
+
     fn service_with(&self, git: SystemGit) -> Workspaces {
         let ports = Ports {
             store: Arc::new(SqliteStore::open(&self.path("state.db")).unwrap()),

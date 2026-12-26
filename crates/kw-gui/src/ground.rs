@@ -98,6 +98,12 @@ impl Ground {
         self.scroll.set_offset(point(x, y));
     }
 
+    /// To be told before anything is left out for being out of sight: a picture that has become smaller is somewhere else.
+    pub fn holds(&self, size: Size<Pixels>) {
+        self.size.set(size);
+        self.put(self.scroll.offset());
+    }
+
     fn magnify(&self, before: Held, zoom: f32) {
         self.zoom.set(zoom.clamp(STEPS[0], STEPS[STEPS.len() - 1]));
         self.put(around(before.mouse - self.scroll.bounds().origin, before.picture, self.zoom() / before.zoom));
@@ -229,6 +235,7 @@ impl Ground {
             .justify_end()
             .h(dp(30.0))
             .px(dp(12.0))
+            .overflow_hidden()
             .border_t_1()
             .border_color(palette.line)
             .child(
@@ -247,7 +254,7 @@ impl Ground {
         picture: impl IntoElement,
         palette: Palette,
     ) -> AnyElement {
-        self.size.set(size);
+        self.holds(size);
         let own = self.clone();
         let place = div()
             .id("ground")
@@ -337,6 +344,19 @@ impl Element for Magnified {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_scrolled_picture_when_it_becomes_smaller_then_it_is_not_left_beyond_its_end() {
+        // Given
+        let ground = Ground::default();
+        ground.scroll.set_offset(point(px(-1000.0), px(-30.0)));
+
+        // When
+        ground.holds(gpui::size(px(100.0), px(50.0)));
+
+        // Then
+        assert_eq!(ground.scroll.offset(), point(px(-100.0), px(-30.0)));
+    }
 
     #[test]
     fn given_scrolled_picture_when_magnifying_then_what_is_below_the_mouse_stays_there() {
