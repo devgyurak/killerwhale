@@ -1,15 +1,16 @@
 //! Pictures of the people and organizations that own the repositories, from GitHub.
 //!
-//! The only thing the window fetches from the network. It asks for a public picture and tells nothing but the owner's name.
+//! Nobody has to ask for them, unlike for the pictures in a text. It asks for a public picture and tells nothing but the owner's name.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{Global, Image, ImageFormat};
 use kw_core::forge::Forge;
+
+use crate::web;
 
 const HOST: &str = "github.com";
 /// People change their pictures rarely.
@@ -76,16 +77,8 @@ fn write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(new, file)
 }
 
-/// `curl` is part of macOS and of nearly every Linux, and knows the proxies and certificates of this computer.
 fn fetch(owner: &str) -> Option<Vec<u8>> {
-    let largest = LARGEST.to_string();
-    let limits = ["--proto", "=https", "--max-time", "10", "--max-redirs", "3", "--max-filesize", &largest];
-    let mut command = Command::new("curl");
-    // Without `-q` its own settings could add a password or write a file.
-    command.args(["-q", "-fsSL"]).args(limits);
-    command.arg(format!("https://{HOST}/{owner}.png?size=64"));
-    let output = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    (output.status.success() && output.stdout.len() <= LARGEST).then_some(output.stdout)
+    web::fetch(&format!("https://{HOST}/{owner}.png?size=64"), LARGEST)
 }
 
 /// Those of GitHub, with copies in this folder.

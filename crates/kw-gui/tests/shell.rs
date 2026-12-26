@@ -1798,9 +1798,11 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     // Given
     let mut desk = newcomer(Ui::default(), nothing_yet());
     desk.is_asked();
-    shot(&mut desk.cx, desk.window.into(), "welcome-agent");
+    shot(&mut desk.cx, desk.window.into(), "welcome");
 
     // When
+    desk.press("enter", "enter");
+    shot(&mut desk.cx, desk.window.into(), "welcome-agent");
     desk.press("enter", "enter");
     shot(&mut desk.cx, desk.window.into(), "welcome-look");
     desk.press("enter", "enter");
@@ -1817,6 +1819,21 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
     assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
     assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_new_user_when_going_on_from_the_welcome_then_nothing_has_been_chosen_for_them_yet() {
+    // Given
+    let mut desk = newcomer(Ui::default(), nothing_yet());
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+
+    // Then
+    let chosen = desk.store.read_with(&desk.cx, |store, _| store.settings.starts_with);
+    assert_eq!((chosen, steps(&desk)), (None, FirstSteps::default()));
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
 #[test]

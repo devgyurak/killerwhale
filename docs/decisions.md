@@ -94,7 +94,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
-| Pictures from the web in Markdown | Not loaded, and there is no setting for it yet. Orca loads them. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| Pictures from the web in Markdown | Loaded after a click for one text, or always with a setting that is off at first. Orca loads them without asking. Text in a worktree is often written by an agent, and an address can carry away what it has read |
+| HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
 
@@ -106,7 +107,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
-| First questions | Agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
+| First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
 | Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
 | Closing the dialog of a new worktree while it is made | Goes on: the worktree is made and its agent starts there with the prompt, and the dialog says so. Stopping halfway would leave a worktree nobody knows of |

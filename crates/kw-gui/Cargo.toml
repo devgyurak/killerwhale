@@ -23,6 +23,7 @@ workspace = true
 async-channel.workspace = true
 data-url.workspace = true
 gpui.workspace = true
+gpui-base.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
 image.workspace = true

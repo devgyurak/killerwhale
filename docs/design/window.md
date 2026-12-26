@@ -79,6 +79,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### First questions
 
+- Who opens the window for the first time is welcomed with the logo and a sentence about what killerwhale is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
 - Who has no project yet is asked which agent they use most, how terminals look, and for the first project. <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
 - Every answer counts at once, and who closes the window in between is asked the rest the next time.
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
@@ -124,7 +125,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Pictures of owners
 
 - The daemon reads from the remotes of a repository who owns it, without passwords that an address may contain; a fork with the name of its `upstream` counts as that one. <!-- sync: crates/kw-core/src/forge.rs::Forge -->
-- For repositories on github.com the window asks `https://github.com/<owner>.png` with `curl`, which is the only thing it takes from the network, and keeps the picture for a week in `avatars` in the data folder. <!-- sync: crates/kw-gui/src/faces.rs::from_github -->
+- For repositories on github.com the window asks `https://github.com/<owner>.png` with `curl`, without being asked to, and keeps the picture for a week in `avatars` in the data folder. <!-- sync: crates/kw-gui/src/faces.rs::from_github -->
 - Everybody else has the first letter of the owner or project, and a plain folder has the sign of a folder.
 
 ### Status bar

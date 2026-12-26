@@ -49,6 +49,8 @@ fn newcomer(kind: AgentKind, refusal: Option<&'static str>) -> Desk {
     let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": []});
     let mut desk = desk_of(Ui::default(), chosen(settings, nothing), refusal);
     desk.is_asked();
+    // From the welcome to the first question.
+    desk.press("enter", "enter");
     desk.asked("the hooks", |request| matches!(request, Request::Hooks));
     desk.settle();
     desk

@@ -12,6 +12,7 @@ layer = "core"
 workspace = true
 
 [dependencies]
+emojis.workspace = true
 html5ever.workspace = true
 imara-diff.workspace = true
 markdown.workspace = true

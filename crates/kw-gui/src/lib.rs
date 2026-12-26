@@ -59,4 +59,5 @@ mod title_bar;
 mod tool;
 pub mod trees;
 mod turns;
+pub mod web;
 mod welcome;

@@ -253,6 +253,8 @@ By itself, killerwhale uses the network for three things:
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
 
+Pictures from the web in a Markdown file are loaded only when you click "Load" or turn them on in the settings.
+
 Computer use needs your permission. On macOS the window asks for it under "Permissions for computer use" in the command palette. Password managers are refused, and password fields are never read.
 
 ## Development

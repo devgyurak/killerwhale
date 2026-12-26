@@ -4,7 +4,9 @@
 
 mod support;
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use gpui::{Entity, MouseButton};
 use kw_app::api::{FileAnswer, FileAsk, FileState, Reply, Request, Seen};
@@ -12,6 +14,8 @@ use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use kw_gui::drawings::Painter;
 use kw_gui::editor::{FileView, Goal, Reading};
+use kw_gui::theme::{Palette, paint as paint_window};
+use kw_gui::web::Web;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
 use support::{shot, wait_for};
@@ -179,6 +183,8 @@ fn long(first: &str) -> String {
 }
 
 /// Of the first line below the bar.
+/// The button above a text with pictures in the web.
+const LOAD: (f32, f32) = (523.0, 109.0);
 const FIRST_LINE: (f32, f32) = (330.0, 118.0);
 
 #[test]
@@ -588,4 +594,163 @@ fn given_text_with_a_drawing_when_opening_it_then_the_drawing_is_shown() {
 
     // Then
     assert_eq!(reds, 0);
+}
+
+/// A README as projects on GitHub have it.
+fn readme_with_html() -> Shop {
+    let shop = Shop::new(&[("README.md", include_str!("fixtures/github.md")), ("docs/guide.md", "# Guide\n")]);
+    let folder = shop.dir.path().join("docs");
+    let save = |name: &str, width, height, color| {
+        image::RgbImage::from_pixel(width, height, image::Rgb(color)).save(folder.join(name)).unwrap();
+    };
+    save("light.png", 240, 120, [40, 90, 200]);
+    save("dark.png", 240, 120, [200, 90, 40]);
+    save("badge.png", 90, 20, [60, 160, 60]);
+    shop
+}
+
+/// Colors of the pictures in that README.
+const LIGHT: [u8; 3] = [40, 90, 200];
+const DARK: [u8; 3] = [200, 90, 40];
+
+impl Shop {
+    fn looks(&mut self, palette: Palette) {
+        let window = self.desk.window.into();
+        self.desk.cx.update_window(window, |_, window, cx| paint_window(palette, window, cx)).unwrap();
+        self.desk.settle();
+    }
+
+    /// The next frame, after what is read beside the window has come.
+    fn wait_until_gone(&mut self, view: &Entity<FileView>, text: &str) {
+        wait_for(&mut self.desk.cx, text, |cx| {
+            view.read_with(cx, |view, cx| view.preview().is_some_and(|preview| !preview.text(cx).contains(text)))
+        });
+        self.desk.settle();
+    }
+}
+
+#[test]
+fn given_readme_with_html_when_opening_it_then_its_parts_look_as_on_github() {
+    // Given
+    let mut shop = readme_with_html();
+
+    // When
+    let view = shop.open("README.md", None);
+    let darks = shop.wait_for_color(LIGHT, DARK);
+
+    // Then: the content of a closed part is not there, and the cells of a table are what is in them.
+    let seen = shop.seen(&view);
+    assert_eq!(darks, 0);
+    assert!(seen.contains("From source\nAlready open\nInside of a paragraph with code."), "{seen}");
+    assert!(seen.contains("Ada\tGrace\tMarkdown in a cell\nTwo columns wide\tOne"), "{seen}");
+    assert!(!seen.contains("nobody should see"), "{seen}");
+}
+
+#[test]
+fn given_picture_for_dark_pages_when_the_window_gets_dark_then_this_one_is_shown() {
+    // Given
+    let mut shop = readme_with_html();
+    shop.open("README.md", None);
+    shop.wait_for_color(LIGHT, DARK);
+
+    // When
+    shop.looks(Palette::dark());
+
+    // Then
+    shop.wait_for_color(DARK, LIGHT);
+}
+
+const FOLDED: &str =
+    "<details>\n<summary>More</summary>\n\n## Hidden\n\nInside\n\n</details>\n\nBehind\n\n[To it](#hidden)\n";
+
+#[test]
+fn given_closed_part_when_clicking_on_its_summary_twice_then_it_opens_and_closes() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", FOLDED)]);
+    let view = shop.open("README.md", None);
+    let closed = shop.seen(&view);
+
+    // When
+    shop.desk.click(MouseButton::Left, FIRST_LINE.0, FIRST_LINE.1);
+    shop.wait_until_seen(&view, "Inside");
+    shop.desk.click(MouseButton::Left, FIRST_LINE.0, FIRST_LINE.1);
+
+    // Then
+    shop.wait_until_gone(&view, "Inside");
+    assert_eq!(shop.seen(&view), closed);
+    assert!(closed.contains("More\nBehind"), "{closed}");
+}
+
+#[test]
+fn given_heading_in_a_closed_part_when_following_a_link_to_it_then_the_part_opens() {
+    // Given
+    let text = format!("[To it](#hidden)\n\n{FOLDED}");
+    let mut shop = Shop::new(&[("README.md", &text)]);
+    let view = shop.open("README.md", None);
+
+    // When
+    shop.desk.click(MouseButton::Left, FIRST_LINE.0, FIRST_LINE.1);
+
+    // Then
+    shop.wait_until_seen(&view, "Inside");
+}
+
+/// A web with one green picture, and what it was asked for.
+fn web() -> (Web, Arc<Mutex<Vec<String>>>) {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let own = asked.clone();
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(60, 40, image::Rgb(GREEN)).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let bytes = bytes.into_inner();
+    let answer = move |address: &str| {
+        own.lock().unwrap().push(address.to_owned());
+        address.ends_with("a.png").then(|| bytes.clone())
+    };
+    (Web(Arc::new(answer)), asked)
+}
+
+#[rstest]
+#[case::for_this_text(|shop: &mut Shop| shop.desk.click(MouseButton::Left, LOAD.0, LOAD.1))]
+#[case::for_all_of_them(|shop: &mut Shop| shop.desk.chooses(|settings| settings.edit.web_pictures = true))]
+fn given_pictures_in_the_web_when_the_user_wants_them_then_they_are_loaded_and_not_before(#[case] want: fn(&mut Shop)) {
+    // Given
+    let text =
+        "Shop\n\n![a](https://a.example/a.png)\n\n![b](https://a.example/b.png)\n\n![c](http://a.example/c.png)\n";
+    let mut shop = Shop::new(&[("README.md", text)]);
+    let (web, asked) = web();
+    shop.desk.cx.update(|cx| cx.set_global(web));
+    shop.open("README.md", None);
+    shop.desk.pass(3_000);
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-web");
+    let before = asked.lock().unwrap().clone();
+
+    // When
+    want(&mut shop);
+    shop.wait_for_color(GREEN, LIGHT);
+    shop.desk.pass(3_000);
+
+    // Then: each once, and none without encryption.
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort();
+    assert_eq!((before.len(), asked), (0, vec!["https://a.example/a.png".into(), "https://a.example/b.png".into()]));
+}
+
+#[test]
+fn given_loaded_pictures_when_an_agent_adds_another_one_then_that_one_is_not_asked_for() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", "Shop\n\n![a](https://a.example/a.png)\n")]);
+    let (web, asked) = web();
+    shop.desk.cx.update(|cx| cx.set_global(web));
+    let view = shop.open("README.md", None);
+    shop.desk.click(MouseButton::Left, LOAD.0, LOAD.1);
+    shop.wait_for_color(GREEN, LIGHT);
+
+    // When
+    shop.others_write("README.md", "Shop\n\n![a](https://a.example/a.png)\n\nMore ![b](https://b.example/?secret)\n");
+    shop.wait_until_seen(&view, "More");
+    shop.wait_for_color(GREEN, LIGHT);
+    shop.desk.pass(3_000);
+
+    // Then
+    assert_eq!(*asked.lock().unwrap(), ["https://a.example/a.png"]);
 }

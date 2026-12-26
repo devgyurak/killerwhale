@@ -1,0 +1,1064 @@
+//! Makes of a text what GitHub shows of it, in a form that the parser of the window understands.
+//!
+//! The window draws HTML, but nothing that begins in one block of HTML and ends in another one, nothing that folds, and
+//! only one of the pictures for a light and a dark page. Here such parts are written anew, and everything else stays as
+//! it is, so that a place in the text can still be found in what is shown.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
+
+use html5ever::serialize::{SerializeOpts, TraversalScope, serialize};
+use html5ever::tendril::TendrilSink;
+use markdown::mdast::Node;
+use markdown::{CompileOptions, Options, ParseOptions, to_html_with_options};
+use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
+
+use super::{Obstacle, Places, examine};
+
+/// What a part that folds begins with.
+const FOLD: &str = "<div data-fold=";
+/// What stands in the summary when nobody has written one.
+const DETAILS: &str = "Details";
+/// Tables with more cells are left to the parser of the window.
+const MOST_CELLS: usize = 400;
+/// Wider columns do not become wider with more letters.
+const WIDEST: usize = 60;
+/// Blocks that hold others, and that GitHub shows in one piece whatever stands between their tags.
+const HOLDERS: [&str; 5] = ["table", "ul", "ol", "dl", "blockquote"];
+
+/// What can stand in a line, and in a cell together with text.
+const IN_LINES: [&str; 22] = [
+    "a", "b", "br", "code", "del", "em", "i", "img", "ins", "kbd", "mark", "q", "s", "samp", "small", "span", "strike",
+    "strong", "sub", "sup", "u", "var",
+];
+
+/// How somebody looks at the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    pub is_dark: bool,
+    /// Parts that the reader has opened, or closed when the text has them open.
+    pub turned: BTreeSet<String>,
+}
+
+/// A part that can be opened and closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fold {
+    /// Its summary, and how many have had the same before.
+    pub name: String,
+    pub is_open: bool,
+    /// In the text as it is written.
+    pub place: Range<usize>,
+}
+
+/// A text as it is shown.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub text: String,
+    pub folds: Vec<Fold>,
+    /// Pictures in the web that it names.
+    pub web: BTreeSet<String>,
+    /// Where the names lead to in the text as it is written.
+    pub places: Places,
+    /// Places in the text and where they went, in this order.
+    moves: Vec<(usize, usize)>,
+}
+
+impl Shown {
+    /// Where a place of the text is shown.
+    pub fn place(&self, at: usize) -> usize {
+        let after = self.moves.partition_point(|(from, _)| *from <= at);
+        let Some((from, to)) = after.checked_sub(1).map(|last| self.moves[last]) else { return at };
+        let end = self.moves.get(after).map_or(self.text.len(), |(_, to)| *to);
+        (to + (at - from)).min(end)
+    }
+
+    /// Closed parts that hide this place.
+    pub fn hiding(&self, at: usize) -> impl Iterator<Item = &str> {
+        self.folds.iter().filter(move |fold| !fold.is_open && fold.place.contains(&at)).map(|fold| fold.name.as_str())
+    }
+}
+
+/// A tag of HTML and where it stands in the text.
+#[derive(Debug, Clone)]
+struct Tag<'a> {
+    place: Range<usize>,
+    name: String,
+    is_end: bool,
+    /// What is between the name and the end.
+    attributes: &'a str,
+    /// The block or the piece of a line it is in.
+    piece: usize,
+}
+
+/// A block of HTML, or some of it in a line of Markdown.
+#[derive(Debug, Clone)]
+struct Piece {
+    place: Range<usize>,
+    is_in_line: bool,
+}
+
+/// The value of an attribute, as it is written.
+fn attribute<'a>(attributes: &'a str, wanted: &str) -> Option<&'a str> {
+    let mut rest = attributes;
+    loop {
+        rest = rest.trim_start_matches(|letter: char| letter.is_whitespace() || letter == '/');
+        let end = rest.find(|letter: char| letter.is_whitespace() || letter == '=').unwrap_or(rest.len());
+        let (name, after) = rest.split_at(end);
+        if name.is_empty() && after.is_empty() {
+            return None;
+        }
+        let after = after.trim_start();
+        let value = if let Some(value) = after.strip_prefix('=') {
+            let value = value.trim_start();
+            let quote = value.chars().next().filter(|first| matches!(first, '"' | '\''));
+            if let Some(quote) = quote {
+                let (value, after) = value[1..].split_once(quote).unwrap_or((&value[1..], ""));
+                rest = after;
+                value
+            } else {
+                let (value, after) = value.split_at(value.find(char::is_whitespace).unwrap_or(value.len()));
+                rest = after;
+                value
+            }
+        } else {
+            rest = after;
+            ""
+        };
+        if name.eq_ignore_ascii_case(wanted) {
+            return Some(value);
+        }
+    }
+}
+
+/// Where a tag ends that begins here. A sign in quotes does not end it.
+fn end_of_tag(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, byte) in text.bytes().enumerate() {
+        match (quote, byte) {
+            (Some(open), byte) if open == byte => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'>') => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The tags in a piece of HTML, without comments.
+fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<Tag<'a>>) {
+    let mut at = place.start;
+    while let Some(next) = text[at..place.end].find('<') {
+        let start = at + next;
+        let rest = &text[start..place.end];
+        if rest.starts_with("<!--") {
+            at = rest.find("-->").map_or(place.end, |end| start + end + 3);
+            continue;
+        }
+        let (is_end, inner) = rest[1..].strip_prefix('/').map_or((false, &rest[1..]), |inner| (true, inner));
+        let length = inner.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let is_tag = inner.starts_with(|first: char| first.is_ascii_alphabetic());
+        let Some(end) = end_of_tag(rest).filter(|_| is_tag) else {
+            at = start + 1;
+            continue;
+        };
+        let own = start + usize::from(is_end) + 1 + length;
+        tags.push(Tag {
+            place: start..start + end,
+            name: inner[..length].to_ascii_lowercase(),
+            is_end,
+            attributes: &text[own..start + end - 1],
+            piece,
+        });
+        at = start + end;
+    }
+}
+
+/// Another text for a part of the text.
+#[derive(Debug, Clone)]
+struct Edit {
+    place: Range<usize>,
+    text: String,
+}
+
+struct Writer<'a> {
+    text: &'a str,
+    look: &'a Look,
+    /// Blocks and pieces of lines with HTML.
+    pieces: Vec<Piece>,
+    tags: Vec<Tag<'a>>,
+    /// Which tag ends what each of them begins.
+    ends: Vec<Option<usize>>,
+    /// Small ones, that can also be in a part that is written anew as a whole.
+    small: Vec<Edit>,
+    large: Vec<Edit>,
+    folds: Vec<Fold>,
+    names: HashMap<String, usize>,
+    web: BTreeSet<String>,
+    /// Addresses that stand apart from what uses them, and the names under which pictures use them.
+    addresses: HashMap<String, String>,
+    used: BTreeSet<String>,
+}
+
+fn is_web(address: &str) -> bool {
+    address.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"))
+}
+
+/// The first of several addresses for screens that are more or less dense.
+fn first_address(set: &str) -> &str {
+    set.split_whitespace().next().unwrap_or_default().trim_end_matches(',')
+}
+
+impl<'a> Writer<'a> {
+    fn new(text: &'a str, look: &'a Look) -> Self {
+        Self {
+            text,
+            look,
+            pieces: Vec::new(),
+            tags: Vec::new(),
+            ends: Vec::new(),
+            small: Vec::new(),
+            large: Vec::new(),
+            folds: Vec::new(),
+            names: HashMap::new(),
+            web: BTreeSet::new(),
+            addresses: HashMap::new(),
+            used: BTreeSet::new(),
+        }
+    }
+
+    /// Is this a picture for the other kind of page? GitHub had this before it knew `<picture>`.
+    fn is_for_others(&self, address: &str) -> bool {
+        let own = if self.look.is_dark { "#gh-light-mode-only" } else { "#gh-dark-mode-only" };
+        address.ends_with(own)
+    }
+
+    fn collect(&mut self, node: &Node, is_in_line: bool) {
+        let place = node.position().map(|position| position.start.offset..position.end.offset);
+        let place = place.filter(|place| self.text.get(place.clone()).is_some());
+        match (node, place) {
+            (Node::Html(_), Some(place)) => {
+                let piece = self.pieces.len();
+                let first = self.tags.len();
+                tags_in(self.text, place.clone(), piece, &mut self.tags);
+                self.name_emoji_between(first, place.clone());
+                self.pieces.push(Piece { place, is_in_line });
+            }
+            (Node::Image(image), Some(place)) => {
+                if self.is_for_others(&image.url) {
+                    self.small.push(Edit { place, text: String::new() });
+                } else if is_web(&image.url) {
+                    self.web.insert(image.url.clone());
+                }
+            }
+            (Node::Definition(definition), _) => {
+                self.addresses.entry(definition.identifier.clone()).or_insert_with(|| definition.url.clone());
+            }
+            (Node::ImageReference(image), _) => {
+                self.used.insert(image.identifier.clone());
+            }
+            (Node::Text(_), Some(place)) => self.name_emoji(place),
+            _ => {}
+        }
+        let is_in_line = is_in_line || matches!(node, Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_));
+        node.children().into_iter().flatten().for_each(|child| self.collect(child, is_in_line));
+    }
+
+    /// The same between the tags of some HTML, unless there is code in it.
+    fn name_emoji_between(&mut self, first: usize, place: Range<usize>) {
+        if self.tags[first..].iter().any(|tag| matches!(tag.name.as_str(), "pre" | "code" | "script" | "style")) {
+            return;
+        }
+        let ends = self.tags[first..].iter().map(|tag| tag.place.clone()).chain(std::iter::once(place.end..place.end));
+        let between = ends.scan(place.start, |at, tag| Some(std::mem::replace(at, tag.end)..tag.start));
+        between.collect::<Vec<_>>().into_iter().for_each(|between| self.name_emoji(between));
+    }
+
+    /// `:rocket:` and the like.
+    fn name_emoji(&mut self, place: Range<usize>) {
+        let own = &self.text[place.clone()];
+        let mut at = 0;
+        while let Some(open) = own[at..].find(':').map(|next| at + next) {
+            let rest = &own[open + 1..];
+            let is_letter = |letter: char| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-' | '+');
+            let length = rest.find(|letter: char| !is_letter(letter)).unwrap_or(rest.len());
+            let emoji = rest[length..].starts_with(':').then(|| emojis::get_by_shortcode(&rest[..length])).flatten();
+            let Some(emoji) = emoji else {
+                at = open + 1;
+                continue;
+            };
+            let end = open + length + 2;
+            self.small.push(Edit { place: place.start + open..place.start + end, text: emoji.as_str().to_owned() });
+            at = end;
+        }
+    }
+
+    fn pair(&mut self) {
+        let mut open: HashMap<&str, Vec<usize>> = HashMap::new();
+        self.ends = vec![None; self.tags.len()];
+        for (at, tag) in self.tags.iter().enumerate() {
+            let own = open.entry(&tag.name).or_default();
+            if !tag.is_end {
+                own.push(at);
+            } else if let Some(start) = own.pop() {
+                self.ends[start] = Some(at);
+            }
+        }
+    }
+
+    fn picture(&mut self, place: Range<usize>, attributes: &str, address: &str) {
+        if self.is_for_others(address) {
+            return self.small.push(Edit { place, text: String::new() });
+        }
+        if is_web(address) {
+            self.web.insert(address.replace("&amp;", "&"));
+        }
+        let own = attribute(attributes, "src").unwrap_or_default();
+        if own != address || self.text.get(place.clone()) != Some(format!("<img{attributes}>").as_str()) {
+            let kept = ["alt", "width", "height", "align", "title"].into_iter().filter_map(|name| {
+                let value = attribute(attributes, name)?.replace('"', "&quot;");
+                Some(format!(" {name}=\"{value}\""))
+            });
+            let address = address.replace('"', "&quot;");
+            let text = format!("<img src=\"{address}\"{}>", kept.collect::<String>());
+            self.small.push(Edit { place, text });
+        }
+    }
+
+    /// One picture out of those for light and dark pages.
+    fn choose(&mut self, start: usize, end: usize) {
+        let scheme = if self.look.is_dark { "dark" } else { "light" };
+        let tags = &self.tags[start..end];
+        let Some(shown) = tags.iter().find(|tag| tag.name == "img") else { return };
+        let is_own = |tag: &&Tag| {
+            let media = attribute(tag.attributes, "media").unwrap_or_default();
+            let media: String = media.to_lowercase().split_whitespace().collect();
+            tag.name == "source" && media.contains(&format!("prefers-color-scheme:{scheme}"))
+        };
+        let own = tags.iter().find(is_own).and_then(|tag| attribute(tag.attributes, "srcset")).map(first_address);
+        let address = own.or_else(|| attribute(shown.attributes, "src")).unwrap_or_default();
+        let place = self.tags[start].place.start..self.tags[end].place.end;
+        self.picture(place, shown.attributes, address);
+    }
+
+    /// Pictures, wherever they are.
+    fn pictures(&mut self) {
+        let mut at = 0;
+        while at < self.tags.len() {
+            let tag = self.tags[at].clone();
+            match (tag.name.as_str(), tag.is_end) {
+                ("picture", false) => {
+                    if let Some(end) = self.ends[at] {
+                        self.choose(at, end);
+                        at = end;
+                    }
+                }
+                ("img", _) => {
+                    let address = attribute(tag.attributes, "src").unwrap_or_default();
+                    self.picture(tag.place, tag.attributes, address);
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
+    /// What each line of a block begins with, such as the sign of a quote or the indentation of an item.
+    fn margin(&self, piece: usize) -> String {
+        let Piece { place, is_in_line } = &self.pieces[piece];
+        let line = self.text[..place.start].rfind('\n').map_or(0, |end| end + 1);
+        let before = self.text[line..place.start].chars();
+        let is_sign = |letter: &char| *letter == '>' || letter.is_whitespace();
+        before
+            .take_while(|letter| !is_in_line || is_sign(letter))
+            .map(|own| if own == '>' { '>' } else { ' ' })
+            .collect()
+    }
+
+    /// Ends the block of HTML that is in front, unless nothing is.
+    fn begin(&self, tag: &Tag) -> String {
+        let before = &self.text[self.pieces[tag.piece].place.start..tag.place.start];
+        if before.trim().is_empty() { String::new() } else { self.gap(tag.piece) }
+    }
+
+    fn gap(&self, piece: usize) -> String {
+        let margin = self.margin(piece);
+        format!("\n{margin}\n{margin}")
+    }
+
+    /// Nothing but blanks, and in a quote also its signs.
+    fn blanks(&self, text: &str, piece: usize) -> usize {
+        let is_quote = self.margin(piece).contains('>');
+        text.len() - text.trim_start_matches(|letter: char| letter.is_whitespace() || (is_quote && letter == '>')).len()
+    }
+
+    /// Up to the first letter behind it. The next block would be a block of code with the blanks in front of it.
+    fn with_blanks(&self, at: usize, piece: usize) -> usize {
+        at + self.blanks(&self.text[at..self.pieces[piece].place.end.max(at)], piece)
+    }
+
+    /// Without the empty lines at its end.
+    fn without_end<'b>(&self, text: &'b str, piece: usize) -> &'b str {
+        let mut own = text;
+        while let Some((rest, _)) = own.rsplit_once('\n').filter(|(_, last)| self.blanks(last, piece) == last.len()) {
+            own = rest;
+        }
+        own.trim_end()
+    }
+
+    /// Everything of a part, with the small changes in it.
+    fn rewritten(&self, place: Range<usize>) -> String {
+        let mut text = String::new();
+        let mut at = place.start;
+        let first = self.small.partition_point(|edit| edit.place.start < at);
+        for edit in self.small[first..].iter().take_while(|edit| edit.place.end <= place.end) {
+            if edit.place.start >= at {
+                text.push_str(&self.text[at..edit.place.start]);
+                text.push_str(&edit.text);
+                at = edit.place.end;
+            }
+        }
+        text + &self.text[at..place.end]
+    }
+
+    /// HTML with Markdown in it as one block of HTML.
+    fn hold(&mut self, start: usize, end: usize) {
+        let (first, last) = (self.tags[start].clone(), self.tags[end].clone());
+        let own = self.rewritten(first.place.start..last.place.end);
+        let margin = self.margin(first.piece);
+        let sign = margin.trim_end();
+        let without = |line| str::strip_prefix(line, margin.as_str()).or_else(|| str::strip_prefix(line, sign));
+        let lines = own.lines().map(|line| without(line).unwrap_or(line));
+        let own = lines.collect::<Vec<_>>().join("\n");
+        let is_whole = !own.lines().any(|line| line.trim().is_empty());
+        let html = if is_whole {
+            own
+        } else {
+            let parse = ParseOptions::gfm();
+            let compile = CompileOptions { allow_dangerous_html: true, ..CompileOptions::gfm() };
+            // Only MDX can be wrong.
+            let Ok(html) = to_html_with_options(&own, &Options { parse, compile }) else { return };
+            // An empty line would end the block, also in the middle of some code.
+            let lines = html.trim().lines().map(|line| if line.trim().is_empty() { "<!-- -->" } else { line });
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let is_table = first.name == "table";
+        let own_margin = format!("\n{margin}");
+        let html = html.replace('\n', &own_margin);
+        let after = self.with_blanks(last.place.end, last.piece);
+        let is_last = after >= self.pieces[last.piece].place.end;
+        let place = first.place.start..if is_table && !is_last { after } else { last.place.end };
+        let begin = if is_table { self.begin(&first) } else { String::new() };
+        let gap = if is_table && !is_last { self.gap(last.piece) } else { String::new() };
+        if is_whole && begin.is_empty() && gap.is_empty() {
+            // The small changes do it.
+            return;
+        }
+        self.large.push(Edit { place, text: format!("{begin}{html}{gap}") });
+    }
+
+    fn fold(&mut self, start: usize, end: usize) -> Option<usize> {
+        let (first, last) = (self.tags[start].clone(), self.tags[end].clone());
+        let is_blank = |from: usize, to: usize| self.blanks(&self.text[from..to], first.piece) == to - from;
+        let summary = (start + 1..end).next().filter(|at| {
+            let tag = &self.tags[*at];
+            tag.name == "summary" && !tag.is_end && is_blank(first.place.end, tag.place.start)
+        });
+        let summary = summary.and_then(|at| Some((at, self.ends[at].filter(|close| *close < end)?)));
+        let (title, inner) = match summary {
+            Some((open, close)) => {
+                let title = self.rewritten(self.tags[open].place.end..self.tags[close].place.start);
+                (title.split_whitespace().collect::<Vec<_>>().join(" "), close)
+            }
+            None => (DETAILS.to_owned(), start),
+        };
+        let count = self.names.entry(title.clone()).or_default();
+        let name = format!("{title}#{count}");
+        *count += 1;
+        let is_open = attribute(first.attributes, "open").is_some() != self.look.turned.contains(&name);
+        let sign = if is_open { " data-open" } else { "" };
+        let head = format!("{}{FOLD}\"{}\"{sign}>{title}</div>", self.begin(&first), self.folds.len());
+        self.folds.push(Fold { name, is_open, place: first.place.start..last.place.end });
+        let piece = self.tags[inner].piece;
+        if !is_open {
+            let after = self.with_blanks(last.place.end, last.piece);
+            let gap = self.gap(last.piece);
+            self.large.push(Edit { place: first.place.start..after, text: head + &gap });
+            // Those in it have a name all the same, or the next ones would get theirs.
+            return Some(inner);
+        }
+        let body = self.with_blanks(self.tags[inner].place.end, piece);
+        let until = self.pieces[piece].place.end.min(last.place.start).max(body);
+        let own = &self.text[body..until];
+        // Markdown is not read in the same block as a tag.
+        let is_plain = self.blanks(own, piece) < own.len() && !own.starts_with('<');
+        let wrap = if is_plain { "<div>" } else { "" };
+        self.large.push(Edit { place: first.place.start..body, text: head + &self.gap(piece) + wrap });
+        let own_end = body + self.without_end(own, piece).len();
+        let closes = if is_plain { "</div>" } else { "" };
+        let after = self.with_blanks(last.place.end, last.piece);
+        let gap = self.gap(last.piece);
+        if own_end < last.place.start && last.piece != piece {
+            if is_plain {
+                self.large.push(Edit { place: own_end..own_end, text: closes.to_owned() });
+            }
+            self.large.push(Edit { place: last.place.start..after, text: gap });
+        } else {
+            self.large.push(Edit { place: own_end.min(last.place.start)..after, text: closes.to_owned() + &gap });
+        }
+        Some(inner)
+    }
+
+    /// Everything that has to be a block of its own.
+    fn blocks(&mut self) {
+        // Until where nothing folds, because it is written as one block.
+        let mut held = 0;
+        let mut at = 0;
+        while at < self.tags.len() {
+            let tag = self.tags[at].clone();
+            let is_start = !tag.is_end && !self.pieces[tag.piece].is_in_line && at >= held;
+            let name = tag.name.as_str();
+            if is_start && HOLDERS.contains(&name) {
+                if let Some(end) = self.ends[at] {
+                    self.hold(at, end);
+                    held = end;
+                    at = end;
+                }
+            } else if is_start && name == "details" {
+                if let Some(end) = self.ends[at]
+                    && let Some(next) = self.fold(at, end)
+                {
+                    at = next;
+                }
+            } else if is_start && name == "hr" {
+                let text = format!("{}***{}", self.begin(&tag), self.gap(tag.piece));
+                let end = self.with_blanks(tag.place.end, tag.piece);
+                self.large.push(Edit { place: tag.place.start..end, text });
+            } else if is_start
+                && name == "img"
+                && self.text[self.pieces[tag.piece].place.clone()].trim().len() == tag.place.len()
+            {
+                // A picture beside the text stands above it, but on its side.
+                let side = attribute(tag.attributes, "align").filter(|side| side.eq_ignore_ascii_case("right"));
+                if side.is_some() {
+                    let own = self.rewritten(tag.place.clone());
+                    self.large.push(Edit { place: tag.place, text: format!("<div align=\"right\">{own}</div>") });
+                }
+            }
+            at += 1;
+        }
+    }
+
+    fn write(mut self, places: Places) -> Shown {
+        let used = self.used.iter().filter_map(|name| self.addresses.get(name));
+        self.web.extend(used.filter(|address| is_web(address)).cloned());
+        let mut edits = std::mem::take(&mut self.large);
+        edits.append(&mut self.small);
+        // The larger one of two at the same place holds the other one.
+        edits.sort_by_key(|edit| (edit.place.start, std::cmp::Reverse(edit.place.end)));
+        let (mut text, mut moves, mut at) = (String::with_capacity(self.text.len()), Vec::new(), 0);
+        for edit in edits {
+            if edit.place.start < at {
+                continue;
+            }
+            text.push_str(&self.text[at..edit.place.start]);
+            moves.push((edit.place.start, text.len()));
+            // Whatever was in it is shown where it begins.
+            text.push_str(&edit.text);
+            at = edit.place.end;
+            moves.push((at, text.len()));
+        }
+        text.push_str(&self.text[at..]);
+        Shown { text, folds: self.folds, web: self.web, places, moves }
+    }
+}
+
+/// What is shown of a text. Needs a thread with a stack of `STACK`.
+pub fn show(text: &str, look: &Look) -> Result<Shown, Obstacle> {
+    let (root, places) = examine(text)?;
+    let Some(root) = root else { return Ok(Shown { text: text.to_owned(), places, ..Shown::default() }) };
+    let mut writer = Writer::new(text, look);
+    writer.collect(&root, false);
+    writer.pair();
+    writer.pictures();
+    writer.small.sort_by_key(|edit| edit.place.start);
+    writer.blocks();
+    let shown = writer.write(places);
+    if shown.text == text {
+        return Ok(shown);
+    }
+    match examine(&shown.text) {
+        Ok(_) => Ok(shown),
+        // What has been read is no worse than before.
+        Err(_) => Ok(Shown { text: text.to_owned(), places: shown.places, web: shown.web, ..Shown::default() }),
+    }
+}
+
+/// The head of a part that folds, in what is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldHead {
+    /// Which of the folds.
+    pub index: usize,
+    pub is_open: bool,
+    /// Of the summary.
+    pub html: String,
+    pub text: String,
+}
+
+pub fn fold_head(html: &str) -> Option<FoldHead> {
+    let rest = html.trim().strip_prefix(FOLD)?.strip_prefix('"')?.strip_suffix("</div>")?;
+    let (index, rest) = rest.split_once('"')?;
+    let (sign, html) = rest.split_once('>')?;
+    let is_open = sign.trim() == "data-open";
+    Some(FoldHead { index: index.parse().ok()?, is_open, html: html.to_owned(), text: words(&dom(html).document) })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell {
+    pub column: usize,
+    pub columns: usize,
+    pub rows: usize,
+    pub is_head: bool,
+    /// Of what is in it, with the side it is on.
+    pub html: String,
+    pub text: String,
+}
+
+/// A table of HTML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    /// About how many letters each column needs for its longest line, up to `WIDEST`.
+    pub widths: Vec<usize>,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+fn dom(html: &str) -> RcDom {
+    html5ever::parse_document(RcDom::default(), html5ever::ParseOpts::default()).one(html)
+}
+
+fn name_of(node: &Handle) -> Option<&str> {
+    let NodeData::Element { name, .. } = &node.data else { return None };
+    Some(&name.local)
+}
+
+fn value_of(node: &Handle, wanted: &str) -> Option<String> {
+    let NodeData::Element { attrs, .. } = &node.data else { return None };
+    let attributes = attrs.borrow();
+    attributes.iter().find(|own| &*own.name.local == wanted).map(|own| own.value.to_string())
+}
+
+/// Every node of this name below one, but not below another one of these.
+fn below(node: &Handle, name: &str, found: &mut Vec<Handle>) {
+    for child in node.children.borrow().iter() {
+        match name_of(child) {
+            Some(own) if own == name => found.push(child.clone()),
+            Some("table") => {}
+            _ => below(child, name, found),
+        }
+    }
+}
+
+fn words(node: &Handle) -> String {
+    let mut text = String::new();
+    let mut open = vec![node.clone()];
+    while let Some(node) = open.pop() {
+        if let NodeData::Text { contents } = &node.data {
+            text.push_str(&contents.borrow());
+        }
+        if matches!(name_of(&node), Some("br" | "p" | "li" | "td" | "div")) {
+            text.push(' ');
+        }
+        open.extend(node.children.borrow().iter().rev().cloned());
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// About how many letters fit into the width of the pictures in it.
+fn width_of_pictures(node: &Handle) -> usize {
+    let mut pictures = Vec::new();
+    below(node, "img", &mut pictures);
+    let width = |picture: &Handle| value_of(picture, "width")?.trim_end_matches("px").parse::<usize>().ok();
+    pictures.iter().map(|picture| width(picture).map_or(20, |width| width / 7 + 1)).max().unwrap_or(0)
+}
+
+fn side(node: &Handle) -> Option<Side> {
+    let style = value_of(node, "style").unwrap_or_default().replace(' ', "");
+    let side =
+        value_of(node, "align").or_else(|| Some(style.split_once("text-align:")?.1.split(';').next()?.into()))?;
+    match side.to_ascii_lowercase().as_str() {
+        "center" => Some(Side::Center),
+        "right" => Some(Side::Right),
+        "left" => Some(Side::Left),
+        _ => None,
+    }
+}
+
+fn cell(node: &Handle, row_side: Option<Side>, column: usize, most_rows: usize) -> Option<Cell> {
+    let is_head = name_of(node) == Some("th");
+    let options = SerializeOpts { traversal_scope: TraversalScope::ChildrenOnly(None), ..SerializeOpts::default() };
+    let mut html = Vec::new();
+    let own: SerializableHandle = node.clone().into();
+    serialize(&mut html, &own, options).ok()?;
+    let html = String::from_utf8(html).ok()?;
+    let html = html.trim();
+    let usual = if is_head { Side::Center } else { Side::Left };
+    let side = match side(node).or(row_side).unwrap_or(usual) {
+        Side::Left => "",
+        Side::Center => " align=\"center\"",
+        Side::Right => " align=\"right\"",
+    };
+    let is_line = |child: &Handle| name_of(child).is_none_or(|name| IN_LINES.contains(&name));
+    let html = if node.children.borrow().iter().all(is_line) {
+        // A picture and the text below it would be parts of their own if they were not in something else.
+        format!("<p{side}><span>{html}</span></p>")
+    } else {
+        format!("<div{side}>{html}</div>")
+    };
+    let columns = value_of(node, "colspan").and_then(|own| own.parse().ok()).unwrap_or(1).clamp(1, MOST_CELLS);
+    let rows = value_of(node, "rowspan").and_then(|own| own.parse().ok()).unwrap_or(1).clamp(1, most_rows);
+    Some(Cell { column, columns, rows, is_head, html, text: words(node) })
+}
+
+/// Reads a block of HTML that is a table and nothing else.
+pub fn table(html: &str) -> Option<Table> {
+    let html = html.trim();
+    if !html.get(..6)?.eq_ignore_ascii_case("<table") || !html.to_ascii_lowercase().ends_with("</table>") {
+        return None;
+    }
+    let dom = dom(html);
+    let mut tables = Vec::new();
+    below(&dom.document, "table", &mut tables);
+    let [own] = tables.as_slice() else { return None };
+    let mut captions = Vec::new();
+    below(own, "caption", &mut captions);
+    if !captions.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    below(own, "tr", &mut lines);
+    let mut widths: Vec<usize> = Vec::new();
+    let mut rows = Vec::new();
+    // Until which row the cells above reach.
+    let mut taken: Vec<usize> = Vec::new();
+    let mut count = 0;
+    for (row, line) in lines.iter().enumerate() {
+        let mut cells = Vec::new();
+        let mut column = 0;
+        for child in line.children.borrow().iter().filter(|child| matches!(name_of(child), Some("td" | "th"))) {
+            while taken.get(column).is_some_and(|until| *until > row) {
+                column += 1;
+            }
+            let cell = cell(child, side(line), column, lines.len() - row)?;
+            count += cell.columns;
+            let end = column + cell.columns;
+            if count > MOST_CELLS || end > MOST_CELLS {
+                return None;
+            }
+            taken.resize(taken.len().max(end), 0);
+            taken[column..end].fill(row + cell.rows);
+            widths.resize(widths.len().max(end), 1);
+            if cell.columns == 1 {
+                let own = cell.text.chars().count().max(width_of_pictures(child)).min(WIDEST);
+                widths[column] = widths[column].max(own);
+            }
+            column = end;
+            cells.push(cell);
+        }
+        rows.push(cells);
+    }
+    (!widths.is_empty()).then_some(Table { widths, rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn shown(text: &str) -> Shown {
+        show(text, &Look::default()).unwrap()
+    }
+
+    fn dark(text: &str) -> String {
+        show(text, &Look { is_dark: true, ..Look::default() }).unwrap().text
+    }
+
+    #[rstest]
+    #[case::source_for_dark_pages(
+        "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"d.png 1x, d2.png 2x\">\n<img src=\"l.png\" width=\"9\">\n</picture>",
+        "<img src=\"l.png\" width=\"9\">",
+        "<img src=\"d.png\" width=\"9\">"
+    )]
+    #[case::source_for_light_pages(
+        "a <picture><source media=\"(prefers-color-scheme:light)\" srcset=\"l.png\"><img src=\"d.png\" alt=\"A > B\"></picture> b",
+        "a <img src=\"l.png\" alt=\"A > B\"> b",
+        "a <img src=\"d.png\" alt=\"A > B\"> b"
+    )]
+    #[case::address_with_a_sign(
+        "![a](l.png#gh-light-mode-only)![b](d.png#gh-dark-mode-only)",
+        "![a](l.png#gh-light-mode-only)",
+        "![b](d.png#gh-dark-mode-only)"
+    )]
+    #[case::address_with_a_sign_in_html(
+        "<p><img src=\"d.png#gh-dark-mode-only\"></p>",
+        "<p></p>",
+        "<p><img src=\"d.png#gh-dark-mode-only\"></p>"
+    )]
+    #[case::plain_picture("<img src='a.png' width=9 />", "<img src='a.png' width=9 />", "<img src='a.png' width=9 />")]
+    fn given_pictures_for_two_kinds_of_pages_when_showing_a_text_then_the_one_for_this_page_is_there(
+        #[case] text: &str,
+        #[case] light: &str,
+        #[case] expected_dark: &str,
+    ) {
+        // Given
+        let light_look = Look::default();
+
+        // When
+        let own = show(text, &light_look).unwrap().text;
+
+        // Then
+        assert_eq!((own.as_str(), dark(text).as_str()), (light, expected_dark));
+    }
+
+    #[rstest]
+    #[case::name("Go :rocket: and :+1:", "Go \u{1f680} and \u{1f44d}")]
+    #[case::unknown_name("a :no_such_thing: b, 10:30:45", "a :no_such_thing: b, 10:30:45")]
+    #[case::code("`:rocket:`\n\n    :rocket:\n", "`:rocket:`\n\n    :rocket:\n")]
+    #[case::html("<p title=\":rocket:\">:rocket:</p>", "<p title=\":rocket:\">\u{1f680}</p>")]
+    #[case::code_in_html("<p><code>:rocket:</code></p>", "<p><code>:rocket:</code></p>")]
+    #[case::address("[:rocket:](a:rocket:b)", "[\u{1f680}](a:rocket:b)")]
+    fn given_name_of_an_emoji_when_showing_a_text_then_the_emoji_is_there_but_not_in_code(
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let look = Look::default();
+
+        // When
+        let own = show(text, &look).unwrap();
+
+        // Then
+        assert_eq!(own.text, expected);
+    }
+
+    #[rstest]
+    #[case::rule_between_html("<p>a</p>\n<hr>\n<p>b</p>", "<p>a</p>\n\n\n***\n\n<p>b</p>")]
+    #[case::picture_on_the_right(
+        "<img align=\"right\" src=\"a.png\">\n\nText",
+        "<div align=\"right\"><img align=\"right\" src=\"a.png\"></div>\n\nText"
+    )]
+    #[case::table_with_markdown(
+        "<table><tr><td>\n\n**a**\n\n</td></tr></table>\n",
+        "<table><tr><td>\n<p><strong>a</strong></p>\n</td></tr></table>\n"
+    )]
+    #[case::table_in_a_quote(
+        "> <table><tr><td>\n>\n> *a*\n>\n> </td></tr></table>\n",
+        "> <table><tr><td>\n> <p><em>a</em></p>\n> </td></tr></table>\n"
+    )]
+    #[case::code_with_an_empty_line_in_a_table(
+        "<table><tr><td>\n\n```\na\n\nb\n```\n\n</td></tr></table>",
+        "<table><tr><td>\n<pre><code>a\n<!-- -->\nb\n</code></pre>\n</td></tr></table>"
+    )]
+    #[case::whole_table("<table><tr><td>a</td></tr></table>", "<table><tr><td>a</td></tr></table>")]
+    #[case::text_behind_a_table(
+        "<table><tr><td>a</td></tr></table>\n<p>b</p>",
+        "<table><tr><td>a</td></tr></table>\n\n<p>b</p>"
+    )]
+    #[case::table_without_an_end("<table><tr><td>\n\n**a**", "<table><tr><td>\n\n**a**")]
+    #[case::comment("<!-- <hr> <details> -->", "<!-- <hr> <details> -->")]
+    fn given_html_around_markdown_when_showing_a_text_then_each_part_is_a_block_that_the_window_can_read(
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let look = Look::default();
+
+        // When
+        let own = show(text, &look).unwrap();
+
+        // Then
+        assert_eq!(own.text, expected);
+    }
+
+    const DETAILS_WITH_MARKDOWN: &str =
+        "a\n\n<details>\n<summary>More <b>of</b> it</summary>\n\n## Inside\n\n- b\n\n</details>\n\nc\n";
+
+    #[rstest]
+    #[case::closed(DETAILS_WITH_MARKDOWN, &[], "a\n\n<div data-fold=\"0\">More <b>of</b> it</div>\n\n\n\nc\n")]
+    #[case::opened(
+        DETAILS_WITH_MARKDOWN,
+        &["More <b>of</b> it#0"],
+        "a\n\n<div data-fold=\"0\" data-open>More <b>of</b> it</div>\n\n\n\n## Inside\n\n- b\n\n\n\n\n\nc\n"
+    )]
+    #[case::open_from_the_start(
+        "<details open><summary>S</summary>plain</details>",
+        &[],
+        "<div data-fold=\"0\" data-open>S</div>\n\n<div>plain</div>\n\n"
+    )]
+    #[case::closed_by_the_reader("<details open><summary>S</summary>plain</details>", &["S#0"], "<div data-fold=\"0\">S</div>\n\n")]
+    #[case::without_a_summary("<details>\n\na\n\n</details>", &[], "<div data-fold=\"0\">Details</div>\n\n")]
+    #[case::in_a_quote("> <details>\n> <summary>S</summary>\n>\n> a\n> </details>\n>\n> b", &[], "> <div data-fold=\"0\">S</div>\n> \n> \n>\n> b")]
+    #[case::open_in_a_quote(
+        "> <details open><summary>S</summary>\n> a\n> </details>\n",
+        &[],
+        "> <div data-fold=\"0\" data-open>S</div>\n> \n> <div>a</div>\n> \n> \n"
+    )]
+    #[case::in_an_item(
+        "- <details>\n  <summary>S</summary>\n\n  a\n\n  </details>\n\n  b",
+        &["S#0"],
+        "- <div data-fold=\"0\" data-open>S</div>\n  \n  \n\n  a\n\n  \n  \n  \n\n  b"
+    )]
+    #[case::same_summary_in_a_closed_one(
+        "<details><summary>S</summary>\n\n<details><summary>S</summary>x</details>\n\n</details>\n\n<details><summary>S</summary>y</details>",
+        &["S#2"],
+        "<div data-fold=\"0\">S</div>\n\n\n\n<div data-fold=\"2\" data-open>S</div>\n\n<div>y</div>\n\n"
+    )]
+    #[case::without_an_end("<details>\n<summary>S</summary>\n\na", &[], "<details>\n<summary>S</summary>\n\na")]
+    fn given_part_that_folds_when_showing_a_text_then_its_content_is_there_only_when_it_is_open(
+        #[case] text: &str,
+        #[case] turned: &[&str],
+        #[case] expected: &str,
+    ) {
+        // Given
+        let look = Look { turned: turned.iter().map(|name| (*name).to_owned()).collect(), ..Look::default() };
+
+        // When
+        let own = show(text, &look).unwrap();
+
+        // Then
+        assert_eq!(own.text, expected);
+    }
+
+    #[test]
+    fn given_heading_in_a_closed_part_when_looking_for_it_then_the_part_that_hides_it_is_known() {
+        // Given
+        let own = shown(DETAILS_WITH_MARKDOWN);
+
+        // When
+        let at = own.places.find("inside").unwrap();
+
+        // Then
+        assert_eq!((at, own.hiding(at).collect::<Vec<_>>()), (51, vec!["More <b>of</b> it#0"]));
+    }
+
+    #[rstest]
+    #[case::in_front(0, "a")]
+    #[case::behind(DETAILS_WITH_MARKDOWN.len() - 2, "c")]
+    fn given_part_that_folds_when_looking_for_a_place_then_it_is_found_in_what_is_shown(
+        #[case] at: usize,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let own = shown(DETAILS_WITH_MARKDOWN);
+
+        // When
+        let place = own.place(at);
+
+        // Then
+        assert_eq!(&own.text[place..=place], expected);
+    }
+
+    #[test]
+    fn given_pictures_of_the_web_when_showing_a_text_then_their_addresses_are_known_and_no_other_ones() {
+        // Given
+        let text = "![a](https://a.org/a.png) ![b][b] [l](https://l.org) ![c](c.png) <img src=\"https://d.org/?a=1&amp;b\">\n\n\
+            ![d](http://e.org/e.png)\n\n[b]: https://b.org/b.png\n[x]: https://x.org\n";
+
+        // When
+        let own = shown(text);
+
+        // Then
+        let web: Vec<_> = own.web.iter().map(String::as_str).collect();
+        assert_eq!(web, ["https://a.org/a.png", "https://b.org/b.png", "https://d.org/?a=1&b"]);
+    }
+
+    #[rstest]
+    #[case::open("<div data-fold=\"3\" data-open>More <b>of</b> it</div>", Some((3, true, "More <b>of</b> it", "More of it")))]
+    #[case::closed("<div data-fold=\"0\">S</div>\n", Some((0, false, "S", "S")))]
+    #[case::other_block("<div align=\"center\">S</div>", None)]
+    #[case::no_number("<div data-fold=\"x\">S</div>", None)]
+    fn given_block_of_html_when_asking_whether_it_folds_then_only_heads_say_so(
+        #[case] html: &str,
+        #[case] expected: Option<(usize, bool, &str, &str)>,
+    ) {
+        // Given
+        let expected = expected.map(|(index, is_open, html, text)| FoldHead {
+            index,
+            is_open,
+            html: html.into(),
+            text: text.into(),
+        });
+
+        // When
+        let head = fold_head(html);
+
+        // Then
+        assert_eq!(head, expected);
+    }
+
+    #[test]
+    fn given_table_with_wide_and_high_cells_when_reading_it_then_each_cell_knows_its_columns() {
+        // Given
+        let html = "<table><tr><th rowspan=\"2\">H</th><td align=\"right\" colspan=\"2\"><b>a</b></td></tr>\
+            <tr><td>longer</td><td style=\"text-align: center\">c</td></tr></table>";
+
+        // When
+        let table = table(html).unwrap();
+
+        // Then
+        let cells: Vec<_> = table
+            .rows
+            .iter()
+            .flatten()
+            .map(|cell| (cell.column, cell.columns, cell.rows, cell.html.as_str()))
+            .collect();
+        assert_eq!(table.widths, [1, 6, 1]);
+        assert_eq!(
+            cells,
+            [
+                (0, 1, 2, "<p align=\"center\"><span>H</span></p>"),
+                (1, 2, 1, "<p align=\"right\"><span><b>a</b></span></p>"),
+                (1, 1, 1, "<p><span>longer</span></p>"),
+                (2, 1, 1, "<p align=\"center\"><span>c</span></p>"),
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::other_html("<p>a</p>")]
+    #[case::more_behind_it("<table><tr><td>a</td></tr></table><p>b</p>")]
+    #[case::two("<table><tr><td>a</td></tr></table><table><tr><td>a</td></tr></table>")]
+    #[case::with_a_title("<table><caption>T</caption><tr><td>a</td></tr></table>")]
+    #[case::too_wide("<table><tr><td colspan=\"401\">a</td><td>b</td></tr></table>")]
+    #[case::empty("<table></table>")]
+    fn given_html_that_is_more_or_less_than_a_table_when_reading_it_then_it_is_left_to_others(#[case] html: &str) {
+        // Given
+        let own = html;
+
+        // When
+        let table = table(own);
+
+        // Then
+        assert_eq!(table, None);
+    }
+
+    #[test]
+    fn given_many_parts_without_an_end_when_showing_a_text_then_it_stays_as_it_is() {
+        // Given
+        let text = "<details>\n\n<table>\n\n".repeat(5_000);
+        let thread = std::thread::Builder::new().stack_size(super::super::STACK);
+
+        // When
+        let own = thread.spawn(move || show(&text, &Look::default()).map(|own| own.text == text)).unwrap().join();
+
+        // Then
+        assert_eq!(own.unwrap(), Ok(true));
+    }
+}
