@@ -80,8 +80,8 @@ jobs:
     strategy:
       matrix:
         os: [macos-15, macos-15-intel]
-    # Apple silicon is from Namespace, as in the tests. Signing stays with GitHub, because it needs the secrets.
-    runs-on: ${{ matrix.os == 'macos-15' && 'namespace-profile-killerwhale' || matrix.os }}
+    # Not from Namespace as in the tests: its computers keep caches, which any pull request could have written to.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
