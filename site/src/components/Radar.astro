@@ -1,0 +1,88 @@
+---
+// Two agents change one file. Whether that conflicts follows git: lines that overlap or touch do, and one line between is enough.
+import Feature from "./Feature.astro";
+import Icon from "./Icon.astro";
+const { t } = Astro.props as { t: Record<string, string> };
+const code = [
+  'import { Session } from "./session";', "",
+  "export function redirect(session: Session, wanted?: string) {", '  if (!session.user) return "/login";', '  return wanted ?? "/";', "}", "",
+  "export function leave(session: Session) {", "  session.clear();", '  return "/";', "}", "",
+  "export function greet(session: Session) {", '  return session.user?.name ?? "Guest";', "}",
+];
+const sides = [
+  { id: "left", icon: "claude", agent: "Claude Code", tree: "fix-login", other: "checkout", at: 4 },
+  { id: "right", icon: "codex", agent: "Codex", tree: "checkout", other: "fix-login", at: 12 },
+];
+---
+<div class="radar five-seven" data-radar>
+  <div class="about">
+    <Feature name={t.radarName} commands={["kw conflicts"]} />
+    <h2>{t.radarTitle}</h2>
+    <p class="text">{t.radarText}</p>
+  </div>
+  <div class="file">
+    <div class="rings" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="sheet">
+      <p class="name">packages/web/login.ts</p>
+      <div class="lines">
+        {code.map((line, at) => <div class="code-line" data-code={at + 1}><span>{at + 1}</span><code>{line}</code></div>)}
+        {sides.map((side) => (
+          <button class={`grip ${side.id}`} data-grip={side.id} role="slider" aria-orientation="vertical" aria-label={`${side.agent}: ${t.grip}`}
+            aria-valuemin="1" aria-valuemax="13" aria-valuenow={side.at} style={`--at:${side.at}`}><Icon name={`agents/${side.icon}`} size={14} /></button>
+        ))}
+      </div>
+    </div>
+  </div>
+  <div class="told">
+    {sides.map((side) => (
+      <p class="who" data-state="working"><span class="mark" /><Icon name={`agents/${side.icon}`} size={14} /><strong>{side.tree}</strong><span class="agent">{side.agent}</span><span class="clash">conflicts with {side.other}</span></p>
+    ))}
+    <div class="news" role="status">
+      <p data-news="fine">{t.radarFine}</p>
+      <p data-news="clash" hidden>{t.radarClash}</p>
+      <div data-news="told" hidden>
+        <p>{t.radarTold}</p>
+        <p class="message">[killerwhale] 1 file of this worktree would conflict with the work in the worktree "checkout". `kw conflicts` shows which. This is only for you to know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<style>
+  .radar { grid-template-areas: "about file" "told file"; grid-template-rows: auto 1fr; row-gap: 32px; }
+  .about { grid-area: about; }
+  .file { grid-area: file; position: relative; align-self: start; min-width: 0; }
+  .told { grid-area: told; }
+  p { margin: 0; } .about .text { margin-top: 14px; }
+  /* They fade before they reach the words beside the file. */
+  .rings { position: absolute; left: 50%; top: 50%; width: 780px; height: 780px; margin: -390px; pointer-events: none; mask: radial-gradient(circle closest-side, #000 62%, transparent 94%); }
+  .rings i { position: absolute; inset: 0; border: 1px solid var(--faint); border-radius: 50%; opacity: 0; }
+  .is-looking .rings i { animation: ping 3.2s cubic-bezier(0.1, 0.6, 0.4, 1) infinite; }
+  .rings i:nth-child(2) { animation-delay: 0.16s !important; } .rings i:nth-child(3) { animation-delay: 0.32s !important; }
+  @keyframes ping { 0% { transform: scale(0.3); opacity: 0; } 12% { opacity: 0.55; } 75%, 100% { transform: scale(1); opacity: 0; } }
+  .who { display: flex; align-items: center; gap: 9px; min-height: 44px; border-top: 1px solid var(--line); font: 15px/1.4 system-ui, sans-serif; }
+  .who strong { font-weight: 600; } .who .agent { color: var(--dim); }
+  .clash { margin-left: auto; color: var(--danger); opacity: 0; visibility: hidden; transition: opacity 200ms, visibility 200ms; } .has-clash .clash { opacity: 1; visibility: visible; }
+  .sheet { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .name { font: 13px/1 var(--mono); color: var(--faint); padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  .lines { position: relative; margin: 8px 0; --row: 30px; }
+  .code-line { display: flex; height: var(--row); font: 13.5px/var(--row) var(--mono); font-variant-ligatures: none; white-space: pre; overflow: hidden; transition: background 160ms; padding-right: 26px; }
+  .code-line span { flex: none; width: 58px; padding-right: 16px; text-align: right; color: var(--faint); }
+  .code-line code { font: inherit; }
+  .code-line.is-changed { background: var(--added-ground); } .code-line.is-changed span { color: var(--added); }
+  .code-line.is-clash { background: var(--removed-word); } .code-line.is-clash span { color: var(--text); }
+  .grip { position: absolute; top: calc((var(--at) - 1) * var(--row)); height: calc(3 * var(--row)); width: 32px; display: grid; place-items: center; background: var(--text); color: var(--ground); border: 0; border-radius: 6px; cursor: grab; touch-action: none; transition: top 160ms var(--out); }
+  .grip::after { content: ""; position: absolute; inset: 0 -10px; }
+  .grip.left { left: -17px; } .grip.right { right: -17px; }
+  .grip:hover { background: var(--dim); } .grip:active { cursor: grabbing; } .has-clash .grip { background: var(--danger); }
+  .grip:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  /* Room for the message, so that nothing moves when it comes. */
+  .news { min-height: 218px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 15px; color: var(--dim); }
+  .message { margin-top: 10px; padding: 12px 16px; border-radius: 6px; color: var(--text); background: var(--selected); font: 13px/1.65 var(--mono); font-variant-ligatures: none; }
+  @media (max-width: 860px) {
+    .radar { grid-template-areas: "about" "file" "told"; grid-template-rows: auto; } .file { margin-inline: 10px; } .rings { display: none; } .news { min-height: 0; }
+  }
+  @media (max-width: 560px) { .lines { --row: 26px; } .code-line { font-size: 11px; } .code-line span { width: 42px; padding-right: 10px; } .who { font-size: 14px; white-space: nowrap; } }
+  @media (max-width: 380px) { .who { font-size: 13px; gap: 7px; } }
+  @media (max-width: 350px) { .who .agent { display: none; } }
+  @media (prefers-reduced-motion: reduce) { .rings { display: none; } }
+</style>

@@ -1,0 +1,170 @@
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--ground); scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--text); font: 17px/1.6 var(--font); -webkit-font-smoothing: antialiased; overflow-x: clip; }
+.deep { color: var(--text); }
+/* One row of pixels over each other, or the light page shines through between them on some screens. */
+.deep + .deep { margin-top: -1px; }
+.wrap { width: min(1180px, 100% - 48px); margin-inline: auto; }
+/* Twelve columns, only ever divided into five and seven, so that all sections share the same edges. */
+:root { --gap: 32px; --five: calc((100% - 11 * var(--gap)) / 12 * 5 + 4 * var(--gap)); --space: clamp(80px, 9vw, 128px); }
+.five-seven { display: grid; grid-template-columns: var(--five) minmax(0, 1fr); column-gap: var(--gap); }
+.seven-five { display: grid; grid-template-columns: minmax(0, 1fr) var(--five); column-gap: var(--gap); }
+a { color: inherit; text-underline-offset: 0.25em; text-decoration-thickness: 1px; }
+:is(a, button):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 6px; }
+.icon { display: inline-flex; flex: none; }
+.on-dark, [data-theme="dark"] .on-light { display: none; }
+[data-theme="dark"] .on-dark { display: block; }
+[hidden] { display: none !important; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+h1, h2 { font-weight: 650; letter-spacing: -0.035em; line-height: 1.04; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 5.8vw, 4.7rem); }
+h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-height: 1.12; }
+.text { color: var(--dim); max-width: 60ch; margin: 14px 0 0; text-wrap: pretty; }
+:lang(ko) :is(h1, h2, p, li, dt, dd) { word-break: keep-all; }
+:lang(ko) h1 { font-size: clamp(2.3rem, 5.2vw, 4.3rem); line-height: 1.16; }
+:lang(ko) h2 { line-height: 1.25; }
+
+/* Two sizes of buttons, and one way to pick between two things. */
+.button { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 46px; padding: 0 22px; font: 550 16px/1 var(--font); color: var(--ground); background: var(--text); border: 1px solid var(--text); border-radius: 6px; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background 150ms, opacity 150ms; }
+.button:hover { background: var(--dim); border-color: var(--dim); }
+.button:disabled { opacity: 0.4; cursor: default; }
+.button.small { height: 36px; padding: 0 16px; font-size: 15px; }
+.button.quiet { color: var(--text); background: var(--ground); border-color: var(--line); } .button.quiet:hover { background: var(--hover); }
+.pick { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; }
+.pick button { height: 36px; padding: 0 18px; font: 500 15px/1 var(--font); color: var(--dim); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.pick button:hover { background: var(--hover); } .pick button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+
+/* Marks of what an agent does. Each has its own shape, as in the window. */
+.mark { flex: none; width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+[data-state="needs"] > .mark, [data-state="needs"] > * > .mark { background: var(--signal); border-radius: 2px; }
+[data-state="done"] > .mark, [data-state="done"] > * > .mark { background: var(--text); }
+[data-state="idle"] > .mark, [data-state="idle"] > * > .mark { border: 1px solid var(--faint); }
+[data-state="working"] > .mark, [data-state="working"] > * > .mark { border: 1px solid var(--text); background: radial-gradient(circle, var(--text) 2px, transparent 2.5px); animation: breathe 2.8s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.45; } }
+
+/* Lines of a terminal, as Claude Code and Codex write them. */
+.line, .row, pre { font-variant-ligatures: none; }
+.line { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); min-height: 1lh; }
+.line b { font-weight: 650; }
+.line.where i { font-style: normal; color: #b5bd68; } .line.cmd::before { content: "$ "; }
+.line:is(.run, .say, .out, .yes, .no, .you) { padding-left: 2ch; text-indent: -2ch; }
+.line:is(.run, .say)::before { content: "● "; } [data-cli="codex"] .line:is(.run, .say)::before { content: "• "; }
+.line.run::before { color: #b5bd68; }
+.line.out { padding-left: 4ch; color: var(--faint); } .line.out::before { content: "└ "; }
+.line:is(.add, .del) { width: fit-content; max-width: 100%; margin-left: 4ch; padding: 0 1ch; }
+.line.add { background: var(--added-ground); color: var(--added); } .line.del { background: var(--removed-ground); color: var(--removed); }
+.line.yes::before { content: "✓ "; color: #b5bd68; } .line.no::before { content: "✗ "; color: #cc6666; }
+.line.you { background: var(--selected); padding-right: 1ch; } .line.you::before { content: "> "; color: var(--faint); } [data-cli="codex"] .line.you::before { content: "› "; }
+.line:is(.run, .say, .you, .yes, .no) { margin-top: 1lh; } .line.plain + .line { margin-top: 0; }
+
+.top { display: flex; align-items: center; justify-content: space-between; padding-block: 20px; gap: 16px; }
+.top nav { display: flex; align-items: center; gap: 24px; font-size: 15px; }
+.top nav .theme { display: grid; place-items: center; width: 36px; height: 36px; margin-inline: -8px; padding: 0; border-radius: 6px; } .top nav .theme:hover { background: var(--hover); }
+.top nav :is(a, button) { text-decoration: none; color: var(--dim); font: inherit; background: none; border: 0; padding: 8px 0; cursor: pointer; white-space: nowrap; }
+.top nav :is(a, button):hover { color: var(--text); }
+.logo { display: flex; }
+
+.hero { row-gap: 32px; align-items: end; padding-block: clamp(28px, 5vw, 60px) 28px; }
+.intro p { margin: 0; color: var(--dim); text-wrap: balance; }
+.intro .actions { display: flex; align-items: center; gap: 22px; margin-top: 20px; }
+.actions a:not(.button) { color: var(--text); }
+
+.stage { --window: 520px; --level-open: 370; --level-closed: 74; --hint: 52px; position: relative; height: calc(var(--hint) + var(--window) + 138px); overflow: clip; }
+.water { position: absolute; inset: 0; width: 100%; height: 100%; }
+.water [data-water] { fill: var(--water); }
+.water [data-surface] { fill: none; stroke: var(--line); stroke-width: 1; }
+.hint { position: relative; z-index: 3; display: flex; align-items: center; gap: 16px; height: 52px; font-size: 15px; color: var(--faint); transition: opacity 300ms; }
+.hint .demo { margin-right: auto; } .hint [data-said] { color: var(--text); } .hint [data-said]:empty { position: absolute; }
+.holder { position: relative; z-index: 2; transition: transform 700ms var(--out), opacity 420ms ease; }
+.is-closed .hint { opacity: 0; pointer-events: none; visibility: hidden; }
+.is-closed .holder { transform: translateY(190px) scale(0.93); opacity: 0; pointer-events: none; visibility: hidden; transition: transform 700ms cubic-bezier(0.5, 0, 0.8, 0.4), opacity 500ms 160ms ease, visibility 0s 700ms; }
+.below { position: absolute; z-index: 1; inset: calc(var(--hint) + var(--window) + 20px) 0 0; transition: top 900ms var(--out); }
+.is-closed .below { top: 118px; }
+.depth { display: flex; align-items: center; justify-content: space-between; min-height: 40px; color: var(--dim); font-size: 15px; }
+.depth p { margin: 0; text-wrap: balance; } .depth strong { font-weight: 600; color: var(--text); }
+.stage [data-open] { opacity: 0; visibility: hidden; transition: opacity 300ms; }
+.is-closed [data-open] { opacity: 1; visibility: visible; transition-delay: 400ms; }
+.depth [data-away], .is-closed .depth [data-here] { display: none; } .is-closed .depth [data-away] { display: inline; }
+.keeps { display: grid; grid-template-columns: repeat(var(--count, 3), minmax(0, 1fr)); gap: var(--gap); margin-top: 12px; }
+.keeps article { border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
+.keeps article > p { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; font: 13px/1.4 system-ui, sans-serif; }
+.keeps article > p > span:not(.mark, .icon) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.keeps small { margin-left: auto; white-space: nowrap; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.keeps [data-state="needs"] small { color: var(--signal); }
+/* What they write shows in the window. Without one it shows here. */
+.tail { height: 0; opacity: 0; overflow: hidden; font: 12px/1.75 var(--mono); transition: height 900ms var(--out), opacity 300ms; }
+.is-closed .tail { height: 440px; opacity: 1; transition-delay: 0s, 250ms; }
+.tail .line:not(.say) { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.tail .line { margin-top: 0 !important; }
+
+.known { background: var(--water); padding-top: 56px; }
+.scene { background: var(--water); padding-top: var(--space); }
+/* The space between the two belongs to the first, for the rings to fade in. */
+.clash-scene { overflow: clip; padding-bottom: calc(var(--space) - 16px); background: linear-gradient(var(--water), #0f0e0d); }
+.deepest { background: #0f0e0d; padding-top: 16px; }
+.rising { background: linear-gradient(#0f0e0d, var(--water)); padding-bottom: calc(var(--space) - 60px); }
+/* The dark lies above here: the page comes up again. */
+.edge { --level-open: 60; position: relative; height: 120px; background: var(--water); overflow: clip; margin-bottom: -1px; }
+.edge .water [data-water] { fill: var(--ground); }
+/* And goes under once more at the end. */
+.edge.last-dive { background: var(--ground); } .edge.last-dive [data-water] { fill: #0f0e0d; } .edge.last-dive [data-surface] { stroke: none; }
+
+.real { display: grid; gap: var(--space); padding-block: calc(var(--space) - 60px) var(--space); }
+.real figure { margin: 0; } .real figcaption { margin-bottom: 32px; }
+.picture { position: relative; aspect-ratio: 2360 / 978; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
+/* Below that the pictures show only empty space. */
+.picture img { width: 100%; height: auto; }
+.either > div { position: absolute; inset: 0; transition: opacity 200ms, visibility 200ms; } .either > .is-away { opacity: 0; visibility: hidden; }
+
+.any { padding-bottom: var(--space); } .any .find { margin-top: 32px; }
+.names { list-style: none; margin-block: 0; padding: 0; display: flex; justify-content: space-between; gap: 16px 28px; color: var(--dim); font-size: 15px; }
+.names li { display: flex; align-items: center; gap: 9px; }
+
+.also { row-gap: 32px; padding-bottom: var(--space); }
+.also dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 28px var(--gap); }
+.also dt { font-weight: 650; } .also dd { margin: 4px 0 0; color: var(--dim); font-size: 16px; text-wrap: pretty; }
+
+.start { row-gap: 32px; padding-bottom: calc(var(--space) - 60px); scroll-margin-top: 40px; }
+.step { margin: 0 0 8px; font-size: 15px; color: var(--dim); } .code + .step { margin-top: 20px; }
+.code { display: flex; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.code pre { flex: 1; min-width: 0; margin: 0; padding: 22px 24px; overflow-x: auto; font: 14px/1.75 var(--mono); }
+.code code { font: inherit; }
+.code .button { margin: 10px 10px 0 0; }
+
+footer { background: #0f0e0d; padding-block: 24px 72px; }
+footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
+.last { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px 40px; color: var(--dim); font-size: 15px; }
+.last p { margin: 0; max-width: 52ch; } .last nav { display: flex; gap: 22px; }
+
+@media (max-width: 1100px) { .names { display: grid; grid-template-columns: repeat(4, auto); } }
+@media (max-width: 860px) {
+  .five-seven, .seven-five { grid-template-columns: minmax(0, 1fr); }
+  .stage { --window: 560px; --level-open: 400; --hint: 82px; height: calc(var(--hint) + var(--window) + 250px + (var(--count, 3) - 3) * 50px); }
+  .hint { height: auto; min-height: 52px; padding-bottom: 10px; } .hint .demo { flex: 99 1 180px; }
+  .hint { flex-wrap: wrap; gap: 10px 16px; } .hint .button { flex: 1 0 auto; }
+  /* Not there yet, so it takes no room from the words. */
+  .depth { position: relative; gap: 16px; } .stage:not(.is-closed) [data-open] { position: absolute; right: 0; top: 0; }
+  .hint [data-said]:not(:empty) { flex: 1; margin: 0; } .hint:has([data-said]:not(:empty)) .demo { display: none; }
+  .keeps { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .is-closed .tail { height: calc(450px / var(--count, 3)); height: round(down, 450px / var(--count, 3), 21px); } .is-closed .keeps { gap: 10px; }
+  .tail { display: flex; flex-direction: column; justify-content: flex-end; } .tail .line { flex: none; }
+}
+/* Only the tab, from its left edge, so that it can be read. */
+@media (max-width: 640px) { .picture { aspect-ratio: 1.13; } .picture img { width: 230%; max-width: none; margin: -6.6% 0 0 -54.6%; } }
+@media (max-width: 860px) {
+  /* Each line of the title keeps to one line. */
+  h1 { font-size: min(3.4rem, (100vw - 32px) / 9.1); } :lang(ko) h1 { font-size: min(3rem, (100vw - 32px) / 10.1); }
+}
+@media (max-width: 560px) {
+  :root { --space: 72px; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
+  /* The button stands beside the name of the step, and the command has the whole width. */
+  .step { display: flex; align-items: center; min-height: 44px; } .code { position: relative; } .code .button { position: absolute; right: 0; bottom: calc(100% + 8px); margin: 0; }
+  .code pre { padding: 16px; font-size: 13px; }
+}
+/* For fingers */
+@media (pointer: coarse) {
+  .button.small, .pick button { height: 44px; } .top nav :is(a, button) { padding-block: 12px; } .top nav .theme { width: 44px; height: 44px; }
+  .actions a:not(.button), .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
+}
+@media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .logo img { width: 118px; height: auto; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }

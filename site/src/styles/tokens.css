@@ -1,0 +1,53 @@
+/* The colors of the window: crates/kw-gui/src/theme.rs, Palette::light and Palette::dark.
+   --signal only means "this needs you". It is never used for buttons, links, or decoration. */
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --sunken: #ebe6db;
+  --ground: #fbf9f4;
+  --panel: #f4f0e8;
+  --hover: #e1dbcd;
+  --selected: #d8d0bf;
+  --line: #d6cfbf;
+  --text: #23201b;
+  --dim: #474239;
+  --faint: #585247;
+  --signal: #943700;
+  --waiting: #edd9c4;
+  --danger: #a0201b;
+  --added: #4c6b1f;
+  --added-ground: #e9f0dc;
+  --added-word: #cbdeb1;
+  --removed: #9c3a24;
+  --removed-ground: #f7e5dd;
+  --removed-word: #eec5b7;
+  --water: #171614;
+  --font: "Hanken Grotesk Variable", "Pretendard Variable", sans-serif;
+  --mono: "JetBrains Mono Variable", "Pretendard Variable", ui-monospace, monospace;
+  --out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root[data-theme="dark"],
+.deep {
+  color-scheme: dark;
+  --sunken: #0f0e0d;
+  --ground: #171614;
+  --panel: #1f1d1a;
+  --hover: #292622;
+  --selected: #34302a;
+  --line: #36322c;
+  --text: #eae5db;
+  --dim: #bdb6a9;
+  --faint: #a0998c;
+  --signal: #ff7a1a;
+  --waiting: #27190e;
+  --danger: #f0756b;
+  --added: #93b37c;
+  --added-ground: #1f2a1c;
+  --added-word: #364d2d;
+  --removed: #cf8476;
+  --removed-ground: #2f1e1a;
+  --removed-word: #58332b;
+}
+:root[data-theme="dark"] {
+  --water: #0f0e0d;
+}
