@@ -1,0 +1,222 @@
+---
+import "../styles/fonts.css";
+import "../styles/tokens.css";
+import "../styles/landing.css";
+import Feature from "./Feature.astro";
+import Icon from "./Icon.astro";
+import Order from "./Order.astro";
+import Proof from "./Proof.astro";
+import Radar from "./Radar.astro";
+import Subfolder from "./Subfolder.astro";
+import Window from "./Window.astro";
+
+interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
+const { lang, other, t } = Astro.props;
+const GITHUB = "https://github.com/devgyurak/killerwhale";
+const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
+const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
+const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
+const systems = [
+  { id: "macos", label: "macOS", first: "xcode-select --install", last: t.macosLast },
+  { id: "linux", label: "Linux", first: "sudo apt-get install build-essential pkg-config \\\n  libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers", last: t.linuxLast },
+];
+const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd killerwhale &&\n  scripts/setup_zig.sh &&\n  python3 scripts/package.py";
+---
+<!doctype html>
+<html lang={lang} data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{t.title}</title>
+    <meta name="description" content={t.lead} />
+    <link rel="icon" href="/repo/web/favicon.svg" type="image/svg+xml" />
+    <script is:inline>
+      // The same key as in the documentation, so that a choice holds for both.
+      const saved = localStorage.getItem("starlight-theme");
+      document.documentElement.dataset.theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    </script>
+  </head>
+  <body>
+    <header class="top wrap">
+      <a class="logo" href={lang === "ko" ? "/ko/" : "/"}>
+        <img class="on-light" src="/repo/logo/horizontal.svg" alt="killerwhale" width="152" height="32" />
+        <img class="on-dark" src="/repo/logo/horizontal-reversed.svg" alt="killerwhale" width="152" height="32" />
+      </a>
+      <nav>
+        <a href="/docs/get-started/">{t.docs}</a>
+        <a href={GITHUB}>GitHub</a>
+        <a href={other.href} hreflang={lang === "ko" ? "en" : "ko"}>{other.label}</a>
+        <button class="theme" data-theme-switch aria-label={t.theme} title={t.theme}>
+          <svg class="on-light" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="3.2" /><path d="M9 1.5v1.6M9 14.9v1.6M1.5 9h1.6M14.9 9h1.6M3.7 3.7l1.1 1.1M13.2 13.2l1.1 1.1M3.7 14.3l1.1-1.1M13.2 4.8l1.1-1.1" /></svg>
+          <svg class="on-dark" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 10.9A6.7 6.7 0 0 1 7.1 2.8a6.7 6.7 0 1 0 8.1 8.1Z" /></svg>
+        </button>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero seven-five wrap">
+        <h1>{t.h1a}<br />{t.h1b}</h1>
+        <div class="intro">
+          <p>{t.lead}</p>
+          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="/docs/get-started/">{t.docsLong}</a></p>
+        </div>
+      </section>
+
+      <section class="stage" data-stage data-say-away={t.away} data-say-back={t.back} data-say-waits={t.waits} data-say-note={t.note} data-say-note-name={t.noteText} data-say-only={t.only}>
+        <svg class="water" aria-hidden="true"><path data-water /><path data-surface /></svg>
+        <div class="hint wrap">
+          <span class="demo">{t.demo}</span>
+          <span data-said role="status"></span>
+          <button class="button small" data-shut>{t.shut}</button>
+        </div>
+        <div class="holder wrap"><Window t={t} /></div>
+        <div class="below deep">
+          <div class="wrap">
+            <div class="depth">
+              <p><strong>{t.daemon}</strong> <span data-here>{t.here}</span><span data-away></span></p>
+              <button class="button small" data-open>{t.open}</button>
+            </div>
+            <div class="keeps">
+              {keeps.map(([id, icon, title, state]) => (
+                <article data-keeps={id} data-state={state}>
+                  <p><span class="mark" /><Icon name={`agents/${icon}`} size={13} /><span>{title}</span><small class="clock"></small></p>
+                  <div class="tail"></div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="deep known">
+        <ul class="names wrap" aria-label={t.agents}>
+          {agents.map(([icon, name]) => <li><Icon name={`agents/${icon}`} size={18} />{name}</li>)}
+        </ul>
+      </section>
+
+      <section class="deep scene clash-scene"><div class="wrap"><Radar t={t} /></div></section>
+
+      <section class="deep deepest"><div class="wrap"><Proof t={t} /></div></section>
+
+      <section class="deep scene rising"><div class="wrap"><Order t={t} /></div></section>
+
+      <div class="edge" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
+
+      <section class="real wrap">
+        <figure>
+          <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
+          <div class="picture">
+            <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+            <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+          </div>
+        </figure>
+        <figure>
+          <figcaption><Feature name={t.linesName} commands={["kw changes", "kw classes"]} /><h2>{t.linesTitle}</h2><p class="text">{t.linesText}</p></figcaption>
+          <div class="pick" role="group" aria-label={t.views}>
+            <button data-show="review" aria-pressed="true">{t.viewLines}</button>
+            <button data-show="classes" aria-pressed="false">{t.viewClasses}</button>
+          </div>
+          <div class="picture either">
+            {[["review", t.linesAlt, 2360, 1440], ["classes", t.classesAlt, 2360, 978]].map(([name, alt, w, h], at) => (
+              <div data-shown={name} class:list={{ "is-away": at !== 0 }}>
+                <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
+                <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
+              </div>
+            ))}
+          </div>
+        </figure>
+      </section>
+
+      <section class="any wrap">
+        <Feature name={t.findName} />
+        <h2>{t.findTitle}</h2>
+        <p class="text">{t.findText}</p>
+        <Subfolder />
+      </section>
+
+      <section class="also five-seven wrap">
+        <h2>{t.alsoTitle}</h2>
+        <dl>{also.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+      </section>
+
+      <section class="start five-seven wrap" id="start">
+        <div>
+          <h2>{t.startTitle}</h2>
+          <p class="text">{t.startText}</p>
+        </div>
+        <div class="setup">
+          <div class="pick" role="group" aria-label={t.system}>
+            {systems.map((system, at) => <button data-system={system.id} aria-pressed={at === 0 ? "true" : "false"}>{system.label}</button>)}
+          </div>
+          {systems.map((system, at) => (
+            <div data-for-system={system.id} hidden={at !== 0}>
+              {[[t.tools, system.first], [t.build, build]].map(([what, code]) => (
+                <>
+                  <p class="step">{what}</p>
+                  <div class="code"><pre><code>{code}</code></pre><button class="button small quiet" data-copy data-done={t.copied} aria-label={`${t.copy}: ${what}`}>{t.copy}</button></div>
+                </>
+              ))}
+              <p class="text">{system.last}</p>
+            </div>
+          ))}
+          <span class="unseen" role="status" data-copied></span>
+        </div>
+      </section>
+    </main>
+
+    <div class="edge last-dive" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
+    <footer class="deep">
+      <div class="wrap">
+        <div class="last"><div><img src="/repo/logo/horizontal-reversed.svg" alt="killerwhale" width="200" height="42" loading="lazy" /><p>{t.foot}</p></div><nav><a href="/docs/get-started/">{t.docs}</a><a href={GITHUB}>GitHub</a><a href={`${GITHUB}/blob/develop/LICENSE`}>MIT</a></nav></div>
+      </div>
+    </footer>
+    <script type="application/json" data-words set:html={JSON.stringify(t).replaceAll("<", "\\u003c")} />
+    <script>
+      import "../scripts/window";
+      import "../scripts/water";
+      import "../scripts/radar";
+      import "../scripts/proof";
+      import "../scripts/order";
+      const views = [...document.querySelectorAll<HTMLElement>("[data-show]")];
+      for (const button of views) {
+        button.addEventListener("click", () => {
+          for (const other of views) other.setAttribute("aria-pressed", String(other === button));
+          for (const view of document.querySelectorAll<HTMLElement>("[data-shown]")) view.classList.toggle("is-away", view.dataset.shown !== button.dataset.show);
+        });
+      }
+      const root = document.documentElement;
+      const theme = document.querySelector("[data-theme-switch]")!;
+      const tell = () => theme.setAttribute("aria-pressed", String(root.dataset.theme === "dark"));
+      tell();
+      theme.addEventListener("click", () => {
+        root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+        tell();
+        localStorage.setItem("starlight-theme", root.dataset.theme);
+      });
+      const systems = [...document.querySelectorAll<HTMLElement>("[data-system]")];
+      const pick = (id: string) => {
+        for (const button of systems) button.setAttribute("aria-pressed", String(button.dataset.system === id));
+        for (const part of document.querySelectorAll<HTMLElement>("[data-for-system]")) part.hidden = part.dataset.forSystem !== id;
+      };
+      for (const button of systems) button.addEventListener("click", () => pick(button.dataset.system!));
+      if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) pick("linux");
+      for (const button of document.querySelectorAll<HTMLElement>("[data-copy]")) {
+        const label = button.textContent;
+        button.addEventListener("click", async () => {
+          const code = button.parentElement!.querySelector("code")!;
+          try {
+            await navigator.clipboard.writeText(code.textContent!);
+          } catch {
+            // Not allowed here. Selected, it takes one more key.
+            return getSelection()!.selectAllChildren(code);
+          }
+          button.textContent = button.dataset.done!;
+          const said = document.querySelector("[data-copied]")!;
+          said.textContent = button.dataset.done!;
+          setTimeout(() => (button.textContent = label), 1600);
+          setTimeout(() => (said.textContent = ""), 1600);
+        });
+      }
+    </script>
+  </body>
+</html>

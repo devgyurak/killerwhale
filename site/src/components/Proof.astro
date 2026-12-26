@@ -1,0 +1,68 @@
+---
+// An agent says that the tests pass. src/scripts/proof.ts checks that, step by step, in the order of `judged` (crates/kw-core/src/evidence.rs).
+import Feature from "./Feature.astro";
+import Icon from "./Icon.astro";
+const { t } = Astro.props as { t: Record<string, string> };
+const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
+---
+<div class="proof" data-proof data-tone="plain">
+  <Feature name={t.checkName} commands={["kw check run --swap"]} />
+  <p class="says"><Icon name="agents/claude" size={18} />Claude Code</p>
+  <h2 class="claim"><span data-claim>{t.claim1}</span></h2>
+  <p class="verdict" data-verdict role="status">{t.verdict0}</p>
+
+  <div class="bench five-seven">
+    <div class="test"><p>login.test.ts</p><code data-test></code></div>
+    <div>
+      <div class="runs">
+        {runs.map(([id, label]) => <div class="run" data-run={id}><span class="end"></span><p>{label}</p><small></small></div>)}
+      </div>
+      <p class="card" data-card>not checked</p>
+    </div>
+  </div>
+
+  <div class="next seven-five">
+    <p data-why>{t.why1}</p>
+    <button class="button" data-go>{t.go1}</button>
+  </div>
+</div>
+<style>
+  p { margin: 0; }
+  .says { margin-top: 36px; display: flex; align-items: center; gap: 10px; color: var(--dim); font: 500 17px/1 var(--font); margin-bottom: 20px; }
+  .claim, .verdict { font-size: clamp(2.7rem, 7.6vw, 6.6rem); font-weight: 680; letter-spacing: -0.045em; line-height: 1.06; text-wrap: balance; }
+  :global(:lang(ko)) .claim, :global(:lang(ko)) .verdict { font-size: clamp(2.1rem, 6vw, 5.2rem); line-height: 1.2; }
+  .claim span { background: linear-gradient(currentColor, currentColor) no-repeat 0 56% / 0 0.055em; transition: background-size 600ms var(--out), color 400ms; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  [data-tone="bad"] .claim span, [data-tone="stale"] .claim span { background-size: 100% 0.055em; color: var(--faint); }
+  /* A question until something has been run. */
+  .verdict { color: var(--faint); transition: color 400ms; } :is([data-tone="good"], [data-tone="stale"]) .verdict { color: var(--text); }
+  [data-tone="bad"] .verdict { color: var(--danger); }
+
+  .bench { row-gap: 24px; margin-top: 48px; align-items: start; }
+  .test p { font: 13px/1 var(--mono); color: var(--faint); margin-bottom: 12px; }
+  .test code { display: block; font: 14px/1.7 var(--mono); font-variant-ligatures: none; white-space: pre-wrap; }
+  .test code :global(mark) { color: inherit; background: var(--added-word); border-radius: 2px; }
+  .runs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+  .run { border-top: 1px solid var(--line); padding-top: 14px; color: var(--faint); transition: color 200ms; position: relative; }
+  .run p { font-size: 15px; line-height: 1.4; } .run small { font: 13px/1.6 var(--mono); display: block; min-height: 1.6em; }
+  .run::before { content: ""; position: absolute; top: -1px; left: 0; height: 1px; width: 0; background: var(--text); }
+  .run[data-end="running"]::before { width: 100%; transition: width var(--takes, 1s) linear; }
+  .run[data-end]:not([data-end=""]) { color: var(--text); }
+  .end { display: block; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--faint); margin-bottom: 12px; }
+  .run[data-end="running"] .end { border-color: var(--text); background: radial-gradient(circle, var(--text) 3px, transparent 3.5px); }
+  .run[data-end="passed"] .end { background: var(--text); border-color: var(--text); }
+  .run[data-end="failed"] .end { border: 0; border-radius: 0; background: linear-gradient(45deg, transparent 43%, currentColor 43% 57%, transparent 57%), linear-gradient(-45deg, transparent 43%, currentColor 43% 57%, transparent 57%); }
+  .run[data-is="wrong"] { color: var(--danger) !important; }
+  .card { margin-top: 16px; font: 13px/1.6 var(--mono); color: var(--dim); white-space: pre-line; min-height: 4.8em; }
+
+  .next { row-gap: 24px; align-items: center; justify-items: start; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 24px; min-height: 106px; }
+  .next p { color: var(--dim); max-width: 62ch; text-wrap: pretty; }
+  @media (max-width: 560px) {
+    /* Every claim and verdict has one line, and the text below room for its longest, so that the button stays where it is. */
+    .claim, .verdict { font-size: calc((100vw - 32px) / 10.8); }
+    :global(:lang(ko)) .claim, :global(:lang(ko)) .verdict { font-size: calc((100vw - 32px) / 11.6); }
+    .says { margin-top: 24px; margin-bottom: 14px; } .bench { margin-top: 28px; } .test code { font-size: 12px; }
+    .runs { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .run { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0; } .end { flex: none; margin: 0; } .run small { margin-left: auto; min-height: 0; }
+    .card { margin-top: 12px; min-height: 6.4em; } .next { margin-top: 8px; row-gap: 20px; } .next p { min-height: 5lh; } :global(:lang(ko)) .next p { min-height: 4lh; }
+  }
+</style>
