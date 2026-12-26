@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use html5ever::serialize::{SerializeOpts, TraversalScope, serialize};
 use html5ever::tendril::TendrilSink;
@@ -19,6 +20,8 @@ use super::{Obstacle, Places, examine};
 const FOLD: &str = "<div data-fold=";
 /// What stands in the summary when nobody has written one.
 const DETAILS: &str = "Details";
+/// Of the lines that parts get for the names in them, in all of a text.
+const MOST_GIVEN: usize = 1024 * 1024;
 /// A letter without a width.
 const NOTHING: &str = "\u{200b}";
 /// Tables with more cells are left to the parser of the window.
@@ -101,6 +104,8 @@ struct Tag<'a> {
 #[derive(Debug, Clone)]
 struct Piece {
     place: Range<usize>,
+    /// The quote or the item of a list it is in. Whatever begins there ends with it.
+    within: Range<usize>,
     is_in_line: bool,
 }
 
@@ -137,22 +142,27 @@ fn attribute<'a>(attributes: &'a str, wanted: &str) -> Option<&'a str> {
     }
 }
 
-/// Where a tag ends that begins here. A sign in quotes does not end it.
+/// Where a tag ends that begins here. A sign in quotes does not end it, and only a value can be in quotes.
 fn end_of_tag(text: &str) -> Option<usize> {
     let mut quote = None;
+    let mut before = b' ';
     for (at, byte) in text.bytes().enumerate() {
         match (quote, byte) {
             (Some(open), byte) if open == byte => quote = None,
-            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'"' | b'\'') if before == b'=' => quote = Some(byte),
             (None, b'>') => return Some(at + 1),
             _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            before = byte;
         }
     }
     None
 }
 
-/// The tags in a piece of HTML, without comments.
-fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<Tag<'a>>) {
+/// The tags in a piece of HTML, without comments. Says until where it could be read: a tag without an end takes
+/// everything behind it.
+fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<Tag<'a>>) -> usize {
     let mut at = place.start;
     while let Some(next) = text[at..place.end].find('<') {
         let start = at + next;
@@ -163,11 +173,14 @@ fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<
         }
         let (is_end, inner) = rest[1..].strip_prefix('/').map_or((false, &rest[1..]), |inner| (true, inner));
         let length = inner.bytes().take_while(u8::is_ascii_alphanumeric).count();
-        let is_tag = inner.starts_with(|first: char| first.is_ascii_alphabetic());
-        let Some(end) = end_of_tag(rest).filter(|_| is_tag) else {
-            at = start + 1;
+        if !inner.starts_with(|first: char| first.is_ascii_alphabetic()) {
+            // These are comments as well.
+            let is_comment = is_end || inner.starts_with(['?', '!']);
+            let end = if is_comment { rest.find('>').map_or(rest.len(), |end| end + 1) } else { 1 };
+            at = start + end;
             continue;
-        };
+        }
+        let Some(end) = end_of_tag(rest) else { return start };
         let own = start + usize::from(is_end) + 1 + length;
         tags.push(Tag {
             place: start..start + end,
@@ -178,6 +191,13 @@ fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<
         });
         at = start + end;
     }
+    place.end
+}
+
+/// What the work gives, unless it ends in a panic. The library that reads Markdown does that with a few texts.
+fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
+    // Nothing that it has changed is used afterwards.
+    catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
 /// Another text for a part of the text.
@@ -204,6 +224,15 @@ struct Writer<'a> {
     /// Addresses that stand apart from what uses them, and the names under which pictures use them.
     addresses: HashMap<String, String>,
     used: BTreeSet<String>,
+    /// The lines with these addresses, and where a name stands that is in one of them.
+    lines: HashMap<String, &'a str>,
+    references: Vec<(usize, String)>,
+    /// Where something stands that belongs to the whole text: such a line, or a footnote.
+    shared: Vec<usize>,
+    /// Letters that have been given to parts for the names in them.
+    given: usize,
+    /// The words of an address that is a link by itself.
+    is_address: bool,
 }
 
 fn is_web(address: &str) -> bool {
@@ -236,6 +265,11 @@ impl<'a> Writer<'a> {
             web: BTreeSet::new(),
             addresses: HashMap::new(),
             used: BTreeSet::new(),
+            lines: HashMap::new(),
+            references: Vec::new(),
+            shared: Vec::new(),
+            given: 0,
+            is_address: false,
         }
     }
 
@@ -245,16 +279,21 @@ impl<'a> Writer<'a> {
         address.ends_with(own)
     }
 
-    fn collect(&mut self, node: &Node, is_in_line: bool) {
+    fn collect(&mut self, node: &Node, is_in_line: bool, within: &Range<usize>) {
         let place = node.position().map(|position| position.start.offset..position.end.offset);
         let place = place.filter(|place| self.text.get(place.clone()).is_some());
+        let own = matches!(node, Node::Blockquote(_) | Node::ListItem(_) | Node::FootnoteDefinition(_));
+        let within = &place.clone().filter(|_| own).unwrap_or_else(|| within.clone());
+        // `<https://a.b/:x:>` leads to what is written, and so does the address without the signs.
+        let is_address =
+            matches!((node, &place), (Node::Link(_), Some(place)) if !self.text[place.clone()].starts_with('['));
         match (node, place) {
             (Node::Html(_), Some(place)) => {
                 let piece = self.pieces.len();
                 let first = self.tags.len();
-                tags_in(self.text, place.clone(), piece, &mut self.tags);
-                self.name_emoji_between(first, place.clone());
-                self.pieces.push(Piece { place, is_in_line });
+                let end = tags_in(self.text, place.clone(), piece, &mut self.tags);
+                self.name_emoji_between(first, place.start..end);
+                self.pieces.push(Piece { place, within: within.clone(), is_in_line });
             }
             (Node::Image(image), Some(place)) => {
                 if self.is_for_others(&image.url) {
@@ -263,20 +302,28 @@ impl<'a> Writer<'a> {
                     self.web.insert(image.url.clone());
                 }
             }
-            (Node::Definition(definition), _) => {
+            (Node::Definition(definition), Some(place)) => {
                 self.addresses.entry(definition.identifier.clone()).or_insert_with(|| definition.url.clone());
+                self.shared.push(place.start);
+                self.lines.entry(definition.identifier.clone()).or_insert(&self.text[place]);
             }
-            (Node::ImageReference(image), _) => {
+            (Node::ImageReference(image), Some(place)) => {
                 self.used.insert(image.identifier.clone());
+                self.references.push((place.start, image.identifier.clone()));
             }
-            (Node::Text(_), Some(place)) => self.name_emoji(place),
+            (Node::LinkReference(link), Some(place)) => self.references.push((place.start, link.identifier.clone())),
+            (Node::FootnoteReference(_) | Node::FootnoteDefinition(_), Some(place)) => self.shared.push(place.start),
+            (Node::Text(_), Some(place)) if !self.is_address => self.name_emoji(place),
             _ => {}
         }
         // A tag over several lines is a paragraph, but nothing stands beside it.
         let is_alone = matches!(node.children().map(Vec::as_slice), Some([Node::Html(_)]));
         let is_line = matches!(node, Node::Heading(_) | Node::TableCell(_));
         let is_in_line = is_in_line || is_line || (matches!(node, Node::Paragraph(_)) && !is_alone);
-        node.children().into_iter().flatten().for_each(|child| self.collect(child, is_in_line));
+        let before = self.is_address;
+        self.is_address |= is_address;
+        node.children().into_iter().flatten().for_each(|child| self.collect(child, is_in_line, within));
+        self.is_address = before;
     }
 
     /// The same between the tags of some HTML, unless there is code in it.
@@ -308,6 +355,7 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Which tag ends which one. A quote and an item of a list end what has begun in them.
     fn pair(&mut self) {
         let mut open: HashMap<&str, Vec<usize>> = HashMap::new();
         self.ends = vec![None; self.tags.len()];
@@ -315,15 +363,20 @@ impl<'a> Writer<'a> {
             let own = open.entry(&tag.name).or_default();
             if !tag.is_end {
                 own.push(at);
-            } else if let Some(start) = own.pop() {
-                self.ends[start] = Some(at);
+                continue;
+            }
+            while let Some(start) = own.pop() {
+                if self.pieces[self.tags[start].piece].within.contains(&tag.place.start) {
+                    self.ends[start] = Some(at);
+                    break;
+                }
             }
         }
     }
 
     /// Whether a picture stands beside something else in a block of HTML. There it would be a line of its own.
     fn is_beside(&self, place: &Range<usize>, piece: usize) -> bool {
-        let Piece { place: whole, is_in_line } = &self.pieces[piece];
+        let Piece { place: whole, is_in_line, .. } = &self.pieces[piece];
         !is_in_line && self.text[whole.clone()].trim().len() > place.len()
     }
 
@@ -363,6 +416,20 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Whether nothing but pictures stands between two tags. Anything else is shown on GitHub and must not get lost.
+    fn is_choice(&self, start: usize, end: usize) -> bool {
+        let piece = self.tags[start].piece;
+        let tags = &self.tags[start..=end];
+        let is_blank = |pair: &[Tag]| {
+            let between = &self.text[pair[0].place.end..pair[1].place.start];
+            self.blanks(between, piece) == between.len()
+        };
+        let pictures = tags.iter().filter(|tag| tag.name == "img").count();
+        tags[1..tags.len() - 1].iter().all(|tag| matches!(tag.name.as_str(), "source" | "img"))
+            && pictures == 1
+            && tags.windows(2).all(is_blank)
+    }
+
     /// One picture out of those for light and dark pages.
     fn choose(&mut self, start: usize, end: usize) {
         let scheme = if self.look.is_dark { "dark" } else { "light" };
@@ -386,9 +453,10 @@ impl<'a> Writer<'a> {
         let is_near = |next: &&Tag| self.text[tag.place.end..next.place.start].trim().is_empty();
         // In a link it would be underlined.
         let at = next.filter(is_near).unwrap_or(tag).place.end;
-        let Piece { place, is_in_line } = &self.pieces[tag.piece];
+        let Piece { place, is_in_line, .. } = &self.pieces[tag.piece];
         let after = self.text.get(at..place.end).unwrap_or_default();
-        let is_followed = after.contains("<img") || after.contains("<picture");
+        let mut others = self.tags[last + 1..].iter().take_while(|other| other.piece == tag.piece);
+        let is_followed = others.any(|other| !other.is_end && matches!(other.name.as_str(), "img" | "picture"));
         if !is_in_line && is_followed && after.starts_with(char::is_whitespace) {
             self.small.push(Edit { place: at..at, text: NOTHING.to_owned() });
         }
@@ -401,7 +469,7 @@ impl<'a> Writer<'a> {
             let tag = self.tags[at].clone();
             match (tag.name.as_str(), tag.is_end) {
                 ("picture", false) => {
-                    if let Some(end) = self.ends[at] {
+                    if let Some(end) = self.ends[at].filter(|end| self.is_choice(at, *end)) {
                         self.choose(at, end);
                         self.part(end);
                         at = end;
@@ -420,14 +488,16 @@ impl<'a> Writer<'a> {
 
     /// What each line of a block begins with, such as the sign of a quote or the indentation of an item.
     fn margin(&self, piece: usize) -> String {
-        let Piece { place, is_in_line } = &self.pieces[piece];
+        let Piece { place, is_in_line, .. } = &self.pieces[piece];
         let line = self.text[..place.start].rfind('\n').map_or(0, |end| end + 1);
         let before = self.text[line..place.start].chars();
         let is_sign = |letter: &char| *letter == '>' || letter.is_whitespace();
-        before
-            .take_while(|letter| !is_in_line || is_sign(letter))
-            .map(|own| if own == '>' { '>' } else { ' ' })
-            .collect()
+        before.take_while(|letter| !is_in_line || is_sign(letter)).fold(String::new(), |margin, own| match own {
+            '>' => margin + ">",
+            // Up to the next column that four goes into.
+            '\t' => format!("{margin}{}", " ".repeat(4 - margin.len() % 4)),
+            _ => margin + " ",
+        })
     }
 
     /// Ends the block of HTML that is in front, unless nothing is.
@@ -476,6 +546,29 @@ impl<'a> Writer<'a> {
         text + &self.text[at..place.end]
     }
 
+    /// The lines that say where the names in a part lead to. None when the part cannot stand alone, because the rest of
+    /// the text needs something in it, or when it would take too much.
+    fn names_in(&mut self, place: &Range<usize>) -> Option<String> {
+        let first = self.shared.partition_point(|at| *at < place.start);
+        if self.shared.get(first).is_some_and(|at| *at < place.end) {
+            return None;
+        }
+        let first = self.references.partition_point(|(at, _)| *at < place.start);
+        let own = self.references[first..].iter().take_while(|(at, _)| *at < place.end);
+        let names: BTreeSet<&str> = own.map(|(_, name)| name.as_str()).collect();
+        let mut text = String::new();
+        for line in names.into_iter().filter_map(|name| self.lines.get(name)) {
+            self.given += line.len();
+            // Over several lines it has the signs of its quote in it.
+            if line.contains('\n') || self.given > MOST_GIVEN {
+                return None;
+            }
+            text.push_str("\n\n");
+            text.push_str(line);
+        }
+        Some(text)
+    }
+
     /// HTML with Markdown in it as one block of HTML.
     fn hold(&mut self, start: usize, end: usize) {
         let (first, last) = (self.tags[start].clone(), self.tags[end].clone());
@@ -491,8 +584,11 @@ impl<'a> Writer<'a> {
         } else {
             let parse = ParseOptions::gfm();
             let compile = CompileOptions { allow_dangerous_html: true, ..CompileOptions::gfm() };
+            let Some(names) = self.names_in(&(first.place.start..last.place.end)) else { return };
+            let own = own + &names;
             // Only MDX can be wrong.
-            let Ok(html) = to_html_with_options(&own, &Options { parse, compile }) else { return };
+            let html = attempt(|| to_html_with_options(&own, &Options { parse, compile }));
+            let Some(Ok(html)) = html else { return };
             // An empty line would end the block, also in the middle of some code.
             let lines = html.trim().lines().map(|line| if line.trim().is_empty() { "<!-- -->" } else { line });
             lines.collect::<Vec<_>>().join("\n")
@@ -633,7 +729,9 @@ pub fn show(text: &str, look: &Look) -> Result<Shown, Obstacle> {
     let (root, places) = examine(text)?;
     let Some(root) = root else { return Ok(Shown { text: text.to_owned(), places, ..Shown::default() }) };
     let mut writer = Writer::new(text, look);
-    writer.collect(&root, false);
+    writer.collect(&root, false, &(0..text.len()));
+    writer.references.sort_unstable();
+    writer.shared.sort_unstable();
     writer.pair();
     writer.pictures();
     writer.small.sort_by_key(|edit| edit.place.start);
@@ -642,10 +740,10 @@ pub fn show(text: &str, look: &Look) -> Result<Shown, Obstacle> {
     if shown.text == text {
         return Ok(shown);
     }
-    match examine(&shown.text) {
-        Ok(_) => Ok(shown),
+    match attempt(|| examine(&shown.text)) {
+        Some(Ok(_)) => Ok(shown),
         // What has been read is no worse than before.
-        Err(_) => Ok(Shown { text: text.to_owned(), places: shown.places, web: shown.web, ..Shown::default() }),
+        _ => Ok(Shown { text: text.to_owned(), places: shown.places, web: shown.web, ..Shown::default() }),
     }
 }
 
@@ -797,6 +895,17 @@ fn give_shares(widths: &mut [usize], shares: &[Option<f32>]) {
     }
 }
 
+/// Whether every word is in a cell. A browser shows the others above the table.
+fn has_only_cells(node: &Handle) -> bool {
+    let is_right = |child: &Handle| match (&child.data, name_of(child)) {
+        (NodeData::Text { contents }, _) => contents.borrow().trim().is_empty(),
+        (_, Some("td" | "th" | "colgroup")) => true,
+        (_, Some("html" | "head" | "body" | "table" | "thead" | "tbody" | "tfoot" | "tr")) => has_only_cells(child),
+        (_, name) => name.is_none(),
+    };
+    node.children.borrow().iter().all(is_right)
+}
+
 /// Reads a block of HTML that is a table and nothing else.
 pub fn table(html: &str) -> Option<Table> {
     let html = html.trim();
@@ -807,9 +916,7 @@ pub fn table(html: &str) -> Option<Table> {
     let mut tables = Vec::new();
     below(&dom.document, "table", &mut tables);
     let [own] = tables.as_slice() else { return None };
-    let mut captions = Vec::new();
-    below(own, "caption", &mut captions);
-    if !captions.is_empty() {
+    if !has_only_cells(&dom.document) {
         return None;
     }
     let mut lines = Vec::new();
@@ -1112,6 +1219,8 @@ mod tests {
     #[case::more_behind_it("<table><tr><td>a</td></tr></table><p>b</p>")]
     #[case::two("<table><tr><td>a</td></tr></table><table><tr><td>a</td></tr></table>")]
     #[case::with_a_title("<table><caption>T</caption><tr><td>a</td></tr></table>")]
+    #[case::words_outside_of_cells("<table>a<tr><td>b</td></tr></table>")]
+    #[case::paragraph_outside_of_cells("<table><tr><td>b</td></tr><p>a</p></table>")]
     #[case::too_wide("<table><tr><td colspan=\"401\">a</td><td>b</td></tr></table>")]
     #[case::empty("<table></table>")]
     fn given_html_that_is_more_or_less_than_a_table_when_reading_it_then_it_is_left_to_others(#[case] html: &str) {
@@ -1176,6 +1285,81 @@ mod tests {
 
         // Then
         assert_eq!(table.widths, expected);
+    }
+
+    /// Whatever GitHub shows is there. Each of these had lost or changed something.
+    #[rstest]
+    #[case::picture_with_a_chapter_in_it(
+        "a <picture> and\n\n# Chapter\n\n<img src=\"x.png\">\n\n</picture>\n\nEnd",
+        "a <picture> and\n\n# Chapter\n\n<img src=\"x.png\">\n\n</picture>\n\nEnd"
+    )]
+    #[case::address_with_a_name(
+        "https://e.com/a:x:b and <https://e.com/:100:/y>",
+        "https://e.com/a:x:b and <https://e.com/:100:/y>"
+    )]
+    #[case::name_in_a_link("[:x:](https://e.com/:x:)", "[\u{274c}](https://e.com/:x:)")]
+    #[case::sign_in_an_address(
+        "<p><a href=https://e.com/it's/:x:/>a</a></p>",
+        "<p><a href=https://e.com/it's/:x:/>a</a></p>"
+    )]
+    #[case::part_that_ends_with_its_quote(
+        "> <details><summary>A</summary>\n> b\n\nOutside\n\n</details>",
+        "> <details><summary>A</summary>\n> b\n\nOutside\n\n</details>"
+    )]
+    #[case::part_that_ends_with_its_item(
+        "- <details><summary>A</summary>\n\n  b\n\nOutside\n\n</details>",
+        "- <details><summary>A</summary>\n\n  b\n\nOutside\n\n</details>"
+    )]
+    #[case::tags_in_comments("<?x <details> ?>\n\na\n\n<!X </details> >", "<?x <details> ?>\n\na\n\n<!X </details> >")]
+    #[case::name_from_the_end_of_the_text(
+        "<table><tr><td>\n\n[docs][url]\n\n</td></tr></table>\n\n[url]: https://e.com",
+        "<table><tr><td>\n<p><a href=\"https://e.com\">docs</a></p>\n</td></tr></table>\n\n[url]: https://e.com"
+    )]
+    #[case::name_for_the_rest_of_the_text(
+        "<table><tr><td>\n\n[url]: https://e.com\n\n</td></tr></table>\n\n[docs][url]",
+        "<table><tr><td>\n\n[url]: https://e.com\n\n</td></tr></table>\n\n[docs][url]"
+    )]
+    #[case::text_that_ends_the_library("---\n<hr>> -->", "---\n<hr>> -->")]
+    #[case::item_with_a_tab(
+        "-\t<img src=\"a.png\">\n\t<b>b</b>",
+        "-\t<span>\n    <img src=\"a.png\"></span>\n\t<b>b</b>"
+    )]
+    fn given_text_that_looks_like_something_else_when_showing_it_then_nothing_is_lost(
+        #[case] text: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let written = text;
+
+        // When
+        let shown = shown(written).text;
+
+        // Then
+        assert_eq!(shown, expected);
+    }
+
+    /// Each of these looked for its end in all of the rest.
+    #[rstest]
+    #[case::tags("<pre\n", "<a ", 8, "\"</pre>")]
+    #[case::values("<pre\n", "<a b=\"", 4, "</pre>")]
+    #[case::pictures("<pre>", "<IMG>", 3, "</pre>")]
+    fn given_many_tags_without_an_end_when_showing_a_text_then_it_does_not_take_long(
+        #[case] start: &str,
+        #[case] tag: &str,
+        #[case] times: usize,
+        #[case] end: &str,
+    ) {
+        // Given
+        let tags = format!("{}\n\n", tag.repeat(5_000)).repeat(times);
+        let text = format!("{start}{tags}{end}\n\n").repeat(8);
+
+        // When
+        let begin = std::time::Instant::now();
+        let is_there = show(&text, &Look::default()).is_ok();
+
+        // Then
+        assert!(is_there);
+        assert!(begin.elapsed() < std::time::Duration::from_secs(20), "{:?}", begin.elapsed());
     }
 
     #[test]
