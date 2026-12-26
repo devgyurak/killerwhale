@@ -15,6 +15,7 @@ import os
 import platform
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -84,8 +85,13 @@ def build() -> None:
     folders = {Path.home(): "home", cargo: "cargo", ROOT: "killerwhale"}
     own = os.environ.get("RUSTFLAGS", "").split()
     flags = [*own, *(f"--remap-path-prefix={folder}={name}" for folder, name in folders.items())]
+    # Libraries in C put it into the messages of their assertions.
+    renamed = shlex.join(f"-ffile-prefix-map={folder}={name}" for folder, name in folders.items())
+    in_c = {name: f"{os.environ.get(name, '')} {renamed}".strip() for name in ("CFLAGS", "CXXFLAGS")}
     packages = [part for name in ("kw", "kw-gui") for part in ("-p", name)]
     settings = {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "MACOSX_DEPLOYMENT_TARGET": OLDEST_MACOS}
+    # A folder can have a space in its name.
+    settings |= in_c | {"CC_SHELL_ESCAPED_FLAGS": "1"}
     run("cargo", "build", "--release", "--locked", *packages, **settings)
 
 

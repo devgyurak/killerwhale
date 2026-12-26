@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -98,6 +99,22 @@ class PackageTest(unittest.TestCase):
             f"{contents}/Resources/killerwhale.icns": "0o644",
         }
         self.assertEqual(modes, expected)
+
+    def test_given_home_folder_with_a_space_when_building_then_no_compiler_is_to_keep_its_name(self) -> None:
+        # Given
+        environment = {"HOME": "/home/a b", "CARGO_HOME": "/home/a b/.cargo", "CFLAGS": "-g0"}
+
+        # When
+        with patch.dict(package.os.environ, environment), patch.object(package, "run") as run:
+            package.build()
+
+        # Then
+        told = run.call_args.kwargs
+        in_c = ["-ffile-prefix-map=/home/a b=home", "-ffile-prefix-map=/home/a b/.cargo=cargo"]
+        self.assertIn("--remap-path-prefix=/home/a b=home", told["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"))
+        self.assertEqual(shlex.split(told["CFLAGS"])[:3], ["-g0", *in_c])
+        self.assertEqual(shlex.split(told["CXXFLAGS"])[:2], in_c)
+        self.assertEqual(told["CC_SHELL_ESCAPED_FLAGS"], "1")
 
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given
