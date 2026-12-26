@@ -69,7 +69,7 @@ In short:
 - **HTML as on GitHub.** The library draws HTML, but nothing that begins in one block and ends in another one. So the text is prepared first, and what needs no change stays as it is: <!-- sync: crates/kw-core/src/markdown/github.rs::show -->
   - `<details>` opens and closes with a click on its summary. A link to a heading in a closed one opens it. Footnotes and addresses of links that have one line stay in the text when they are in a closed one, because the rest of it may name them. <!-- sync: crates/kw-core/src/markdown/github.rs::Fold -->
   - `<picture>`, `#gh-dark-mode-only`, and `#gh-light-mode-only` show the picture for a light or a dark window.
-  - Tables, lists, and quotes in HTML may have Markdown and empty lines in them.
+  - Tables, lists, and quotes in HTML may have Markdown and empty lines in them. With a line of text right behind them, or an empty line in a comment, they are left to the library, which shows all of the text.
   - Tables in HTML have cells over several columns and rows, each on its side. Those with more than 400 cells, a title, or words outside of their cells are drawn by the library, without that. <!-- sync: crates/kw-core/src/markdown/github.rs::table -->
   - Columns and pictures with a width such as `50%` get this part of the table or of the text. <!-- sync: crates/kw-core/src/markdown/github.rs::COLUMN=820.0 -->
   - Pictures beside each other, such as badges, stay in one line with a gap between them.
