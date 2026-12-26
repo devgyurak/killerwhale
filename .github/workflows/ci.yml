@@ -65,6 +65,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers fonts-dejavu-core
       - run: scripts/setup_zig.sh
+      # A release is built on a tag, which the build of Ghostty must not take for its own.
+      - run: git tag v0.0.0-ci
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Everything that fails is told at once.

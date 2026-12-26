@@ -84,7 +84,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 
 Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.
 
-`libghostty-vt` is built from source with Zig. `scripts/setup_zig.sh` downloads the pinned version, checks its hash, and links it at `.tools/zig`. Run it once per checkout.
+`libghostty-vt` is built from source with Zig. `scripts/setup_zig.sh` downloads the pinned version, checks its hash, and links it at `.tools/zig`. Run it once per checkout. Git is kept from finding our repository while the library is built (`.cargo/config.toml`), because the library would take a tag of ours for its own and stop.
 
 ```toml
 # Cargo.toml
