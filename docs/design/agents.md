@@ -70,7 +70,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 ### What nobody has told
 
 - What nobody has told us is shown as unknown, never as idle.
-- Not every end is reported, so a question also ends when the title shows work again or when the user pressed Escape or Ctrl-C and nothing followed, and work ends when the title rests.
+- Not every end is reported, so a question also ends when the title shows work again or when the user pressed Escape or Ctrl-C and nothing followed, and work ends when the title rests. A key ends nothing for a program that reports through the terminal: it tells every change, so silence means that it goes on, as in Orca. <!-- sync: crates/kw-core/src/agent/status.rs::settle -->
 - Work nobody has reported on for 30 minutes becomes unknown, and so does a question in another application.
 - A question in our terminals stays.
 

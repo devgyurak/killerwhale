@@ -367,7 +367,8 @@ impl Status {
         let long_ago = |at: Millis| now.saturating_sub(at) >= SETTLE;
         let rested = self.title_worked && self.title_rested.is_some_and(long_ago);
         let shows_work = self.title_worked && self.title_rested.is_none();
-        let escaped = self.escaped.is_some_and(long_ago);
+        // A program tells every change through the terminal, and only changes: silence means that it goes on.
+        let escaped = self.source != Source::Program && self.escaped.is_some_and(long_ago);
         if escaped && self.asked.len() > 1 && long_ago(self.updated) {
             // One key closes one dialog, and they are shown in the order in which they were opened.
             self.escaped = None;
@@ -597,6 +598,26 @@ mod tests {
 
         // Then
         assert_eq!((late_frame, status.activity), (Activity::NeedsYou(Need::Permission), Activity::Working));
+    }
+
+    #[rstest]
+    #[case::program_tells_only_changes(Source::Program, Signal::Working, Activity::Working)]
+    #[case::program_that_asks(Source::Program, ASKS, Activity::NeedsYou(Need::Permission))]
+    #[case::hooks_do_not_tell_every_end(Source::Hook, Signal::Working, Activity::Done(Outcome::Interrupted))]
+    fn given_report_when_the_user_presses_escape_and_nothing_follows_then_it_ends_unless_its_end_would_be_told(
+        #[case] source: Source,
+        #[case] signal: Signal,
+        #[case] expected: Activity,
+    ) {
+        // Given
+        let mut status = after(&[(0, source, signal)]);
+
+        // When
+        status.interrupt(9_000);
+        status.settle(12_000, true);
+
+        // Then
+        assert_eq!(status.activity, expected);
     }
 
     #[test]
