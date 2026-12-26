@@ -404,7 +404,7 @@ impl Shell {
             _ => (false, false),
         };
         let picture = match content {
-            Content::File(file) => Some(file_icon(&file.0)),
+            Content::File(file) => Some(file_icon(&file.0, palette.dim)),
             _ => None,
         };
         let has_rung = matches!(content, Content::Terminal(session) if self.rang.contains(session));

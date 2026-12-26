@@ -288,6 +288,28 @@ fn given_folder_with_only_a_folder_in_it_when_it_is_opened_then_the_chain_opens_
     assert_eq!(rows(&desk), expected);
 }
 
+#[test]
+fn given_files_of_languages_with_colors_when_listing_them_then_their_icons_have_none() {
+    // Given
+    let (mut desk, _) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    desk.press("cmd-shift-e", "ctrl-shift-e");
+    desk.press("down", "down");
+    desk.press("right", "right");
+    wait_for_row(&mut desk, "login.rs");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "explorer-icons");
+
+    // Then
+    // Two pixels for each point: the icons of folders, Rust, and Markdown, left of the names.
+    let icons = image::imageops::crop_imm(&picture, 1762, 132, 56, 270).to_image();
+    let is_dark = |color: &&image::Rgba<u8>| color.0[..3].iter().all(|part| *part < 130);
+    let has_color = |color: &&image::Rgba<u8>| color[0].abs_diff(color[2]) > 40 || color[0].abs_diff(color[1]) > 40;
+    assert!(icons.pixels().filter(is_dark).count() > 1000);
+    assert_eq!(icons.pixels().filter(has_color).count(), 0);
+}
+
 /// The last tool above the panel, at the edge of the window.
 const COLLAPSE: (f32, f32) = (1155.0, 49.0);
 

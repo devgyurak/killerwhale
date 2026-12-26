@@ -22,6 +22,7 @@ use kw_core::ui::ReviewStyle;
 use crate::assets::{DOWN, UP, arrow};
 use crate::classes::{ClassSignal, ClassView};
 use crate::file_icons::file_icon;
+use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
 use crate::notes::{Notes, NotesSignal};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
@@ -68,6 +69,8 @@ pub struct Review {
     wanted: Option<(Key, u32, bool)>,
     /// Made when somebody looks at it for the first time.
     classes: Option<(Entity<ClassView>, Subscription)>,
+    /// Of the diagram, which is made anew when something has changed while the lines were shown.
+    ground: Ground,
     notes: Entity<Notes>,
     _noted: Subscription,
     /// False until the files are known.
@@ -179,6 +182,7 @@ impl Review {
             goal: None,
             wanted: None,
             classes: None,
+            ground: Ground::default(),
             notes,
             _noted: noted,
             is_listed: false,
@@ -333,7 +337,8 @@ impl Review {
             return view.clone();
         }
         let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
-        let view = cx.new(|cx| ClassView::new(workspace, scope, backend, cx));
+        let ground = self.ground.clone();
+        let view = cx.new(|cx| ClassView::new(workspace, scope, backend, ground, cx));
         let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
             review.show_line(path, *line, *is_gone, cx);
         });
@@ -559,7 +564,7 @@ impl Review {
             }))
             .child(arrow(!section.is_folded, dp(12.0), palette.dim))
             .child(div().w(dp(10.0)).text_color(color_of(file.kind, &palette)).child(letter(file.kind)))
-            .child(file_icon(path))
+            .child(file_icon(path, palette.dim))
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {

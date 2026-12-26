@@ -97,6 +97,19 @@ fn report() -> ClassReport {
     ClassReport { changes: ClassChanges { classes, relations, unresolved }, ..ClassReport::default() }
 }
 
+/// More classes than a window has room for, in both directions.
+fn crowd() -> ClassReport {
+    let mut report = report();
+    let name = |row: usize, at: usize| format!("Part{row}{at}");
+    let all = || (0..7).flat_map(|row| (0..5).map(move |at| (row, at)));
+    report.changes.classes.extend(all().map(|(row, at)| class(&name(row, at), ClassKind::Class, Change::Same, vec![])));
+    let below = all().filter(|(row, _)| *row > 0);
+    let extends =
+        below.map(|(row, at)| relation(&name(row, at), RelationKind::Extends, &name(row - 1, at), None, Change::Same));
+    report.changes.relations.extend(extends);
+    report
+}
+
 /// Nothing changed around it.
 fn nearby() -> ClassReport {
     let classes = vec![
@@ -209,7 +222,7 @@ fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn()
 /// Where things of `report` are drawn.
 const REMOVED_MEMBER: (f32, f32) = (430.0, 309.0);
 const LINKS_OF_BASE: (f32, f32) = (499.0, 162.0);
-const FIND: (f32, f32) = (1040.0, 78.0);
+const FIND: (f32, f32) = (1130.0, 78.0);
 
 fn shows_classes(desk: &Desk) -> bool {
     desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes)
@@ -270,4 +283,64 @@ fn given_nothing_changed_when_finding_a_class_by_name_then_it_is_drawn_with_what
 
     // Then
     assert_eq!(around(&desk), [["shop.order/Customer"]]);
+}
+
+/// Left of all classes, also when they are large.
+const GROUND: (f32, f32) = (286.0, 140.0);
+
+/// On the name of the first class, and not on what can be clicked there.
+const CLASS: (f32, f32) = (610.0, 161.0);
+
+/// How many of a hundred places in the middle look different after it went this far to the left and up?
+fn differ(before: &image::RgbaImage, after: &image::RgbaImage, left: u32, up: u32) -> usize {
+    let places = || (1000..1900).step_by(3).flat_map(|x| (400..1200).step_by(3).map(move |y| (x, y)));
+    // Pictures have two pixels for each point.
+    let is_other = |(x, y): &(u32, u32)| before.get_pixel(*x, *y) != after.get_pixel(x - left * 2, y - up * 2);
+    places().filter(is_other).count() * 100 / places().count()
+}
+
+#[test]
+fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_go_along() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(GROUND, (GROUND.0 - 100.0, GROUND.1 - 20.0), "classes-held");
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-pulled");
+    assert_eq!(differ(&before, &after, 100, 20), 0);
+    assert!(shows_classes(&desk));
+}
+
+#[test]
+fn given_diagram_larger_than_its_place_when_pulling_a_class_then_nothing_moves() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(CLASS, (CLASS.0 - 100.0, CLASS.1 - 20.0), "classes-held");
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-stay");
+    assert_eq!(differ(&before, &after, 0, 0), 0);
+}
+
+/// The magnifier below the picture.
+const LARGER: (f32, f32) = (1151.0, 681.0);
+
+#[test]
+fn given_diagram_when_clicking_the_magnifier_then_it_is_drawn_larger() {
+    // Given
+    let mut desk = window(report());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes");
+
+    // When
+    click(&mut desk, LARGER.0, LARGER.1);
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-large");
+    assert!(differ(&before, &after, 0, 0) > 10);
 }

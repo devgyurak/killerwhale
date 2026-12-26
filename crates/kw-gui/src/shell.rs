@@ -35,6 +35,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
+use crate::ground::Ground;
 use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
@@ -272,6 +273,7 @@ pub struct Shell {
     /// As their Ghostty has them, and where that keeps its files.
     pub(crate) ghostty: Settings,
     pub(crate) places: Rc<Places>,
+    pub(crate) agents_ground: Ground,
     /// What was changed when `settings` were made.
     pub(crate) look: TerminalLook,
     /// Whoever is new here has been asked their questions, or need not be.
@@ -462,6 +464,7 @@ impl Shell {
             settings: Rc::new(settings.clone()),
             ghostty: settings,
             places: Rc::default(),
+            agents_ground: Ground::default(),
             look: TerminalLook::default(),
             is_welcomed: false,
             limits_held_until: None,

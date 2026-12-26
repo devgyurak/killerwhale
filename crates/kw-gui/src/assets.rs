@@ -46,6 +46,8 @@ pub const SPLIT_RIGHT: &str = "split-right.svg";
 pub const UNDO: &str = "undo.svg";
 pub const UP: &str = "up.svg";
 pub const WARNING: &str = "warning.svg";
+pub const ZOOM_IN: &str = "zoom-in.svg";
+pub const ZOOM_OUT: &str = "zoom-out.svg";
 /// What stands below a row is shown, or hidden.
 const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
@@ -98,6 +100,8 @@ fn find(path: &str) -> Option<&'static [u8]> {
         UNDO => include_bytes!("../assets/undo.svg"),
         UP => include_bytes!("../assets/up.svg"),
         WARNING => include_bytes!("../assets/warning.svg"),
+        ZOOM_IN => include_bytes!("../assets/zoom-in.svg"),
+        ZOOM_OUT => include_bytes!("../assets/zoom-out.svg"),
         _ => return file_icons::picture(path),
     })
 }

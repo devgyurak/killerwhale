@@ -234,7 +234,7 @@ impl Finder {
                         cx.notify();
                     }))
                     .child(sign)
-                    .child(file_icon(&file.path))
+                    .child(file_icon(&file.path, palette.dim))
                     .child(div().flex_none().max_w(dp(200.0)).truncate().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()

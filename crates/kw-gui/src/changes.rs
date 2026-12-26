@@ -383,8 +383,8 @@ impl ChangesPanel {
             })));
         }
         let picture = match file.submodule {
-            Some(_) => folder_icon(false).into_any_element(),
-            None => file_icon(&file.path).into_any_element(),
+            Some(_) => folder_icon(false, palette.dim).into_any_element(),
+            None => file_icon(&file.path, palette.dim).into_any_element(),
         };
         div()
             .id(SharedString::from(format!("file-{at}")))

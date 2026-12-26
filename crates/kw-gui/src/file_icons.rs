@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
-use gpui::{IntoElement, Styled, img};
+use gpui::{Hsla, IntoElement};
 
+use crate::assets::icon;
 use crate::theme::dp;
 
 const SIDE: f32 = 15.0;
@@ -312,12 +313,13 @@ fn of_config(name: &str) -> Option<&'static str> {
     })
 }
 
-pub fn file_icon(path: &Path) -> impl IntoElement + Styled + use<> {
-    img(path_of(kind_of(path))).size(dp(SIDE)).flex_none()
+/// All in one color. Colors of their own would call the user as loudly as an agent that waits.
+pub fn file_icon(path: &Path, color: Hsla) -> impl IntoElement + use<> {
+    icon(path_of(kind_of(path)), dp(SIDE), color)
 }
 
-pub fn folder_icon(is_open: bool) -> impl IntoElement + Styled + use<> {
-    img(path_of(if is_open { "folder-open" } else { "folder" })).size(dp(SIDE)).flex_none()
+pub fn folder_icon(is_open: bool, color: Hsla) -> impl IntoElement + use<> {
+    icon(path_of(if is_open { "folder-open" } else { "folder" }), dp(SIDE), color)
 }
 
 #[cfg(test)]

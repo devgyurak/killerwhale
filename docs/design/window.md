@@ -136,6 +136,11 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 - Trees of who works for whom in the project, with subagents below who started them.
 - A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
+- The trees and the diagram of classes are moved and magnified in the same way. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
+  - A picture that is larger than its place is pulled by the ground between its boxes.
+  - Holding Control and dragging magnifies, on boxes as well: up or to the right makes it larger, and what was below the mouse stays there. The wheel with Control or Cmd, and two fingers on a trackpad, do the same.
+  - The magnifiers below the picture go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
+  - The size of the trees is forgotten when the window is closed, and that of a diagram when its tab is.
 
 ### Questions of a run
 
@@ -170,9 +175,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Icons
 
 - Icons of buttons are one set of lines with the same weight, drawn for this window. <!-- sync: crates/kw-gui/src/tool.rs::tool -->
-- Before the name of a file stands the icon of its language or tool, in its own colors, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
-- These pictures are from Material Icon Theme. Their orange is a little darker here, so that Rust and Swift do not look like something that calls the user.
-- They have three quiet colors: one for code, one for data and settings, one for pictures, sound, and fonts. Everything else has the color of quiet text, and what git ignores is fainter.
+- Before the name of a file stands the icon of its language or tool, wherever files are listed: in the panel, in tabs, reviews, quick open, and conflicts. Only the name decides. <!-- sync: crates/kw-gui/src/file_icons.rs::file_icon -->
+- These pictures are from Material Icon Theme, but all in the color of quiet text, and fainter for what git ignores. Color is kept for what calls the user. A few that differed only in color look the same now, such as Markdown and MDX, or C and Objective-C.
 - Within a line of text, such as the one below a worktree, signs stay letters. Those of the harnesses are the shapes of their brands.
 
 ### Motion
