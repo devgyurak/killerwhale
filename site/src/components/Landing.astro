@@ -25,7 +25,7 @@ const systems = [
 const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd killerwhale &&\n  scripts/setup_zig.sh &&\n  python3 scripts/package.py";
 ---
 <!doctype html>
-<html lang={lang} data-theme="light">
+<html lang={lang} data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -45,8 +45,8 @@ const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd k
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/repo/web/favicon.svg" type="image/svg+xml" />
     <script is:inline>
-      // The same key as in the documentation, so that a choice holds for both.
-      const saved = localStorage.getItem("starlight-theme");
+      // The same key as in the documentation, so that a choice holds for both. Dark until there is one; empty is "Auto" there.
+      const saved = localStorage.getItem("starlight-theme") ?? "dark";
       document.documentElement.dataset.theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     </script>
   </head>

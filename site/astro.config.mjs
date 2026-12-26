@@ -19,8 +19,10 @@ export default defineConfig({
         replacesTitle: true,
       },
       description: "Run coding agents side by side, each in its own git worktree.",
-      // What a shared link shows. Starlight writes the title and the text of each page itself.
       head: [
+        // Dark until the reader chooses. Starlight would follow the system; "Auto" in its menu still does, and is saved as "".
+        { tag: "script", content: 'if (localStorage.getItem("starlight-theme") === null) localStorage.setItem("starlight-theme", "dark");' },
+        // What a shared link shows. Starlight writes the title and the text of each page itself.
         { tag: "meta", attrs: { property: "og:image", content: new URL("/share.png", site).href } },
         { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
