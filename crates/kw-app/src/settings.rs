@@ -30,6 +30,7 @@ fn stored_care(store: &dyn Store) -> Result<AgentCare, StoreError> {
         watches: stored(store, WATCHES)?.unwrap_or(usual.watches),
         goes_on: stored(store, GOES_ON)?,
         awake: stored(store, AWAKE)?.unwrap_or(usual.awake),
+        adds_hooks: usual.adds_hooks,
     })
 }
 

@@ -107,6 +107,63 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
+/// Codex and Gemini are installed. Grok and Cursor run, and there are no hooks for Cursor.
+#[rstest]
+#[case::all_that_are_installed(".killerwhale", true, &["codex", "grok", "gemini"])]
+#[case::one_that_runs(".killerwhale", false, &["grok"])]
+#[case::in_a_data_folder_for_a_try("kw", true, &[])]
+fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_data_folder(
+    #[case] data: &str,
+    #[case] with_installed: bool,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let home = Home::new();
+    // Whoever runs the tests may have folders of their own for these.
+    home.write(".profile", "unset XDG_CONFIG_HOME CODEX_HOME GROK_HOME\nexport PATH=\"$HOME/tools:/usr/bin:/bin\"\n");
+    ["codex", "gemini", "cursor-agent"].iter().for_each(|name| home.program(name, "exit 1\n"));
+    let programs = Programs { home: home.path(data), ..home.programs("/bin/sh") };
+
+    // When
+    let is_done = programs.add_hooks(&[AgentKind::Grok, AgentKind::Cursor], with_installed);
+
+    // Then
+    let hooks = programs.hooks();
+    let with: Vec<_> = hooks.iter().filter(|h| h.state == Ok(HookState::Installed)).map(|h| h.kind.id()).collect();
+    assert_eq!((is_done, with.as_slice()), (true, expected));
+}
+
+#[test]
+fn given_settings_in_a_form_we_do_not_touch_when_adding_hooks_unasked_then_the_others_get_them_and_it_is_done() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "unset CODEX_HOME\n");
+    home.write(".gemini/settings.json", "{ // mine\n}");
+    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+
+    // When
+    let is_done = programs.add_hooks(&[AgentKind::Gemini, AgentKind::Codex], false);
+
+    // Then
+    assert!(is_done && home.path(".codex/hooks.json").exists());
+    assert_eq!(home.read(".gemini/settings.json"), "{ // mine\n}");
+}
+
+#[test]
+fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_file_is_guessed() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
+    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+
+    // When
+    let is_done = programs.add_hooks(&[AgentKind::Codex], false);
+
+    // Then
+    assert!(!is_done);
+    assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
+}
+
 #[rstest]
 #[case::unreadable(AgentKind::Codex, Some(false))]
 #[case::has_none(AgentKind::Cursor, None)]

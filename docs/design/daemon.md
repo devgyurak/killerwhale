@@ -39,6 +39,10 @@ Clients start it when it is not running. It leaves the session of whoever starte
 - On Linux the user of the peer is checked too.
 - A path too long for a socket moves it to `/tmp/killerwhale-<uid>/`.
 
+## Hooks of agents
+
+At its start the daemon adds our hooks to the settings of installed agents, on a thread of its own because the login shell can be slow: [agents.md](agents.md#hooks-that-are-added-by-themselves).
+
 ## Reads never wait for git
 
 Changes to workspaces happen one at a time; readers see the state as of the last one.
