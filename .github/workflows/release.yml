@@ -80,6 +80,7 @@ jobs:
     strategy:
       matrix:
         os: [macos-15, macos-15-intel]
+    # Not from Namespace as in the tests: its computers keep caches, which any pull request could have written to.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
