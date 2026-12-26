@@ -137,7 +137,7 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 Review changes line by line and leave notes that go back to the agent. Or switch to a class diagram that shows which classes, members, and relations are new or gone.
 
-The diagram reads Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust, and Go.
+The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
 
 </td>
 <td width="55%">
@@ -209,7 +209,7 @@ kw hooks remove     # takes exactly those entries out again
 
 Codex runs them once you trust them with `/hooks`.
 
-There are no hooks for Cursor. It is found like the others, but what it is doing is only known when the title of its terminal shows it.
+`kw hooks install` writes nothing for Cursor. It is found like the others, but what it is doing is usually only known when the title of its terminal shows it.
 
 ## Command line
 

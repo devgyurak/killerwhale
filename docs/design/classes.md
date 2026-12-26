@@ -9,7 +9,7 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 
 ## Languages
 
-- Java, Kotlin, C#, TypeScript and JavaScript, Python, C++, Rust, and Go. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
+- Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
 - Code of a file outside of every class stands in a class for the file.
 
 ## Only what the source says

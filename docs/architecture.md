@@ -72,8 +72,9 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 `site/` is the landing page and the documentation as a web page, built with Astro. It is not a crate, and nothing in the product depends on it.
 
 - `npm run sync` in `site/` copies its documentation from `README.md`, `docs/`, and `crates/kw/src/guide.md`, so every page has one source. Do not edit the copies: git ignores them. `dev`, `build`, and `check` run it first.
-- `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too.
+- `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too. It stops at pictures and links it cannot take along.
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
+- Its address is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
 - A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
 - The gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it.

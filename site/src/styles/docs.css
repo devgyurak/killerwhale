@@ -21,7 +21,7 @@
   --sl-color-bg-inline-code: var(--panel);
   --sl-color-hairline: var(--line);
   --sl-color-hairline-light: var(--line);
-  --sl-color-text-invert: var(--text);
+  --sl-color-text-invert: var(--ground);
 }
 .sidebar-content a[aria-current="page"] {
   background: var(--selected);
