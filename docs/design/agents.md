@@ -140,7 +140,7 @@ An agent that has not told what it is doing may be asking something, so that nee
 - Claude Code tells its limits through the status line, which then shows the one in the user's own settings.
 - A status line in the settings of a project is not run in agents we start, because only Claude Code knows whether the user trusts that project. That has only the windows for all models, and only while it works. So it is also asked `get_usage`, a question the SDK of Anthropic declares as an experiment, which also has the models with a limit of their own, such as Fable.
 - It is started for that without hooks, servers, and tools, also when the user has a shell function with its name. It never gets a prompt, and has a few seconds to end by itself. <!-- sync: crates/kw-agents/src/usage.rs::claude -->
-- The status bar shows the fullest window of all models and each of those models.
+- The status bar shows every window, such as the one of 5 hours and the one of the week. In a narrow window it shows only the fullest one of all models and each of those models; the tooltip always has all of them, and the plan.
 
 ### Other agents
 
@@ -161,9 +161,10 @@ An agent that has not told what it is doing may be asking something, so that nee
 - An answer of Claude Code that leaves out the single models, as when it answers from what it had stored, leaves theirs as they were until they end or the plan is another one.
 - What Claude Code tells by itself is still taken in then, and combined, because an idle session repeats old numbers. <!-- sync: crates/kw-core/src/limits.rs::Turns -->
 
-### Agents that cannot be asked at any time
+### Agents that do not run
 
-- Grok and OpenCode start a service of their own for the answer, so they are asked only while they run. <!-- sync: crates/kw-core/src/limits.rs::leaves_a_service -->
+- Without the user only agents that run are asked. The user's own question goes to every agent that is installed, and the answer stays until the next one.
+- Grok, Cursor and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
 - Gemini CLI does not let other programs ask, and Pi has no plan of its own.
 - The status bar shows such an agent with a dash, and why when the mouse is over it.
 

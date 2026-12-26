@@ -9,6 +9,7 @@ use gpui::{
     HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, Size, TouchPhase, Window, canvas, div, point, px,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
 
 use crate::assets::{ZOOM_IN, ZOOM_OUT};
@@ -276,6 +277,7 @@ impl Ground {
             move |_, place, window, _| own.watch(&place, window),
         );
         let place = div().relative().flex_1().min_h_0().child(watch.absolute().size_full()).child(place);
+        let place = place.child(Scrollbar::new(&self.scroll).mode(ScrollbarMode::Always));
         div().id(id).size_full().flex().flex_col().child(place).child(self.magnifier(palette)).into_any_element()
     }
 }

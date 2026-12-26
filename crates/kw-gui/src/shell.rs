@@ -150,6 +150,8 @@ const LEAST_CONTENT: f32 = 354.0;
 const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
 /// In a narrower window the numbers in the status bar stand without words.
 const ROOM_FOR_WORDS: f32 = 480.0;
+/// Below it the status bar shows only the limits that stop an agent next.
+const ROOM_FOR_LIMITS: f32 = 900.0;
 
 /// Widths are kept as they are at the usual size of the text, and grow with it.
 fn pixels(width: u32, cx: &App) -> Pixels {
@@ -1265,7 +1267,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let (side, width) = self.side(cx)?;
         let edge = div().id("side-edge").absolute().top_0().left(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize();
-        let edge = edge.on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
+        // A scrollbar of the content may be below it.
+        let edge = edge.occlude().on_drag(SideEdge, |_, _, _, cx| cx.new(|_| Empty));
         let content = match side {
             Side::Files => self.explorer.clone().into_any_element(),
             Side::Search => self.finder.clone().into_any_element(),
@@ -1335,13 +1338,14 @@ impl Shell {
         }));
     }
 
-    fn status_bar(&self, has_words: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn status_bar(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let kinds = STANDINGS.iter().map(|standing| (standing, store.agents_like(standing.is_like).len()));
         let kinds: Vec<_> = kinds.filter(|(_, count)| *count > 0).collect();
         let questions = store.state.teams.decisions.len();
-        let limits = self.limits(cx);
+        let has_words = width >= theme::pixels(ROOM_FOR_WORDS, cx);
+        let limits = self.limits(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some("connecting\u{2026}".to_owned()),
@@ -1732,7 +1736,7 @@ impl Render for Shell {
                     )
                     .children(over),
             )
-            .child(self.status_bar(window.viewport_size().width >= theme::pixels(ROOM_FOR_WORDS, cx), cx))
+            .child(self.status_bar(window.viewport_size().width, cx))
             .children(self.modal(window, cx))
     }
 }

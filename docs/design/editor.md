@@ -92,6 +92,7 @@ In short:
 - A file is compared when somebody scrolls to it, on another thread, and again when its stamp changes.
 - The stamp comes from the blob ids and from the size and times of the file on disk, so nothing is read for it. <!-- sync: crates/kw-core/src/source_control.rs::stamp -->
 - A look that failed is said and never shown as a tree without changes.
+- Lines that are too long are scrolled sideways, all of them together, with the wheel or the bar below them, unless they are wrapped. <!-- sync: crates/kw-gui/src/sideways.rs::Sideways -->
 - The three views opened last stay ready while they have a tab. <!-- sync: crates/kw-gui/src/shell.rs::MOST_REVIEWS=3 -->
 
 ### Notes

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Agent, AgentKind, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
-use kw_core::limits::{Turns, leaves_a_service};
+use kw_core::limits::Turns;
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
 use kw_core::project::{self, Project, ProjectKind, Workspace};
@@ -789,13 +789,8 @@ impl Engine {
             Failure::new(FailureKind::Conflict, format!("the agents were asked just now; ask again in {left} s"))
         })?;
         self.changes.announce();
-        let running = agents.running();
-        let (wanted, resting): (Vec<_>, Vec<_>) =
-            self.programs.installed().into_iter().partition(|kind| running.contains(kind) || !leaves_a_service(*kind));
-        for kind in resting {
-            agents.not_told(kind, "it is asked only while it runs".into());
-        }
-        self.ask_for_limits(wanted);
+        // Also those that do not run. Some start a service of their own for the answer, so without the user nobody asks them.
+        self.ask_for_limits(self.programs.installed());
         Ok(())
     }
 

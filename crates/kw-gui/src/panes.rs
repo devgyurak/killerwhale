@@ -163,7 +163,8 @@ impl Shell {
                 } else {
                     handle.left_0().bottom(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
                 };
-                handle.on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
+                // Or a scrollbar below it would be taken as well.
+                handle.occlude().on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
             });
             children.push(
                 div()

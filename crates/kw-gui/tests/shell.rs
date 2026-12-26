@@ -712,6 +712,40 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     assert!(with != without_fable, "the limit of a single model is not there");
 }
 
+/// Two windows of Codex, of which the one of the week is fuller.
+fn codex_limits(five_hours: u8) -> Value {
+    let mut value = busy();
+    let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": null});
+    let windows = [window(300, five_hours), window(10_080, 60)];
+    value["limits"] = json!([{"kind": "codex", "windows": windows, "plan": "pro", "updated": 1}]);
+    value
+}
+
+#[rstest]
+#[case::with_room(1180.0, true)]
+#[case::narrow(700.0, false)]
+fn given_window_of_five_hours_that_is_not_the_fullest_when_it_fills_then_the_bar_tells_if_it_has_room(
+    #[case] width: f32,
+    #[case] expected: bool,
+) {
+    // Given
+    let mut desk = desk_of((width, 720.0), selected("ws_2"), codex_limits(10), |_| None);
+    desk.opened("se_1");
+    // Without the marks on the left, one of which moves.
+    let bar = |picture: &image::RgbaImage| {
+        let (width, height) = picture.dimensions();
+        image::imageops::crop_imm(picture, width * 2 / 5, height - 48, width * 3 / 5, 48).to_image()
+    };
+    let before = shot(&mut desk.cx, desk.window.into(), "limits-before");
+
+    // When
+    desk.learns(codex_limits(44));
+    let after = shot(&mut desk.cx, desk.window.into(), "limits-after");
+
+    // Then
+    assert_eq!(bar(&before) != bar(&after), expected);
+}
+
 /// The button beside the limits.
 const REFRESH: (f32, f32) = (1045.0, 708.0);
 

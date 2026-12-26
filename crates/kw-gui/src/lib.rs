@@ -50,6 +50,7 @@ pub mod sheet;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar;
+mod sideways;
 pub mod store;
 pub mod syntax;
 pub mod terminal;

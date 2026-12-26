@@ -44,6 +44,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Hooks in the user's settings | Only when the user says so, with `kw hooks install` or in the window. Orca installs them by itself. The window offers them right after the choice of an agent that needs them, and beside it in the dialog that starts one. Enter pressed twice by accident installs nothing, and nothing is written when the shell of the user does not tell where the settings are. Claude Code and Pi report without them when they are started from killerwhale |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
+| Limits of agents that do not run | Asked only when the user asks. Grok, Cursor and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
 | Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, the older Cursor CLI, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |

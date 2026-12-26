@@ -189,11 +189,6 @@ pub struct Untold {
     pub why: String,
 }
 
-/// Asking it starts a service that goes on when nobody uses the agent, so it is asked only while it runs.
-pub fn leaves_a_service(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Grok | AgentKind::Cursor | AgentKind::Opencode)
-}
-
 /// When the agents are asked. The user may ask at any time, but then nobody does for a while.
 #[derive(Debug, Default)]
 pub struct Turns {
@@ -517,7 +512,7 @@ impl Limits {
         self.windows.iter().map(refresh).collect()
     }
 
-    /// The windows there is always room for: the one for all models that is nearest to its end, because it stops the agent,
+    /// The windows a narrow window has room for: the one for all models that is nearest to its end, because it stops the agent,
     /// and those of single models, because they stop only these.
     pub fn shown(&self, now: Millis) -> Vec<LimitWindow> {
         let (models, all): (Vec<_>, Vec<_>) = self.current(now).into_iter().partition(|window| window.model.is_some());
