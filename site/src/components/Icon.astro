@@ -1,0 +1,9 @@
+---
+// An icon of the window itself, from crates/kw-gui/assets.
+const files = import.meta.glob<string>("../../../crates/kw-gui/assets/**/*.svg", { query: "?raw", import: "default", eager: true });
+const { name, size = 16 } = Astro.props as { name: string; size?: number };
+const found = files[`../../../crates/kw-gui/assets/${name}.svg`];
+if (!found) throw new Error(`no icon ${name}`);
+const svg = found.replaceAll('"#000"', '"currentColor"').replace("<svg", `<svg width="${size}" height="${size}"`);
+---
+<span class="icon" aria-hidden="true" set:html={svg} />

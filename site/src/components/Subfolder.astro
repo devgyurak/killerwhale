@@ -1,0 +1,83 @@
+---
+// Start an agent in any folder, and see which worktree it belongs to.
+import Icon from "./Icon.astro";
+const roots = [
+  { path: "~/code/shop", tree: "main" },
+  { path: "~/code/shop-fix-login", tree: "fix-login" },
+];
+const paths = ["apps", "apps/web", "apps/web/src", "apps/mobile/ios", "crates", "crates/web/src/routes", "packages/ui"];
+// Below the nearest folder that is shown, with what is left of its path.
+const folders = paths.map((path) => {
+  const above = paths.filter((other) => path.startsWith(`${other}/`)).sort((a, b) => a.length - b.length);
+  return { path, deep: above.length + 1, label: path.slice(above.length ? above[above.length - 1].length + 1 : 0) };
+});
+---
+<div class="find" data-find>
+  <div class="folders">
+    {roots.map((root) => (
+      <ul>
+        {[{ path: "", deep: 0, label: root.path }, ...folders].map((folder) => (
+          <li style={`--deep:${folder.deep}`}>
+            <button data-folder={folder.path ? `${root.path}/${folder.path}` : root.path} data-to={root.tree}>
+              <Icon name="folder" size={14} />{folder.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    ))}
+  </div>
+  <div class="result">
+    <p class="prompt"><span data-cwd>~/code/shop-fix-login/crates/web/src/routes</span> <span class="typed">$ <b>claude</b></span></p>
+    <div class="side">
+      <p class="project"><kbd>S</kbd>shop</p>
+      {roots.map((root) => (
+        <>
+          <p class="tree" data-lands={root.tree}>{root.tree}</p>
+          <p class="agent" data-state="working" data-for={root.tree} hidden={root.tree === "main"}><span class="mark" /><Icon name="agents/claude" size={14} /><span>Claude Code</span><small data-short>crates/web/src/routes</small></p>
+        </>
+      ))}
+    </div>
+  </div>
+</div>
+<script>
+  const find = document.querySelector<HTMLElement>("[data-find]")!;
+  const buttons = [...find.querySelectorAll<HTMLButtonElement>("[data-folder]")];
+  function start(button: HTMLButtonElement) {
+    const { folder = "", to = "" } = button.dataset;
+    for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+    find.querySelector("[data-cwd]")!.textContent = folder;
+    for (const row of find.querySelectorAll<HTMLElement>("[data-for]")) {
+      row.hidden = row.dataset.for !== to;
+      row.querySelector("[data-short]")!.textContent = folder.split("/").slice(3).join("/") || "/";
+    }
+    for (const tree of find.querySelectorAll<HTMLElement>("[data-lands]")) tree.classList.toggle("is-selected", tree.dataset.lands === to);
+  }
+  for (const button of buttons) button.addEventListener("click", () => start(button));
+  start(buttons.find((button) => button.dataset.folder === "~/code/shop-fix-login/crates/web/src/routes")!);
+</script>
+<style>
+  .find { display: grid; grid-template-columns: minmax(0, 1fr) var(--five); border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
+  .folders { display: grid; grid-template-columns: 1fr 1fr; background: var(--ground); padding: 20px 12px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  button { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 34px; padding: 4px 10px 4px calc(10px + var(--deep) * 18px); font: 13px/1.4 var(--mono); color: var(--dim); background: none; border: 0; border-radius: 6px; cursor: pointer; text-align: left; overflow-wrap: anywhere; transition: background 150ms; }
+  button:hover { background: var(--hover); color: var(--text); }
+  button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+  button:focus-visible { outline: 2px solid var(--text); }
+  .result { background: var(--sunken); padding: 24px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 24px; }
+  p { margin: 0; }
+  .prompt { font: 13px/1.6 var(--mono); color: var(--faint); overflow-wrap: anywhere; min-height: 3.2em; } .typed { white-space: nowrap; } .prompt b { color: var(--text); font-weight: 500; }
+  .side { font: 15px/1.4 system-ui, sans-serif; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .project { font-weight: 600; font-size: 17px; display: flex; gap: 10px; align-items: center; padding: 6px 8px; }
+  kbd { font: 500 11px/18px system-ui; width: 18px; text-align: center; border-radius: 4px; background: var(--selected); color: var(--dim); }
+  .tree { padding: 7px 12px; border-radius: 6px; } .tree.is-selected { background: var(--selected); }
+  .agent { display: flex; gap: 9px; align-items: center; padding: 7px 12px 7px 24px; color: var(--dim); }
+  .agent > span:not(.mark):not(.icon) { white-space: nowrap; }
+  .agent small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+  @media (max-width: 860px) { .find { grid-template-columns: minmax(0, 1fr); } .result { border-left: 0; border-top: 1px solid var(--line); } }
+  @media (max-width: 560px) {
+    .folders { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px 8px; } button { min-height: 42px; }
+    /* What comes of it stays in sight above the folders, of which some will do. */
+    .result { order: -1; position: sticky; top: 0; z-index: 1; padding: 14px 16px; gap: 8px; border-top: 0; border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0; }
+    .prompt { font-size: 12px; } .project { display: none; } li:is(:nth-child(5), :nth-child(8)) { display: none; }
+  }
+</style>

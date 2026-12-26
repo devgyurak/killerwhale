@@ -1,0 +1,40 @@
+use kw_app::ports::{Change, Store, StoreError};
+use kw_store::SqliteStore;
+
+fn put(id: &str, json: &str) -> Change {
+    Change::Put { kind: "project", id: id.into(), json: json.into() }
+}
+
+#[test]
+fn given_saved_documents_when_reopening_then_latest_values_are_read() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.db");
+    let store = SqliteStore::open(&file).unwrap();
+    store.commit(&[put("a", "1"), put("b", "2")]).unwrap();
+    store.commit(&[put("a", "3"), Change::Delete { kind: "project", id: "b".into() }]).unwrap();
+    drop(store);
+
+    // When
+    let reopened = SqliteStore::open(&file).unwrap();
+
+    // Then
+    assert_eq!(reopened.load("project").unwrap(), [("a".to_owned(), "3".to_owned())]);
+    assert_eq!(reopened.load("workspace").unwrap(), []);
+}
+
+#[test]
+fn given_file_from_newer_version_when_opening_then_it_is_left_alone() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.db");
+    let newer = rusqlite::Connection::open(&file).unwrap();
+    newer.pragma_update(None, "user_version", 99).unwrap();
+    drop(newer);
+
+    // When
+    let result = SqliteStore::open(&file);
+
+    // Then
+    assert!(matches!(result, Err(StoreError::TooNew { found: 99, supported: 1 })));
+}

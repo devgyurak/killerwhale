@@ -1,0 +1,28 @@
+com/shop/common/BaseEntity Implements com/shop/common/Auditable
+com/shop/common/BaseEntity/Listener Uses com/shop/common/BaseEntity changed
+com/shop/customer/Customer Extends com/shop/common/BaseEntity
+com/shop/customer/Customer Holds * com/shop/order/Order orders
+com/shop/customer/Customer Holds 1 com/shop/common/BaseEntity/Listener listener
+com/shop/customer/Customer Holds 1 com/shop/customer/Customer/Address address
+com/shop/order/Order Extends com/shop/common/BaseEntity
+com/shop/order/Order Holds * com/shop/order/OrderLine lines
+com/shop/order/Order Holds 1 com/shop/customer/Customer customer
+com/shop/order/Order Holds 1 com/shop/order/Order/Status status
+com/shop/order/Order/Audit Implements com/shop/common/BaseEntity/Listener
+com/shop/order/Order/Audit Uses com/shop/common/BaseEntity changed
+com/shop/order/OrderLine Holds 1 com/shop/catalog/Product product
+com/shop/order/OrderRepository Uses com/shop/customer/Customer findByCustomer
+com/shop/order/OrderRepository Uses com/shop/order/Order findByCustomer
+com/shop/order/OrderService Holds 1 com/shop/order/OrderRepository repository
+com/shop/order/OrderService Holds 1 com/shop/pay/PaymentGateway gateway
+com/shop/order/OrderService Uses com/shop/customer/Customer place
+com/shop/order/OrderService Uses com/shop/order/Order place, pay
+com/shop/order/OrderService Uses com/shop/order/OrderLine place
+com/shop/order/OrderService Uses com/shop/pay/Receipt pay
+com/shop/pay/PaymentGateway Uses com/shop/order/Order charge
+com/shop/pay/PaymentGateway Uses com/shop/pay/Receipt charge
+com/shop/pay/Receipt Holds 1 com/shop/pay/Receipt/Money amount
+com/shop/pay/StripeGateway Holds 1 com/shop/pay/Receipt/Money fee
+com/shop/pay/StripeGateway Implements com/shop/pay/PaymentGateway
+com/shop/pay/StripeGateway Uses com/shop/order/Order charge
+com/shop/pay/StripeGateway Uses com/shop/pay/Receipt charge

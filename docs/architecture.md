@@ -1,0 +1,142 @@
+# Architecture
+
+killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
+
+```text
+ window (killerwhale)      kw command      agents, through hooks and kw
+          \                    |                    /
+           +-------- Unix socket (kw-ipc) ---------+
+                               |
+                            daemon
+                               |
+     +-----------+-------------+-------------+--------------+
+     |           |             |             |              |
+ terminals      git         storage     processes      agent programs
+ (kw-term)   (kw-git)     (kw-store)    (kw-host)       (kw-agents)
+```
+
+## Where to read what
+
+Begin with this page, then read the one about what you change. Each begins with its points in short.
+
+| Page | Tells |
+| --- | --- |
+| [Daemon](design/daemon.md) | Start, end, crash, the socket, and how terminals run |
+| [Workspaces](design/workspaces.md) | Which workspace a folder belongs to, how worktrees are made, removed, and brought back |
+| [Agents](design/agents.md) | How agents are recognized, started, asked, resumed, and exchanged, and their limits |
+| [Orchestration](design/orchestration.md) | Coordinators, workers, tasks, mail, and subagents |
+| [Source control](design/source-control.md) | Changes, commits, and pull requests |
+| [Conflicts, checks, and going back](design/conflicts.md) | Merges that are tried out, tests the daemon runs, and files as they were before a turn |
+| [Costs and scores](design/costs.md) | What agents have used, and how good their work was |
+| [Classes](design/classes.md) | The class diagram |
+| [Window](design/window.md) | Layout, settings, shortcuts, sidebar, dialogs, and measurements |
+| [Terminals in the window](design/window-terminals.md) | Drawing, input methods, keys, search, and links |
+| [Files, editor, and review](design/editor.md) | Files, language servers, unsaved text, and notes about changes |
+| [Computer use](design/computer-use.md) | Reading and operating other applications |
+| [Packages](design/packages.md) | What users get, and how releases are made |
+| [Open decisions](decisions.md) | What was chosen while building, and why |
+
+Two more: [what was taken over from Orca](orca-parity.md), and [how changes are checked](agentic-workflow.md).
+
+## Layers
+
+Inner layers do not know outer ones. Each crate declares its layer with `[package.metadata.killerwhale] layer`, and `scripts/agentic/lint_crates.py` checks the dependency direction.
+
+| Layer | Contains | May depend on |
+| --- | --- | --- |
+| `core` | Rules, state transitions, format parsing. No I/O or runtime crates | core |
+| `app` | Flows, ports (traits) | core, app |
+| `adapter` | git, PTY, Ghostty, storage, agent CLI connections. Adapters may not depend on each other | core, app |
+| `bin` | CLI, daemon, assembly | all |
+
+## Crates
+
+| Crate | Layer | Responsibility |
+| --- | --- | --- |
+| `kw-core` | core | Which workspace a folder belongs to, names, removal rules, git output parsing, session records, what is known about agents (command lines, events, titles, limits, subagents), the board of agents that work together, and what the window looks like |
+| `kw-app` | app | `Workspaces`, `Sessions`, `Agents` and `Teams` services, the `Engine` that answers requests, the request and reply types, and the ports the adapters implement |
+| `kw-git` | adapter | Runs the user's `git`: worktrees, inspection before removal, snapshots, source control |
+| `kw-store` | adapter | JSON documents in SQLite, written in one transaction per change, and the file with the settings |
+| `kw-classes` | adapter | Reads classes, their members, and their relations out of source code with tree-sitter |
+| `kw-host` | adapter | File system, the files of a worktree with search and trash, running processes, saved screens, clock, random ids, keeping the computer awake |
+| `kw-term` | adapter | A program on a pseudo-terminal, with its screen kept by libghostty |
+| `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
+| `kw-desktop` | adapter | Reads and operates the windows of other applications, in a program of its own |
+| `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
+| `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
+| `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
+| `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
+
+## Site
+
+`site/` is the landing page and the documentation as a web page, built with Astro. It is not a crate, and nothing in the product depends on it.
+
+- `npm run sync` in `site/` copies its documentation from `README.md`, `docs/`, and `crates/kw/src/guide.md`, so every page has one source. Do not edit the copies: git ignores them. `dev`, `build`, and `check` run it first.
+- `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too. It stops at pictures and links it cannot take along.
+- The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
+- The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
+- The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
+- A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
+- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. CI does both.
+- A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does, so the site always describes a version that people can download.
+
+## Workspace settings
+
+Create these together with the first crate. `lint_crates.py` requires the lints below. The toolchain is 1.100.1 from `rust-toolchain.toml`.
+
+`libghostty-vt` is built from source with Zig. `scripts/setup_zig.sh` downloads the pinned version, checks its hash, and links it at `.tools/zig`. Run it once per checkout.
+
+```toml
+# Cargo.toml
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"            # only FFI modules open it with #![allow(unsafe_code)]
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+```
+
+```toml
+# clippy.toml
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = false
+```
+
+```toml
+# crates/<name>/Cargo.toml
+[package.metadata.killerwhale]
+layer = "core"
+
+[lints]
+workspace = true
+```
+
+## Decisions
+
+Decided by the user (2026-12-22). Ask the user before changing them.
+
+| Decision | Detail |
+| --- | --- |
+| Terminal | Embed `libghostty`. Do not drive the installed Ghostty.app |
+| UI | A layout as close to Orca's as possible, with an original design informed by other ADEs |
+| Scope | Orchestration, project and session management, agent (harness) support, session limit display. Also include good features of other ADEs |
+| Code editor | A VSCode-style editor is mandatory. For linting, pick the supported languages and connect a tool per language |
+| Platforms | macOS and Linux |
+| Relationship to Orca | Completely separate. Do not read or write Orca's settings, data, sockets, environment variables, or hooks, and there must be no effect on either when Orca changes or runs alongside |
+
+## Open decisions
+
+What was chosen while building, with the reasons, is in [open decisions](decisions.md). New ones go there, in the table of their subject.

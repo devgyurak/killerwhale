@@ -1,0 +1,62 @@
+[package]
+name = "kw-gui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[package.metadata.killerwhale]
+layer = "bin"
+
+[[bin]]
+name = "killerwhale"
+path = "src/main.rs"
+
+[lib]
+name = "kw_gui"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel.workspace = true
+base64.workspace = true
+data-url.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+kw-agents.workspace = true
+kw-app.workspace = true
+kw-core.workspace = true
+kw-ipc.workspace = true
+kw-lsp.workspace = true
+kw-term.workspace = true
+libc.workspace = true
+libghostty-vt.workspace = true
+log.workspace = true
+lsp-types.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
+usvg.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+rstest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+# Tells whether the user wants less motion.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true
+
+# Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple.workspace = true
+objc2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_renderer_wgpu.workspace = true

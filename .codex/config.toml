@@ -1,0 +1,6 @@
+# Codex project settings. Do not add personal preferences such as model or approval policy.
+# Hooks are read from .codex/hooks.json, subagents from .codex/agents/ (generated), skills from .agents/skills/ (generated).
+
+[sandbox_workspace_write]
+# Needed to fetch cargo dependencies and the Orca source at the pinned commit (scripts/agentic/orca_ref.sh).
+network_access = true

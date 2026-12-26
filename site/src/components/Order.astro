@@ -1,0 +1,57 @@
+---
+// Put four worktrees in the order to merge them. src/scripts/order.ts counts what is left to solve.
+import Feature from "./Feature.astro";
+import Icon from "./Icon.astro";
+const { t } = Astro.props as { t: Record<string, string> };
+const trees = [
+  { id: "checkout", files: 2, icon: "codex" },
+  { id: "search", files: 6, icon: "gemini" },
+  { id: "fix-login", files: 3, icon: "claude" },
+  { id: "prices", files: 4, icon: "claude" },
+];
+---
+<div class="order five-seven" data-order>
+  <div class="count">
+    <Feature name={t.orderName} commands={["kw merge-order"]} />
+    <h2>{t.orderTitle}</h2>
+    <p class="text">{t.orderText}</p>
+    <p class="score" role="status"><strong data-score>3</strong><span>{t.orderScore}</span></p>
+    <div class="acts"><button class="button" data-propose>{t.orderPropose}</button><span data-best hidden>{t.orderBest}</span></div>
+  </div>
+  <div class="stack">
+    <p class="base">Merge order into <strong>origin/main</strong></p>
+    <ol data-list>
+      {trees.map((tree) => (
+        <li data-item={tree.id} data-files={tree.files}>
+          <span class="nth"></span>
+          <Icon name={`agents/${tree.icon}`} size={16} />
+          <span class="what"><strong>{tree.id}</strong> <small>{tree.files} files</small><em data-with></em></span>
+          <button data-move="-1" aria-label={`${tree.id}: ${t.up}`}><Icon name="up" size={16} /></button>
+          <button data-move="1" aria-label={`${tree.id}: ${t.down}`}><Icon name="down" size={16} /></button>
+        </li>
+      ))}
+    </ol>
+    <p class="after">{t.orderAfter}</p>
+  </div>
+</div>
+<style>
+  .order { row-gap: 48px; align-items: start; }
+  p { margin: 0; } .count .text { margin-top: 14px; }
+  .score { display: flex; align-items: center; gap: 22px; margin-top: 36px; color: var(--dim); }
+  .score strong { font-size: clamp(6rem, 13vw, 11rem); font-weight: 680; line-height: 0.8; letter-spacing: -0.06em; color: var(--danger); transition: color 300ms; }
+  /* The best is a 1, which has space of its own on its left. */
+  .is-best .score strong { color: var(--text); margin-left: -0.09em; }
+  .score span { max-width: 15em; text-wrap: balance; }
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 40px; min-height: 46px; color: var(--dim); font-size: 15px; }
+  .base { font: 15px/1.4 system-ui, sans-serif; color: var(--dim); margin-bottom: 14px; } .base strong { color: var(--text); font-weight: 600; }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font: 15px/1.4 system-ui, sans-serif; user-select: none; }
+  li { display: flex; align-items: center; gap: 12px; min-height: 76px; padding: 0 10px 0 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; cursor: grab; touch-action: pan-y; position: relative; }
+  li.is-held { cursor: grabbing; z-index: 2; background: var(--hover); box-shadow: 0 18px 40px rgb(0 0 0 / 0.45); }
+  .nth { width: 1.2em; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .what { flex: 1; min-width: 0; } .what strong { font-weight: 600; font-size: 16px; } small { color: var(--faint); font-size: 13px; margin-left: 4px; }
+  em { display: block; font-style: normal; font-size: 13px; color: var(--danger); } em:empty { display: none; }
+  li button { width: 40px; height: 44px; display: grid; place-items: center; color: var(--faint); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+  li button:hover { background: var(--hover); color: var(--text); } li button:disabled { opacity: 0.25; cursor: default; background: none; }
+  .after { margin-top: 16px; font-size: 15px; color: var(--faint); text-wrap: balance; }
+  @media (max-width: 560px) { li { gap: 8px; padding: 8px 4px 8px 14px; } li button { width: 44px; } .acts, .score { margin-top: 28px; } .order { row-gap: 36px; } }
+</style>

@@ -1,0 +1,5 @@
+# libghostty-vt is compiled from source by Zig. scripts/setup_zig.sh puts a verified Zig here.
+[env]
+ZIG = { value = ".tools/zig/zig", relative = true }
+# A debug libghostty is too slow to use, even while developing.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

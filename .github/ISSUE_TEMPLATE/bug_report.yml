@@ -1,0 +1,50 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: English and Korean are both fine. This is public, so take tokens, prompts, and private code out of what you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what did you expect instead? A picture helps when it is about the window.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Start Codex in a subfolder of a worktree
+        2. Close the window and open it again
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `kw --version` says. The commit, when you built it yourself.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: macOS 15.5 on Apple silicon, or Ubuntu 24.04 with GNOME on Wayland
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      description: If it is about one.
+      multiple: true
+      options: [Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, GitHub Copilot]
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Messages, logs, or settings that have to do with it.

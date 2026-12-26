@@ -1,0 +1,589 @@
+---
+// The window as crates/kw-gui draws it: its measures, colors, icons, and words. src/scripts/window.ts plays the agents.
+// What has `data-app` is there to be seen: a click says that it only works in the program.
+import Icon from "./Icon.astro";
+
+const { t } = Astro.props as { t: Record<string, string> };
+
+const agents = [
+  { id: "login", icon: "agents/claude", title: "Fix the login redirect", state: "working", time: "10m", crew: 3 },
+  { id: "checkout", icon: "agents/codex", title: "Port the checkout", state: "needs", time: "permission" },
+  { id: "notes", icon: "agents/claude", title: "Sort the notes", state: "done", time: "2m" },
+];
+const [login, checkout, notes] = agents;
+const projects = [
+  { name: "shop", rows: [{ tree: "main" }, { tree: "fix-login", agent: login }, { tree: "checkout", agent: checkout }] },
+  { name: "notes", rows: [{ tree: "main", agent: notes }] },
+];
+const kinds = [
+  ["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"],
+  ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "Copilot"],
+];
+
+// b: keyword, i: type, u: function, s: comment, em: string, mark: what differs within the line.
+interface Line { n: number; kind?: "added" | "removed"; html: string }
+interface File { tree: string; path: string; letter: "M" | "U"; added: number; removed: number; lines: Line[] }
+const files: File[] = [
+  {
+    tree: "shop/fix-login", path: "packages/web/login.ts", letter: "M", added: 6, removed: 1,
+    lines: [
+      { n: 1, html: '<b>import</b> { Session } <b>from</b> <em>"./session"</em>;' },
+      { n: 2, html: "" },
+      { n: 3, html: "<b>export class</b> <i>Login</i> {" },
+      { n: 4, html: "  <b>constructor</b>(<b>private</b> session: <i>Session</i>) {}" },
+      { n: 5, html: "" },
+      { n: 6, html: "  <u>redirect</u>(wanted?: <i>string</i>): <i>string</i> {" },
+      { n: 7, kind: "removed", html: '    <b>return</b> wanted<mark> ?? </mark><em>"/"</em>;' },
+      { n: 7, kind: "added", html: "    <s>// Never to another site.</s>" },
+      { n: 8, kind: "added", html: '    <b>return</b> wanted<mark>?.<u>startsWith</u>(<em>"/"</em>) ? wanted : </mark><em>"/"</em>;' },
+      { n: 9, html: "  }" },
+      { n: 10, kind: "added", html: "" },
+      { n: 11, kind: "added", html: "  <u>leave</u>(): <i>void</i> {" },
+      { n: 12, kind: "added", html: "    <b>this</b>.session.<u>clear</u>();" },
+      { n: 13, kind: "added", html: "  }" },
+      { n: 14, html: "}" },
+    ],
+  },
+  {
+    tree: "shop/fix-login", path: "packages/web/login.test.ts", letter: "U", added: 6, removed: 0,
+    lines: [
+      { n: 1, kind: "added", html: '<b>import</b> { Login } <b>from</b> <em>"./login"</em>;' },
+      { n: 2, kind: "added", html: "" },
+      { n: 3, kind: "added", html: '<u>test</u>(<em>"refuses other sites"</em>, () <b>=></b> {' },
+      { n: 4, kind: "added", html: "  <b>const</b> login = <b>new</b> <i>Login</i>(SIGNED_IN);" },
+      { n: 5, kind: "added", html: '  <u>expect</u>(login.<u>redirect</u>(<em>"https://other.example"</em>)).<u>toBe</u>(<em>"/"</em>);' },
+      { n: 6, kind: "added", html: "});" },
+    ],
+  },
+  {
+    tree: "shop/checkout", path: "apps/web/checkout.ts", letter: "M", added: 2, removed: 1,
+    lines: [
+      { n: 1, html: '<b>import</b> { Cart } <b>from</b> <em>"./cart"</em>;' },
+      { n: 2, kind: "added", html: '<b>import</b> { charge } <b>from</b> <em data-payments>"@shop/payments"</em>;' },
+      { n: 3, html: "" },
+      { n: 4, html: "<b>export async function</b> <u>checkout</u>(cart: <i>Cart</i>) {" },
+      { n: 5, kind: "removed", html: "  <b>return</b> <mark>legacy.<u>pay</u></mark>(cart.total);" },
+      { n: 5, kind: "added", html: "  <b>return</b> <mark><u>charge</u></mark>(cart.total);" },
+      { n: 6, html: "}" },
+    ],
+  },
+  {
+    tree: "shop/checkout", path: "packages/web/login.ts", letter: "M", added: 1, removed: 0,
+    lines: [
+      { n: 5, html: "" },
+      { n: 6, html: "  <u>redirect</u>(wanted?: <i>string</i>): <i>string</i> {" },
+      { n: 7, kind: "added", html: '    <b>if</b> (<b>this</b>.session.cart) <b>return</b> <em>"/checkout"</em>;' },
+      { n: 8, html: '    <b>return</b> wanted ?? <em>"/"</em>;' },
+      { n: 9, html: "  }" },
+      { n: 10, html: "}" },
+    ],
+  },
+];
+const cut = (path: string) => { const at = path.lastIndexOf("/"); return { name: path.slice(at + 1), folder: path.slice(0, at) }; };
+
+const nodes = [
+  { x: 0, y: 0, in: "shop", agent: "login", icon: "agents/claude", name: "Claude Code", text: "Fix the login redirect", state: "working" },
+  { x: 1, y: 0, in: "shop", name: "Explore", text: "Find the redirect", state: "working" },
+  { x: 2, y: 0, in: "shop", name: "Explore", text: "Read the router", state: "working" },
+  { x: 1, y: 1, in: "shop", name: "code-reviewer", text: "Check the change", state: "working" },
+  { x: 0, y: 2, in: "shop", agent: "checkout", icon: "agents/codex", name: "Codex", text: "Port the checkout", state: "needs" },
+  { x: 0, y: 0, in: "notes", agent: "notes", icon: "agents/claude", name: "Claude Code", text: "Sort the notes", state: "done" },
+];
+---
+
+<div class="window" role="group" aria-label={t.demoName}>
+  <div class="bar">
+    <span class="lights">
+      <button class="light close" data-close aria-label={t.closeName}></button>
+      <span class="light"></span><span class="light"></span>
+    </span>
+    <button class="tool" data-sidebar aria-label="Sidebar" title="Sidebar" aria-pressed="true"><Icon name="sidebar" size={15} /></button>
+    <span class="place"><span data-project>shop</span><i>/</i><strong data-workspace>fix-login</strong><small data-path>/code/shop-fix-login</small></span>
+    <span class="maker">
+      <button data-start title="Start an agent here"><Icon name="plus" size={12} /><span>Agent</span></button>
+      <span data-app aria-hidden="true" title="More to make, and all commands"><Icon name="open" size={12} /></span>
+    </span>
+    <span class="views">
+      <button data-view="agents" title="All agents of the project, in a tab"><Icon name="crew" size={13} /><span>Agents</span></button>
+      <button data-view="classes" title="Diagram of the changed classes, in a tab"><Icon name="classes" size={13} /><span>Classes</span></button>
+      <button data-view="merges" title="The worktrees in the order to merge them, with their conflicts, in a tab"><Icon name="merges" size={13} /><span>Merges</span></button>
+    </span>
+    <button class="tool" data-panel aria-label="Files, search, and changes" title="Files, search, and changes" aria-pressed="false"><Icon name="panel" size={15} /></button>
+  </div>
+
+  <div class="sidebar">
+    <div class="projects">
+      {projects.map((project) => (
+        <div class="project" data-in={project.name}>
+          <button class="name" data-fold aria-expanded="true"><Icon name="open" size={13} /><kbd>{project.name[0].toUpperCase()}</kbd><span>{project.name}</span><span class="mark" /></button>
+          {project.rows.map(({ tree, agent }) => (
+            <div class="trees">
+              <button class="tree" data-tree={`${project.name}/${tree}`} aria-pressed={tree === "fix-login" ? "true" : "false"}>
+                {tree}
+                {project.name === "shop" && tree !== "main" && <small data-clash hidden>conflicts with {tree === "checkout" ? "fix-login" : "checkout"}</small>}
+              </button>
+              {agent && (
+                <button class="agent" data-agent={agent.id} data-state={agent.state}>
+                  <span class="mark" /><Icon name={agent.icon} size={13} />
+                  <span class="title">{agent.title}</span>
+                  {agent.crew && <span class="crew"><Icon name="crew" size={11} />{agent.crew}</span>}
+                  <span class="time">{agent.time}</span>
+                  <span class="strip" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+    <span class="adds" data-app aria-hidden="true"><Icon name="plus" size={12} />Add project</span>
+  </div>
+
+  <div class="content">
+    <div class="main">
+      <div class="tabs">
+        <div class="list" data-tabs>
+          <div class="tab is-front" data-state="working"><button><span class="mark" /><Icon name="agents/claude" size={13} /><span>Fix the login redirect</span></button><span class="x"><Icon name="close" size={11} /></span></div>
+          <div class="tab"><button><span>npm run dev</span></button><span class="x"><Icon name="close" size={11} /></span></div>
+        </div>
+        <button class="tool" data-new aria-label="New terminal" title="New terminal"><Icon name="plus" size={15} /></button>
+        <span class="tool" data-app aria-hidden="true" title="New terminal on the right"><Icon name="split-right" size={15} /></span>
+        <span class="tool" data-app aria-hidden="true" title="New terminal below"><Icon name="split-down" size={15} /></span>
+      </div>
+
+      <div class="pane terminal deep" data-pane="terminal">
+        <div class="tty" data-screen aria-live="off"></div>
+        <div class="ask tty" data-ask hidden>
+          <p>Would you like to run the following command?</p>
+          <p><b>$ npm install @shop/payments</b></p>
+          <div>
+            <button data-answer="yes">1. Yes, proceed</button>
+            <button data-answer="no">2. No, and tell Codex what to do differently</button>
+          </div>
+        </div>
+        <div class="entry tty" data-entry></div>
+      </div>
+
+      <div class="pane review" data-pane="changes" hidden>
+        <div class="tools">
+          <button data-shows="lines" aria-pressed="true">Lines</button>
+          <button data-shows="classes" aria-pressed="false">Classes</button>
+          <span data-sum></span>
+          <span class="gap" />
+          <span class="lines-only">
+            <span class="sign" data-app aria-hidden="true" title="Previous change"><Icon name="up" size={14} /></span>
+            <span class="sign" data-app aria-hidden="true" title="Next change"><Icon name="down" size={14} /></span>
+            <button data-foldall>Fold all</button>
+            <span class="wide" data-app aria-hidden="true">Side by side</span>
+            <button data-wrap aria-pressed="false">Wrap</button>
+            <span class="wide" data-app aria-hidden="true">Whitespace</span>
+          </span>
+          <span class="classes-only" data-app aria-hidden="true">Find class</span>
+        </div>
+        <div class="shelf" data-shelf hidden>
+          <span data-count></span>
+          <button class="send" data-send></button>
+          <span class="gap" />
+          <button data-clear>Clear</button>
+        </div>
+
+        <div class="sheet" data-sheet="lines">
+          {files.map((file) => {
+            const { name, folder } = cut(file.path);
+            return (
+              <div class="file" data-file={file.path} data-of={file.tree} data-added={file.added} data-removed={file.removed}>
+                <button class="heading" data-foldfile aria-expanded="true">
+                  <Icon name="open" size={12} /><span class={`letter ${file.letter}`}>{file.letter}</span><Icon name="files/typescript" size={13} />
+                  <strong>{name}</strong><span class="folder">{folder}</span><span class="gap" />
+                  <ins>+{file.added}</ins>{file.removed > 0 && <del>−{file.removed}</del>}
+                </button>
+                <div class="rows">
+                  {file.lines.map((line) => (
+                    <button class={`row ${line.kind ?? ""}`} data-line={line.n} title={t.noteName}>
+                      <span class="n">{line.n}</span><span class="sign">{line.kind === "added" ? "+" : line.kind === "removed" ? "−" : ""}</span><code set:html={line.html} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <p class="empty" data-empty="lines" hidden>Nothing changed</p>
+        </div>
+
+        <div class="sheet ground" data-sheet="classes" hidden>
+          <div class="zoomed classes" data-diagram>
+            <svg viewBox="0 0 560 260" width="560" height="260" aria-hidden="true">
+              <path d="M210 93V120L120 160V190" /><path class="full" d="M210 80L214 86.5L210 93L206 86.5Z" /><path d="M115 181L120 190L125 181" />
+              <path d="M330 90V120L430 160V190" /><path d="M330 80L335 90H325Z" />
+            </svg>
+            <div class="card changed" style="left:160px;top:0;width:230px;height:80px">
+              <p><b>~ Login</b><small>links</small></p><p class="sub">packages/web</p>
+              <ul><li>~ redirect(wanted?: string): string</li><li class="added" data-leave><ins>+</ins> leave(): void</li></ul>
+            </div>
+            <div class="card" style="left:44px;top:190px;width:150px"><p><b>Session</b><small>links</small></p><p class="sub">packages/web</p></div>
+            <div class="card" style="left:350px;top:190px;width:160px"><p><b>AdminLogin</b><small>links</small></p><p class="sub">apps/admin</p></div>
+          </div>
+          <p class="empty" data-empty="classes" hidden>No class changed. Pick one with “Find class” to see what is around it.</p>
+        </div>
+        <div class="zoom" data-zoombar hidden><button data-zoom="-1" aria-label="Smaller"><Icon name="zoom-out" size={14} /></button><span data-percent>100%</span><button data-zoom="1" aria-label="Larger"><Icon name="zoom-in" size={14} /></button></div>
+      </div>
+
+      <div class="pane review" data-pane="agents" hidden>
+        <div class="sheet ground">
+          <div class="zoomed graph" data-graph>
+            <svg viewBox="0 0 796 160" width="796" height="160" aria-hidden="true" data-in="shop">
+              <path d="M236 22H280M516 22H560" /><path d="M258 22V76H280" stroke-dasharray="3 3" />
+            </svg>
+            {nodes.map((node) => {
+              const Tag = node.agent ? "button" : "div";
+              return (
+                <Tag class={`node ${node.agent ? "" : "is-helper"}`} style={`left:${node.x * 280}px;top:${node.y * 54}px`} data-in={node.in} data-node={node.agent} data-state={node.state}>
+                  <span><span class="mark" />{node.icon && <Icon name={node.icon} size={12} />}<b>{node.name}</b><small class="up">up 1m</small></span>
+                  <span class="task">{node.text}</span>
+                </Tag>
+              );
+            })}
+          </div>
+        </div>
+        <div class="zoom"><button data-zoom="-1" aria-label="Smaller"><Icon name="zoom-out" size={14} /></button><span data-percent>100%</span><button data-zoom="1" aria-label="Larger"><Icon name="zoom-in" size={14} /></button></div>
+      </div>
+
+      <div class="pane merges" data-pane="merges" hidden>
+        <div class="head">
+          <strong>Merge order into origin/main</strong>
+          <span class="watch">Conflict watch
+            {[["off", "Off"], ["show", "Show"], ["tell", "Tell agents"]].map(([id, label]) => <button data-watch={id} aria-pressed={id === "tell" ? "true" : "false"}>{label}</button>)}
+          </span>
+          <span class="big wide" data-app aria-hidden="true">Set test command…</span>
+          <span class="big" data-app aria-hidden="true">Refresh</span>
+        </div>
+        <p class="about">Tried out with what is not committed. Nothing is merged: that stays with you.</p>
+        {["fix-login", "checkout"].map((tree, at) => (
+          <div class="step" data-step={tree}>
+            <p><i>{at + 1}</i><button data-goes={`shop/${tree}`}>{tree}</button><small data-missing></small></p>
+            <p class="check"><span>not checked</span><span class="gap" /><span data-app aria-hidden="true">Check now</span></p>
+            {tree === "checkout" && (
+              <div data-fight>
+                <p class="with">Conflicts with fix-login</p>
+                <p><span class="path" data-app><Icon name="files/typescript" size={13} />packages/web/login.ts</span></p>
+                <p class="later" data-later>An agent can solve it once the one at work there is done.</p>
+                <p data-solve><span class="big" data-app aria-hidden="true">Let an agent solve it…</span></p>
+              </div>
+            )}
+          </div>
+        ))}
+        <p class="none" data-none hidden>No worktree has work that origin/main does not have.</p>
+      </div>
+    </div>
+
+    <div class="side" data-side hidden>
+      <div class="heads"><span data-app aria-hidden="true">Files</span><span data-app aria-hidden="true">Search</span><strong>Changes</strong><span class="gap" /><button data-view="changes">Review all</button></div>
+      <div class="found">
+        <p class="area" data-area>Changes <span></span></p>
+        {files.map((file) => {
+          const { name, folder } = cut(file.path);
+          return (
+            <button class="entry" data-entry-of={file.tree} data-entry-file={file.path}>
+              <span class={`letter ${file.letter}`}>{file.letter}</span><Icon name="files/typescript" size={13} /><span>{name}</span><small>{folder}</small><span class="gap" />
+              <ins>+{file.added}</ins>{file.removed > 0 && <del>−{file.removed}</del>}
+            </button>
+          );
+        })}
+        <p class="nothing" data-nothing hidden>Nothing to commit</p>
+      </div>
+      <div class="commit">
+        <p><span data-branch>fix-login</span><span class="gap" /><span data-app aria-hidden="true">Fetch</span></p>
+        <div class="message" data-app aria-hidden="true">Commit message</div>
+        <p><span>Enter a commit message</span><span class="gap" /><span class="go" data-app aria-hidden="true">Commit</span></p>
+      </div>
+    </div>
+  </div>
+
+  <div class="status">
+    <span class="counts" data-status></span>
+    <span class="gap" />
+    <span class="limits" data-app aria-hidden="true" title="How much of the plan is used">
+      <Icon name="agents/claude" size={13} />5h<i style="--used:41%"></i>41%<Icon name="agents/codex" size={13} />5h<i style="--used:12%"></i>12%
+    </span>
+    <span class="again" data-app aria-hidden="true"><Icon name="refresh" size={12} /></span>
+    <button data-awake title="The computer does not fall asleep while an agent works.">Awake with agents</button>
+  </div>
+
+  <form class="over" data-dialog hidden>
+    <div class="dialog" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="start-title">
+      <h3 id="start-title">Start an agent in <span data-there>fix-login</span></h3>
+      <div class="kinds" role="group" aria-label="Agent">
+        {kinds.map(([id, name]) => <button type="button" data-kind={id} data-name={name} aria-pressed={id === "claude" ? "true" : "false"}><Icon name={`agents/${id}`} size={14} />{name}</button>)}
+      </div>
+      <label for="start-prompt">Prompt</label>
+      <textarea id="start-prompt" data-prompt rows="3" maxlength="200" placeholder="What should it do? (optional)"></textarea>
+      <p data-full>Enter starts it. Shift+Enter begins a new line.</p>
+      <div class="answers"><button type="button" data-cancel>Cancel</button><button class="go" data-go-start>Start</button></div>
+    </div>
+  </form>
+
+  <span class="only" data-only hidden></span>
+  <template data-x><Icon name="close" size={11} /></template>
+</div>
+
+<style is:global>
+  /* The measures are those of title_bar.rs, sidebar.rs, panes.rs, review.rs, graph.rs, merges.rs, and changes.rs. */
+  .window {
+    --ui: system-ui, sans-serif;
+    --keyword: #0433ff; --type: #6f42c1; --function: #0000a2; --comment: #0070e0; --string: #036a07;
+    container: window / inline-size;
+    position: relative;
+    display: grid;
+    grid-template: 34px minmax(0, 1fr) 24px / 280px minmax(0, 1fr);
+    height: var(--window);
+    background: var(--sunken);
+    color: var(--text);
+    border-radius: 10px;
+    font: 13px/1.4 var(--ui);
+    overflow: hidden;
+    text-align: left;
+    box-shadow: 0 0 0 1px var(--line), 0 30px 70px -20px rgb(0 0 0 / 0.5), 0 4px 14px rgb(0 0 0 / 0.14);
+
+    :is(button, textarea) { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-align: left; }
+    button { cursor: pointer; }
+    :is(button, textarea):focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+    :is(p, h3, ul) { margin: 0; padding: 0; list-style: none; }
+    .gap { flex: 1; }
+    small { font-size: 11px; }
+    ins { color: var(--added); text-decoration: none; } del { color: var(--removed); text-decoration: none; }
+    [data-app] { cursor: default; user-select: none; }
+    .tool { display: grid; place-items: center; flex: none; height: 24px; width: 31px; border-radius: 6px; color: var(--dim); }
+    .tool:hover { background: var(--hover); }
+    .tool[aria-pressed="true"] { color: var(--text); }
+
+    /* Title bar */
+    .bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; }
+    .lights { display: flex; gap: 8px; margin-right: 9px; }
+    .light { position: relative; width: 12px; height: 12px; border-radius: 50%; background: #febc2e; box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18); }
+    .light:last-child { background: #28c840; }
+    .light.close { background: #ff5f57; }
+    .light.close:focus-visible { outline-offset: 2px; border-radius: 50%; }
+    .close::after { content: ""; position: absolute; inset: -11px -4px -11px -12px; }
+    .close::before {
+      content: ""; position: absolute; inset: 3px; opacity: 0; transition: opacity 150ms;
+      background: linear-gradient(45deg, transparent 42%, #4d0000 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, #4d0000 42% 58%, transparent 58%);
+    }
+    .lights:hover .close::before, .close:focus-visible::before { opacity: 1; }
+    .place { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; white-space: nowrap; color: var(--dim); overflow: hidden; }
+    .place i { font-style: normal; color: var(--faint); }
+    .place strong { font-weight: 600; color: var(--text); }
+    .place small { color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
+    .maker { display: flex; flex: none; height: 24px; border-radius: 6px; overflow: hidden; background: var(--panel); }
+    .maker > * { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; }
+    .maker > * + * { width: 23px; padding: 0; border-left: 1px solid var(--line); }
+    .maker > :hover { background: var(--hover); }
+    .maker .icon { color: var(--dim); }
+    .views { display: flex; flex: none; gap: 1px; height: 24px; padding: 1px; border: 1px solid var(--line); border-radius: 6px; }
+    .views button { display: flex; align-items: center; justify-content: center; gap: 5px; width: 88px; border-radius: 4px; color: var(--dim); }
+    .views button:hover { background: var(--hover); color: var(--text); }
+    .views button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+
+    /* Sidebar */
+    .sidebar { display: flex; flex-direction: column; min-height: 0; }
+    /* Narrow windows have no button to bring it back, and show the agents above. */
+    @media (min-width: 861px) { &.has-no-sidebar { grid-template-columns: 0 minmax(0, 1fr); .sidebar { visibility: hidden; } .content { margin-left: 6px; } } }
+    .projects { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 4px 6px; }
+    .project { padding-bottom: 5px; }
+    .name { display: flex; align-items: center; gap: 6px; width: 100%; height: 36px; padding: 7px 6px 0 2px; font-size: 15px; font-weight: 600; }
+    .name > .icon { color: var(--dim); transition: transform 150ms; }
+    .name[aria-expanded="false"] > .icon { transform: rotate(-90deg); }
+    .name .mark { margin-left: auto; } .name[aria-expanded="true"] .mark { display: none; }
+    /* Narrow windows have no button to unfold a project. */
+    @media (min-width: 861px) { .name[aria-expanded="false"] ~ .trees { display: none; } }
+    .name kbd { width: 16px; font: 11px/16px var(--ui); text-align: center; background: var(--selected); border-radius: 3px; color: var(--dim); }
+    .tree { display: block; width: 100%; min-height: 26px; padding: 0 6px 0 21px; border-radius: 6px; line-height: 18px; }
+    .tree:has(small:not([hidden])) { min-height: 40px; }
+    .tree small { display: block; color: var(--danger); line-height: 15px; }
+    .tree:hover { background: var(--hover); } .tree[aria-pressed="true"] { background: var(--selected); }
+    .agent { position: relative; display: flex; align-items: center; gap: 7px; width: 100%; height: 24px; padding: 0 6px 0 31px; border-radius: 6px; color: var(--dim); }
+    .agent > .icon { color: var(--text); }
+    .agent:hover { background: var(--hover); }
+    .agent .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .agent :is(.time, .crew) { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .agent .time { min-width: 24px; text-align: right; color: var(--faint); }
+    .agent .crew { display: inline-flex; gap: 2px; align-items: center; }
+    .agent[data-state="done"] .title { color: var(--text); font-weight: 700; }
+    .agent[data-state="needs"] { background: var(--waiting); }
+    .agent[data-state="needs"] .time { color: var(--signal); }
+    .strip { position: absolute; left: 67px; right: 6px; bottom: 1px; height: 2px; border-radius: 1px; }
+    .adds { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; color: var(--dim); }
+    .adds:hover { color: var(--text); }
+
+    /* Tabs */
+    .content { display: flex; min-width: 0; margin-right: 6px; border-radius: 10px; background: var(--ground); overflow: hidden; }
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .tabs { flex: none; display: flex; align-items: center; height: 30px; background: var(--panel); }
+    .tabs .tool { width: 26px; }
+    .list { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; padding-left: 2px; overflow-x: auto; scrollbar-width: none; }
+    .tab { position: relative; flex: 0 1 auto; min-width: 96px; max-width: 260px; margin: 0 1px; height: 24px; display: flex; align-items: center; border-radius: 6px; color: var(--dim); white-space: nowrap; }
+    .tab:hover { background: var(--hover); color: var(--text); }
+    .tab.is-front { background: var(--selected); color: var(--text); font-weight: 600; }
+    .tab > button:first-child { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 5px 0 10px; border-radius: 6px; }
+    .tab button > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+    .tab .icon { color: var(--text); }
+    .tab .x { display: grid; place-items: center; flex: none; width: 17px; height: 17px; margin-right: 4px; border-radius: 4px; } .tab .x .icon { color: var(--dim); }
+    .tab .x:hover { background: var(--line); }
+    .pane { flex: 1; min-height: 0; }
+
+    /* Terminal: always in the colors of the terminal, whatever those of the window are */
+    .terminal {
+      --text: #ffffff; --dim: #c5c8c6; --faint: #969896; --added: #b5bd68; --removed: #cc6666;
+      display: flex; flex-direction: column; background: var(--ground); color: var(--text); padding: 4px 6px 8px; color-scheme: dark;
+    }
+    .tty { font: 13px/17px var(--mono); font-variant-ligatures: none; }
+    .tty .line:is(.add, .del) { white-space: pre; overflow: hidden; }
+    [data-screen] { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+    .ask, .entry { flex: none; }
+    .ask { padding-top: 17px; white-space: pre-wrap; }
+    .ask p { margin-bottom: 17px; padding-left: 2ch; } .ask b { font-weight: 400; color: #8abeb7; }
+    .ask div { display: grid; justify-items: start; }
+    .ask button { padding: 2px 8px 2px 2ch; position: relative; }
+    .ask button:first-child::before, .ask div:hover button:hover::before, .ask div button:focus-visible::before { content: "›"; position: absolute; left: 0; }
+    .ask button:first-child, .ask div:hover button:hover, .ask div button:focus-visible { color: #8abeb7; }
+    .ask div:hover button:first-child:not(:hover) { color: inherit; } .ask div:hover button:first-child:not(:hover)::before { content: none; }
+    .entry .spin { margin: 17px 0; color: #de935f; } .entry .spin small { font-size: inherit; color: var(--faint); }
+    .entry .box { border-block: 1px solid #5c5f5d; padding: 3px 0; margin-top: 17px; } .entry .spin + .box { margin-top: 0; }
+    .entry .low { color: var(--faint); padding-left: 2ch; }
+    .cursor { display: inline-block; width: 1ch; height: 16px; vertical-align: top; box-shadow: inset 0 0 0 1px var(--text); }
+
+    /* Changes */
+    .review { display: flex; flex-direction: column; }
+    .tools, .shelf { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 12px; font-size: 11px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .tools { height: 30px; overflow-x: auto; scrollbar-width: none; } .tools > :not(.gap) { flex: none; }
+    .tools :is(button, .wide, .classes-only) { padding: 0 7px; line-height: 22px; border-radius: 6px; color: var(--dim); }
+    .tools :is(button, .wide, .classes-only):hover { color: var(--text); }
+    .tools button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+    .tools [data-sum] { display: inline-flex; gap: 5px; }
+    .lines-only { display: flex; align-items: center; gap: 6px; } .tools .sign { display: grid; place-items: center; width: 22px; color: var(--dim); }
+    .shelf { min-height: 34px; color: var(--dim); }
+    .shelf .send { padding: 0 8px; line-height: 20px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+    .shelf .send:hover { background: var(--hover); } .shelf [data-clear]:hover { color: var(--text); }
+    .sheet { flex: 1; min-height: 0; overflow: auto; position: relative; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .heading { position: sticky; top: 0; z-index: 1; left: 0; display: flex; align-items: center; gap: 8px; width: 100cqw; height: 29px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .file + .file .heading { border-top: 1px solid var(--line); }
+    .heading > .icon { color: var(--dim); } .heading strong { font-weight: 600; }
+    .heading .folder { color: var(--faint); overflow: hidden; text-overflow: ellipsis; } .heading :is(ins, del) { font-size: 11px; }
+    .heading > .icon:first-child { transition: transform 150ms; } .heading[aria-expanded="false"] > .icon:first-child { transform: rotate(-90deg); }
+    .heading[aria-expanded="false"] + .rows { display: none; }
+    .icon svg [fill="#0288d1"] { fill: currentColor; }
+    .letter { width: 10px; color: var(--dim); } .letter.U { color: var(--added); }
+    [data-sheet="lines"] { container-type: inline-size; }
+    .file { min-width: 100%; width: max-content; }
+    .row { display: flex; width: 100%; font: 12.5px/19px var(--mono); font-variant-ligatures: none; white-space: pre; }
+    .row .n { width: 30px; padding-right: 6px; text-align: right; color: var(--faint); flex: none; }
+    .row .sign { width: 16px; flex: none; }
+    .row code { font: inherit; padding-right: 12px; }
+    .row:hover .n, .row.is-noted .n { background: var(--selected); color: var(--text); font-weight: 600; }
+    .row.added { background: var(--added-ground); } .row.added .sign { color: var(--added); }
+    .row.removed { background: var(--removed-ground); } .row.removed .sign { color: var(--removed); }
+    .row mark { color: inherit; background: var(--added-word); } .row.removed mark { background: var(--removed-word); }
+    .row b { font-weight: 400; color: var(--keyword); } .row i { font-style: normal; color: var(--type); } .row em { font-style: normal; color: var(--string); }
+    .row u { text-decoration: none; color: var(--function); } .row s { text-decoration: none; color: var(--comment); }
+    .does-wrap { .file { width: 100%; } .row { white-space: pre-wrap; } .row code { min-width: 0; overflow-wrap: anywhere; } }
+    .note { position: sticky; left: 56px; width: min(100cqw - 68px, 640px); margin: 3px 0 3px 56px; padding: 6px 10px; background: var(--panel); border-left: 2px solid var(--text); }
+    .note textarea { display: block; width: 100%; height: 42px; padding: 4px 2px; resize: none; outline: none; }
+    .note > div { display: flex; align-items: center; gap: 14px; font-size: 11px; color: var(--faint); min-height: 22px; }
+    .note > div button { color: var(--dim); padding: 3px 0; } .note > div button:hover { color: var(--text); }
+    .empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--dim); }
+
+    /* Diagrams */
+    .ground { padding: 24px; }
+    .zoomed { position: relative; }
+    .zoomed > svg { position: absolute; inset: 0; fill: none; stroke: var(--faint); }
+    .graph { width: 796px; min-height: 160px; }
+    .node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 236px; height: 44px; padding: 0 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-size: 11px; color: var(--dim); line-height: 18px; }
+    .node.is-helper { background: var(--ground); }
+    button.node { padding: 0 10px; background: var(--panel); border: 1px solid var(--line); font-size: 11px; color: var(--dim); } button.node:hover { background: var(--hover); }
+    .node > span { display: flex; gap: 7px; align-items: center; } .node b { font: 13px/18px var(--ui); color: var(--text); } .node > span > .icon { color: var(--text); }
+    .node small { margin-left: auto; color: var(--faint); } .node .task { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .node[data-state="needs"] { border-color: var(--signal); }
+    .classes { width: 560px; height: 260px; }
+    .classes .full { fill: var(--faint); }
+    .card { position: absolute; border: 1px solid var(--line); background: var(--panel); font-size: 11px; line-height: 14px; padding: 5px 8px; }
+    .card p { display: flex; justify-content: space-between; } .card b { font-size: 12px; font-weight: 600; } .card :is(small, .sub) { font-size: 10px; color: var(--dim); }
+    .card.changed { border-color: var(--text); background: var(--selected); padding-bottom: 0; }
+    .card ul { margin: 5px -8px 0; padding: 3px 0; background: var(--ground); line-height: 17px; } .card li { padding: 0 8px; white-space: nowrap; } .card li.added { background: var(--added-ground); }
+    .zoom { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 30px; padding: 0 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--dim); }
+    .zoom button { display: grid; place-items: center; width: 24px; height: 24px; } .zoom span[data-percent] { min-width: 30px; text-align: center; }
+
+    /* Merges */
+    .merges { overflow: auto; padding: 20px; scrollbar-width: none; }
+    .merges > * { max-width: 720px; }
+    .merges .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .head strong { flex: 1; min-width: 160px; font-weight: 600; white-space: nowrap; }
+    .watch { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--dim); white-space: nowrap; }
+    .watch button { padding: 0 8px; line-height: 24px; border-radius: 6px; } .watch button:first-of-type { margin-left: 4px; }
+    .watch button:hover { color: var(--text); } .watch button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+    .big { display: inline-block; padding: 0 12px; line-height: 31px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; } .big:hover { background: var(--hover); }
+    .merges .about { font-size: 11px; color: var(--faint); margin: 10px 0; }
+    .step { display: grid; gap: 6px; padding: 10px; margin-bottom: 10px; background: var(--panel); border-radius: 6px; font-size: 11px; color: var(--dim); }
+    .step > p { display: flex; align-items: center; gap: 8px; } .step > p i { width: 20px; font: 13px var(--ui); color: var(--faint); } .step > p button { flex: none; font-size: 13px; color: var(--text); } .step > p button:hover { text-decoration: underline; }
+    .step .check, .step > div { padding-left: 28px; } .step > div { display: grid; gap: 4px; } .step .with { color: var(--danger); } .step .later { color: var(--faint); }
+    .step .path { display: inline-flex; gap: 5px; align-items: center; } .step .big { font-size: 13px; color: var(--text); }
+    .merges .none { color: var(--dim); }
+
+    /* Panel on the right */
+    .side { flex: none; width: 300px; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); white-space: nowrap; }
+    .heads { display: flex; align-items: center; gap: 14px; height: 30px; padding: 0 9px 0 12px; color: var(--dim); } .heads strong { font-weight: 600; color: var(--text); } .heads :is(button, [data-app]):hover { color: var(--text); }
+    .found { flex: 1; min-height: 0; overflow: auto; }
+    .found .area { padding: 3px 12px; font-size: 11px; font-weight: 600; color: var(--dim); } .found .area span { font-weight: 400; margin-left: 3px; }
+    .found .entry { display: flex; align-items: center; gap: 7px; width: 100%; height: 24px; padding: 0 12px; } .found .entry:hover { background: var(--hover); }
+    .found .entry .icon { color: var(--dim); } .found .entry small { color: var(--faint); overflow: hidden; text-overflow: ellipsis; } .found .entry :is(ins, del) { font-size: 11px; }
+    .found .nothing { padding: 8px 12px; color: var(--dim); }
+    .commit { display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--dim); } .commit p { display: flex; align-items: center; }
+    .message { height: 50px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); }
+    .commit .go { padding: 0 12px; font-size: 13px; line-height: 28px; border-radius: 6px; background: var(--text); color: var(--ground); opacity: 0.35; }
+
+    /* Status bar */
+    .status { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; padding: 0 8px 0 12px; font-size: 11px; color: var(--dim); white-space: nowrap; }
+    .counts { display: flex; gap: 16px; } .counts button { display: flex; gap: 6px; align-items: center; } .status button:hover { color: var(--text); }
+    .limits { display: flex; align-items: center; gap: 6px; } .limits .icon { color: var(--text); } .limits .icon:not(:first-child) { margin-left: 8px; }
+    .again { display: flex; }
+    .limits i { width: 26px; height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--dim) var(--used), var(--line) 0); }
+
+    /* Starting an agent */
+    .over { position: absolute; inset: 0; z-index: 3; display: flex; justify-content: center; align-items: flex-start; padding: 62px 16px 16px; background: rgb(0 0 0 / 0.2); overflow: auto; }
+    .dialog { width: 520px; padding: 20px 19px 18px; background: var(--panel); border-radius: 10px; box-shadow: 0 0 0 1px var(--line), 0 14px 34px rgb(0 0 0 / 0.28); }
+    .dialog:focus { outline: none; }
+    .dialog h3 { font: 600 14px/22px var(--ui); letter-spacing: 0; }
+    .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 13px 0 14px; }
+    .kinds button, .answers button { display: flex; align-items: center; gap: 7px; height: 31px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; }
+    .kinds button:hover, .answers button:hover { background: var(--hover); } .kinds button[aria-pressed="true"] { border-color: var(--text); }
+    .dialog label { display: block; font-size: 11px; color: var(--dim); margin-bottom: 5px; }
+    .dialog textarea { display: block; width: 100%; height: 62px; padding: 8px 11px; resize: none; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }
+    .dialog p { margin: 11px 0 14px; font-size: 11px; color: var(--faint); }
+    .answers { display: flex; justify-content: flex-end; gap: 8px; } .answers button { height: 33px; padding: 0 13px; }
+    .answers .go { background: var(--text); color: var(--ground); border-color: var(--text); } .answers .go:hover { background: var(--dim); } .answers .go:disabled { opacity: 0.35; cursor: default; }
+    ::placeholder { color: var(--faint); opacity: 1; }
+
+    .only { position: absolute; z-index: 4; transform: translate(-50%, 14px); padding: 4px 9px; font-size: 12px; white-space: nowrap; background: var(--text); color: var(--ground); border-radius: 6px; pointer-events: none; }
+  }
+  :root[data-theme="dark"] .window { --keyword: #87b1f6; --type: #cba6f7; --function: #b3c5f3; --comment: #9d9d9d; --string: #a3e09f; }
+
+  /* As in a narrow window of the program: signs without names, then no sidebar. */
+  @container window (max-width: 1000px) { .window .limits, .window .wide, .window .place small { display: none; } }
+  @container window (max-width: 900px) { .window .views button { width: 30px; } .window .views button span:last-child { display: none; } .window .side { width: 256px; } .window .heads { gap: 10px; } }
+  @media (max-width: 860px) {
+    .window { grid-template: 46px auto minmax(0, 1fr) 28px / minmax(0, 1fr); }
+    .window :is(.name, .tree, .adds, .tool, .maker > [data-app]) { display: none; }
+    .window .maker { height: 38px; } .window .maker button { width: 38px; padding: 0; } .window .maker button span:last-child { position: absolute; clip-path: inset(50%); }
+    .window .kinds button, .window .answers button { height: 40px; } .window .over { padding-top: 24px; }
+    .window .views button { width: 42px; } .window .views { height: 38px; }
+    .window .projects { padding: 2px 6px 6px; } .window .project { padding: 0; } .window .agent { height: 40px; padding-left: 12px; } .window .strip { left: 48px; }
+    .window .content { margin: 0 6px; }
+    .window .tabs { height: 42px; } .window .tab { height: 36px; flex-shrink: 0; }
+    .window .entry .spin { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .window .side { display: none; } .window .classes { margin-left: -44px; }
+    .window [data-awake], .window .again { display: none; }
+    .window .ask button { min-height: 40px; }
+    /* Phones zoom in on a field with smaller letters. */
+    .window textarea { font-size: 16px; }
+    .window .merges { padding: 14px; } .window .watch { flex-wrap: wrap; }
+  }
+  @media (max-width: 400px) { .window .place > :is(span, i) { display: none; } }
+  @media (max-width: 350px) { .window .place strong { display: none; } }
+</style>

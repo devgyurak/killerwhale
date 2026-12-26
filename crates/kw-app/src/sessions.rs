@@ -1,0 +1,1055 @@
+//! Running terminals and the records of ended ones.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use kw_core::agent::Agent;
+use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::path::CanonicalPath;
+use kw_core::project::Workspace;
+use kw_core::removal::{Known, Working};
+use kw_core::session::{
+    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell, program,
+};
+
+use crate::agents::{AgentPorts, Agents, Place};
+use crate::api::{Failure, FailureKind};
+use crate::changes::Changes;
+use crate::ports::{
+    Attachment, Change, Clock, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError,
+    Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+};
+
+const SESSION: &str = "session";
+
+#[derive(Clone)]
+pub struct SessionPorts {
+    pub store: Arc<dyn Store>,
+    pub screens: Arc<dyn Screens>,
+    pub terminals: Arc<dyn Terminals>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn Ids>,
+    pub processes: Arc<dyn Processes>,
+    pub files: Arc<dyn Files>,
+}
+
+struct Live {
+    terminal: Arc<dyn Terminal>,
+    /// Output count at the last saved screen.
+    saved_at: u64,
+    /// How often somebody has typed something.
+    typed: u64,
+    /// The folder it was started in. None when it could not be opened.
+    folder: Option<Box<dyn HeldFolder>>,
+    /// Somebody has ended it before the daemon did.
+    is_stopped: bool,
+}
+
+#[derive(Default)]
+struct Table {
+    records: BTreeMap<SessionId, Session>,
+    live: HashMap<SessionId, Live>,
+    /// Workspace of the folder each terminal has moved to, as of the last `assign`. Removing it would pull the folder away.
+    standing: HashMap<SessionId, WorkspaceId>,
+    /// Terminals being started. They have a record and count as live already.
+    starting: HashSet<SessionId>,
+    /// Terminals in which somebody has typed text and not submitted it.
+    drafts: HashMap<SessionId, Draft>,
+    /// Workspaces being removed. No terminal may start there.
+    closing: HashSet<WorkspaceId>,
+    /// The daemon is ending. No terminal may start any more.
+    shut: bool,
+}
+
+impl Table {
+    /// Does the terminal belong to the workspace, or say that it has moved there? Any program can print that, so it counts
+    /// only when the system does not tell where the programs are.
+    fn is_at(&self, id: &SessionId, workspace: &WorkspaceId) -> bool {
+        self.belongs(id, workspace) || self.standing.get(id) == Some(workspace)
+    }
+
+    /// Same, with what the system tells.
+    fn is_in(&self, id: &SessionId, workspace: &Workspace, inside: Option<&Inside>) -> bool {
+        match inside {
+            Some(inside) => self.belongs(id, &workspace.id) || inside.terminals.contains(id),
+            None => self.is_at(id, &workspace.id),
+        }
+    }
+
+    fn belongs(&self, id: &SessionId, workspace: &WorkspaceId) -> bool {
+        self.records.get(id).and_then(|session| session.workspace.as_ref()) == Some(workspace)
+    }
+
+    /// First processes of the terminals.
+    fn leaders(&self) -> HashMap<u32, SessionId> {
+        self.live.iter().filter_map(|(id, live)| Some((live.terminal.leader()?, id.clone()))).collect()
+    }
+}
+
+/// Programs in a folder: terminals of ours, and processes elsewhere.
+#[derive(Default)]
+struct Inside {
+    terminals: HashSet<SessionId>,
+    /// Terminals with a program that hides its folder. They count, but are not ended for a folder they may not be in.
+    unclear: HashSet<SessionId>,
+    others: Vec<u32>,
+}
+
+pub struct Sessions {
+    ports: SessionPorts,
+    changes: Arc<Changes>,
+    agents: Arc<Agents>,
+    /// Added to the environment of every terminal.
+    env: Vec<(String, String)>,
+    table: Mutex<Table>,
+}
+
+/// While held, no terminal starts in the workspace.
+pub struct Closing<'a> {
+    sessions: &'a Sessions,
+    workspace: WorkspaceId,
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.sessions.table().closing.remove(&self.workspace);
+    }
+}
+
+pub struct NewTerminal<'a> {
+    /// None makes a new one.
+    pub id: Option<SessionId>,
+    pub workspace: Option<&'a Workspace>,
+    pub dir: PathBuf,
+    pub command: Vec<String>,
+    /// Runs in the login shell first. Not repeated by a restart.
+    pub first: Option<Vec<String>>,
+    pub name: Option<String>,
+    pub size: GridSize,
+}
+
+fn stored(e: StoreError) -> Failure {
+    Failure::new(FailureKind::Unavailable, e.to_string())
+}
+
+/// Small enough to fit into the queue of a terminal once the program reads again.
+const INPUT_PIECE: usize = 64 * 1024;
+/// Programs get three seconds before they are killed.
+const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
+const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn terminal_failure(e: TerminalError) -> Failure {
+    let kind = match e {
+        TerminalError::Ended | TerminalError::InputFull => FailureKind::Conflict,
+        TerminalError::Spawn { .. } | TerminalError::Failed(_) => FailureKind::Unavailable,
+    };
+    Failure::new(kind, e.to_string())
+}
+
+fn not_found(id: &SessionId) -> Failure {
+    Failure::new(FailureKind::NotFound, format!("no such session: {id}"))
+}
+
+fn ended(id: &SessionId) -> Failure {
+    Failure::new(FailureKind::Conflict, format!("session {id} has ended"))
+}
+
+fn record(session: &Session) -> Result<Change, Failure> {
+    let json = serde_json::to_string(session).map_err(|e| Failure::new(FailureKind::Unavailable, e.to_string()))?;
+    Ok(Change::Put { kind: SESSION, id: session.id.to_string(), json })
+}
+
+/// A workspace that is in another place now.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub workspace: WorkspaceId,
+    pub from: CanonicalPath,
+    pub to: CanonicalPath,
+}
+
+impl Move {
+    pub(crate) fn rebased(&self, path: &Path) -> Option<PathBuf> {
+        rebased(path, self.from.as_path(), self.to.as_path())
+    }
+}
+
+/// Where something is now that was in a folder before that was moved.
+fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    // An empty rest would leave a slash at the end.
+    path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
+}
+
+/// The same for a folder above `from`, when one further up got a new name in its place.
+fn above(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let (mut from, mut to) = (from, to);
+    while from != path && from.file_name() == to.file_name() {
+        (from, to) = (from.parent()?, to.parent()?);
+    }
+    let mut roots = (from, to);
+    while roots.0.file_name() == roots.1.file_name() {
+        roots = (roots.0.parent()?, roots.1.parent()?);
+    }
+    (from == path && roots.0.parent() == roots.1.parent()).then(|| to.into())
+}
+
+impl Sessions {
+    /// Records that still say "running" belong to a daemon that is gone.
+    pub fn open(
+        ports: SessionPorts,
+        agents: AgentPorts,
+        changes: Arc<Changes>,
+        env: Vec<(String, String)>,
+    ) -> Result<Self, Failure> {
+        let mut records = BTreeMap::new();
+        let mut updates = Vec::new();
+        for (id, json) in ports.store.load(SESSION).map_err(stored)? {
+            let mut session: Session = serde_json::from_str(&json).map_err(|e| {
+                Failure::new(FailureKind::Unavailable, format!("stored session {id} is unreadable: {e}"))
+            })?;
+            if session.interrupt() {
+                updates.push(record(&session)?);
+            }
+            records.insert(session.id.clone(), session);
+        }
+        ports.store.commit(&updates).map_err(stored)?;
+        let agents = Arc::new(Agents::open(agents, changes.clone(), &records.keys().cloned().collect())?);
+        Ok(Self { ports, changes, agents, env, table: Mutex::new(Table { records, ..Table::default() }) })
+    }
+
+    pub fn agents(&self) -> &Arc<Agents> {
+        &self.agents
+    }
+
+    /// Where agents can be running.
+    pub fn places(&self) -> Vec<Place> {
+        let table = self.table();
+        let place = |(id, live): (&SessionId, &Live)| {
+            let title = table.records.get(id).map(|session| session.title.clone()).unwrap_or_default();
+            Some(Place { session: id.clone(), leader: live.terminal.leader()?, title })
+        };
+        table.live.iter().filter_map(place).collect()
+    }
+
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn all(&self) -> Vec<Session> {
+        let mut all: Vec<_> = self.table().records.values().cloned().collect();
+        all.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        all
+    }
+
+    pub fn get(&self, id: &SessionId) -> Result<Session, Failure> {
+        self.table().records.get(id).cloned().ok_or_else(|| not_found(id))
+    }
+
+    fn live(&self, id: &SessionId) -> Result<Arc<dyn Terminal>, Failure> {
+        let table = self.table();
+        if let Some(live) = table.live.get(id) {
+            return Ok(live.terminal.clone());
+        }
+        Err(if table.records.contains_key(id) { ended(id) } else { not_found(id) })
+    }
+
+    /// Stops new terminals in a workspace until the result is dropped.
+    pub fn close(&self, workspace: &WorkspaceId) -> Result<Closing<'_>, Failure> {
+        if !self.table().closing.insert(workspace.clone()) {
+            return Err(Failure::new(FailureKind::Conflict, "the workspace is already being removed"));
+        }
+        Ok(Closing { sessions: self, workspace: workspace.clone() })
+    }
+
+    /// A name for a new terminal.
+    pub fn fresh_id(&self) -> SessionId {
+        SessionId::new(format!("{}_{}", SessionId::PREFIX, self.ports.ids.fresh()))
+    }
+
+    pub fn create(self: &Arc<Self>, new: NewTerminal<'_>) -> Result<Session, Failure> {
+        let session = Session {
+            id: new.id.unwrap_or_else(|| self.fresh_id()),
+            workspace: new.workspace.map(|w| w.id.clone()),
+            start_dir: new.dir.clone(),
+            cwd: new.dir,
+            command: new.command,
+            name: new.name,
+            title: String::new(),
+            size: new.size.clamped(),
+            started_at: self.ports.clock.now(),
+            state: SessionState::Running,
+        };
+        self.start(session, new.workspace, None, new.first)
+    }
+
+    /// Runs the command again in `dir`. `workspace` is the owner of `dir` now.
+    pub fn restart(
+        self: &Arc<Self>,
+        id: &SessionId,
+        dir: PathBuf,
+        workspace: Option<&Workspace>,
+        size: Option<GridSize>,
+        first: Option<Vec<String>>,
+    ) -> Result<Session, Failure> {
+        let mut session = self.get(id)?;
+        if session.is_running() {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {id} is still running")));
+        }
+        session.workspace = workspace.map(|w| w.id.clone());
+        // The start folder decides the owner, so it has to move along with it.
+        session.start_dir.clone_from(&dir);
+        session.cwd = dir;
+        session.size = size.unwrap_or(session.size).clamped();
+        session.started_at = self.ports.clock.now();
+        session.state = SessionState::Running;
+        // An unreadable screen only costs the old output.
+        let previous = self.ports.screens.load(id).unwrap_or_default();
+        self.start(session, workspace, previous, first)
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        session: Session,
+        workspace: Option<&Workspace>,
+        previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
+    ) -> Result<Session, Failure> {
+        let id = session.id.clone();
+        // From here on the record is what counts: the terminal may report something, or even end, before `spawn` returns,
+        // and its folder may get another owner.
+        let before = self.reserve(session.clone())?;
+        let folder = self.ports.files.hold(&session.start_dir).ok();
+        let started = self.spawn(&session, workspace, previous, first);
+        let mut table = self.table();
+        table.starting.remove(&id);
+        let result = match started {
+            Ok(terminal) => {
+                let session = table.records.get(&id).cloned().unwrap_or(session);
+                if table.shut {
+                    // The daemon began to end meanwhile and has not seen this one.
+                    terminal.terminate();
+                }
+                if session.is_running() {
+                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder, is_stopped: false });
+                }
+                Ok(session)
+            }
+            Err(failure) => {
+                // A terminal that never ran leaves no trace.
+                let undo = match before {
+                    Some(before) => {
+                        let undo = record(&before).ok();
+                        table.records.insert(id, before);
+                        undo
+                    }
+                    None => {
+                        table.records.remove(&id);
+                        Some(Change::Delete { kind: SESSION, id: id.to_string() })
+                    }
+                };
+                // At worst the next daemon shows it as interrupted.
+                let _ = self.ports.store.commit(undo.as_slice());
+                Err(failure)
+            }
+        };
+        drop(table);
+        self.changes.announce();
+        result
+    }
+
+    /// Puts the record in place and returns the one it replaces.
+    fn reserve(&self, session: Session) -> Result<Option<Session>, Failure> {
+        let mut table = self.table();
+        if table.shut {
+            return Err(Failure::new(FailureKind::Conflict, "the daemon is ending"));
+        }
+        if session.workspace.as_ref().is_some_and(|w| table.closing.contains(w)) {
+            return Err(Failure::new(FailureKind::Conflict, "the workspace is being removed"));
+        }
+        if table.live.contains_key(&session.id) || table.starting.contains(&session.id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {} is still running", session.id)));
+        }
+        table.starting.insert(session.id.clone());
+        Ok(table.records.insert(session.id.clone(), session))
+    }
+
+    fn spawn(
+        self: &Arc<Self>,
+        session: &Session,
+        workspace: Option<&Workspace>,
+        previous: Option<Vec<u8>>,
+        first: Option<Vec<String>>,
+    ) -> Result<Arc<dyn Terminal>, Failure> {
+        // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
+        self.ports.store.commit(&[record(session)?]).map_err(stored)?;
+        let mut env = self.env.clone();
+        env.push(("KILLERWHALE_SESSION".into(), session.id.to_string()));
+        if let Some(workspace) = workspace {
+            env.push(("KILLERWHALE_WORKSPACE".into(), workspace.id.to_string()));
+            env.push(("KILLERWHALE_WORKSPACE_PATH".into(), workspace.path.as_path().to_string_lossy().into_owned()));
+            if let Some(port) = workspace.port_base {
+                env.push(("KILLERWHALE_PORT".into(), port.to_string()));
+            }
+        }
+        let spec = TerminalSpec {
+            command: first.unwrap_or_else(|| session.command.clone()),
+            cwd: session.cwd.clone(),
+            env,
+            size: session.size,
+            previous,
+        };
+        let (weak, id) = (Arc::downgrade(self), session.id.clone());
+        let sink = Box::new(move |notice| {
+            if let Some(sessions) = weak.upgrade() {
+                sessions.notice(&id, notice);
+            }
+        });
+        self.ports.terminals.spawn(&spec, sink).map_err(terminal_failure)
+    }
+
+    fn notice(&self, id: &SessionId, notice: TerminalNotice) {
+        let now = self.ports.clock.now();
+        let mut table = self.table();
+        if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
+            // Under the lock, or a checkpoint taken earlier could be written over it. Without it the ended session shows
+            // its last checkpoint.
+            let _ = self.ports.screens.save(id, screen);
+        }
+        let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
+        let is_cut_off = table.shut && !is_stopped;
+        let Some(session) = table.records.get_mut(id) else { return };
+        let mut keep = false;
+        match notice {
+            // Programs animate the title many times a second, so it is only stored with other changes.
+            TerminalNotice::Title(title) => {
+                self.agents.titled(id, &title);
+                session.title = title;
+            }
+            TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
+            TerminalNotice::Cwd(dir) => {
+                keep = session.cwd != dir;
+                session.cwd = dir;
+            }
+            TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
+            TerminalNotice::Exited { code, .. } => {
+                // One that ends with the daemon can go on in the next one.
+                // Some shells end with an ordinary code when they are stopped, which would look like a result.
+                let code = code.filter(|_| !is_stopped);
+                session.state =
+                    if is_cut_off { SessionState::Interrupted } else { SessionState::Exited { code, at: now } };
+                keep = true;
+            }
+        }
+        let session = session.clone();
+        if !session.is_running() {
+            table.live.remove(id);
+            table.drafts.remove(id);
+        }
+        // Stored under the lock, so an older state cannot be written over a newer one.
+        if keep && let Ok(change) = record(&session) {
+            let _ = self.ports.store.commit(&[change]);
+        }
+        drop(table);
+        self.changes.announce();
+    }
+
+    /// Current screen and what follows. For an ended session, its last screen.
+    /// The way to type into the run of a terminal that is going on now.
+    pub fn input(self: &Arc<Self>, id: &SessionId) -> Result<TerminalInput, Failure> {
+        Ok(TerminalInput { sessions: self.clone(), id: id.clone(), terminal: self.live(id)? })
+    }
+
+    /// Without a way to type when the terminal has ended.
+    pub fn attach(
+        self: &Arc<Self>,
+        id: &SessionId,
+        size: Option<GridSize>,
+    ) -> Result<(Attachment, Option<TerminalInput>), Failure> {
+        match self.input(id) {
+            Ok(input) => {
+                if let Some(size) = size {
+                    input.resize(size)?;
+                }
+                match input.terminal.attach() {
+                    Ok(attachment) => return Ok((attachment, Some(input))),
+                    Err(TerminalError::Ended) => {}
+                    Err(e) => return Err(terminal_failure(e)),
+                }
+            }
+            Err(e) if e.kind == FailureKind::NotFound => return Err(e),
+            Err(_) => {}
+        }
+        let session = self.get(id)?;
+        let snapshot = self.last_screen(id)?;
+        let (sender, events) = std::sync::mpsc::sync_channel(1);
+        let code = if let SessionState::Exited { code, .. } = session.state { code } else { None };
+        let _ = sender.send(TerminalEvent::Exited(code));
+        Ok((Attachment { size: session.size, snapshot, events }, None))
+    }
+
+    pub fn write(self: &Arc<Self>, id: &SessionId, bytes: &[u8]) -> Result<(), Failure> {
+        self.input(id)?.write_whole(bytes)
+    }
+
+    pub(crate) fn wait(&self, time: std::time::Duration) {
+        self.ports.clock.wait(time);
+    }
+
+    /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
+    /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
+    /// condition it is our own Enter, which does not count as typing.
+    fn type_in(
+        &self,
+        id: &SessionId,
+        terminal: &Arc<dyn Terminal>,
+        bytes: &[u8],
+        only_if: Option<LineCheck<'_>>,
+    ) -> Result<bool, TerminalError> {
+        // What answers a question is no draft.
+        let is_answer = self.agents.is_asking(id);
+        let mut table = self.table();
+        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
+        // The terminal may have been restarted, and the line of the new one is another.
+        let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+            return Err(TerminalError::Ended);
+        };
+        if only_if.is_some_and(|allows| !allows(live, &draft)) {
+            return Ok(false);
+        }
+        terminal.write(bytes)?;
+        live.typed += u64::from(only_if.is_none());
+        let was_empty = draft.is_empty();
+        draft.type_in(bytes);
+        if was_empty && is_answer {
+            draft.forget_text();
+        }
+        if draft == Draft::default() {
+            table.drafts.remove(id);
+        } else {
+            table.drafts.insert(id.clone(), draft);
+        }
+        drop(table);
+        if is_interrupt(bytes) {
+            self.agents.interrupted(id);
+        }
+        Ok(true)
+    }
+
+    /// Text typed now would be mixed with what somebody is writing.
+    pub fn has_draft(&self, id: &SessionId) -> bool {
+        self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
+    }
+
+    /// The terminal as it runs now. It stays that one when somebody starts the session again.
+    pub(crate) fn running_terminal(&self, id: &SessionId) -> Option<Arc<dyn Terminal>> {
+        self.live(id).ok()
+    }
+
+    /// The daemon is ending, and its terminals end because of that.
+    pub fn is_shut(&self) -> bool {
+        self.table().shut
+    }
+
+    pub fn resize(self: &Arc<Self>, id: &SessionId, size: GridSize) -> Result<(), Failure> {
+        self.input(id)?.resize(size)
+    }
+
+    /// Empty when the session ended before a screen was saved.
+    fn last_screen(&self, id: &SessionId) -> Result<Vec<u8>, Failure> {
+        let screen = self.ports.screens.load(id).map_err(|e| {
+            Failure::new(FailureKind::Unavailable, format!("the screen of session {id} is unreadable: {e}"))
+        })?;
+        Ok(screen.unwrap_or_default())
+    }
+
+    /// Screen and scrollback. For an ended session, as it was at the end.
+    pub fn text(&self, id: &SessionId) -> Result<String, Failure> {
+        match self.live(id).map(|terminal| terminal.text()) {
+            Ok(Err(TerminalError::Ended)) => {}
+            Ok(result) => return result.map_err(terminal_failure),
+            Err(e) if e.kind == FailureKind::NotFound => return Err(e),
+            Err(_) => {}
+        }
+        let screen = self.last_screen(id)?;
+        if screen.is_empty() {
+            Ok(String::new())
+        } else {
+            self.ports.terminals.text_of(&screen).map_err(terminal_failure)
+        }
+    }
+
+    /// Returns once the program was told to end. The record changes when it did.
+    pub fn stop(&self, id: &SessionId) -> Result<(), Failure> {
+        let terminal = self.live(id)?;
+        {
+            let mut table = self.table();
+            // The daemon ends them all when it does, and then the next one can go on with them.
+            let is_shut = table.shut;
+            if let Some(live) = table.live.get_mut(id) {
+                live.is_stopped |= !is_shut;
+            }
+        }
+        terminal.terminate();
+        Ok(())
+    }
+
+    /// Ends a terminal and drops its record. Without `force` only when nothing would be lost.
+    pub fn close_terminal(&self, id: &SessionId, force: bool) -> Result<(), Failure> {
+        let live = self.table().live.get(id).map(|live| live.terminal.clone());
+        if let Some(terminal) = live {
+            if !force && !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+                return Err(Failure::new(FailureKind::Conflict, format!("something runs in terminal {id}")));
+            }
+            terminal.terminate();
+            self.await_end(id);
+        }
+        self.forget(id)
+    }
+
+    fn await_end(&self, id: &SessionId) {
+        let until = std::time::Instant::now() + LONGEST_END;
+        while self.table().live.contains_key(id) && std::time::Instant::now() < until {
+            std::thread::sleep(INPUT_RETRY);
+        }
+    }
+
+    /// Ends the program of a terminal, which stays.
+    pub fn stop_and_wait(&self, id: &SessionId) -> Result<(), Failure> {
+        self.stop(id)?;
+        self.await_end(id);
+        if self.table().live.contains_key(id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("what runs in terminal {id} does not end")));
+        }
+        Ok(())
+    }
+
+    /// Names of the programs that end with a terminal and are neither its agent, nor what has started that, nor what works
+    /// for it. None when the system does not tell.
+    pub fn beside(&self, id: &SessionId, agent: Option<u32>) -> Option<Vec<String>> {
+        let leader = self.table().live.get(id)?.terminal.leader()?;
+        let agent = agent?;
+        let all = self.ports.processes.list().ok()?;
+        let parents: HashMap<_, _> = all.iter().map(|process| (process.pid, process.parent)).collect();
+        let above = |pid: u32| std::iter::successors(parents.get(&pid).copied(), |pid| parents.get(pid).copied());
+        let above_agent: Vec<_> = above(agent).take(MAX_ANCESTORS).collect();
+        let others = all.iter().filter(|process| {
+            let is_its = process.pid == agent || above(process.pid).take(MAX_ANCESTORS).any(|pid| pid == agent);
+            let is_known = is_its || process.pid == leader || above_agent.contains(&process.pid);
+            !is_known && self.ports.processes.session_of(process.pid) == Some(leader)
+        });
+        let name = |process: &Process| program(&process.arguments).to_owned();
+        Some(others.map(name).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+    }
+
+    /// Does this shell wait at its prompt, with nothing in the background? No when the system does not tell.
+    fn is_idle(&self, leader: u32) -> bool {
+        let processes = &self.ports.processes;
+        let waits = processes.terminal_of(leader).is_some_and(|now| now.is_own && now.reads_keys);
+        let is_alone = |running: Vec<Process>| {
+            running.iter().all(|process| match process.pid == leader {
+                true => is_shell(&process.arguments),
+                false => processes.session_of(process.pid) != Some(leader),
+            })
+        };
+        waits && processes.list().is_ok_and(is_alone)
+    }
+
+    /// Ends the terminals of a workspace, those with a program in its folder, and those that are just starting, and waits
+    /// until nothing runs there. Programs outside our terminals are not ended. The error names what is left. Returns how
+    /// many terminals may still be there, because they have a program that hides its folder.
+    pub fn end_all_in(&self, workspace: &Workspace, timeout: std::time::Duration) -> Result<u32, Vec<u32>> {
+        let until = std::time::Instant::now() + timeout;
+        let (mut told, mut wanted) = (HashSet::new(), None);
+        let mut were_ours = false;
+        loop {
+            // When the system does not tell, the user has confirmed that, and our own terminals still count.
+            let found = self.inside(workspace);
+            let of_agents = self.with_agents_of(workspace);
+            let left: Vec<_> = {
+                let table = self.table();
+                let ids = table.live.keys().chain(&table.starting);
+                let ours = ids.filter(|id| table.is_in(id, workspace, found.as_ref()) || of_agents.contains(*id));
+                ours.map(|id| (id.clone(), table.live.get(id).map(|live| live.terminal.clone()))).collect()
+            };
+            let inside = found.unwrap_or_default();
+            // One that ended during the look is not in the table any more, but its last programs may still be there.
+            let was_seen = !inside.terminals.is_empty();
+            were_ours |= was_seen;
+            let mut pids = inside.others;
+            // The user has confirmed the end of those that were there, and not of one that comes meanwhile.
+            let is_new = |id: &SessionId| wanted.as_ref().is_some_and(|wanted: &HashSet<_>| !wanted.contains(id));
+            if left.iter().any(|(id, _)| is_new(id)) {
+                let new = left.iter().filter(|(id, _)| is_new(id));
+                pids.extend(new.filter_map(|(_, terminal)| terminal.as_ref()?.leader()));
+                return Err(pids);
+            }
+            wanted.get_or_insert_with(|| left.iter().map(|(id, _)| id.clone()).collect());
+            for (id, terminal) in &left {
+                let Some(terminal) = terminal else { continue };
+                pids.extend(terminal.leader());
+                if told.insert(id.clone()) {
+                    terminal.terminate();
+                }
+            }
+            if left.is_empty() && pids.is_empty() && !was_seen {
+                return Ok(u32::try_from(inside.unclear.len()).unwrap_or(u32::MAX));
+            }
+            if std::time::Instant::now() >= until || (left.is_empty() && told.is_empty() && !were_ours) {
+                return Err(pids);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Would `end_all_in` end this terminal?
+    pub fn is_in(&self, id: &SessionId, workspace: &Workspace) -> bool {
+        let inside = self.inside(workspace);
+        self.with_agents_of(workspace).contains(id) || self.table().is_in(id, workspace, inside.as_ref())
+    }
+
+    /// Terminals with an agent that belongs to a workspace. They count for it also when they have moved elsewhere for now.
+    fn with_agents_of(&self, workspace: &Workspace) -> HashSet<SessionId> {
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return HashSet::new() };
+        agents.into_iter().filter_map(|agent| agent.session).collect()
+    }
+
+    /// What runs in the folder of a workspace. None when the system does not tell. Programs can go on in one that is gone.
+    fn inside(&self, workspace: &Workspace) -> Option<Inside> {
+        let leaders = self.table().leaders();
+        let processes = &self.ports.processes;
+        let running = processes.list().ok()?;
+        let parents: HashMap<_, _> = running.iter().map(|process| (process.pid, process)).collect();
+        // The folder of another user's program is secret, as after `sudo`. It was started from the folder of a parent.
+        let started_in = |pid: u32| {
+            let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
+            line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
+        };
+        // At its prompt, or it waits for the `kw` that asks us.
+        let waits = |pid: u32| {
+            processes.terminal_of(pid).is_some_and(|now| {
+                (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))
+            })
+        };
+        let is_ours_to_ask = |process: &Process| {
+            let line = std::iter::successors(Some(process), |process| parents.get(&process.parent).copied());
+            is_helper(process.interactive, line.take(MAX_ANCESTORS).map(|process| process.arguments.as_slice()))
+        };
+        let is_harmless = |process: &Process, parent: Option<&[String]>| {
+            is_ours_to_ask(process)
+                || is_bystander(&process.arguments, process.interactive, parent)
+                    && (is_ours(&process.arguments) || waits(process.pid))
+        };
+        let is_inside = |dir: PathBuf| CanonicalPath::new(dir).is_ok_and(|dir| workspace.holds(&dir));
+        let mut inside = Inside::default();
+        for process in &running {
+            let parent = parents.get(&process.parent).map(|parent| parent.arguments.as_slice());
+            let terminal = processes.session_of(process.pid).and_then(|leader| leaders.get(&leader));
+            let here = processes.cwd(process.pid).map(is_inside);
+            match (terminal, here) {
+                // It has ended since they were listed. A terminal where something is built starts many short ones.
+                (_, None) if processes.session_of(process.pid).is_none() => {}
+                (Some(terminal), Some(true)) => drop(inside.terminals.insert(terminal.clone())),
+                // Of another user. It may be anywhere.
+                (Some(terminal), None) => drop(inside.unclear.insert(terminal.clone())),
+                (None, here)
+                    if here.or_else(|| started_in(process.pid).map(is_inside)) == Some(true)
+                        && !is_harmless(process, parent) =>
+                {
+                    inside.others.push(process.pid);
+                }
+                _ => {}
+            }
+        }
+        Some(inside)
+    }
+
+    /// Programs of a workspace that do not run in one of our terminals, so we do not end them.
+    pub fn outsiders(&self, workspace: &Workspace) -> BTreeSet<u32> {
+        let agents = self.agents.living_in(&workspace.id);
+        let agents = if let Known::Yes(agents) = agents { agents } else { Vec::new() };
+        outside(self.inside(workspace).unwrap_or_default().others, &agents)
+    }
+
+    /// Workspaces were moved. Terminals that run know where their folder is, the others go along with the workspace. All
+    /// moves are applied at once: one may lead to where another begins.
+    pub fn follow(&self, moves: &[Move]) {
+        if moves.is_empty() {
+            return;
+        }
+        let is_there = |dir: &Path| self.ports.files.is_dir(dir);
+        // The innermost one that holds the folder.
+        let of = |dir: &Path| {
+            let holding = moves.iter().filter(|of| dir.starts_with(of.from.as_path()));
+            holding.max_by_key(|of| of.from.as_path().components().count())
+        };
+        let mut table = self.table();
+        let mut updates = Vec::new();
+        let Table { records, live, .. } = &mut *table;
+        for session in records.values_mut() {
+            let is_held = live.get(&session.id).is_some_and(|live| live.folder.is_some());
+            let own = moves.iter().find(|of| session.workspace.as_ref() == Some(&of.workspace));
+            // Something else may have been made in the old place, and terminals may have been started there since then.
+            let start = own
+                .and_then(|own| own.rebased(&session.start_dir))
+                .or_else(|| {
+                    of(&session.start_dir).filter(|_| !is_there(&session.start_dir))?.rebased(&session.start_dir)
+                })
+                .filter(|_| !is_held);
+            // One that is held was moved along only if that folder is in the new place.
+            let held = live.get(&session.id).and_then(|live| live.folder.as_ref()?.path());
+            let went_along =
+                |own: &&Move| held.as_ref().map_or(start.is_some(), |now| now.starts_with(own.to.as_path()));
+            let along = |dir: &Path| {
+                let own = own.filter(went_along).and_then(|own| own.rebased(dir));
+                own.or_else(|| of(dir).filter(|_| !is_there(dir))?.rebased(dir))
+            };
+            // A shell reports the way it went, which may lead through links such as `/tmp` on macOS.
+            let real = || self.ports.files.canonicalize_lossy(&session.cwd).ok();
+            let cwd = along(&session.cwd).or_else(|| along(real()?.as_path()));
+            if start.is_some() || cwd.is_some() {
+                session.start_dir = start.unwrap_or_else(|| session.start_dir.clone());
+                session.cwd = cwd.unwrap_or_else(|| session.cwd.clone());
+                updates.extend(record(session).ok());
+            }
+        }
+        let _ = self.ports.store.commit(&updates);
+    }
+
+    /// Applies the current owner of each session's folders: `started` for the one it was started in, which has no links,
+    /// and `current` for the one it reports. They return None when they cannot tell. A folder that was moved to another
+    /// workspace, or along with its own, takes its terminals with it.
+    pub fn assign(
+        &self,
+        started: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+        current: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
+    ) {
+        let mut table = self.table();
+        let mut updates = Vec::new();
+        let Table { records, standing, live, .. } = &mut *table;
+        for session in records.values_mut() {
+            let folder = live.get(&session.id).and_then(|live| live.folder.as_ref());
+            let moved = folder.and_then(|folder| folder.path()).filter(|path| *path != session.start_dir);
+            if let Some(path) = moved
+                && matches!(started(&path), Some(Some(_)))
+            {
+                let cwd = rebased(&session.cwd, &session.start_dir, &path);
+                // When the old one is still a part of the same worktree, only the folder it was started in went elsewhere,
+                // and one outside of the worktree did not move along with it.
+                let was_inside = standing.get(&session.id) == session.workspace.as_ref();
+                let has_moved = || {
+                    let is_same = current(&session.cwd).is_some_and(|owner| owner == session.workspace);
+                    was_inside && !is_same || !self.ports.files.is_dir(&session.cwd)
+                };
+                let above = || above(&session.cwd, &session.start_dir, &path).filter(|_| has_moved());
+                if let Some(cwd) = cwd.or_else(above) {
+                    session.cwd = cwd;
+                }
+                session.start_dir = path;
+                updates.extend(record(session).ok());
+            }
+            match current(&session.cwd) {
+                Some(Some(workspace)) => drop(standing.insert(session.id.clone(), workspace)),
+                Some(None) => drop(standing.remove(&session.id)),
+                None => {}
+            }
+            let Some(workspace) = started(&session.start_dir) else { continue };
+            if session.workspace != workspace {
+                session.workspace = workspace;
+                updates.extend(record(session).ok());
+            }
+        }
+        // Worked out again on every start, so a failed write only delays it.
+        let _ = self.ports.store.commit(&updates);
+    }
+
+    pub fn rename(&self, id: &SessionId, name: Option<String>) -> Result<Session, Failure> {
+        let mut table = self.table();
+        let session = table.records.get_mut(id).ok_or_else(|| not_found(id))?;
+        let renamed = Session { name: name.filter(|n| !n.trim().is_empty()), ..session.clone() };
+        self.ports.store.commit(&[record(&renamed)?]).map_err(stored)?;
+        *session = renamed.clone();
+        drop(table);
+        self.changes.announce();
+        Ok(renamed)
+    }
+
+    pub fn forget(&self, id: &SessionId) -> Result<(), Failure> {
+        let mut table = self.table();
+        if table.live.contains_key(id) || table.starting.contains(id) {
+            return Err(Failure::new(FailureKind::Conflict, format!("session {id} is still running; stop it first")));
+        }
+        if !table.records.contains_key(id) {
+            return Err(not_found(id));
+        }
+        let gone = Change::Delete { kind: SESSION, id: id.to_string() };
+        self.ports.store.commit(&[gone]).map_err(stored)?;
+        table.records.remove(id);
+        table.standing.remove(id);
+        drop(table);
+        // A leftover file is harmless and never shown.
+        let _ = self.ports.screens.delete(id);
+        self.agents.forget(id);
+        self.changes.announce();
+        Ok(())
+    }
+
+    pub fn running(&self) -> usize {
+        let table = self.table();
+        table.live.len() + table.starting.len()
+    }
+
+    /// Lets no new terminal start, for good. Refused with the number of terminals that would end, unless forced.
+    pub fn shut(&self, force: bool) -> Result<(), usize> {
+        let mut table = self.table();
+        let running = table.live.len() + table.starting.len();
+        if running > 0 && !force {
+            return Err(running);
+        }
+        table.shut = true;
+        self.agents.leave();
+        Ok(())
+    }
+
+    /// Saves the screens that changed since the last call, for a daemon that dies without warning.
+    pub fn checkpoint(&self) {
+        let due: Vec<_> = {
+            let table = self.table();
+            let changed = table.live.iter().filter(|(_, live)| live.terminal.output_count() != live.saved_at);
+            changed.map(|(id, live)| (id.clone(), live.terminal.clone())).collect()
+        };
+        for (id, terminal) in due {
+            let count = terminal.output_count();
+            let Ok(screen) = terminal.snapshot() else { continue };
+            let mut table = self.table();
+            // It may have ended or been restarted meanwhile, and then has a newer screen.
+            if let Some(live) = table.live.get_mut(&id)
+                && Arc::ptr_eq(&live.terminal, &terminal)
+                && self.ports.screens.save(&id, &screen).is_ok()
+            {
+                live.saved_at = count;
+            }
+        }
+    }
+}
+
+/// Guards against a circle in a list that was read while processes came and went.
+const MAX_ANCESTORS: usize = 32;
+
+fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
+    let agents = agents.iter().filter(|agent| agent.session.is_none()).filter_map(|agent| agent.pid);
+    programs.into_iter().chain(agents).collect()
+}
+
+/// Decides by the terminal and what is on its input line.
+type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
+
+/// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
+pub struct TerminalInput {
+    sessions: Arc<Sessions>,
+    id: SessionId,
+    terminal: Arc<dyn Terminal>,
+}
+
+impl TerminalInput {
+    /// All of it, or nothing when the program has not read what it got before and there is no room for it.
+    pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
+        self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
+    }
+
+    /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
+    /// Gives up when `wanted` says so.
+    pub fn write_all(&self, bytes: &[u8], wanted: impl Fn() -> bool) -> Result<(), Failure> {
+        for piece in bytes.chunks(INPUT_PIECE) {
+            loop {
+                match self.sessions.type_in(&self.id, &self.terminal, piece, None) {
+                    Err(TerminalError::InputFull) if wanted() => std::thread::sleep(INPUT_RETRY),
+                    other => break other.map(drop).map_err(terminal_failure)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.id
+    }
+
+    /// Process group that reads what is typed.
+    pub fn foreground(&self) -> Option<u32> {
+        self.terminal.foreground()
+    }
+
+    pub fn is_same_run(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.terminal, &other.terminal)
+    }
+
+    /// How often somebody has typed something into this run.
+    pub fn typing_count(&self) -> u64 {
+        self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
+    }
+
+    /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
+    /// `line` allows. Tells whether it did. It does not count as typing.
+    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, Failure> {
+        let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched)).map_err(terminal_failure)
+    }
+
+    pub fn resize(&self, size: GridSize) -> Result<(), Failure> {
+        self.terminal.resize(size).map_err(terminal_failure)?;
+        let mut table = self.sessions.table();
+        let is_current = table.live.get(&self.id).is_some_and(|live| Arc::ptr_eq(&live.terminal, &self.terminal));
+        if let Some(session) = table.records.get_mut(&self.id).filter(|_| is_current) {
+            session.size = size.clamped();
+        }
+        Ok(())
+    }
+}
+
+impl LiveSessions for Sessions {
+    /// Goes by where the programs really are, too: a shell does not say so when it changes the folder, and a server may
+    /// have outlived the terminal it was started in.
+    fn count_in(&self, workspace: &Workspace) -> Known<Working> {
+        let Some(inside) = self.inside(workspace) else { return Known::Unknown };
+        let mut terminals: HashSet<_> = inside.terminals.union(&inside.unclear).cloned().collect();
+        {
+            let table = self.table();
+            let ids = table.live.keys().chain(&table.starting);
+            terminals.extend(ids.filter(|id| table.belongs(id, &workspace.id)).cloned());
+        }
+        // They count also when they have moved elsewhere for now.
+        let Known::Yes(agents) = self.agents.living_in(&workspace.id) else { return Known::Unknown };
+        let outside = outside(inside.others, &agents);
+        terminals.extend(agents.into_iter().filter_map(|agent| agent.session));
+        let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+        Known::Yes(Working { terminals: count(terminals.len()), outside: count(outside.len()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::between_both("/a/trees/fix/packages", "/a/trees/new/packages/web", Some("/a/trees/new/packages"))]
+    #[case::the_renamed_one("/a/trees/fix", "/a/trees/new/packages/web", Some("/a/trees/new"))]
+    #[case::above_all("/a/trees", "/a/trees/new/packages/web", None)]
+    #[case::beside_it("/a/trees/fix/docs", "/a/trees/new/packages/web", None)]
+    #[case::only_the_last_one_moved_away("/a/trees/fix/packages", "/b/web", None)]
+    fn given_folder_above_the_one_that_was_followed_when_a_folder_was_renamed_then_it_went_along(
+        #[case] path: &str,
+        #[case] to: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let from = Path::new("/a/trees/fix/packages/web");
+
+        // When
+        let now = above(Path::new(path), from, Path::new(to));
+
+        // Then
+        assert_eq!(now.as_deref(), expected.map(Path::new));
+    }
+}

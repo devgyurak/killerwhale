@@ -1,0 +1,13 @@
+---
+// The name of a feature above what is said about it, with the commands that do the same in a terminal.
+interface Props { name: string; commands?: string[] }
+const { name, commands = [] } = Astro.props;
+---
+<p class="feature"><strong>{name}</strong>{commands.length > 0 && <span>{commands.map((command) => <code>{command}</code>)}</span>}</p>
+<style>
+  p.feature { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0 0 14px; font-size: 16px; line-height: 1.4; }
+  /* Together, so that they never part at the end of a line. */
+  span { display: flex; gap: 14px; white-space: nowrap; }
+  strong { font-weight: 600; color: var(--text); }
+  code { font: 14px/1.4 var(--mono); font-variant-ligatures: none; color: var(--dim); }
+</style>

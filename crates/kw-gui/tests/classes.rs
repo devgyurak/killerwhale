@@ -1,0 +1,417 @@
+//! The diagram of changed classes, in a window with a daemon that the test plays.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+use kw_app::api::{Failure, Look, Reply, Request};
+use kw_core::classes::{
+    Amount, Change, Class, ClassAnswer, ClassChange, ClassChanges, ClassKind, ClassName, ClassQuery, ClassReport,
+    Doubt, Member, MemberChange, MemberKind, Place, Relation, RelationChange, RelationKind, Unresolved, Visibility,
+};
+use kw_core::git::ChangeKind;
+use kw_core::settings::Settings;
+use kw_core::source_control::{Area, ChangedFile, Content, Versions, WorkingTree};
+use kw_core::ui::ReviewStyle;
+use kw_gui::shell::ReviewChanges;
+use rstest::rstest;
+use support::desk::{Desk, busy, chosen, desk_with, selected};
+use support::shot;
+
+const FILE: &str = "src/shop/order.py";
+
+fn place(line: u32) -> Place {
+    Place { path: FILE.into(), first: line, last: line }
+}
+
+fn member(name: &str, of: &str, is_method: bool, change: Change, line: u32) -> MemberChange {
+    let member = Member {
+        name: name.into(),
+        kind: if is_method { MemberKind::Method } else { MemberKind::Field },
+        of: Some(of.into()),
+        parameters: is_method.then(Vec::new),
+        from: None,
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        places: vec![place(line)],
+        text: 1,
+    };
+    MemberChange { member, change, before: None }
+}
+
+fn class(name: &str, kind: ClassKind, change: Change, members: Vec<MemberChange>) -> ClassChange {
+    let class = Class {
+        id: format!("shop.order/{name}"),
+        name: name.into(),
+        space: "shop.order".into(),
+        kind,
+        places: vec![place(3)],
+        members: vec![],
+        outside: vec![],
+        outline: 1,
+    };
+    ClassChange { class, change, moved_from: None, members, has_other_outline: false }
+}
+
+fn relation(from: &str, kind: RelationKind, to: &str, amount: Option<Amount>, change: Change) -> RelationChange {
+    let id = |name: &str| format!("shop.order/{name}");
+    RelationChange { relation: Relation { from: id(from), to: id(to), kind, amount, members: vec![] }, change }
+}
+
+fn report() -> ClassReport {
+    use Change::{Added, Changed, Removed, Same};
+    use RelationKind::{Extends, Holds, Implements, Uses};
+    let classes = vec![
+        class(
+            "Order",
+            ClassKind::Class,
+            Changed,
+            vec![
+                member("id", "OrderId", false, Same, 4),
+                member("lines", "list[OrderLine]", false, Added, 6),
+                member("total", "Money", false, Removed, 5),
+                member("pay", "Receipt", true, Changed, 8),
+                member("cancel", "None", true, Same, 12),
+            ],
+        ),
+        class("OrderLine", ClassKind::Record, Added, vec![member("price", "Money", false, Added, 20)]),
+        class("Gateway", ClassKind::Interface, Same, vec![]),
+        class("StripeGateway", ClassKind::Class, Changed, vec![member("charge", "Receipt", true, Changed, 30)]),
+        class("PaperGateway", ClassKind::Class, Removed, vec![member("charge", "Receipt", true, Removed, 40)]),
+        class("BaseEntity", ClassKind::AbstractClass, Same, vec![]),
+        class("OrderService", ClassKind::Class, Same, vec![]),
+        class("Receipt", ClassKind::Class, Same, vec![]),
+    ];
+    let relations = vec![
+        relation("Order", Extends, "BaseEntity", None, Same),
+        relation("Order", Holds, "OrderLine", Some(Amount::Many), Added),
+        relation("StripeGateway", Implements, "Gateway", None, Same),
+        relation("PaperGateway", Implements, "Gateway", None, Removed),
+        relation("OrderService", Holds, "Gateway", Some(Amount::One), Same),
+        relation("OrderService", Holds, "Order", Some(Amount::Many), Same),
+        relation("Order", Uses, "Receipt", None, Changed),
+    ];
+    let unresolved =
+        vec![Unresolved { class: "shop.order/Order".into(), name: "Money".into(), doubt: Doubt::Ambiguous }];
+    ClassReport { changes: ClassChanges { classes, relations, unresolved }, ..ClassReport::default() }
+}
+
+/// More classes than a window has room for, in both directions.
+fn crowd() -> ClassReport {
+    let mut report = report();
+    let name = |row: usize, at: usize| format!("Part{row}{at}");
+    let all = || (0..7).flat_map(|row| (0..5).map(move |at| (row, at)));
+    report.changes.classes.extend(all().map(|(row, at)| class(&name(row, at), ClassKind::Class, Change::Same, vec![])));
+    let below = all().filter(|(row, _)| *row > 0);
+    let extends =
+        below.map(|(row, at)| relation(&name(row, at), RelationKind::Extends, &name(row - 1, at), None, Change::Same));
+    report.changes.relations.extend(extends);
+    report
+}
+
+/// Nothing changed around it.
+fn nearby() -> ClassReport {
+    let classes = vec![
+        class("BaseEntity", ClassKind::AbstractClass, Change::Same, vec![member("id", "int", false, Change::Same, 1)]),
+        class("Customer", ClassKind::Class, Change::Same, vec![]),
+    ];
+    let relations = vec![relation("Customer", RelationKind::Extends, "BaseEntity", None, Change::Same)];
+    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+}
+
+fn text(first: &str) -> Content {
+    Content::Text((0..60).map(|line| if line == 5 { format!("{first}\n") } else { format!("line {line}\n") }).collect())
+}
+
+/// What the daemon says of a workspace with these classes. `stamp` is another one when the file has changed.
+fn answering(
+    report: ClassReport,
+    stamp: u64,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    let file = ChangedFile {
+        path: FILE.into(),
+        original: None,
+        area: Area::Changes,
+        kind: ChangeKind::Modified,
+        conflict: None,
+        submodule: None,
+        lines: None,
+        stamp,
+        on_disk: 0,
+    };
+    let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
+    move |request| {
+        let Request::Look { look, .. } = request else { return None };
+        let answer = |report: &ClassReport| Reply::Classes(ClassAnswer::Report(Box::new(report.clone())));
+        Some(Ok(match look {
+            Look::Changes => Reply::WorkingTree(Box::new(tree.clone())),
+            Look::Versions { .. } => {
+                Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))
+            }
+            Look::Classes { query: ClassQuery::Changes(_) } => answer(&report),
+            Look::Classes { query: ClassQuery::Around(_) } => answer(&nearby()),
+            Look::Classes { query: ClassQuery::Names } => {
+                let name = |name: &str| ClassName {
+                    id: format!("shop.order/{name}"),
+                    name: name.into(),
+                    space: "shop.order".into(),
+                    kind: ClassKind::Class,
+                };
+                Reply::Classes(ClassAnswer::Names(["Customer", "BaseEntity", "Basket"].map(name).to_vec()))
+            }
+            _ => return None,
+        }))
+    }
+}
+
+fn window(report: ClassReport) -> Desk {
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), answering(report, 1));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    desk
+}
+
+fn asked(desk: &mut Desk, wanted: impl Fn(&ClassQuery) -> bool) {
+    desk.asked(
+        "the classes",
+        |request| matches!(request, Request::Look { look: Look::Classes { query }, .. } if wanted(query)),
+    );
+    desk.settle();
+    desk.settle();
+}
+
+fn click(desk: &mut Desk, x: f32, y: f32) {
+    let window = desk.window.into();
+    desk.cx
+        .update_window(window, |_, window, cx| {
+            let (position, button, modifiers) = (point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        })
+        .unwrap();
+    desk.cx.run_until_parked();
+}
+
+#[test]
+fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is_asked_for() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |request| {
+        matches!(request, Request::Look { look: Look::Changes, .. }).then(|| Ok(Reply::WorkingTree(Box::default())))
+    });
+    desk.opened("se_1");
+
+    // When
+    click(&mut desk, 1001.0, 17.0);
+
+    // Then
+    desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));
+    assert_eq!(desk.tabs(), ["review", "se_1", "se_2"]);
+}
+
+#[test]
+fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "classes");
+
+    // Then
+    assert!(picture.pixels().collect::<std::collections::HashSet<_>>().len() > 50);
+}
+
+/// Where things of `report` are drawn.
+const REMOVED_MEMBER: (f32, f32) = (430.0, 309.0);
+const LINKS_OF_BASE: (f32, f32) = (499.0, 162.0);
+const FIND: (f32, f32) = (1130.0, 78.0);
+
+fn shows_classes(desk: &Desk) -> bool {
+    desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes)
+}
+
+fn around(desk: &Desk) -> Vec<Vec<String>> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let ids = requests.iter().filter_map(|request| match request {
+        Request::Look { look: Look::Classes { query: ClassQuery::Around(ids) }, .. } => Some(ids.clone()),
+        _ => None,
+    });
+    ids.collect()
+}
+
+#[test]
+fn given_diagram_when_clicking_a_member_then_its_lines_are_shown() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the file", |request| matches!(request, Request::Look { look: Look::Versions { .. }, .. }));
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "classes-lines");
+
+    // Then
+    assert!(!shows_classes(&desk));
+}
+
+#[test]
+fn given_diagram_when_asking_for_the_links_of_a_class_then_its_neighbours_are_added() {
+    // Given
+    let mut desk = window(report());
+
+    // When
+    click(&mut desk, LINKS_OF_BASE.0, LINKS_OF_BASE.1);
+    asked(&mut desk, |query| matches!(query, ClassQuery::Around(_)));
+    shot(&mut desk.cx, desk.window.into(), "classes-links");
+
+    // Then
+    assert_eq!(around(&desk), [["shop.order/BaseEntity"]]);
+    assert!(shows_classes(&desk));
+}
+
+#[test]
+fn given_nothing_changed_when_finding_a_class_by_name_then_it_is_drawn_with_what_is_around_it() {
+    // Given
+    let mut desk = window(ClassReport::default());
+
+    // When
+    click(&mut desk, FIND.0, FIND.1);
+    asked(&mut desk, |query| *query == ClassQuery::Names);
+    desk.write("cust");
+    shot(&mut desk.cx, desk.window.into(), "classes-find");
+    desk.press("enter", "enter");
+    asked(&mut desk, |query| matches!(query, ClassQuery::Around(_)));
+    shot(&mut desk.cx, desk.window.into(), "classes-found");
+
+    // Then
+    assert_eq!(around(&desk), [["shop.order/Customer"]]);
+}
+
+/// Left of all classes, also when they are large.
+const GROUND: (f32, f32) = (286.0, 140.0);
+
+/// On the name of the first class, and not on what can be clicked there.
+const CLASS: (f32, f32) = (610.0, 161.0);
+
+/// How many of a hundred places in the middle look different after it went this far to the left and up?
+fn differ(before: &image::RgbaImage, after: &image::RgbaImage, left: u32, up: u32) -> usize {
+    let places = || (1000..1900).step_by(3).flat_map(|x| (400..1200).step_by(3).map(move |y| (x, y)));
+    // Pictures have two pixels for each point.
+    let is_other = |(x, y): &(u32, u32)| before.get_pixel(*x, *y) != after.get_pixel(x - left * 2, y - up * 2);
+    places().filter(is_other).count() * 100 / places().count()
+}
+
+/// How many of a hundred places in the middle are not empty?
+fn drawn(picture: &image::RgbaImage, ground: image::Rgba<u8>) -> usize {
+    let places = || (600..2200).step_by(5).flat_map(|x| (250..1250).step_by(5).map(move |y| (x, y)));
+    places().filter(|(x, y)| *picture.get_pixel(*x, *y) != ground).count() * 100 / places().count()
+}
+
+#[test]
+fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_go_along() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(GROUND, (GROUND.0 - 100.0, GROUND.1 - 20.0), "classes-held");
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-pulled");
+    assert_eq!(differ(&before, &after, 100, 20), 0);
+    assert!(shows_classes(&desk));
+}
+
+/// The bars at the edges of the diagram.
+const BAR_BELOW: (f32, f32) = (400.0, 660.0);
+const BAR_BESIDE: (f32, f32) = (1167.0, 150.0);
+
+#[test]
+fn given_diagram_larger_than_its_place_when_scrolling_sideways_then_the_classes_go_along() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.scroll_by(GROUND.0, GROUND.1, (-100.0, 0.0));
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-sideways");
+    assert_eq!(differ(&before, &after, 100, 0), 0);
+}
+
+#[rstest]
+#[case::below(BAR_BELOW, (BAR_BELOW.0 + 60.0, BAR_BELOW.1))]
+#[case::beside(BAR_BESIDE, (BAR_BESIDE.0, BAR_BESIDE.1 + 60.0))]
+fn given_diagram_larger_than_its_place_when_dragging_a_bar_there_and_back_then_the_classes_go_along(
+    #[case] bar: (f32, f32),
+    #[case] end: (f32, f32),
+) {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(bar, end, "classes-bar");
+    let there = shot(&mut desk.cx, desk.window.into(), "classes-bar-there");
+    desk.drag(end, (bar.0 - 200.0, bar.1 - 200.0), "classes-bar");
+
+    // Then
+    let back = shot(&mut desk.cx, desk.window.into(), "classes-bar-back");
+    assert!(differ(&before, &there, 0, 0) > 5);
+    assert_eq!(differ(&before, &back, 0, 0), 0);
+}
+
+#[test]
+fn given_diagram_larger_than_its_place_when_pulling_a_class_then_nothing_moves() {
+    // Given
+    let mut desk = window(crowd());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes-crowd");
+
+    // When
+    desk.drag(CLASS, (CLASS.0 - 100.0, CLASS.1 - 20.0), "classes-held");
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-stay");
+    assert_eq!(differ(&before, &after, 0, 0), 0);
+}
+
+/// The magnifier below the picture.
+const LARGER: (f32, f32) = (1151.0, 681.0);
+
+#[test]
+fn given_diagram_when_clicking_the_magnifier_then_it_is_drawn_larger() {
+    // Given
+    let mut desk = window(report());
+    let before = shot(&mut desk.cx, desk.window.into(), "classes");
+
+    // When
+    click(&mut desk, LARGER.0, LARGER.1);
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-large");
+    assert!(differ(&before, &after, 0, 0) > 10);
+}
+
+#[test]
+fn given_diagram_pulled_to_its_end_when_only_few_classes_are_left_then_they_are_in_sight() {
+    // Given
+    let mut desk = window(crowd());
+    desk.drag(GROUND, (GROUND.0 - 1500.0, GROUND.1 - 1500.0), "classes-end");
+    let ground = *shot(&mut desk.cx, desk.window.into(), "classes-end").get_pixel(GROUND.0 as u32 * 2, 1300);
+
+    // When
+    desk.answers(answering(report(), 2));
+    desk.pass(20_000);
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-few");
+    assert!(drawn(&after, ground) > 5, "{}", drawn(&after, ground));
+}

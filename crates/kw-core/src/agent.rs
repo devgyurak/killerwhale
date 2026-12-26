@@ -1,0 +1,76 @@
+//! Coding agents: which ones exist, what they say about themselves, and what they are doing.
+
+mod catalog;
+mod crew;
+mod hook;
+mod status;
+mod title;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
+pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
+pub use hook::{AgentHooks, HookReport, HookState, Origin, read_hook, shorten};
+pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
+pub use title::{read_title, title_shows_questions, title_shows_rest};
+
+use crate::id::{AgentId, SessionId, WorkspaceId};
+use crate::path::any_path;
+use crate::project::Millis;
+
+/// One run of a coding agent, in one of our terminals or started elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub kind: AgentKind,
+    /// None when it runs outside our terminals.
+    pub session: Option<SessionId>,
+    /// Owner of `cwd`. None when that folder belongs to no registered workspace.
+    pub workspace: Option<WorkspaceId>,
+    /// Folder it was started in, which may be any folder below the workspace. It decides the workspace for as long as the
+    /// agent runs: an agent looks around in other folders without moving there.
+    #[serde(with = "any_path")]
+    pub cwd: PathBuf,
+    /// The agent's own id of the conversation, for resuming it.
+    pub conversation: Option<String>,
+    pub pid: Option<u32>,
+    /// When that process began, in a unit of the system. The number alone may belong to another agent by now.
+    #[serde(default)]
+    pub pid_since: Option<u64>,
+    /// Beginning of the latest prompt. Never stored.
+    #[serde(default)]
+    pub task: Option<String>,
+    pub status: Status,
+    pub started_at: Millis,
+    /// Set when the program is gone. The record stays while its terminal does, so it can be resumed.
+    pub ended_at: Option<Millis>,
+    /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.
+    #[serde(default)]
+    pub cut_off: bool,
+    /// Since when its turn is over because a usage limit was reached. Later turns do not clear it.
+    #[serde(default)]
+    pub limited: Option<Millis>,
+    /// Who works for it. Never stored.
+    #[serde(default)]
+    pub crew: Crew,
+}
+
+impl Agent {
+    pub fn is_alive(&self) -> bool {
+        self.ended_at.is_none()
+    }
+
+    /// Waiting for the user, or finished with something they have not looked at.
+    pub fn wants_attention(&self) -> bool {
+        self.is_alive() && (matches!(self.status.activity, Activity::NeedsYou(_)) || self.status.is_unseen())
+    }
+}
+
+/// The agent to go on with in a terminal that the end of the daemon has cut off. When there were several, for example one
+/// that waited in the background, it is the one the user has started last. What an agent has started is part of it.
+pub fn cut_off_in<'a>(agents: impl IntoIterator<Item = &'a Agent>, session: &SessionId) -> Option<&'a Agent> {
+    let own = agents.into_iter().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
+    own.max_by_key(|agent| (agent.ended_at, agent.started_at))
+}

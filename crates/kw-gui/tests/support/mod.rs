@@ -1,0 +1,211 @@
+//! Windows without a screen, for tests.
+
+#![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of this")]
+
+pub mod desk;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use gpui::{AnyWindowHandle, HeadlessAppContext};
+use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
+use kw_core::id::SessionId;
+use kw_core::session::GridSize;
+use kw_gui::assets::Assets;
+use kw_gui::emulator::Emulator;
+use kw_gui::ghostty::Settings;
+use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed};
+use kw_gui::terminal::Wire;
+use kw_gui::theme::{self, Palette};
+use libghostty_vt::Terminal;
+
+pub const SIZE: GridSize = GridSize { cols: 60, rows: 12 };
+
+/// Uses the fonts of this computer.
+pub fn application() -> HeadlessAppContext {
+    #[cfg(target_os = "macos")]
+    let text = gpui_platform_apple::AppleTextSystem::new();
+    #[cfg(not(target_os = "macos"))]
+    let text = gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans");
+    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(Assets), gpui_platform::current_headless_renderer)
+}
+
+/// A terminal that has shown this.
+pub fn emulator(output: &str, settings: &Settings) -> Emulator {
+    let blank = Terminal::new(SIZE.cols, SIZE.rows).unwrap().encode_snapshot_alloc(None).unwrap().unwrap().to_vec();
+    let mut emulator = Emulator::new(&blank, SIZE, settings).unwrap();
+    emulator.feed(output.as_bytes());
+    emulator
+}
+
+/// Keeps what a view sends.
+#[derive(Clone, Default)]
+pub struct Sent {
+    pub bytes: Rc<RefCell<Vec<u8>>>,
+    pub sizes: Rc<RefCell<Vec<GridSize>>>,
+}
+
+impl Sent {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.bytes.borrow().clone()).unwrap()
+    }
+}
+
+impl Wire for Sent {
+    fn send(&self, bytes: Vec<u8>) {
+        self.bytes.borrow_mut().extend(bytes);
+    }
+
+    fn resize(&self, size: GridSize) {
+        self.sizes.borrow_mut().push(size);
+    }
+}
+
+/// The picture of a window. With `KW_GUI_SHOTS` it is also written into that folder, for somebody to look at.
+pub fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, name: &str) -> image::RgbaImage {
+    let picture = cx.capture_screenshot(window).unwrap();
+    if let Some(folder) = std::env::var_os("KW_GUI_SHOTS") {
+        let folder = std::path::Path::new(&folder);
+        picture.save(folder.join(format!("{name}.png"))).unwrap();
+        // Only to look at them: a test that counts requests sees more of them after a change of the colors.
+        if std::env::var_os("KW_GUI_DARK").is_some() {
+            cx.update_window(window, |_, window, cx| theme::paint(Palette::dark(), window, cx)).unwrap();
+            // Code gets its new colors on another thread.
+            let until = Instant::now() + Duration::from_millis(500);
+            wait_for(cx, "the colors", |_| Instant::now() > until);
+            cx.capture_screenshot(window).unwrap().save(folder.join(format!("{name}-dark.png"))).unwrap();
+            cx.update_window(window, |_, window, cx| theme::paint(Palette::light(), window, cx)).unwrap();
+        }
+    }
+    picture
+}
+
+/// What the window did with a terminal.
+pub struct Opened {
+    pub output: async_channel::Sender<Output>,
+    pub typed: Keys,
+}
+
+type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
+
+/// A daemon that does what the test says.
+#[derive(Default)]
+pub struct FakeDaemon {
+    pub states: Mutex<Option<mpsc::Receiver<State>>>,
+    pub settings: Mutex<SettingsView>,
+    pub requests: Mutex<Vec<Request>>,
+    /// How many requests have no answer yet.
+    pub open_requests: AtomicUsize,
+    pub answer: Mutex<Option<Answer>>,
+    /// What each terminal shows at first.
+    pub screens: Mutex<HashMap<SessionId, String>>,
+    pub opened: Mutex<HashMap<SessionId, Vec<Opened>>>,
+    /// Terminals it cannot show.
+    pub broken: Mutex<Vec<SessionId>>,
+}
+
+impl FakeDaemon {
+    /// Also returns where the states come from. The connection ends with it.
+    pub fn new() -> (Arc<Self>, mpsc::Sender<State>) {
+        let (sender, states) = mpsc::channel();
+        (Arc::new(Self { states: Mutex::new(Some(states)), ..Self::default() }), sender)
+    }
+
+    pub fn asked(&self, wanted: impl Fn(&Request) -> bool) -> bool {
+        self.requests.lock().unwrap().iter().any(wanted)
+    }
+
+    pub fn count(&self, wanted: impl Fn(&Request) -> bool) -> usize {
+        self.requests.lock().unwrap().iter().filter(|request| wanted(request)).count()
+    }
+
+    pub fn times_opened(&self, session: &str) -> usize {
+        self.opened.lock().unwrap().get(&SessionId::new(session)).map_or(0, Vec::len)
+    }
+
+    /// Everything typed into the newest view of a terminal.
+    pub fn typed(&self, session: &str) -> String {
+        let mut opened = self.opened.lock().unwrap();
+        let last = opened.get_mut(&SessionId::new(session)).unwrap().last_mut().unwrap();
+        let keys = std::iter::from_fn(|| last.typed.try_next());
+        let bytes = keys.filter_map(|typed| match typed {
+            Typed::Bytes(bytes) => Some(bytes),
+            Typed::Size(_) => None,
+        });
+        String::from_utf8(bytes.flatten().collect()).unwrap()
+    }
+
+    pub fn print(&self, session: &str, output: Output) {
+        self.opened.lock().unwrap()[&SessionId::new(session)].last().unwrap().output.send_blocking(output).unwrap();
+    }
+}
+
+impl Backend for FakeDaemon {
+    fn request(&self, request: Request) -> Result<Reply, Failure> {
+        self.open_requests.fetch_add(1, Ordering::SeqCst);
+        self.requests.lock().unwrap().push(request.clone());
+        // One that takes its time must not keep the others waiting.
+        let answer = self.answer.lock().unwrap().clone();
+        let answer = answer.and_then(|answer| answer(&request));
+        self.open_requests.fetch_sub(1, Ordering::SeqCst);
+        answer.unwrap_or_else(|| match request {
+            Request::Ui => Ok(Reply::Ui(Box::default())),
+            Request::ChangeSettings { from, to } => {
+                let mut view = self.settings.lock().unwrap();
+                view.settings = view.settings.with_changes(&from, &to);
+                view.revision += 1;
+                Ok(Reply::Settings(Box::new(view.clone())))
+            }
+            _ => Ok(Reply::Done),
+        })
+    }
+
+    fn follow(&self, _: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {
+        let states = self.states.lock().unwrap().take();
+        for mut state in states.into_iter().flatten() {
+            // Most tests are not about them, and do not have to repeat them.
+            let mut own = self.settings.lock().unwrap();
+            if state.settings != SettingsView::default() {
+                let revision = own.revision + 1;
+                *own = SettingsView { revision, ..std::mem::take(&mut state.settings) };
+            }
+            state.settings = own.clone();
+            drop(own);
+            if !each(state) {
+                break;
+            }
+        }
+        Failure::new(FailureKind::Unavailable, "the daemon is not running")
+    }
+
+    fn attach(&self, session: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {
+        if self.broken.lock().unwrap().contains(session) {
+            return Err(Failure::new(FailureKind::Unavailable, "it cannot be shown"));
+        }
+        let mut terminal = Terminal::new(SIZE.cols, SIZE.rows).unwrap();
+        let screen = self.screens.lock().unwrap().get(session).cloned().unwrap_or_default();
+        terminal.vt_write(screen.as_bytes());
+        let snapshot = terminal.encode_snapshot_alloc(None).unwrap().unwrap().to_vec();
+        let (output, shown) = async_channel::unbounded();
+        let (keyboard, typed) = Keyboard::new();
+        self.opened.lock().unwrap().entry(session.clone()).or_default().push(Opened { output, typed });
+        Ok(Attached { size: SIZE, snapshot, output: shown, keyboard })
+    }
+}
+
+/// Other threads do a part of the work, so a test waits for what it expects and not for a time.
+pub fn wait_for(cx: &mut HeadlessAppContext, what: &str, mut is_there: impl FnMut(&mut HeadlessAppContext) -> bool) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if is_there(cx) {
+            return;
+        }
+        assert!(Instant::now() < until, "waited in vain: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
