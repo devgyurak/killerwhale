@@ -8,11 +8,12 @@ mod support;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use kw_app::ports::{Change, SettingsFile, Store};
+use kw_app::ports::{Change, SettingsFile, Store, StoreError};
 use kw_app::settings::Preferences;
 use kw_core::awake::AwakeMode;
 use kw_core::radar::RadarMode;
 use kw_core::settings::{AgentCare, Settings};
+use rstest::rstest;
 use support::MemoryStore;
 
 /// A file, and what somebody else saves right before our next writing.
@@ -132,6 +133,41 @@ fn given_file_nobody_may_write_when_opening_then_the_switches_of_an_older_versio
 
     // Then
     assert_eq!((first.agents, second.agents), (CARE, CARE));
+}
+
+/// Cannot read one kind the first time it is asked for it.
+struct Shaky {
+    store: MemoryStore,
+    kind: Mutex<Option<&'static str>>,
+}
+
+impl Store for Shaky {
+    fn load(&self, kind: &str) -> Result<Vec<(String, String)>, StoreError> {
+        let is_now = self.kind.lock().unwrap().take_if(|own| *own == kind).is_some();
+        if is_now { Err(StoreError::Unavailable("busy".into())) } else { self.store.load(kind) }
+    }
+
+    fn commit(&self, changes: &[Change]) -> Result<(), StoreError> {
+        self.store.commit(changes)
+    }
+}
+
+#[rstest]
+#[case::the_first("radar")]
+#[case::the_last("awake")]
+fn given_database_that_cannot_be_read_once_when_opening_again_then_no_switch_of_an_older_version_is_lost(
+    #[case] kind: &'static str,
+) {
+    // Given
+    let store = Shaky { store: older(), kind: Mutex::new(Some(kind)) };
+    let file = Arc::new(Shared::default());
+
+    // When
+    let first = Preferences::open(file.clone(), &store).view().settings;
+    let second = Preferences::open(file, &store).view().settings;
+
+    // Then
+    assert_eq!((first.agents, second.agents), (AgentCare::default(), CARE));
 }
 
 #[test]

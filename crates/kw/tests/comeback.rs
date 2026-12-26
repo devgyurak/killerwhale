@@ -6,6 +6,10 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use kw_app::api::{Caller, Request};
+use kw_core::id::SessionId;
+use kw_core::settings::{AgentCare, Settings};
+use kw_ipc::{Client, Endpoint};
 use serde_json::Value;
 use support::World;
 
@@ -115,7 +119,7 @@ fn given_user_who_was_never_asked_when_a_limit_stops_an_agent_then_it_waits_for_
 
 /// It would spend the usage of the user.
 #[test]
-fn given_agent_when_it_wants_to_let_agents_go_on_by_any_request_then_it_is_refused() {
+fn given_agent_when_it_tells_agents_to_go_on_then_it_is_refused() {
     // Given
     let world = World::new();
     let asks = r#"#!/bin/sh
@@ -135,4 +139,28 @@ read -r line
     let text = world.kw("", &["terminal", "read", &terminal]);
     assert!(text.contains("only the user can choose whether agents go on by themselves"), "{text}");
     assert!(!world.path("kw/settings.toml").exists());
+}
+
+/// The way the window goes, which has no command.
+#[test]
+fn given_terminal_of_an_agent_when_it_changes_the_settings_then_going_on_is_refused_and_the_rest_is_not() {
+    // Given
+    let world = World::new();
+    world.tool("claude", AGENT);
+    world.kw("app", &["project", "add"]);
+    let terminal = start(&world);
+    let caller = Caller { session: Some(SessionId::new(terminal)), cwd: None };
+    let mut client = Client::connect(&Endpoint::new(world.path("kw")), caller).unwrap();
+    let mut change = |to: Settings| client.request(&Request::ChangeSettings { from: Box::default(), to: Box::new(to) });
+
+    // When
+    let agents = AgentCare { goes_on: Some(true), ..AgentCare::default() };
+    let refused = change(Settings { agents, ..Settings::default() }).unwrap_err().to_string();
+    let allowed = change(Settings { text: Some(115), ..Settings::default() });
+
+    // Then
+    assert!(refused.contains("only the user can choose whether agents go on by themselves"), "{refused}");
+    assert!(allowed.is_ok(), "{allowed:?}");
+    let file = std::fs::read_to_string(world.path("kw/settings.toml")).unwrap();
+    assert!(file.ends_with("\n\ntext_size = 115\n"), "{file}");
 }

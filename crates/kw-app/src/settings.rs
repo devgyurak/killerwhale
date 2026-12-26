@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kw_core::settings::{AgentCare, FILE, Problem, Settings, edited};
 
 use crate::api::{Failure, FailureKind, SettingsView};
-use crate::ports::{Change, SettingsFile, Store};
+use crate::ports::{Change, SettingsFile, Store, StoreError};
 use crate::ui;
 
 /// How often somebody else may save the file while we change it.
@@ -15,9 +15,22 @@ const WATCHES: (&str, &str) = ("radar", "mode");
 const GOES_ON: (&str, &str) = ("comebacks", "own");
 const AWAKE: (&str, &str) = ("awake", "mode");
 
-fn stored<T: serde::de::DeserializeOwned>(store: &dyn Store, (kind, id): (&str, &str)) -> Option<T> {
-    let all = store.load(kind).unwrap_or_default();
-    all.iter().find(|(own, _)| own == id).and_then(|(_, json)| serde_json::from_str(json).ok())
+fn stored<T: serde::de::DeserializeOwned>(
+    store: &dyn Store,
+    (kind, id): (&str, &str),
+) -> Result<Option<T>, StoreError> {
+    let all = store.load(kind)?;
+    Ok(all.iter().find(|(own, _)| own == id).and_then(|(_, json)| serde_json::from_str(json).ok()))
+}
+
+/// What versions before the file kept in the database.
+fn stored_care(store: &dyn Store) -> Result<AgentCare, StoreError> {
+    let usual = AgentCare::default();
+    Ok(AgentCare {
+        watches: stored(store, WATCHES)?.unwrap_or(usual.watches),
+        goes_on: stored(store, GOES_ON)?,
+        awake: stored(store, AWAKE)?.unwrap_or(usual.awake),
+    })
 }
 
 pub struct Preferences {
@@ -71,13 +84,9 @@ impl Preferences {
         {
             new.take_over(&old);
         }
-        let usual = AgentCare::default();
-        let agents = AgentCare {
-            watches: stored(store, WATCHES).unwrap_or(usual.watches),
-            goes_on: stored(store, GOES_ON),
-            awake: stored(store, AWAKE).unwrap_or(usual.awake),
-        };
-        if agents == usual || new.take_over(&Settings { agents, ..Settings::default() }) {
+        // What cannot be read now may be read the next time, so it stays.
+        let Ok(agents) = stored_care(store) else { return new };
+        if agents == AgentCare::default() || new.take_over(&Settings { agents, ..Settings::default() }) {
             let gone = [WATCHES, GOES_ON, AWAKE].map(|(kind, id)| Change::Delete { kind, id: id.into() });
             // Otherwise they are taken over once more the next time.
             let _ = store.commit(&gone);

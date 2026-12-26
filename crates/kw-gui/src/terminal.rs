@@ -92,9 +92,15 @@ pub fn font(settings: &Settings, cx: &App) -> Font {
         // The error is for a letter that is not in the font, which another one draws then.
         let width = |letter| text.advance(font, px(FONT_SIZE), letter).ok().map(|advance| advance.width);
         let Some(usual) = width('M') else { return false };
-        WIDE.into_iter().filter_map(width).any(|wide| wide < usual * 1.5)
+        WIDE.into_iter().filter_map(width).any(|wide| crowds(width('i'), usual, wide))
     };
     with_fonts(settings, for_files(fonts(settings, cx), |name| is_there(name, cx), is_narrow))
+}
+
+/// Would letters as wide as `wide` lie on top of each other? In a font whose letters are not all of one width, an M is
+/// nearly as wide as they are, and they have their room.
+fn crowds(thin: Option<Pixels>, usual: Pixels, wide: Pixels) -> bool {
+    thin.is_none_or(|thin| thin > usual * 0.9) && wide < usual * 1.5
 }
 
 fn for_files(fonts: Vec<String>, is_there: impl Fn(&str) -> bool, is_narrow: impl Fn(&str) -> bool) -> Vec<String> {
@@ -1484,6 +1490,28 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    /// Widths as macOS tells them for 14 points: of an i, an M, and a Korean or Chinese letter.
+    #[rstest]
+    #[case::code_with_narrow_korean(7.0, 7.0, 7.0, true)]
+    #[case::code_with_korean_of_two_cells(7.0, 7.0, 14.0, false)]
+    #[case::text_in_korean(3.4, 11.14, 12.11, false)]
+    #[case::text_in_chinese(3.5, 12.36, 14.0, false)]
+    fn given_widths_of_letters_when_choosing_a_font_for_files_then_only_wide_letters_in_one_cell_crowd(
+        #[case] thin: f32,
+        #[case] usual: f32,
+        #[case] wide: f32,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let (thin, usual, wide) = (Some(px(thin)), px(usual), px(wide));
+
+        // When
+        let is_crowded = crowds(thin, usual, wide);
+
+        // Then
+        assert_eq!(is_crowded, expected);
+    }
 
     #[rstest]
     #[case::with_a_better_one(&["Code Mono", "Hangul Mono"], &["Code Mono", "Hangul"])]

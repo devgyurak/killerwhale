@@ -40,6 +40,9 @@ impl Engine {
         let from = self.preferences.view().settings;
         let mut to = from.clone();
         choice(&mut to);
+        if from == to {
+            return Ok(());
+        }
         self.change_settings(caller, &from, &to)
     }
 }

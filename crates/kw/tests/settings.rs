@@ -5,6 +5,7 @@
 mod support;
 
 use kw_app::api::{Reply, Request, SettingsView};
+use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
 use support::World;
 
@@ -59,4 +60,17 @@ fn given_file_that_is_broken_when_the_window_changes_something_then_the_file_and
     assert!(changed.is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "text_size = = 150\n");
     assert_eq!(settings(&world).settings.text, Some(115));
+}
+
+#[test]
+fn given_no_file_when_choosing_what_is_so_already_then_none_is_made() {
+    // Given
+    let world = World::new();
+    world.kw("", &["status"]);
+
+    // When
+    world.client().request(&Request::WatchConflicts { mode: RadarMode::Tell }).unwrap();
+
+    // Then
+    assert!(!world.path("kw/settings.toml").exists());
 }
