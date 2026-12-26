@@ -5,7 +5,7 @@ In short:
 - `scripts/package.py` makes a disk image for macOS and an archive for Linux.
 - A tag on `main` makes a release. The steps are in [releasing](../releasing.md).
 
-`scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there. Programs that would name the home folder of whoever builds them are refused.
+`scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there. The compilers of Rust and C are told to shorten the folders of whoever builds, because messages of programs name the file they come from. Programs that would still name the home folder are refused.
 
 ## macOS
 
