@@ -30,7 +30,7 @@
 killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
 
 > [!NOTE]
-> This is version 0.1.0 and under development. Until the first [release](https://github.com/devgyurak/killerwhale/releases) is out, one command builds the app for your computer.
+> killerwhale is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/killerwhale/issues).
 
 ## What sets killerwhale apart
 
@@ -51,9 +51,28 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## Get started
 
-### Build it yourself
+### Download
 
-There is no release yet, so you build the app on your own computer.
+[The latest release](https://github.com/devgyurak/killerwhale/releases/latest) has packages for these systems:
+
+| System | At least | Packages |
+| --- | --- | --- |
+| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
+| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
+
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple.
+- **Linux**: unpack the archive over `~/.local`. The window needs Vulkan and two libraries, on Debian and Ubuntu:
+
+  ```bash
+  sudo apt-get install libxkbcommon-x11-0 libfontconfig1 mesa-vulkan-drivers
+  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local
+  ```
+
+  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too.
+
+You also need git and at least one coding agent.
+
+### Build it yourself
 
 You need git, [Rust](https://rustup.rs) (the version comes from `rust-toolchain.toml`), Python 3.11 or later, and at least one coding agent.
 
@@ -74,20 +93,6 @@ python3 scripts/package.py    # prints where the package is
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
 - **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
-
-### Packages (planned)
-
-With the first release, [Releases](https://github.com/devgyurak/killerwhale/releases) will have packages for these systems:
-
-| System | At least | Packages |
-| --- | --- | --- |
-| macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
-| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
-
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there.
-- **Linux**: `tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local`. The window needs `libxkbcommon-x11` and Vulkan.
-
-You also need git and at least one coding agent.
 
 ### First start
 

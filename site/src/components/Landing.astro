@@ -19,10 +19,9 @@ const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"],
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
 const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
-  { id: "macos", label: "macOS", first: "xcode-select --install", last: t.macosLast },
-  { id: "linux", label: "Linux", first: "sudo apt-get install build-essential pkg-config \\\n  libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers", last: t.linuxLast },
+  { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
+  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo apt-get install libxkbcommon-x11-0 \\\n  libfontconfig1 mesa-vulkan-drivers\nmkdir -p ~/.local &&\n  tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local", last: t.linuxLast },
 ];
-const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd killerwhale &&\n  scripts/setup_zig.sh &&\n  python3 scripts/package.py";
 ---
 <!doctype html>
 <html lang={lang} data-theme="dark">
@@ -157,6 +156,7 @@ const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd k
         <div>
           <h2>{t.startTitle}</h2>
           <p class="text">{t.startText}</p>
+          <p class="text"><a href="/docs/get-started/#build-it-yourself">{t.self}</a></p>
         </div>
         <div class="setup">
           <div class="pick" role="group" aria-label={t.system}>
@@ -164,12 +164,13 @@ const build = "git clone https://github.com/devgyurak/killerwhale.git &&\n  cd k
           </div>
           {systems.map((system, at) => (
             <div data-for-system={system.id} hidden={at !== 0}>
-              {[[t.tools, system.first], [t.build, build]].map(([what, code]) => (
+              <p class="get"><a class="button" href={`${GITHUB}/releases/latest`}>{t.download}</a><span>{system.which}</span></p>
+              {system.code && (
                 <>
-                  <p class="step">{what}</p>
-                  <div class="code"><pre><code>{code}</code></pre><button class="button small quiet" data-copy data-done={t.copied} aria-label={`${t.copy}: ${what}`}>{t.copy}</button></div>
+                  <p class="step">{t.unpack}</p>
+                  <div class="code"><pre><code>{system.code}</code></pre><button class="button small quiet" data-copy data-done={t.copied} aria-label={`${t.copy}: ${t.unpack}`}>{t.copy}</button></div>
                 </>
-              ))}
+              )}
               <p class="text">{system.last}</p>
             </div>
           ))}

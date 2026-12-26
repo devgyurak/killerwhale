@@ -40,10 +40,12 @@ const t = {
   also4: "Handing over", also4Text: "Codex can go on with what Claude Code has begun, with the conversation so far.",
   also5: "Plan limits", also5Text: "How much of your plans is used, and when a limit starts anew.",
   also6: "Computer use", also6Text: "Agents can operate the windows of other applications, once you allow it.",
-  startTitle: "Build it yourself", startText: "This is version 0.1.0 and under development. Until the first release is out, you build the app on your own computer. You need git, Rust, Python 3.11 or later, and at least one coding agent.",
-  system: "Your system", tools: "First the tools it needs", build: "Once they are installed, the app", copy: "Copy", copied: "Copied",
-  macosLast: "Then move target/package/killerwhale.app to your applications and open it.",
-  linuxLast: "Then unpack the archive with tar -xzf <archive> -C ~/.local. The window needs Vulkan.",
+  startTitle: "Download killerwhale", startText: "Free and open source. It is young and under development. You also need git and at least one coding agent.", self: "Or build it yourself",
+  system: "Your system", download: "Download", unpack: "On Debian and Ubuntu", copy: "Copy", copied: "Copied",
+  macosWhich: "arm64 for Apple silicon, x86_64 for Intel. macOS 15 or later.",
+  macosLast: "Open the disk image, drag killerwhale into Applications, and start it from there. It is signed and notarized by Apple.",
+  linuxWhich: "x86_64 or aarch64. Ubuntu 22.04, Debian 12, or later.",
+  linuxLast: "Start it with ~/.local/bin/killerwhale. After you have logged in again, it is in the menu of your desktop, too.",
   foot: "Everything is on your computer. killerwhale never reads or sends the tokens of your agents.",
 };
 ---

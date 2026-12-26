@@ -28,7 +28,6 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
 - The workflow can also be started by hand. Then the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
-- Before the first release, take out what `README.md` and `site/src/pages/` say about there being none.
 
 ## When a job fails
 
