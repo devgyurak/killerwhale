@@ -3,3 +3,6 @@
 ZIG = { value = ".tools/zig/zig", relative = true }
 # A debug libghostty is too slow to use, even while developing.
 LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"
+# Ghostty asks git for a tag to check its own version. Its source is built below target, where git would find our repository
+# and take our tag for one of Ghostty.
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
