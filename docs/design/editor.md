@@ -67,7 +67,7 @@ In short:
 - `cmd+shift+v`, on Linux `ctrl+shift+v`, changes between the source and the preview. `markdown_preview = false` below `[editor]` opens the source first.
 - The preview shows front matter, tables, task lists, footnotes, code in colors with a button to copy it, HTML, and the notes of GitHub such as `[!NOTE]`. It can only be read; text in it can be selected and copied.
 - **HTML as on GitHub.** The library draws HTML, but nothing that begins in one block and ends in another one. So the text is prepared first, and what needs no change stays as it is: <!-- sync: crates/kw-core/src/markdown/github.rs::show -->
-  - `<details>` opens and closes with a click on its summary. A link to a heading in a closed one opens it. <!-- sync: crates/kw-core/src/markdown/github.rs::Fold -->
+  - `<details>` opens and closes with a click on its summary. A link to a heading in a closed one opens it. Footnotes and the addresses of links that are in a closed one stay in the text, because the rest of it may name them. <!-- sync: crates/kw-core/src/markdown/github.rs::Fold -->
   - `<picture>`, `#gh-dark-mode-only`, and `#gh-light-mode-only` show the picture for a light or a dark window.
   - Tables, lists, and quotes in HTML may have Markdown and empty lines in them.
   - Tables in HTML have cells over several columns and rows, each on its side. Those with more than 400 cells, a title, or words outside of their cells are drawn by the library, without that. <!-- sync: crates/kw-core/src/markdown/github.rs::table -->

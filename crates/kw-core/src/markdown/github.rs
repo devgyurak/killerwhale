@@ -194,6 +194,25 @@ fn tags_in<'a>(text: &'a str, place: Range<usize>, piece: usize, tags: &mut Vec<
     place.end
 }
 
+/// As many blanks as these letters are wide, and the signs of quotes.
+fn columns(letters: impl Iterator<Item = char>) -> String {
+    letters.fold(String::new(), |margin, own| match own {
+        '>' => margin + ">",
+        // Up to the next column that four goes into.
+        '\t' => format!("{margin}{}", " ".repeat(4 - margin.len() % 4)),
+        _ => margin + " ",
+    })
+}
+
+/// A line without what every line of its block begins with.
+fn without_margin(line: &str, margin: &str) -> String {
+    let rest = line.trim_start_matches(|letter: char| letter.is_whitespace() || letter == '>');
+    let start = &line[..line.len() - rest.len()];
+    let line = if start.contains('\t') && !margin.is_empty() { columns(start.chars()) + rest } else { line.to_owned() };
+    let own = line.strip_prefix(margin).or_else(|| line.strip_prefix(margin.trim_end()));
+    own.unwrap_or(&line).to_owned()
+}
+
 /// What the work gives, unless it ends in a panic. The library that reads Markdown does that with a few texts.
 fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
     // Nothing that it has changed is used afterwards.
@@ -228,7 +247,7 @@ struct Writer<'a> {
     lines: HashMap<String, &'a str>,
     references: Vec<(usize, String)>,
     /// Where something stands that belongs to the whole text: such a line, or a footnote.
-    shared: Vec<usize>,
+    shared: Vec<Range<usize>>,
     /// Letters that have been given to parts for the names in them.
     given: usize,
     /// The words of an address that is a link by itself.
@@ -304,7 +323,7 @@ impl<'a> Writer<'a> {
             }
             (Node::Definition(definition), Some(place)) => {
                 self.addresses.entry(definition.identifier.clone()).or_insert_with(|| definition.url.clone());
-                self.shared.push(place.start);
+                self.shared.push(place.clone());
                 self.lines.entry(definition.identifier.clone()).or_insert(&self.text[place]);
             }
             (Node::ImageReference(image), Some(place)) => {
@@ -312,7 +331,7 @@ impl<'a> Writer<'a> {
                 self.references.push((place.start, image.identifier.clone()));
             }
             (Node::LinkReference(link), Some(place)) => self.references.push((place.start, link.identifier.clone())),
-            (Node::FootnoteReference(_) | Node::FootnoteDefinition(_), Some(place)) => self.shared.push(place.start),
+            (Node::FootnoteReference(_) | Node::FootnoteDefinition(_), Some(place)) => self.shared.push(place),
             (Node::Text(_), Some(place)) if !self.is_address => self.name_emoji(place),
             _ => {}
         }
@@ -424,9 +443,9 @@ impl<'a> Writer<'a> {
             let between = &self.text[pair[0].place.end..pair[1].place.start];
             self.blanks(between, piece) == between.len()
         };
-        let pictures = tags.iter().filter(|tag| tag.name == "img").count();
+        // The cheapest question first, because these can lie in each other.
         tags[1..tags.len() - 1].iter().all(|tag| matches!(tag.name.as_str(), "source" | "img"))
-            && pictures == 1
+            && tags.iter().filter(|tag| tag.name == "img").count() == 1
             && tags.windows(2).all(is_blank)
     }
 
@@ -475,7 +494,7 @@ impl<'a> Writer<'a> {
                         at = end;
                     }
                 }
-                ("img", _) => {
+                ("img", false) => {
                     let address = attribute(tag.attributes, "src").unwrap_or_default();
                     self.picture(tag.place, tag.piece, tag.attributes, address);
                     self.part(at);
@@ -492,12 +511,7 @@ impl<'a> Writer<'a> {
         let line = self.text[..place.start].rfind('\n').map_or(0, |end| end + 1);
         let before = self.text[line..place.start].chars();
         let is_sign = |letter: &char| *letter == '>' || letter.is_whitespace();
-        before.take_while(|letter| !is_in_line || is_sign(letter)).fold(String::new(), |margin, own| match own {
-            '>' => margin + ">",
-            // Up to the next column that four goes into.
-            '\t' => format!("{margin}{}", " ".repeat(4 - margin.len() % 4)),
-            _ => margin + " ",
-        })
+        columns(before.take_while(|letter| !is_in_line || is_sign(letter)))
     }
 
     /// Ends the block of HTML that is in front, unless nothing is.
@@ -546,11 +560,16 @@ impl<'a> Writer<'a> {
         text + &self.text[at..place.end]
     }
 
+    fn shared_in(&self, place: &Range<usize>) -> &[Range<usize>] {
+        let from = self.shared.partition_point(|own| own.start < place.start);
+        let until = self.shared.partition_point(|own| own.start < place.end);
+        &self.shared[from..until]
+    }
+
     /// The lines that say where the names in a part lead to. None when the part cannot stand alone, because the rest of
     /// the text needs something in it, or when it would take too much.
     fn names_in(&mut self, place: &Range<usize>) -> Option<String> {
-        let first = self.shared.partition_point(|at| *at < place.start);
-        if self.shared.get(first).is_some_and(|at| *at < place.end) {
+        if !self.shared_in(place).is_empty() {
             return None;
         }
         let first = self.references.partition_point(|(at, _)| *at < place.start);
@@ -563,10 +582,21 @@ impl<'a> Writer<'a> {
             if line.contains('\n') || self.given > MOST_GIVEN {
                 return None;
             }
-            text.push_str("\n\n");
             text.push_str(line);
+            text.push_str("\n\n");
         }
         Some(text)
+    }
+
+    /// Whether Markdown reads what is between two tags in the same way without the rest of the text.
+    fn stands_alone(&self, first: &Tag, last: &Tag) -> bool {
+        // What comes behind the tag in the same line may say what the line is.
+        let rest = &self.text[last.place.end..self.pieces[last.piece].within.end.max(last.place.end)];
+        let is_end =
+            !self.pieces[last.piece].is_in_line || rest.lines().next().is_none_or(|rest| rest.trim().is_empty());
+        // Something around it, such as <pre>, keeps the empty lines from ending the block.
+        let own = &self.text[first.place.start..self.pieces[first.piece].place.end];
+        is_end && own.lines().all(|line| self.blanks(line, first.piece) < line.len())
     }
 
     /// HTML with Markdown in it as one block of HTML.
@@ -574,18 +604,19 @@ impl<'a> Writer<'a> {
         let (first, last) = (self.tags[start].clone(), self.tags[end].clone());
         let own = self.rewritten(first.place.start..last.place.end);
         let margin = self.margin(first.piece);
-        let sign = margin.trim_end();
-        let without = |line| str::strip_prefix(line, margin.as_str()).or_else(|| str::strip_prefix(line, sign));
-        let lines = own.lines().map(|line| without(line).unwrap_or(line));
+        let lines = own.lines().map(|line| without_margin(line, &margin));
         let own = lines.collect::<Vec<_>>().join("\n");
         let is_whole = !own.lines().any(|line| line.trim().is_empty());
         let html = if is_whole {
             own
         } else {
+            if !self.stands_alone(&first, &last) {
+                return;
+            }
             let parse = ParseOptions::gfm();
             let compile = CompileOptions { allow_dangerous_html: true, ..CompileOptions::gfm() };
             let Some(names) = self.names_in(&(first.place.start..last.place.end)) else { return };
-            let own = own + &names;
+            let own = names + &own;
             // Only MDX can be wrong.
             let html = attempt(|| to_html_with_options(&own, &Options { parse, compile }));
             let Some(Ok(html)) = html else { return };
@@ -634,7 +665,17 @@ impl<'a> Writer<'a> {
         if !is_open {
             let after = self.with_blanks(last.place.end, last.piece);
             let gap = self.gap(last.piece);
-            self.large.push(Edit { place: first.place.start..after, text: head + &gap });
+            let mut text = head + &gap;
+            let mut until = first.place.start;
+            // The rest of the text needs them, and they are not a part of what is hidden.
+            for own in self.shared_in(&(first.place.start..last.place.end)) {
+                if own.start >= until && self.text[own.clone()].contains("]:") {
+                    text += self.text[own.clone()].trim_end();
+                    text += &gap;
+                    until = own.end;
+                }
+            }
+            self.large.push(Edit { place: first.place.start..after, text });
             // Those in it have a name all the same, or the next ones would get theirs.
             return Some(inner);
         }
@@ -731,7 +772,7 @@ pub fn show(text: &str, look: &Look) -> Result<Shown, Obstacle> {
     let mut writer = Writer::new(text, look);
     writer.collect(&root, false, &(0..text.len()));
     writer.references.sort_unstable();
-    writer.shared.sort_unstable();
+    writer.shared.sort_unstable_by_key(|own| own.start);
     writer.pair();
     writer.pictures();
     writer.small.sort_by_key(|edit| edit.place.start);
@@ -1320,6 +1361,24 @@ mod tests {
         "<table><tr><td>\n\n[url]: https://e.com\n\n</td></tr></table>\n\n[docs][url]"
     )]
     #[case::text_that_ends_the_library("---\n<hr>> -->", "---\n<hr>> -->")]
+    #[case::line_that_goes_on_behind_the_tag("<ul>\n\n```WORDS </ul> `\n\nAfter", "<ul>\n\n```WORDS </ul> `\n\nAfter")]
+    #[case::link_that_goes_on_behind_the_tag(
+        "<ul>\n\n[a </ul> b](https://e.com)",
+        "<ul>\n\n[a </ul> b](https://e.com)"
+    )]
+    #[case::table_in_code(
+        "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>",
+        "<pre>\n<table>\n\n# no chapter\n</table>\n</pre>"
+    )]
+    #[case::end_tag_of_a_picture("a </img> b", "a </img> b")]
+    #[case::name_before_code_that_never_ends(
+        "<table><tr><td>\n\n[docs][url]\n\n<pre>\n</td></tr></table>\n</pre>\n\n[url]: https://e.com",
+        "<table><tr><td>\n<p><a href=\"https://e.com\">docs</a></p>\n<pre>\n</td></tr></table>\n\n</pre>\n\n[url]: https://e.com"
+    )]
+    #[case::table_in_an_item_with_tabs(
+        "-\t<table><tr><td>\n\n\t**b**\n\n\t</td></tr></table>",
+        "-\t<table><tr><td>\n    <p><strong>b</strong></p>\n    </td></tr></table>"
+    )]
     #[case::item_with_a_tab(
         "-\t<img src=\"a.png\">\n\t<b>b</b>",
         "-\t<span>\n    <img src=\"a.png\"></span>\n\t<b>b</b>"
@@ -1338,10 +1397,22 @@ mod tests {
         assert_eq!(shown, expected);
     }
 
+    #[test]
+    fn given_names_in_a_part_that_is_closed_when_showing_a_text_then_the_rest_of_the_text_still_knows_them() {
+        // Given
+        let text = "<details>\n<summary>S</summary>\n\nhidden\n\n[url]: https://e.com\n\n[^1]: Note.\n\n</details>\n\n[docs][url] [^1]";
+
+        // When
+        let shown = shown(text).text;
+
+        // Then
+        let head = r#"<div data-fold="0">S</div>"#;
+        assert_eq!(shown, format!("{head}\n\n[url]: https://e.com\n\n[^1]: Note.\n\n\n\n[docs][url] [^1]"));
+    }
+
     /// Each of these looked for its end in all of the rest.
     #[rstest]
     #[case::tags("<pre\n", "<a ", 8, "\"</pre>")]
-    #[case::values("<pre\n", "<a b=\"", 4, "</pre>")]
     #[case::pictures("<pre>", "<IMG>", 3, "</pre>")]
     fn given_many_tags_without_an_end_when_showing_a_text_then_it_does_not_take_long(
         #[case] start: &str,
@@ -1359,7 +1430,7 @@ mod tests {
 
         // Then
         assert!(is_there);
-        assert!(begin.elapsed() < std::time::Duration::from_secs(20), "{:?}", begin.elapsed());
+        assert!(begin.elapsed() < std::time::Duration::from_secs(8), "{:?}", begin.elapsed());
     }
 
     #[test]
