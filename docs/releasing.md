@@ -5,16 +5,19 @@ A pull request from `develop` brings a version to `main`, and a tag there publis
 ## Steps
 
 1. Get the version ready on `develop`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it.
-2. Open the pull request of the release. Merge it with a merge commit once all checks on its page are green:
+2. Open the pull request of the release:
 
    ```bash
    gh pr create --base main --head develop --title "release: 0.2.0" --body "Version 0.2.0"
+   ```
+
+3. Wait until all checks on its page are green. Those of the last push to `develop` are shown there too: when one of them is red, run it again. Then merge with a merge commit:
+
+   ```bash
    gh pr merge develop --merge
    ```
 
-   The checks of the last push to `develop` are shown there too. When one of those is red, run it again first.
-
-3. Tag that merge:
+4. Tag that merge:
 
    ```bash
    git fetch origin && git tag v0.2.0 origin/main && git push origin v0.2.0

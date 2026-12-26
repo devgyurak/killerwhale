@@ -488,6 +488,7 @@ impl Workspaces {
         Ok(found.map_or_else(|| Owner::Unregistered { dir: dir.clone() }, |id| Owner::Workspace(id.clone())))
     }
 
+    /// In one step, so nobody else can use `Workspaces` before git is done. The daemon takes `reserve` and `finish`.
     pub fn create_worktree(
         &mut self,
         project: &ProjectId,

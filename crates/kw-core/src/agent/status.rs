@@ -68,6 +68,8 @@ pub enum Signal {
     },
     /// It is not working. Whether it finished something depends on what it did before.
     Resting,
+    /// It says nothing about itself any more.
+    Withdrawn,
     Ended,
 }
 
@@ -107,6 +109,9 @@ const MAX_ASKED: usize = 32;
 const YIELD: Millis = 120_000;
 /// Hooks do not report every interruption. A title that rests this long after the last hook does.
 const SETTLE: Millis = 3_000;
+/// A program that rests this soon after a key was cancelled by it. Later it is likelier that the turn was done. Orca:
+/// `ACTIVITY_CONFIRMATION_WINDOW_MS` in `claude-terminal-interrupt.ts`.
+const CANCELLED: Millis = 1_500;
 /// A title may show the last frame of its spinner after a question was asked.
 const LATE_FRAME: Millis = 1_000;
 /// Nobody can say what an agent does that has been silent for so long. Orca: `AGENT_STATUS_STALE_AFTER_MS`.
@@ -230,6 +235,16 @@ impl Status {
     /// Takes in a report. True when something visible changed.
     pub fn apply_call(&mut self, signal: Signal, call: &Call, source: Source, now: Millis) -> bool {
         let before = (self.activity, self.background, self.seen);
+        if signal == Signal::Withdrawn {
+            // What somebody else has told still stands.
+            if self.source == source {
+                (self.source, self.updated, self.escaped) = (Source::Process, now, None);
+                if matches!(self.activity, Activity::Working | Activity::NeedsYou(_)) {
+                    self.enter(Activity::Unknown, now);
+                }
+            }
+            return before != (self.activity, self.background, self.seen);
+        }
         let was_resting = self.title_rested.is_some();
         self.hooked |= source == Source::Hook;
         if source == Source::Title {
@@ -261,7 +276,13 @@ impl Status {
             // Nothing new, so the better source still stands.
             return false;
         }
-        self.escaped = None;
+        let is_cancelled = source == Source::Program
+            && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
+            && self.escaped.is_some_and(|at| now.saturating_sub(at) <= CANCELLED);
+        // A dialog that is closed can be followed by a moment of work before the rest.
+        if !(is_cancelled && signal == Signal::Working) {
+            self.escaped = None;
+        }
         self.source = source;
         self.updated = now;
         match signal {
@@ -344,8 +365,9 @@ impl Status {
                     self.finish(outcome, false, now);
                 }
             }
+            Signal::Resting if is_cancelled => self.finish(Outcome::Interrupted, false, now),
             Signal::Resting => self.rest(now),
-            Signal::Ended => {}
+            Signal::Withdrawn | Signal::Ended => {}
         }
         before != (self.activity, self.background, self.seen)
     }
@@ -367,7 +389,8 @@ impl Status {
         let long_ago = |at: Millis| now.saturating_sub(at) >= SETTLE;
         let rested = self.title_worked && self.title_rested.is_some_and(long_ago);
         let shows_work = self.title_worked && self.title_rested.is_none();
-        let escaped = self.escaped.is_some_and(long_ago);
+        // A program tells every change through the terminal, and only changes: silence means that it goes on.
+        let escaped = self.source != Source::Program && self.escaped.is_some_and(long_ago);
         if escaped && self.asked.len() > 1 && long_ago(self.updated) {
             // One key closes one dialog, and they are shown in the order in which they were opened.
             self.escaped = None;
@@ -597,6 +620,91 @@ mod tests {
 
         // Then
         assert_eq!((late_frame, status.activity), (Activity::NeedsYou(Need::Permission), Activity::Working));
+    }
+
+    #[rstest]
+    #[case::program_tells_only_changes(Source::Program, Signal::Working, Activity::Working)]
+    #[case::program_that_asks(Source::Program, ASKS, Activity::NeedsYou(Need::Permission))]
+    #[case::hooks_do_not_tell_every_end(Source::Hook, Signal::Working, Activity::Done(Outcome::Interrupted))]
+    fn given_report_when_the_user_presses_escape_and_nothing_follows_then_it_ends_unless_its_end_would_be_told(
+        #[case] source: Source,
+        #[case] signal: Signal,
+        #[case] expected: Activity,
+    ) {
+        // Given
+        let mut status = after(&[(0, source, signal)]);
+
+        // When
+        status.interrupt(9_000);
+        status.settle(12_000, true);
+
+        // Then
+        assert_eq!(status.activity, expected);
+    }
+
+    #[test]
+    fn given_agent_whose_hooks_fell_silent_when_it_reports_itself_then_a_key_does_not_end_its_work() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn), (121_000, Source::Program, Signal::Working)]);
+
+        // When
+        status.interrupt(125_000);
+        status.settle(130_000, true);
+
+        // Then
+        assert_eq!(status.activity, Activity::Working);
+    }
+
+    #[rstest]
+    #[case::at_once(9_200, Outcome::Interrupted)]
+    #[case::much_later(20_000, Outcome::Completed)]
+    fn given_program_at_work_when_it_rests_after_a_key_then_only_soon_after_it_was_interrupted(
+        #[case] rests: Millis,
+        #[case] expected: Outcome,
+    ) {
+        // Given
+        let mut status = after(&[(0, Source::Program, Signal::Working)]);
+        status.interrupt(9_000);
+
+        // When
+        status.apply(Signal::Resting, Source::Program, rests);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(expected));
+    }
+
+    #[test]
+    fn given_question_of_a_program_when_a_key_closes_it_then_a_moment_of_work_does_not_make_it_done() {
+        // Given
+        let mut status = after(&[(1_000, Source::Program, ASKS)]);
+        status.interrupt(9_000);
+
+        // When
+        status.apply(Signal::Working, Source::Program, 9_050);
+        status.apply(Signal::Resting, Source::Program, 9_100);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+    }
+
+    #[rstest]
+    #[case::work(Source::Program, Signal::Working, Activity::Unknown)]
+    #[case::question(Source::Program, ASKS, Activity::Unknown)]
+    #[case::result(Source::Program, Signal::Resting, Activity::Idle)]
+    #[case::told_by_hooks(Source::Hook, Signal::Working, Activity::Working)]
+    fn given_status_when_the_program_withdraws_its_report_then_only_what_it_had_told_becomes_unknown(
+        #[case] source: Source,
+        #[case] signal: Signal,
+        #[case] expected: Activity,
+    ) {
+        // Given
+        let mut status = after(&[(0, source, signal)]);
+
+        // When
+        status.apply(Signal::Withdrawn, Source::Program, 300_000);
+
+        // Then
+        assert_eq!(status.activity, expected);
     }
 
     #[test]
