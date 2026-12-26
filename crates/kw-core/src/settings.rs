@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, Document, DocumentMut, Item, Table, TableLike, TomlError, Value};
 
 use crate::agent::AgentKind;
+use crate::awake::AwakeMode;
+use crate::radar::RadarMode;
 use crate::ui::{EditStyle, ReviewStyle, StartsWith, TerminalLook, or_none};
 
 pub const FILE: &str = "settings.toml";
@@ -15,6 +17,20 @@ const HEAD: &str = "# Settings of killerwhale. A change counts as soon as the fi
 const KEYS: &str = "keys";
 /// Problems that are named. Whoever has more has another file there.
 const MOST_PROBLEMS: usize = 20;
+
+/// What is done around agents without being asked each time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCare {
+    /// About worktrees that would conflict.
+    #[serde(deserialize_with = "or_none")]
+    pub watches: RadarMode,
+    /// Whether agents go on by themselves when a usage limit is over. None: the user has not chosen, and they do not.
+    #[serde(deserialize_with = "or_none")]
+    pub goes_on: Option<bool>,
+    #[serde(deserialize_with = "or_none")]
+    pub awake: AwakeMode,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +47,8 @@ pub struct Settings {
     pub edit: EditStyle,
     #[serde(deserialize_with = "or_none")]
     pub review: ReviewStyle,
+    #[serde(deserialize_with = "or_none")]
+    pub agents: AgentCare,
     /// Shortcuts by command, for those the user has changed. Without one the command has none.
     #[serde(deserialize_with = "or_none")]
     pub keys: BTreeMap<String, Vec<String>>,
@@ -98,7 +116,21 @@ fn color(text: &str) -> Option<[u8; 3]> {
     Some([part(0)?, part(2)?, part(4)?])
 }
 
-const ENTRIES: [Entry; 13] = [
+const WATCHES: [(&str, RadarMode); 3] = [("off", RadarMode::Off), ("show", RadarMode::Show), ("tell", RadarMode::Tell)];
+const AWAKE: [(&str, AwakeMode); 3] =
+    [("off", AwakeMode::Off), ("agents", AwakeMode::Agents), ("always", AwakeMode::Always)];
+
+fn name_of<T: PartialEq>(names: &[(&'static str, T)], wanted: &T) -> Option<Value> {
+    names.iter().find(|(_, one)| one == wanted).map(|(name, _)| (*name).into())
+}
+
+/// One of the names, or the usual one where nobody has chosen.
+fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Option<T> {
+    let find = |value: &Value| names.iter().find(|(name, _)| value.as_str() == Some(name)).map(|(_, one)| *one);
+    read(value, find).map(Option::unwrap_or_default)
+}
+
+const ENTRIES: [Entry; 16] = [
     Entry {
         table: None,
         name: "text_size",
@@ -167,6 +199,36 @@ const ENTRIES: [Entry; 13] = [
     switch!("changes", "wrap", review.wraps),
     switch!("changes", "show_whitespace", review.shows_whitespace),
     switch!("changes", "show_classes", review.shows_classes),
+    Entry {
+        table: Some("agents"),
+        name: "watch_conflicts",
+        wanted: "\"off\", \"show\", or \"tell\"",
+        get: |settings| name_of(&WATCHES, &settings.agents.watches),
+        set: |settings, value| {
+            settings.agents.watches = named(&WATCHES, value)?;
+            Some(())
+        },
+    },
+    Entry {
+        table: Some("agents"),
+        name: "go_on_after_limit",
+        wanted: YES_OR_NO,
+        get: |settings| settings.agents.goes_on.map(Value::from),
+        set: |settings, value| {
+            settings.agents.goes_on = read(value, Value::as_bool)?;
+            Some(())
+        },
+    },
+    Entry {
+        table: Some("agents"),
+        name: "stay_awake",
+        wanted: "\"off\", \"agents\", or \"always\"",
+        get: |settings| name_of(&AWAKE, &settings.agents.awake),
+        set: |settings, value| {
+            settings.agents.awake = named(&AWAKE, value)?;
+            Some(())
+        },
+    },
 ];
 
 /// One shortcut, or a list of them. An empty list takes them all away.
@@ -415,6 +477,11 @@ toggle-panel = []
 
     #[rstest]
     #[case::size("text_size = \"big\"", "line 1: text_size must be a number of percent, such as 115")]
+    #[case::conflicts(
+        "agents.watch_conflicts = \"on\"",
+        "line 1: agents.watch_conflicts must be \"off\", \"show\", or \"tell\""
+    )]
+    #[case::limit("agents.go_on_after_limit = \"yes\"", "line 1: agents.go_on_after_limit must be true or false")]
     #[case::agent(
         "\nstart_with = \"hal\"",
         "line 2: start_with must be \"terminal\" or the name of an agent, such as \"claude\""
@@ -546,6 +613,21 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
 "##;
         assert_eq!(text, expected);
         assert_eq!(Settings::read(&text).unwrap().0, to);
+    }
+
+    #[test]
+    fn given_care_for_agents_when_writing_and_reading_it_then_it_is_the_same() {
+        // Given
+        let agents = AgentCare { watches: RadarMode::Show, goes_on: Some(false), awake: AwakeMode::Always };
+        let to = Settings { agents, ..Settings::default() };
+
+        // When
+        let text = edited("", &Settings::default(), &to).unwrap();
+
+        // Then
+        let expected = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\n";
+        assert!(text.ends_with(expected), "{text}");
+        assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
     }
 
     #[test]

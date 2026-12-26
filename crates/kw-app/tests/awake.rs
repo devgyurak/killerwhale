@@ -1,9 +1,6 @@
 //! The computer stays awake while agents work, and only then.
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
-#![allow(dead_code, reason = "shared fakes")]
-
-mod support;
 
 use std::io::{Error, Result};
 use std::sync::Arc;
@@ -17,7 +14,6 @@ use kw_core::awake::{Awake, AwakeMode};
 use kw_core::project::Millis;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::MemoryStore;
 
 #[derive(Default)]
 struct FakePower {
@@ -55,8 +51,8 @@ impl Power for FakePower {
 
 fn opened(mode: AwakeMode) -> (Wakefulness, Arc<FakePower>) {
     let power = Arc::new(FakePower::default());
-    let awake = Wakefulness::open(Arc::new(MemoryStore::default()), power.clone());
-    awake.set(mode).unwrap();
+    let awake = Wakefulness::new(power.clone());
+    awake.set(mode);
     (awake, power)
 }
 
@@ -163,21 +159,18 @@ fn given_agent_that_has_finished_when_time_passes_then_the_computer_may_sleep_a_
 }
 
 #[test]
-fn given_computer_that_is_kept_awake_when_switching_it_off_then_it_may_sleep_also_after_a_restart() {
+fn given_computer_that_is_kept_awake_when_switching_it_off_then_it_may_sleep() {
     // Given
-    let store = Arc::new(MemoryStore::default());
-    let power = Arc::new(FakePower::default());
-    let awake = Wakefulness::open(store.clone(), power.clone());
+    let (awake, power) = opened(AwakeMode::Agents);
     awake.follow(true, Instant::now());
     awake.follow(true, Instant::now());
 
     // When
-    awake.set(AwakeMode::Off).unwrap();
+    awake.set(AwakeMode::Off);
     let has_changed = awake.follow(true, Instant::now());
 
     // Then
     assert_eq!((has_changed, held(&power)), (true, 0));
-    assert_eq!(Wakefulness::open(store, power).state().mode, AwakeMode::Off);
 }
 
 #[test]
@@ -191,6 +184,24 @@ fn given_system_that_refuses_when_agents_go_on_then_it_is_tried_less_and_less_of
 
     // Then
     assert_eq!(all, [0, 30, 90, 210, 450, 930]);
+}
+
+#[test]
+fn given_system_that_has_refused_when_the_user_asks_again_then_nobody_waits_for_the_next_try() {
+    // Given
+    let (awake, power) = opened(AwakeMode::Always);
+    power.is_broken.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    tries(&awake, &power, start, 40);
+
+    // When
+    awake.set(AwakeMode::Always);
+    let same = tries(&awake, &power, start + Duration::from_secs(40), 1);
+    awake.hurry();
+    let asked = tries(&awake, &power, start + Duration::from_secs(41), 1);
+
+    // Then
+    assert_eq!((same, asked), (vec![], vec![0]));
 }
 
 #[test]

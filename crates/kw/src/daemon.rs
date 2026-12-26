@@ -103,13 +103,13 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Arc::new(Window::open(store.clone()));
     let preferences = Preferences::open(Arc::new(TextFile::new(home.join(FILE))), store.as_ref());
-    let awake = Wakefulness::open(store.clone(), Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
+    let awake = Wakefulness::new(Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default().with_bench(home.join(BENCH)));
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
-    let radar = Radar::open(git.clone(), store.clone());
+    let radar = Radar::new(git.clone());
     let checks = Checks::open(git.clone(), store.clone());
-    let comebacks = Comebacks::open(store.clone());
+    let comebacks = Comebacks::default();
     let ledger = Ledger::open(store.clone());
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());

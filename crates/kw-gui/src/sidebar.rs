@@ -58,7 +58,7 @@ pub fn ago(since: Millis, now: Millis) -> String {
 }
 
 /// The time until then, such as `2h`.
-fn left(at: Millis, now: Millis) -> String {
+pub(crate) fn left(at: Millis, now: Millis) -> String {
     match at.saturating_sub(now).div_ceil(60_000) {
         minutes @ 0..60 => format!("{}m", minutes.max(1)),
         minutes @ 60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),

@@ -2,14 +2,36 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::settings::{FILE, Problem, Settings, edited};
+use kw_core::settings::{AgentCare, FILE, Problem, Settings, edited};
 
 use crate::api::{Failure, FailureKind, SettingsView};
-use crate::ports::{SettingsFile, Store};
+use crate::ports::{Change, SettingsFile, Store, StoreError};
 use crate::ui;
 
 /// How often somebody else may save the file while we change it.
 const TRIES: usize = 3;
+/// Where versions before the file kept what is done around agents, each as the only one of its kind.
+const WATCHES: (&str, &str) = ("radar", "mode");
+const GOES_ON: (&str, &str) = ("comebacks", "own");
+const AWAKE: (&str, &str) = ("awake", "mode");
+
+fn stored<T: serde::de::DeserializeOwned>(
+    store: &dyn Store,
+    (kind, id): (&str, &str),
+) -> Result<Option<T>, StoreError> {
+    let all = store.load(kind)?;
+    Ok(all.iter().find(|(own, _)| own == id).and_then(|(_, json)| serde_json::from_str(json).ok()))
+}
+
+/// What versions before the file kept in the database.
+fn stored_care(store: &dyn Store) -> Result<AgentCare, StoreError> {
+    let usual = AgentCare::default();
+    Ok(AgentCare {
+        watches: stored(store, WATCHES)?.unwrap_or(usual.watches),
+        goes_on: stored(store, GOES_ON)?,
+        awake: stored(store, AWAKE)?.unwrap_or(usual.awake),
+    })
+}
 
 pub struct Preferences {
     file: Arc<dyn SettingsFile>,
@@ -59,12 +81,29 @@ impl Preferences {
         let new = Self { file, known: Mutex::new(known) };
         if new.known().text == Ok(None)
             && let Some(old) = ui::stored(store).and_then(|json| Settings::of_window(&json))
-            && new.change(&Settings::default(), &old).is_err()
         {
-            // They count at least while this daemon runs.
-            new.known().settings = old;
+            new.take_over(&old);
+        }
+        // What cannot be read now may be read the next time, so it stays.
+        let Ok(agents) = stored_care(store) else { return new };
+        if agents == AgentCare::default() || new.take_over(&Settings { agents, ..Settings::default() }) {
+            let gone = [WATCHES, GOES_ON, AWAKE].map(|(kind, id)| Change::Delete { kind, id: id.into() });
+            // Otherwise they are taken over once more the next time.
+            let _ = store.commit(&gone);
         }
         new
+    }
+
+    /// Writes what an older version kept elsewhere into the file. False when that is not possible.
+    fn take_over(&self, old: &Settings) -> bool {
+        let usual = Settings::default();
+        let is_written = self.change(&usual, old).is_ok();
+        if !is_written {
+            // They count at least while this daemon runs.
+            let mut known = self.known();
+            known.settings = known.settings.with_changes(&usual, old);
+        }
+        is_written
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {

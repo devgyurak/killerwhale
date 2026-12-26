@@ -49,12 +49,13 @@ One window for each data folder, because two would undo what the other one has c
 
 ### Settings
 
-What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
+What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent, and what is done around agents. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
 
 - The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->
 - An entry that cannot be read is named with its line, and the others count. Only the first 20 are named. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
-- What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window -->
+- `[agents]` has `watch_conflicts` (`"off"`, `"show"`, `"tell"`), `go_on_after_limit`, and `stay_awake` (`"off"`, `"agents"`, `"always"`). <!-- sync: crates/kw-core/src/settings.rs::AgentCare -->
+- What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window --> What it kept in the database about agents is written into the file, and stays in the database until it was read and written. <!-- sync: crates/kw-app/src/settings.rs::take_over -->
 
 ### Shortcuts
 

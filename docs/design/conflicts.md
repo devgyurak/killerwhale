@@ -41,6 +41,7 @@ Which worktrees of a project would not go together, also with what nobody has co
 - A conflict is told when two looks have seen it with at least three seconds between, and again only when more files conflict and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings -->
 - An agent that rests is not woken up for it.
 - Conflicts with the base are only shown.
+- `kw conflicts --watch off|show|tell`, the tab "Merge order", and `watch_conflicts` in `[agents]` of `settings.toml` choose whether worktrees are only marked, or not even compared by themselves. <!-- sync: crates/kw-core/src/radar.rs::RadarMode -->
 
 ### Merge order
 
@@ -105,13 +106,13 @@ The daemon keeps the files of a worktree before and after each turn of an agent.
 
 ### What goes back
 
-- Only files.
+- Only files. Those that were not there then are deleted, also ones the user has made since. The preview, the answer of `kw rewind`, and the dialog count and name them apart from the ones that are restored, and first. <!-- sync: crates/kw-core/src/checkpoint.rs::Effect -->
 - `HEAD`, the branch, what is staged, and the conversation of the agent stay as they are, and a file that git ignores is never touched. <!-- sync: crates/kw-app/src/ports.rs::Checkpoints -->
 - When something that git ignores is where a file has to come back, or on the way to it, nothing is done.
 
 ### Nothing is lost
 
-- The files as they are at that moment become a checkpoint first, so going back can be undone. <!-- sync: crates/kw-app/src/rewinds.rs::go_back --> It is refused while an agent works in the worktree or a check runs there, when files change in the meantime, and to agents in our terminals.
+- The files as they are at that moment become a checkpoint first, so going back can be undone and deleted files come back. <!-- sync: crates/kw-app/src/rewinds.rs::go_back --> It is refused while an agent works in the worktree or a check runs there, when files change in the meantime, and to agents in our terminals.
 - When nobody can tell what an agent there does, the user has to say it once more (`--force`).
 
 ### When it looks

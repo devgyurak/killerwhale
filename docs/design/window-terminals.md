@@ -13,6 +13,7 @@ In short:
 - Output is taken in portions, so a flood does not keep the window from answering keys.
 - Lines that did not change are not shaped again.
 - The terminal decides in which cell a letter is, never the font: some fonts call Korean letters one cell wide. <!-- sync: crates/kw-gui/src/terminal.rs::is_in_cells -->
+- The text of files has no cells. There such a font gives way to the same one without " Mono" in its name, or to the next one, because its letters would lie on top of each other. Fonts whose letters are of different widths stay: theirs have their room. <!-- sync: crates/kw-gui/src/terminal.rs::for_files -->
 
 ## Several terminals side by side
 

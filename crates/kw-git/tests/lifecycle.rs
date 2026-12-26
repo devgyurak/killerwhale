@@ -1842,6 +1842,26 @@ fn given_worktree_that_was_moved_since_the_user_saw_it_when_removing_then_nothin
     assert!(path.join("packages").exists());
 }
 
+/// The list still has the old place, where by then the folder of the other one is.
+#[test]
+fn given_worktree_that_is_moved_and_replaced_while_git_lists_when_refreshing_then_each_folder_keeps_its_id() {
+    // Given
+    let mut s = setup();
+    let (id, path) = s.create("fix");
+    let moved = path.with_file_name("moved");
+    let (repo, old, new) = (s.repo.display(), path.display(), moved.display());
+    let swap = format!("git -C '{repo}' worktree move '{old}' '{new}'; git -C '{repo}' worktree add -b other '{old}'");
+    s.service = s.world.service_after_listing(&swap);
+
+    // When
+    s.service.refresh(&s.project).unwrap();
+
+    // Then
+    assert_eq!(s.service.workspace(&id).unwrap().path.as_path(), moved);
+    assert!(path.join("packages").exists());
+    assert_eq!(s.service.all().len(), 3);
+}
+
 /// The user confirmed the end of the terminals that were there, and those have ended.
 #[test]
 fn given_terminal_that_came_after_the_others_ended_when_removing_then_it_is_refused() {

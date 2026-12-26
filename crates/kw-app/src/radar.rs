@@ -12,12 +12,10 @@ use kw_core::radar::{
     Blind, Candidate, Clash, Conflict, Findings, Listener, MergeOrder, Missing, News, RadarMode, Tidings, order,
 };
 
-use crate::api::{Failure, FailureKind};
+use crate::api::Failure;
 use crate::pace::Pace;
-use crate::ports::{Change, GitError, Rehearsal, Rehearsals, Store, Taken};
+use crate::ports::{GitError, Rehearsal, Rehearsals, Taken};
 
-const KIND: &str = "radar";
-const ID: &str = "mode";
 /// Shortest time between two looks at a project.
 const PAUSE: Duration = Duration::from_secs(15);
 /// More worktrees than anybody works in at once. Every pair has to be tried.
@@ -70,7 +68,6 @@ struct Inner {
 
 pub struct Radar {
     git: Arc<dyn Rehearsals>,
-    store: Arc<dyn Store>,
     inner: Mutex<Inner>,
     /// One look at a time: each uses the disk and the processor.
     looking: Mutex<()>,
@@ -178,16 +175,14 @@ fn all_blind(field: &Field, why: &str) -> Findings {
 }
 
 impl Radar {
-    pub fn open(git: Arc<dyn Rehearsals>, store: Arc<dyn Store>) -> Self {
-        let stored = store.load(KIND).unwrap_or_default();
-        let mode = stored.iter().find(|(id, _)| id == ID).and_then(|(_, json)| serde_json::from_str(json).ok());
+    pub fn new(git: Arc<dyn Rehearsals>) -> Self {
         let inner = Inner {
-            mode: mode.unwrap_or_default(),
+            mode: RadarMode::default(),
             projects: BTreeMap::new(),
             pace: Pace::new(PAUSE),
             tidings: Tidings::default(),
         };
-        Self { git, store, inner: Mutex::new(inner), looking: Mutex::new(()) }
+        Self { git, inner: Mutex::new(inner), looking: Mutex::new(()) }
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -198,17 +193,13 @@ impl Radar {
         self.inner().mode
     }
 
-    pub fn set(&self, mode: RadarMode) -> Result<(), Failure> {
-        let failed = |e: String| Failure::new(FailureKind::Unavailable, format!("cannot save the setting: {e}"));
-        let json = serde_json::to_string(&mode).map_err(|e| failed(e.to_string()))?;
+    pub fn set(&self, mode: RadarMode) {
         let mut inner = self.inner();
-        self.store.commit(&[Change::Put { kind: KIND, id: ID.into(), json }]).map_err(|e| failed(e.to_string()))?;
         inner.mode = mode;
         if mode == RadarMode::Off {
             // What is not looked at any more would be shown for ever.
             inner.projects.clear();
         }
-        Ok(())
     }
 
     pub fn findings(&self) -> Vec<Findings> {

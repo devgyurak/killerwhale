@@ -5,7 +5,7 @@
 mod support;
 
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
-use kw_app::api::{Look, Reply, Request};
+use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::classes::{
     Amount, Change, Class, ClassAnswer, ClassChange, ClassChanges, ClassKind, ClassName, ClassQuery, ClassReport,
     Doubt, Member, MemberChange, MemberKind, Place, Relation, RelationChange, RelationKind, Unresolved, Visibility,
@@ -124,7 +124,11 @@ fn text(first: &str) -> Content {
     Content::Text((0..60).map(|line| if line == 5 { format!("{first}\n") } else { format!("line {line}\n") }).collect())
 }
 
-fn window(report: ClassReport) -> Desk {
+/// What the daemon says of a workspace with these classes. `stamp` is another one when the file has changed.
+fn answering(
+    report: ClassReport,
+    stamp: u64,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
     let file = ChangedFile {
         path: FILE.into(),
         original: None,
@@ -133,13 +137,11 @@ fn window(report: ClassReport) -> Desk {
         conflict: None,
         submodule: None,
         lines: None,
-        stamp: 1,
+        stamp,
         on_disk: 0,
     };
     let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
-    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
-    let settings = Settings { review, ..Settings::default() };
-    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+    move |request| {
         let Request::Look { look, .. } = request else { return None };
         let answer = |report: &ClassReport| Reply::Classes(ClassAnswer::Report(Box::new(report.clone())));
         Some(Ok(match look {
@@ -160,7 +162,13 @@ fn window(report: ClassReport) -> Desk {
             }
             _ => return None,
         }))
-    });
+    }
+}
+
+fn window(report: ClassReport) -> Desk {
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), answering(report, 1));
     desk.opened("se_1");
     let handle = desk.window.into();
     desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
@@ -299,6 +307,12 @@ fn differ(before: &image::RgbaImage, after: &image::RgbaImage, left: u32, up: u3
     places().filter(is_other).count() * 100 / places().count()
 }
 
+/// How many of a hundred places in the middle are not empty?
+fn drawn(picture: &image::RgbaImage, ground: image::Rgba<u8>) -> usize {
+    let places = || (600..2200).step_by(5).flat_map(|x| (250..1250).step_by(5).map(move |y| (x, y)));
+    places().filter(|(x, y)| *picture.get_pixel(*x, *y) != ground).count() * 100 / places().count()
+}
+
 #[test]
 fn given_diagram_larger_than_its_place_when_pulling_the_ground_then_the_classes_go_along() {
     // Given
@@ -343,4 +357,20 @@ fn given_diagram_when_clicking_the_magnifier_then_it_is_drawn_larger() {
     // Then
     let after = shot(&mut desk.cx, desk.window.into(), "classes-large");
     assert!(differ(&before, &after, 0, 0) > 10);
+}
+
+#[test]
+fn given_diagram_pulled_to_its_end_when_only_few_classes_are_left_then_they_are_in_sight() {
+    // Given
+    let mut desk = window(crowd());
+    desk.drag(GROUND, (GROUND.0 - 1500.0, GROUND.1 - 1500.0), "classes-end");
+    let ground = *shot(&mut desk.cx, desk.window.into(), "classes-end").get_pixel(GROUND.0 as u32 * 2, 1300);
+
+    // When
+    desk.answers(answering(report(), 2));
+    desk.pass(20_000);
+
+    // Then
+    let after = shot(&mut desk.cx, desk.window.into(), "classes-few");
+    assert!(drawn(&after, ground) > 5, "{}", drawn(&after, ground));
 }

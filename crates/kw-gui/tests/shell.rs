@@ -2290,3 +2290,22 @@ fn given_settings_that_cannot_be_written_when_changing_one_then_it_is_as_before_
     assert_eq!(format!("{size:.1}"), "13.0");
     assert_eq!(trouble.as_deref(), Some("cannot change settings.toml: line 2: no value"));
 }
+
+/// The right button of the question below the title bar.
+const ON_BY_THEMSELVES: (f32, f32) = (1095.0, 52.0);
+
+#[test]
+fn given_user_who_was_never_asked_when_a_limit_has_stopped_an_agent_then_the_window_asks_and_keeps_the_answer() {
+    // Given
+    let mut value = busy();
+    let at = kw_gui::store::now() + 7_500_000;
+    value["unasked_comebacks"] = json!([{"agent": "ag_3", "at": at, "trouble": null}]);
+    let mut desk = desk(selected("ws_2"), value);
+    shot(&mut desk.cx, desk.window.into(), "comeback-question");
+
+    // When
+    desk.click(MouseButton::Left, ON_BY_THEMSELVES.0, ON_BY_THEMSELVES.1);
+
+    // Then
+    desk.asked("they go on", |request| *request == Request::TurnComebacks { is_on: true });
+}

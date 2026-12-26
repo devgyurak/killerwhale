@@ -29,7 +29,8 @@ fn known(request: &Request) -> Option<Result<Reply, Failure>> {
         Request::PreviewRewind { to, .. } => {
             let files: Vec<_> =
                 (0..13 - to).map(|at| FileName(format!("packages/web/src/file-{at}.ts").into())).collect();
-            Some(Ok(Reply::Rewound { undo: None, files, staying: vec![FileName("data/large.csv".into())] }))
+            let gone = Some(files.iter().take(2).cloned().collect());
+            Some(Ok(Reply::Rewound { undo: None, files, gone, staying: vec![FileName("data/large.csv".into())] }))
         }
         _ => None,
     }

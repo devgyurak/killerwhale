@@ -101,6 +101,8 @@ fn given_choice_when_to_stay_awake_when_the_daemon_starts_again_then_it_is_kept(
     // Then
     assert_eq!(before, "agents  (may sleep)");
     assert_eq!(world.kw("", &["awake"]), "off  (may sleep)");
+    let file = std::fs::read_to_string(world.path("kw/settings.toml")).unwrap();
+    assert!(file.ends_with("[agents]\nstay_awake = \"off\"\n"), "{file}");
 }
 
 #[test]

@@ -78,9 +78,66 @@ pub fn hsla(color: Color) -> Hsla {
     Rgba { r: part(color.0), g: part(color.1), b: part(color.2), a: 1.0 }.into()
 }
 
-/// The font of the terminals, for other text in which every letter is as wide as the next.
+/// Letters that take two cells.
+const WIDE: [char; 3] = ['\u{ac00}', '\u{6f22}', '\u{3042}'];
+/// The last word of fonts that call every letter one cell wide. The same font without it mostly does not.
+const NARROW: &str = " Mono";
+
+/// The fonts of the terminals, for text of files. Unlike in a terminal nobody puts each letter into its cells there, so
+/// fonts that call wide letters as narrow as others would draw them on top of each other.
 pub fn font(settings: &Settings, cx: &App) -> Font {
-    Type::new(settings, cx).font
+    let text = cx.text_system();
+    let is_narrow = |name: &str| {
+        let font = text.resolve_font(&gpui::font(name.to_owned()));
+        // The error is for a letter that is not in the font, which another one draws then.
+        let width = |letter| text.advance(font, px(FONT_SIZE), letter).ok().map(|advance| advance.width);
+        let Some(usual) = width('M') else { return false };
+        WIDE.into_iter().filter_map(width).any(|wide| crowds(width('i'), usual, wide))
+    };
+    with_fonts(settings, for_files(fonts(settings, cx), |name| is_there(name, cx), is_narrow))
+}
+
+/// Would letters as wide as `wide` lie on top of each other? In a font whose letters are not all of one width, an M is
+/// nearly as wide as they are, and they have their room.
+fn crowds(thin: Option<Pixels>, usual: Pixels, wide: Pixels) -> bool {
+    thin.is_none_or(|thin| thin > usual * 0.9) && wide < usual * 1.5
+}
+
+fn for_files(fonts: Vec<String>, is_there: impl Fn(&str) -> bool, is_narrow: impl Fn(&str) -> bool) -> Vec<String> {
+    let better = |name: String| {
+        if !is_narrow(&name) {
+            return Some(name);
+        }
+        let other = name.strip_suffix(NARROW)?;
+        (is_there(other) && !is_narrow(other)).then(|| other.to_owned())
+    };
+    fonts.into_iter().filter_map(better).collect()
+}
+
+/// For one that is missing the toolkit takes another.
+fn is_there(name: &str, cx: &App) -> bool {
+    let text = cx.text_system();
+    let found = text.get_font_for_id(text.resolve_font(&gpui::font(name.to_owned())));
+    found.is_some_and(|font| font.family == *name)
+}
+
+/// Those the user wants and the usual ones, as far as they are there.
+fn fonts(settings: &Settings, cx: &App) -> Vec<String> {
+    let wanted = settings.font_families.iter().map(String::as_str).chain(USUAL_FONTS);
+    wanted.filter(|name| is_there(name, cx)).map(str::to_owned).collect()
+}
+
+fn with_fonts(settings: &Settings, fonts: Vec<String>) -> Font {
+    let mut fonts = fonts.into_iter();
+    let family = fonts.next().unwrap_or_else(|| "monospace".to_owned());
+    Font {
+        family: family.into(),
+        // Ligatures of fonts for code are as wide as their letters. Those that are not are drawn letter by letter.
+        features: FontFeatures(Arc::new(settings.font_features.clone())),
+        fallbacks: Some(FontFallbacks::from_fonts(fonts.collect())),
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+    }
 }
 
 /// Fonts and measures, the same for all terminals.
@@ -93,23 +150,7 @@ struct Type {
 
 impl Type {
     fn new(settings: &Settings, cx: &App) -> Self {
-        let text = cx.text_system();
-        // For one that is missing the toolkit takes another.
-        let is_there = |name: &&str| {
-            let found = text.get_font_for_id(text.resolve_font(&gpui::font((*name).to_owned())));
-            found.is_some_and(|font| font.family == **name)
-        };
-        let wanted = settings.font_families.iter().map(String::as_str).chain(USUAL_FONTS);
-        let mut found = wanted.filter(is_there).map(str::to_owned);
-        let family = found.next().unwrap_or_else(|| "monospace".to_owned());
-        let font = Font {
-            family: family.into(),
-            // Ligatures of fonts for code are as wide as their letters. Those that are not are drawn letter by letter.
-            features: FontFeatures(Arc::new(settings.font_features.clone())),
-            fallbacks: Some(FontFallbacks::from_fonts(found.collect())),
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
+        let font = with_fonts(settings, fonts(settings, cx));
         Self { font, size: px(settings.font_size.unwrap_or(FONT_SIZE)), cell_height: settings.cell_height }
     }
 
@@ -1441,5 +1482,53 @@ impl Element for TerminalElement {
                 view.update(cx, |view, cx| view.turned(event, cx));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    /// Widths as macOS tells them for 14 points: of an i, an M, and a Korean or Chinese letter.
+    #[rstest]
+    #[case::code_with_narrow_korean(7.0, 7.0, 7.0, true)]
+    #[case::code_with_korean_of_two_cells(7.0, 7.0, 14.0, false)]
+    #[case::text_in_korean(3.4, 11.14, 12.11, false)]
+    #[case::text_in_chinese(3.5, 12.36, 14.0, false)]
+    fn given_widths_of_letters_when_choosing_a_font_for_files_then_only_wide_letters_in_one_cell_crowd(
+        #[case] thin: f32,
+        #[case] usual: f32,
+        #[case] wide: f32,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let (thin, usual, wide) = (Some(px(thin)), px(usual), px(wide));
+
+        // When
+        let is_crowded = crowds(thin, usual, wide);
+
+        // Then
+        assert_eq!(is_crowded, expected);
+    }
+
+    #[rstest]
+    #[case::with_a_better_one(&["Code Mono", "Hangul Mono"], &["Code Mono", "Hangul"])]
+    #[case::without_one(&["Korean Mono", "Code Mono"], &["Code Mono"])]
+    #[case::whose_other_one_is_as_narrow(&["Slim Mono", "Code Mono"], &["Code Mono"])]
+    fn given_fonts_with_narrow_letters_when_choosing_those_for_files_then_none_of_them_is_left(
+        #[case] wanted: &[&str],
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let is_there = |name: &str| ["Hangul", "Slim"].contains(&name);
+        let is_narrow = |name: &str| ["Hangul Mono", "Korean Mono", "Slim Mono", "Slim"].contains(&name);
+
+        // When
+        let fonts = for_files(wanted.iter().map(|name| (*name).to_owned()).collect(), is_there, is_narrow);
+
+        // Then
+        assert_eq!(fonts, expected);
     }
 }

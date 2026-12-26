@@ -82,9 +82,10 @@ fn given_turn_of_an_agent_in_a_subfolder_when_going_back_then_the_files_are_as_b
     desk.world.kw(WEB, &["rewind", "2"]);
 
     // Then
-    assert!(preview.starts_with("2 files would be different\n    packages/web/main.ts"), "{preview}");
+    let files = "deleted:\n    packages/web/new-theirs.ts\nrestored:\n    packages/web/main.ts";
+    assert_eq!(preview, format!("1 file would be deleted, 1 file would be restored\n{files}"));
     assert_eq!(untouched.as_deref(), Some("theirs\n"));
-    assert!(back.starts_with("2 files brought back; `kw rewind 2` undoes it"), "{back}");
+    assert_eq!(back, format!("1 file deleted, 1 file restored; `kw rewind 2` undoes it\n{files}"));
     assert_eq!(before, (Some("mine\n".to_owned()), None));
     assert_eq!(desk.text("main.ts").as_deref(), Some("theirs\n"));
     assert_eq!(desk.text("new-theirs.ts").as_deref(), Some("theirs\n"));
@@ -106,6 +107,25 @@ fn given_edit_of_the_user_after_the_turn_when_going_back_then_it_is_kept_in_a_ch
     assert!(back.contains("`kw rewind 3` undoes it"), "{back}");
     assert!(list.contains("before going back, 1 file"), "{list}");
     assert_eq!(desk.text("main.ts").as_deref(), Some("mine again\n"));
+}
+
+#[test]
+fn given_file_the_user_has_made_later_when_going_back_then_it_counts_as_deleted_and_comes_back_with_the_undo() {
+    // Given
+    let desk = Desk::new();
+    desk.turn("theirs");
+    std::fs::write(desk.world.path(WEB).join("later.txt"), "mine\n").unwrap();
+
+    // When
+    let back = desk.world.kw(WEB, &["rewind", "2"]);
+    let meanwhile = desk.text("later.txt");
+    let undone = desk.world.kw(WEB, &["rewind", "3"]);
+
+    // Then
+    assert_eq!(back, "1 file deleted; `kw rewind 3` undoes it\ndeleted:\n    packages/web/later.txt");
+    assert_eq!(meanwhile, None);
+    assert_eq!(undone.lines().skip(1).collect::<Vec<_>>(), ["restored:", "    packages/web/later.txt"]);
+    assert_eq!(desk.text("later.txt").as_deref(), Some("mine\n"));
 }
 
 #[test]

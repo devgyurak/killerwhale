@@ -711,6 +711,8 @@ impl Render for ClassView {
             let lines = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
                 edges.iter().for_each(|edge| draw(edge, bounds.origin, zoom, &palette, window));
             };
+            let whole = size(px(self.size.width + MARGIN * 2.0), px(self.size.height + MARGIN * 2.0));
+            self.ground.holds(whole);
             let near: Vec<_> = (0..self.cards.len()).filter(|at| self.is_near(*at)).collect();
             debug_assert!(near.len() <= MOST_CLASSES * 2, "both reports are limited");
             let sheet = div()
@@ -721,7 +723,6 @@ impl Render for ClassView {
                 .child(canvas(|_, _, _| (), lines).absolute().size_full())
                 .children(near.into_iter().map(|at| self.card(at, cx)))
                 .children(self.amounts(palette));
-            let whole = size(px(self.size.width + MARGIN * 2.0), px(self.size.height + MARGIN * 2.0));
             self.ground.under("classes", whole, sheet, palette)
         };
         div()

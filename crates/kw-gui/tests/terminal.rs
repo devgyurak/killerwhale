@@ -128,6 +128,24 @@ fn given_font_that_calls_korean_letters_narrow_when_they_have_a_line_then_it_is_
     assert_eq!(line, expected);
 }
 
+/// Nobody puts the letters of files into cells, so they would be drawn on top of each other.
+#[test]
+fn given_font_that_calls_korean_letters_narrow_when_choosing_one_for_files_then_it_is_another() {
+    // Given
+    let mut cx = application();
+    let narrow = include_bytes!("fixtures/narrow.ttf");
+    cx.update(|cx| cx.text_system().add_fonts(vec![narrow.as_slice().into()])).unwrap();
+    let settings = Settings { font_families: vec!["Killerwhale Narrow Test".to_owned()], ..Settings::default() };
+
+    // When
+    let font = cx.update(|cx| kw_gui::terminal::font(&settings, cx));
+
+    // Then
+    let fallbacks = font.fallbacks.unwrap();
+    assert_ne!(font.family, "Killerwhale Narrow Test");
+    assert!(!fallbacks.fallback_list().contains(&"Killerwhale Narrow Test".to_owned()), "{fallbacks:?}");
+}
+
 #[test]
 fn given_window_when_it_opens_then_the_size_that_fits_is_asked_for_once() {
     // Given

@@ -175,7 +175,8 @@ enum Command {
         /// Ask the agents now.
         #[arg(long)]
         refresh: bool,
-        /// Let agents go on by themselves when the limit that has stopped them is over, or not.
+        /// Let agents go on by themselves when the limit that has stopped them is over, or not. That uses your plan, so it
+        /// is off until you choose it.
         #[arg(long, value_name = "on|off", conflicts_with = "refresh")]
         resume: Option<rewind::Keep>,
     },

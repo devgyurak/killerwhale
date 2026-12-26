@@ -14,7 +14,6 @@ use kw_core::id::{AgentId, ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Millis;
 use kw_core::radar::Listener;
-use support::MemoryStore;
 
 const MINUTE: Millis = 60_000;
 
@@ -74,7 +73,7 @@ fn field(project: &str) -> Field {
 #[test]
 fn given_agent_that_was_told_when_another_project_is_looked_at_later_then_it_is_not_told_again() {
     // Given
-    let radar = Radar::open(Arc::new(Quarrel), Arc::new(MemoryStore::default()));
+    let radar = Radar::new(Arc::new(Quarrel));
     let agents = ["shop-one", "notes-one"];
     let agents = agents.map(|own| Listener { agent: AgentId::new(own), workspace: WorkspaceId::new(own) });
     let look = |project: &str, minute: Millis| radar.look(&field(project), &agents, minute * MINUTE).unwrap().1;
