@@ -317,6 +317,18 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("order.ts", "class Order {}\nexport { Order } from 'orm';"), ("cart.ts", "import { Order } from './order';\nclass Cart extends Order {}")],
     &[]
 )]
+#[case::given_on_without_a_name_in_the_file_itself(
+    &[("error.js", "module.exports = class ShopError {};"), ("index.js", "exports.Error = require('./error');\nclass NotFound extends Error {}\nexports.NotFound = NotFound;")],
+    &[]
+)]
+#[case::own_class_beside_one_that_is_given_on(
+    &[("order.js", "exports.Order = class Order {};"), ("index.js", "class Order {}\nmodule.exports.Order = require('./order').Order;\nclass Sub extends Order {}")],
+    &["Sub Extends Order"]
+)]
+#[case::required_class_beside_another_one_that_is_given_on(
+    &[("base.js", "exports.Order = class Order {};"), ("order.js", "module.exports = class Order {};"), ("index.js", "const { Order } = require('./base');\nexports.Order = require('./order');\nclass Sub extends Order {}")],
+    &["Sub Extends base/Order"]
+)]
 #[case::outermost_folder(
     &[("index.js", "module.exports = class Order {};"), ("test/cart.js", "const Order = require('../');\nclass Cart extends Order {}")],
     &["test/cart/Cart Extends Order"]
