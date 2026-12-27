@@ -1,6 +1,6 @@
 //! What one file declares, before names are followed to other files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -47,6 +47,30 @@ pub(crate) struct Alias {
     pub name: String,
     pub hidden: Vec<String>,
     pub mentions: Vec<Mention>,
+}
+
+/// From where a type of Swift, or another name for one, can be named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// In its target, and where that is imported with `@testable`.
+    Target,
+    File,
+}
+
+/// Something of a file by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    Type(usize),
+    Alias(usize),
+}
+
+/// `class Shop::Order` in a module of Ruby. Only all files together say which `Shop` is meant.
+#[derive(Debug, Clone)]
+pub(crate) struct Relative {
+    /// The full name of `Shop` when it is in the module around.
+    pub taken: String,
+    /// What it can be, the first that there is.
+    pub choices: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,8 +132,16 @@ pub(crate) struct Source {
     pub aliases: Vec<Alias>,
     pub types: Vec<ReadType>,
     pub detached: Vec<Detached>,
-    /// Spaces that a type of this number is in without seeing what is in them, as with `class Shop::Order` of Ruby.
-    pub unseen: HashMap<usize, Vec<String>>,
+    /// The modules of Ruby that are written around a type of this number, from the inside out, where its full name says
+    /// something else: `class Shop::Order` does not see what is in `Shop`.
+    pub nesting: HashMap<usize, Vec<String>>,
+    /// Full names of the modules and classes of Ruby that are certain.
+    pub certain: HashSet<String>,
+    pub relatives: Vec<Relative>,
+    /// What cannot be named from everywhere.
+    pub reach: HashMap<Item, Reach>,
+    /// Modules of Swift that are imported with `@testable`.
+    pub testable: HashSet<String>,
     /// Functions and constants outside of types.
     pub loose: Vec<ReadMember>,
     pub outline: u64,
@@ -176,7 +208,9 @@ fn row(at: usize) -> u32 {
 }
 
 /// Declarations inside of more others are left out. Only text made by a program, or to do harm, has them.
-const DEEPEST: usize = 60;
+pub(crate) const DEEPEST: usize = 60;
+/// More supertypes of one type are left out. Each is looked through for every name.
+const MOST_SUPERS: usize = 200;
 
 pub(crate) struct Reader<'s> {
     pub text: &'s str,
@@ -195,7 +229,11 @@ impl<'s> Reader<'s> {
             aliases: Vec::new(),
             types: Vec::new(),
             detached: Vec::new(),
-            unseen: HashMap::new(),
+            nesting: HashMap::new(),
+            certain: HashSet::new(),
+            relatives: Vec::new(),
+            reach: HashMap::new(),
+            testable: HashSet::new(),
             loose: Vec::new(),
             outline: 0,
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
@@ -418,6 +456,17 @@ impl<'s> Reader<'s> {
             self.source.types.iter().map(|class| self.rest(class.bytes.clone(), &class.covered)).collect();
         for (class, outline) in self.source.types.iter_mut().zip(outlines) {
             class.outline = outline;
+            let mut supers = Vec::new();
+            for named in class.supers.drain(..) {
+                if supers.len() == MOST_SUPERS {
+                    self.source.has_errors = true;
+                    break;
+                }
+                if !supers.contains(&named) {
+                    supers.push(named);
+                }
+            }
+            class.supers = supers;
         }
         self.source.outline = self.rest(0..self.text.len(), &self.source.covered);
         self.source

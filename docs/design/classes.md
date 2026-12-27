@@ -15,13 +15,18 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 - A trait of PHP and a module of Ruby count as supertypes of the classes that take them in. A module of Ruby that only holds classes together is no class.
 - In JavaScript and Ruby no type can be written for a field. There `new Line()` and `Line.new` say what it holds, in the constructor, too. In other languages a field without a written type says nothing.
 - A function of JavaScript is a class when the same file gives it a prototype. `require` and `module.exports` are followed like imports.
+- `SHOP.Order = class {}` is a class with the name of its object, for the file that it is in. `window` and `globalThis` are left out of names.
+- Where `order.js` stands beside `order.ts`, an import means the one with types.
+- Swift: what is `private`, or internal to another target, is not taken for what another file names. Targets come from `Package.swift`. <!-- sync: crates/kw-classes/src/source.rs::Reach -->
 
 ### What is not read
 
-- **JavaScript.** Types in comments (JSDoc), files that stand in a function as a whole, mixins such as `extends Loud(Base)` and `Object.assign(Order.prototype, Loud)`, and files that end with `.min.js`.
-- **Swift.** What a macro writes. Without a `Package.swift` all files count as one module.
-- **PHP.** Types in comments such as `@var Line[]`, and classes declared inside of an `if` or a function.
-- **Ruby.** Whatever only exists while the program runs: `define_method`, `class_eval`, `Order.include(Loud)` from outside, and what Rails makes of `has_many`. Parts of one class count as one within the folder of a `Gemfile` or a gemspec. <!-- sync: crates/kw-classes/src/link.rs::Projects -->
+- **JavaScript.** Types in comments (JSDoc), files that stand in a function as a whole, an object such as `SHOP` in another file, mixins such as `extends Loud(Base)` and `Object.assign(Order.prototype, Loud)`, and files that end with `.min.js`.
+- **Swift.** What a macro writes. Without a `Package.swift` all files count as one module, and what is `package` counts as public.
+- **PHP.** Types in comments such as `@var Line[]`, classes without a name, and classes declared inside of an `if` or a function. A class written with other capitals than its declaration is not found. The parser does not know a parameter that is `readonly` without `public` or the like, and names the file.
+- **Ruby.** Whatever only exists while the program runs: `define_method`, `class_eval`, `Order.include(Loud)` from outside, and what Rails makes of `has_many`. What stands inside of an `if` in a class is not read either.
+- Parts of one class of Ruby count as one within the folder of a `Gemfile` or a gemspec. The same folder, or that of a `composer.json`, says which of several classes of one name is meant. <!-- sync: crates/kw-classes/src/projects.rs::Projects -->
+- Of a type with more than 200 supertypes the others are left out, and the file is named. <!-- sync: crates/kw-classes/src/source.rs::MOST_SUPERS=200 -->
 
 ## Only what the source says
 

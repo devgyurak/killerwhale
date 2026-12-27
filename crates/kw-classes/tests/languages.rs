@@ -355,6 +355,67 @@ fn given_older_javascript_when_a_function_has_a_prototype_then_it_is_a_class() {
     assert_eq!(members(class(&map, "a.js")), ["Public Method format()"]);
 }
 
+#[test]
+fn given_classes_in_an_object_of_javascript_when_reading_then_they_are_named_with_it() {
+    // Given
+    let text = "var SHOP = {};\nSHOP.Order = function (lines) {};\nSHOP.Order.prototype.pay = function () {};\nSHOP.Line = class {};\nSHOP.format = function () {};\nwindow.Card = class { order = new SHOP.Order(); };\nglobalThis.Cash = class extends SHOP.Line {};\nexports.pay = {};\nexports.pay.Bank = class extends Card {};\n";
+
+    // When
+    let map = map(&[("a.js", text)]);
+
+    // Then
+    assert_eq!(
+        relations(&map),
+        [
+            ("a/Card", RelationKind::Holds, "a/SHOP/Order"),
+            ("a/Cash", RelationKind::Extends, "a/SHOP/Line"),
+            ("a/pay/Bank", RelationKind::Extends, "a/Card"),
+        ]
+    );
+    assert_eq!(members(class(&map, "Order")), ["Public Constructor constructor(lines)", "Public Method pay()"]);
+}
+
+#[test]
+fn given_several_variables_of_swift_before_one_type_when_reading_then_each_has_it() {
+    // Given
+    let text = "class Line {}\nclass Order {\n  var a = 1, b, c: Line\n}\n";
+
+    // When
+    let map = map(&[("a.swift", text)]);
+
+    // Then
+    assert_eq!(members(class(&map, "Order")), ["Internal Field a", "Internal Field b: Line", "Internal Field c: Line"]);
+}
+
+#[test]
+fn given_typescript_when_a_file_is_built_beside_it_then_the_class_keeps_its_name() {
+    // Given
+    let source = ("order.ts", "export class Order {}");
+
+    // When
+    let map = map(&[source, ("order.js", "exports.Order = class Order {};")]);
+
+    // Then
+    let ids: Vec<_> = map.classes.iter().filter(|it| it.kind == ClassKind::Class).map(|it| it.id.as_str()).collect();
+    assert_eq!(ids, ["order/Order", "order/Order@order.js"]);
+}
+
+#[test]
+fn given_very_many_supertypes_when_linking_then_it_ends_soon_and_the_file_counts_as_broken() {
+    // Given
+    let modules: String = (0..20_000).map(|at| format!("  include Loud{at}\n")).collect();
+    let start = std::time::Instant::now();
+
+    // When
+    let file = read("a.rb", format!("class Order\n{modules}end\n").as_bytes()).unwrap();
+    let map = link(&[&file], &Projects::default());
+
+    // Then
+    assert!(file.has_errors());
+    assert_eq!(class(&map, "Order").outside.len(), 200);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 /// How the class is called where all of its module was taken.
 fn name_after(import: &str) -> &str {
     if import.contains("lib =") { "lib.Order" } else { "Order" }
@@ -393,6 +454,15 @@ fn given_module_of_javascript_when_its_class_is_taken_then_it_is_followed(
 #[case::made_by_a_function("a.js", "class Base {}\nclass Order extends Loud(Base) {}")]
 #[case::object_mixed_in("a.js", "const Loud = {};\nclass Order {}\nObject.assign(Order.prototype, Loud);")]
 #[case::plain_function("a.js", "function Base() {}\nclass Order { constructor() { this.base = Base(); } }")]
+#[case::parameter("a.js", "class Base {}\nclass Order { constructor({ Base }) { this.base = new Base(); } }")]
+#[case::name_of_the_constructor(
+    "a.js",
+    "class Base {}\nclass Order { constructor() { const [Base = 1] = all; this.base = new Base(); } }"
+)]
+#[case::parameter_of_a_function(
+    "a.js",
+    "class Base {}\nfunction Order(Base) { this.base = new Base(); }\nOrder.prototype.pay = 1;"
+)]
 #[case::another_function("a.js", "class Base {}\nclass Order { run() { this.base = new Base(); } }")]
 #[case::call_of_swift("a.swift", "class Base {}\nclass Order { let base = Base.shared }")]
 #[case::comment_of_php("a.php", "<?php\nclass Base {}\nclass Order {\n  /** @var Base */\n  private $base;\n}")]

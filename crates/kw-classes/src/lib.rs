@@ -5,6 +5,7 @@
 
 mod languages;
 mod link;
+mod projects;
 mod source;
 mod written;
 
@@ -13,7 +14,8 @@ use std::time::Duration;
 
 use tree_sitter::Parser;
 
-pub use link::{Projects, link};
+pub use link::link;
+pub use projects::Projects;
 
 /// Files above this are made by tools.
 pub const LARGEST_FILE: usize = 1024 * 1024;

@@ -13,7 +13,7 @@ mod rust;
 mod swift;
 mod typescript;
 
-use kw_core::classes::{MemberKind, Visibility};
+use kw_core::classes::{Member, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use crate::Language;
@@ -102,8 +102,14 @@ fn has(words: &[String], word: &str) -> bool {
 
 /// A field that a constructor gives a value to. When the class names it already, this only says more about it.
 fn attribute(reader: &mut Reader<'_>, own: usize, mut field: ReadMember, seen: Visibility) {
+    // `@total` and a method `total` of Ruby are two things.
+    let is_ruby = reader.source.language == Language::Ruby;
+    let is_apart = |known: &Member| {
+        is_ruby && (known.is_static || !matches!(known.kind, MemberKind::Field | MemberKind::Property))
+    };
     let members = &mut reader.source.types[own].members;
-    if let Some(known) = members.iter_mut().find(|known| known.member.name == field.member.name) {
+    let is_known = |known: &&mut ReadMember| known.member.name == field.member.name && !is_apart(&known.member);
+    if let Some(known) = members.iter_mut().find(is_known) {
         if known.member.kind != MemberKind::Method {
             known.member.of = known.member.of.take().or(field.member.of);
             field.mentions.retain(|mention| !known.mentions.contains(mention));

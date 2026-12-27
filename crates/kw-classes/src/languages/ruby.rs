@@ -5,11 +5,11 @@ use kw_core::classes::{Amount, ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use super::attribute;
-use crate::source::{At, ReadMember, Reader, Super, child, children, joined};
+use crate::source::{At, DEEPEST, ReadMember, Reader, Relative, Super, child, children, joined};
 use crate::written::Mention;
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
-    let around = Around { at: reader.top(), unseen: vec![], own: None };
+    let around = Around { at: reader.top(), nesting: vec![], is_certain: true, own: None };
     for node in children(root) {
         around.outside(reader, node);
     }
@@ -19,8 +19,10 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
 #[derive(Clone)]
 struct Around {
     at: At,
-    /// See [`crate::source::Source::unseen`].
-    unseen: Vec<String>,
+    /// See [`crate::source::Source::nesting`].
+    nesting: Vec<String>,
+    /// Is the full name of it known without the other files?
+    is_certain: bool,
     /// A module that is no more than a space for what is in it, and still a type because of what else it has.
     own: Option<usize>,
 }
@@ -132,23 +134,54 @@ impl Around {
     }
 
     /// Where `Shop::Order` belongs, and its last name.
-    fn inside(&self, reader: &Reader<'_>, name: Node<'_>) -> (Self, String) {
+    fn inside(&self, reader: &mut Reader<'_>, name: Node<'_>) -> (Self, String) {
         let mut path = reader.mention(name).map(|named| named.path).unwrap_or_default();
         let last = path.pop().unwrap_or_default();
+        if path.len() > DEEPEST {
+            reader.source.has_errors = true;
+            path.clear();
+        }
         let mut inner = self.clone();
-        if path.first().is_some_and(String::is_empty) {
+        let is_from_top = path.first().is_some_and(String::is_empty);
+        if is_from_top {
             path.remove(0);
-            inner.at = At::default();
+        } else if path.is_empty() {
+            return (inner, last);
         }
-        if !path.is_empty() {
-            inner.own = None;
+        inner.own = None;
+        inner.is_certain = is_from_top;
+        // The classes around it are left, and still seen.
+        let mut around = self.path(reader);
+        let full = around.clone();
+        let mut next = self.at.outer;
+        let mut left = Vec::new();
+        while let Some(at) = next {
+            left.push(around.clone());
+            around = around.rsplit_once('/').map_or("", |(outer, _)| outer).to_owned();
+            next = reader.source.types[at].outer;
         }
-        for name in path {
-            let around = inner.path(reader);
-            inner.at = At { space: joined(&around, &name), outer: None };
-            inner.unseen.push(inner.at.space.clone());
+        inner.nesting.splice(..0, left);
+        let start = if is_from_top { String::new() } else { full };
+        if !start.is_empty() {
+            let choices = inner.nesting.iter().map(String::as_str).chain([""]);
+            let choices = choices.map(|space| joined(space, &path[0])).collect();
+            reader.source.relatives.push(Relative { taken: joined(&start, &path[0]), choices });
+        } else {
+            inner.is_certain = true;
+        }
+        inner.at = At { space: joined(&start, &path.join("/")).trim_end_matches('/').to_owned(), outer: None };
+        if inner.is_certain {
+            inner.settle(reader, "");
         }
         (inner, last)
+    }
+
+    /// Its full name, and those of what is around it, are certain.
+    fn settle(&self, reader: &mut Reader<'_>, name: &str) {
+        let full = joined(&self.path(reader), name);
+        let full = full.trim_end_matches('/');
+        let ends = full.match_indices('/').map(|(at, _)| at).chain([full.len()]);
+        reader.source.certain.extend(ends.map(|end| full[..end].to_owned()).filter(|name| !name.is_empty()));
     }
 
     /// The full name of what is around.
@@ -169,8 +202,10 @@ impl Around {
         }
         let own = reader.add_type(&self.at, node, name, kind, vec![]);
         reader.source.types[own].is_partial = true;
-        if !self.unseen.is_empty() {
-            reader.source.unseen.insert(own, self.unseen.clone());
+        let usual = self.at.space.rmatch_indices('/').map(|(end, _)| &self.at.space[..end]);
+        let usual = [self.at.space.as_str()].into_iter().filter(|space| !space.is_empty()).chain(usual);
+        if !usual.eq(self.nesting.iter().map(String::as_str)) {
+            reader.source.nesting.insert(own, self.nesting.clone());
         }
         own
     }
@@ -178,16 +213,21 @@ impl Around {
     fn module(&self, reader: &mut Reader<'_>, node: Node<'_>) {
         let Some(name) = node.child_by_field_name("name") else { return };
         let (around, name) = self.inside(reader, name);
+        if around.is_certain {
+            around.settle(reader, &name);
+        }
         let parts = body(node);
         // Many modules only hold classes together.
         let is_space = |part: &Node<'_>| matches!(part.kind(), "class" | "module" | "comment");
         let is_type = around.at.outer.is_some() || parts.is_empty() || !parts.iter().all(is_space);
         let own = is_type.then(|| around.add(reader, node, name.clone(), ClassKind::Trait));
         let inner = if around.at.outer.is_some() {
-            Self { at: At { space: around.at.space.clone(), outer: own }, unseen: around.unseen, own: None }
+            Self { at: At { space: around.at.space.clone(), outer: own }, own: None, ..around }
         } else {
             let at = At { space: joined(&around.at.space, &name), outer: None };
-            Self { at, unseen: around.unseen, own: own.or(around.own) }
+            let mut nesting = around.nesting;
+            nesting.insert(0, at.space.clone());
+            Self { at, nesting, own: own.or(around.own), is_certain: around.is_certain }
         };
         match own {
             Some(own) => inner.members(reader, own, &parts),
@@ -209,6 +249,9 @@ impl Around {
         parts: &[Node<'_>],
     ) {
         let (around, name) = self.inside(reader, name);
+        if around.is_certain {
+            around.settle(reader, &name);
+        }
         let own = around.add(reader, node, name, kind);
         if let Some(above) = above {
             match maker(reader, above) {
@@ -230,7 +273,7 @@ impl Around {
             }
         }
         let at = At { space: around.at.space.clone(), outer: Some(own) };
-        Self { at, unseen: around.unseen, own: None }.members(reader, own, parts);
+        Self { at, own: None, ..around }.members(reader, own, parts);
     }
 
     fn members(&self, reader: &mut Reader<'_>, own: usize, parts: &[Node<'_>]) {
@@ -414,14 +457,24 @@ fn attributes(reader: &mut Reader<'_>, own: usize, start: Node<'_>) {
         }
     }
     for node in found {
-        let Some(name) = node.child_by_field_name("left").filter(|left| left.kind() == "instance_variable") else {
+        let (Some(left), right) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
             continue;
         };
-        let name = reader.written(name).trim_start_matches('@').to_owned();
-        let mut member = reader.member(node, name, MemberKind::Field);
-        if let Some(value) = node.child_by_field_name("right") {
-            hold(reader, &mut member, value);
+        // `@order, @total = order, 0`
+        let names = if left.kind() == "left_assignment_list" { children(left) } else { vec![left] };
+        let values = match right.filter(|right| right.kind() == "right_assignment_list") {
+            Some(list) => children(list),
+            None => right.into_iter().collect(),
+        };
+        let is_plain = |node: &Node<'_>| !matches!(node.kind(), "rest_assignment" | "splat_argument");
+        let is_paired = names.len() == values.len() && names.iter().chain(&values).all(is_plain);
+        for (at, name) in names.into_iter().enumerate().filter(|(_, name)| name.kind() == "instance_variable") {
+            let name = reader.written(name).trim_start_matches('@').to_owned();
+            let mut member = reader.member(node, name, MemberKind::Field);
+            if is_paired {
+                hold(reader, &mut member, values[at]);
+            }
+            attribute(reader, own, member, Visibility::Private);
         }
-        attribute(reader, own, member, Visibility::Private);
     }
 }

@@ -100,6 +100,34 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("src/pay/order.ts", ORDER_TS), ("src/cart.ts", "import { Order } from 'src/pay/order';\nclass Cart { order: Order }")],
     &["src/cart/Cart Holds src/pay/order/Order"]
 )]
+#[case::default_that_is_passed_on(
+    &[("Order/Order.ts", "export default class Order {}"), ("Order/index.ts", "export { default } from './Order';"), ("cart.ts", "import Order from './Order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds Order/Order/Order"]
+)]
+#[case::default_beside_what_is_built_from_it(
+    &[("order.js", "class Order {}\nexports.default = Order;"), ("order.ts", "export default class Order {}"), ("cart.ts", "import Order from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::default_beside_a_module(
+    &[("order.js", "module.exports = class Order {};"), ("order.ts", "export default class Order {}"), ("cart.ts", "import Order from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::other_name_beside_what_is_built_from_it(
+    &[("order.js", "class Line {}\nexports.Order = Line;"), ("order.ts", "export class Line {}\nexport type Order = Line | null;"), ("cart.ts", "import { Order } from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Line"]
+)]
+#[case::path_of_the_project_that_is_built_as_well(
+    &[("dist/models/order.js", "exports.Order = class Order {};"), ("src/models/order.ts", ORDER_TS), ("test/cart.ts", "import { Order } from '@/models/order';\nclass Cart { order: Order }")],
+    &["test/cart/Cart Holds src/models/order/Order"]
+)]
+#[case::javascript_with_types_beside_it(
+    &[("order.js", "class Order {}\nmodule.exports = Order;"), ("order.d.ts", "declare class Order {}\nexport = Order;"), ("cart.js", "const Order = require('./order');\nclass Cart extends Order {}")],
+    &["cart/Cart Extends order/Order@order.js"]
+)]
+#[case::outermost_folder(
+    &[("index.js", "module.exports = class Order {};"), ("test/cart.js", "const Order = require('../');\nclass Cart extends Order {}")],
+    &["test/cart/Cart Extends Order"]
+)]
 fn given_typescript_when_a_class_is_named_then_the_right_one_is_meant(
     #[case] files: Files<'_>,
     #[case] expected: &[&str],
@@ -387,6 +415,42 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("Cart.swift", "class Order { class Line {} }\nclass Cart: Order { var line: Line? }\nclass Line {}")],
     &["Cart Extends Order", "Cart Holds Order/Line"]
 )]
+#[case::parameter_in_an_extension(
+    &[("Cart.swift", "class Order {}\nstruct Cart<Order> { struct Line { var order: Order } }\nextension Cart { var top: Order? { nil } }"), ("More.swift", "extension Cart { struct Row { var order: Order } }")],
+    &[]
+)]
+#[case::associated_type_in_an_extension(
+    &[("Cart.swift", "class Order {}\nprotocol Cart { associatedtype Order }\nextension Cart { func all(_ order: Order) -> [Order] { [] } }")],
+    &[]
+)]
+#[case::associated_type_of_a_protocol_above(
+    &[("Cart.swift", "class Order {}\nprotocol Shelf { associatedtype Order }\nstruct Cart: Shelf { func all(_ order: Order) {} }")],
+    &["Cart Implements Shelf"]
+)]
+#[case::what_another_target_keeps(
+    &[SWIFT, ("Sources/Core/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &[]
+)]
+#[case::what_a_test_may_see(
+    &[SWIFT, ("Sources/Core/Order.swift", "class Order {}\nprivate class Line {}"), ("Tests/CoreTests/Cart.swift", "@testable import Core\nclass Cart { let order: Order\n  let line: Line }")],
+    &["Cart Holds Order"]
+)]
+#[case::what_another_file_keeps(
+    &[("Order.swift", "private struct Order {}\nfileprivate typealias Line = Bag\nstruct Bag { let order: Order }"), ("Cart.swift", "class Cart { let order: Order\n  let line: Line }")],
+    &["Bag Holds Order"]
+)]
+#[case::type_in_a_public_extension(
+    &[SWIFT, ("Sources/Core/Order.swift", "public enum Shop {}\npublic extension Shop { struct Order {} }\nextension Shop { struct Line {} }"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Shop.Order\n  let line: Shop.Line }")],
+    &["Cart Holds Shop/Order"]
+)]
+#[case::one_target_without_a_folder(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [\n  // .target(name: \"Old\")\n  .target(name: \"Shop\"), .testTarget(name: \"ShopTests\", dependencies: [.target(name: \"Shop\")])])"), ("Sources/Models/Order.swift", "class Order {}"), ("Sources/Views/Cart.swift", "class Cart { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::folders_that_the_manifest_names(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Core\"), .target(name: \"App\", dependencies: [\"Core\"], path: \"./App/\")])"), ("Core/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "class Cart { let order: Order }"), ("App/Bag.swift", "import Core\nclass Bag { let order: Order }")],
+    &["Bag Holds Order"]
+)]
 fn given_swift_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
     // Given
     let files = files.to_vec();
@@ -429,6 +493,10 @@ const ORDER_PHP: &str = "<?php\nnamespace Shop;\nclass Order {}";
     &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nuse function Shop\\Order;\nuse Shop\\{function Order as sum};\nclass Cart { public Order $order; }")],
     &[]
 )]
+#[case::own_program_first(
+    &[("a/composer.json", "{}"), ("b/composer.json", "{}"), ("a/order.php", ORDER_PHP), ("b/order.php", ORDER_PHP), ("b/cart.php", "<?php\nnamespace Shop;\nclass Cart extends Order {}")],
+    &["Shop/Cart Extends Shop/Order@b/order.php"]
+)]
 fn given_php_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
     // Given
     let files = files.to_vec();
@@ -464,6 +532,30 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
 #[case::own_program_first(
     &[GEMS[0], GEMS[1], ("a/line.rb", "class Line; end"), ("b/line.rb", "class Line; end"), ("b/cart.rb", "class Cart < Line; end")],
     &["Cart Extends Line@b/line.rb"]
+)]
+#[case::class_of_another_module(
+    &[("a.rb", LINES_RB), ("b.rb", "module Outer\n  class Card; end\n  class Shop::Line\n    ONE = Card.new\n  end\n  class Cart < Shop::Line; end\nend")],
+    &["Outer/Cart Extends Shop/Line", "Shop/Line Holds Outer/Card"]
+)]
+#[case::class_of_the_nearest_module(
+    &[("a.rb", LINES_RB), ("b.rb", "module Outer\n  module Shop; end\n  class Shop::Line; end\n  class Cart < Shop::Line; end\nend")],
+    &["Outer/Cart Extends Outer/Shop/Line"]
+)]
+#[case::module_that_two_gems_open(
+    &[GEMS[0], GEMS[1], ("a/shop.rb", "module Shop\n  def self.a; end\n  class Line; end\nend"), ("b/shop.rb", "module Shop\n  def self.b; end\nend"), ("c/cart.rb", "class Cart < Shop::Line; end")],
+    &["Cart Extends Shop/Line"]
+)]
+#[case::module_without_methods_in_one_with_methods(
+    &[("a.rb", "module Shop\n  def self.a; end\nend"), ("b.rb", "module Shop\n  module Pay\n    class Line; end\n  end\nend"), ("c.rb", "class Cart < Shop::Pay::Line; end")],
+    &["Cart Extends Shop/Pay/Line"]
+)]
+#[case::field_called_like_a_method(
+    &[("a.rb", "class Line; end\nclass Cart\n  def self.line; end\n  def line; @line; end\n  def initialize\n    @line, @size = Line.new, 2\n  end\nend")],
+    &["Cart Holds Line"]
+)]
+#[case::values_that_cannot_be_told_apart(
+    &[("a.rb", "class Line; end\nclass Cart\n  def initialize\n    @line, *@rest = Line.new, 2\n  end\nend")],
+    &[]
 )]
 fn given_ruby_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
     // Given

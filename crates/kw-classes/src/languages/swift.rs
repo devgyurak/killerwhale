@@ -2,7 +2,7 @@ use kw_core::classes::{ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use super::{has, visibility};
-use crate::source::{Alias, At, Bound, ReadMember, Reader, Super, child, children, has_token, joined};
+use crate::source::{Alias, At, Bound, Item, Reach, ReadMember, Reader, Super, child, children, has_token, joined};
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
@@ -14,6 +14,10 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
             // `import class Shop.Order` also takes it from `Shop`.
             let name = child(node, "identifier").and_then(|name| children(name).into_iter().next());
             let Some(module) = name.map(|name| reader.owned(name)) else { continue };
+            let marks = child(node, "modifiers").map(|marks| reader.written(marks)).unwrap_or_default();
+            if marks.contains("@testable") {
+                reader.source.testable.insert(module.clone());
+            }
             reader.import(&at, Bound::Wildcard, Some(module), vec![]);
         } else {
             declaration(reader, &at, None, node);
@@ -42,6 +46,16 @@ fn seen(words: &[String], usual: Visibility) -> Visibility {
     words.iter().find_map(of).unwrap_or_else(|| visibility(words, usual))
 }
 
+/// Everything can name what has no reach.
+fn reach(words: &[String], usual: Visibility) -> Option<Reach> {
+    match seen(words, usual) {
+        // Of other packages nothing else says that they are others.
+        Visibility::Internal if !has(words, "package") => Some(Reach::Target),
+        Visibility::Private => Some(Reach::File),
+        _ => None,
+    }
+}
+
 /// The type itself, and what it has unless it says something else.
 #[derive(Clone, Copy)]
 struct Owner {
@@ -52,13 +66,17 @@ struct Owner {
 fn declaration(reader: &mut Reader<'_>, at: &At, owner: Option<Owner>, node: Node<'_>) {
     reader.deeper(|reader| match node.kind() {
         "class_declaration" if is_extension(reader, node) => extension(reader, at, node),
-        "class_declaration" | "protocol_declaration" => class(reader, at, node),
+        "class_declaration" | "protocol_declaration" => class(reader, at, owner, node),
         "typealias_declaration" => {
             let Some(name) = reader.field(node, "name") else { return };
             let of = children(node).into_iter().next_back();
             let mentions = of.map(|of| reader.mentions(of)).unwrap_or_default();
             let hidden = type_parameters(reader, node);
             reader.source.aliases.push(Alias { space: at.space.clone(), outer: at.outer, name, hidden, mentions });
+            let usual = owner.map_or(Visibility::Internal, |owner| owner.usual);
+            if let Some(reach) = reach(&words(reader, node), usual) {
+                reader.source.reach.insert(Item::Alias(reader.source.aliases.len() - 1), reach);
+            }
         }
         _ => {
             for member in members(reader, owner, node) {
@@ -85,7 +103,7 @@ fn body(node: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// Members that the grammar could not take apart are in a node of their own.
-fn class(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+fn class(reader: &mut Reader<'_>, at: &At, owner: Option<Owner>, node: Node<'_>) {
     let Some(name) = reader.field(node, "name") else { return };
     let kind = match reader.field(node, "declaration_kind").as_deref() {
         Some("struct") => ClassKind::Struct,
@@ -110,6 +128,9 @@ fn class(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
     reader.source.types[own].supers = supers;
     let is_open = matches!(kind, ClassKind::Interface | ClassKind::Enum);
     let words = words(reader, node);
+    if let Some(reach) = reach(&words, owner.map_or(Visibility::Internal, |owner| owner.usual)) {
+        reader.source.reach.insert(Item::Type(own), reach);
+    }
     let usual = if is_open { seen(&words, Visibility::Internal) } else { Visibility::Internal };
     let inner = At { space: at.space.clone(), outer: Some(own) };
     for part in parts {
@@ -130,7 +151,7 @@ fn extension(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
     let (mut all, mut types) = (Vec::new(), Vec::new());
     for part in body(node) {
         if matches!(part.kind(), "class_declaration" | "protocol_declaration" | "typealias_declaration") {
-            declaration(reader, &inside, None, part);
+            declaration(reader, &inside, Some(owned), part);
             types.push(part);
         } else {
             all.extend(members(reader, Some(owned), part).into_iter().map(|member| (part, member)));
@@ -170,6 +191,8 @@ fn properties(reader: &Reader<'_>, node: Node<'_>) -> Vec<ReadMember> {
     let is_declared = node.kind() == "protocol_property_declaration";
     let kind = if is_computed || is_declared { MemberKind::Property } else { MemberKind::Field };
     let mut found: Vec<ReadMember> = Vec::new();
+    // `let a, b: Line` has two lines.
+    let mut without = 0;
     for part in children(node) {
         match part.kind() {
             "pattern" => {
@@ -183,10 +206,15 @@ fn properties(reader: &Reader<'_>, node: Node<'_>) -> Vec<ReadMember> {
                 found.extend(names.into_iter().map(|name| reader.member(node, name, kind)));
             }
             "type_annotation" => {
-                let Some(member) = found.last_mut() else { continue };
                 let Some(of) = children(part).into_iter().next_back() else { continue };
-                member.member.of = Some(reader.line(of));
-                member.mentions = reader.mentions(of);
+                for member in &mut found[without..] {
+                    member.member.of = Some(reader.line(of));
+                    member.mentions = reader.mentions(of);
+                }
+                without = found.len();
+            }
+            _ if node.children_by_field_name("value", &mut node.walk()).any(|value| value == part) => {
+                without = found.len();
             }
             _ => {}
         }

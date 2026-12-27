@@ -11,7 +11,7 @@ use tree_sitter::Node;
 use super::attribute;
 use super::typescript::{exported, import, module, passed_on};
 use crate::link::WHOLE;
-use crate::source::{Alias, At, Bound, Path, ReadMember, Reader, Super, child, children, has_token};
+use crate::source::{Alias, At, Bound, DEEPEST, Path, ReadMember, Reader, Super, child, children, has_token, joined};
 use crate::written::Mention;
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
@@ -33,8 +33,8 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
 
 struct File {
     at: At,
-    /// Functions that have a prototype.
-    classes: HashSet<String>,
+    /// Functions that have a prototype, with the object that they are in.
+    classes: HashSet<Path>,
 }
 
 /// What a statement outside of all functions does to something else.
@@ -51,15 +51,15 @@ enum Given<'t> {
 
 impl Given<'_> {
     /// The function that this makes a class.
-    fn owner(&self) -> Vec<String> {
+    fn owner(&self) -> Vec<Path> {
         let of = |path: &Path| {
             let at = path.iter().position(|name| name == "prototype")?;
-            (at == 1).then(|| path[0].clone())
+            (at > 0).then(|| path[..at].to_vec())
         };
         match self {
             Self::Value(targets, _) => targets.iter().filter_map(of).collect(),
-            Self::Above(own, _) if own.len() == 1 => own.clone(),
-            Self::Above(own, _) | Self::Mixed(own, _) | Self::Property(own, _) => of(own).into_iter().collect(),
+            Self::Above(own, _) => vec![of(own).unwrap_or_else(|| own.clone())],
+            Self::Mixed(own, _) | Self::Property(own, _) => of(own).into_iter().collect(),
         }
     }
 }
@@ -74,7 +74,11 @@ fn names(reader: &Reader<'_>, node: Node<'_>) -> Option<Path> {
     if !matches!(next.kind(), "identifier" | "this") {
         return None;
     }
-    names.push(reader.owned(next));
+    let first = reader.written(next);
+    // What a page or a program gives to all of its files is named without it, too.
+    if names.is_empty() || !matches!(first, "window" | "globalThis" | "global") {
+        names.push(first.to_owned());
+    }
     names.reverse();
     Some(names)
 }
@@ -281,7 +285,7 @@ fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, name:
         member.member.visibility = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
         member.member.is_static = has_token(node, "static");
         if member.member.kind == MemberKind::Constructor {
-            start = node.child_by_field_name("body");
+            start = Some(node);
         }
         reader.add_member(Some(own), node, member);
     }
@@ -290,10 +294,33 @@ fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, name:
     }
 }
 
-/// What a constructor gives to `this`.
-fn attributes(reader: &mut Reader<'_>, own: usize, body: Node<'_>) {
-    let (mut open, mut found) = (vec![body], Vec::new());
+/// The names in `a`, `{ a, b: c = 1 }`, and `[a, ...b]`.
+fn bound(reader: &Reader<'_>, pattern: Node<'_>, names: &mut HashSet<String>) {
+    let mut open = vec![pattern];
     while let Some(node) = open.pop() {
+        match node.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => _ = names.insert(reader.owned(node)),
+            "pair_pattern" => open.extend(node.child_by_field_name("value")),
+            "assignment_pattern" | "object_assignment_pattern" => open.extend(node.child_by_field_name("left")),
+            _ => open.extend(children(node)),
+        }
+    }
+}
+
+/// What a constructor gives to `this`.
+fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
+    // A class of the file with one of these names is another one.
+    let mut locals = HashSet::new();
+    for name in ["parameters", "parameter"].iter().filter_map(|name| constructor.child_by_field_name(name)) {
+        bound(reader, name, &mut locals);
+    }
+    let (mut open, mut found) = (Vec::from_iter(constructor.child_by_field_name("body")), Vec::new());
+    while let Some(node) = open.pop() {
+        if let ("variable_declarator" | "function_declaration" | "class_declaration", Some(name)) =
+            (node.kind(), node.child_by_field_name("name"))
+        {
+            bound(reader, name, &mut locals);
+        }
         match node.kind() {
             "assignment_expression" => found.push(node),
             "function_expression"
@@ -315,7 +342,9 @@ fn attributes(reader: &mut Reader<'_>, own: usize, body: Node<'_>) {
                 continue;
             }
             let seen = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
-            attribute(reader, own, valued(reader, node, name.clone(), Some(value)), seen);
+            let mut field = valued(reader, node, name.clone(), Some(value));
+            field.mentions.retain(|made| !locals.contains(&made.path[0]));
+            attribute(reader, own, field, seen);
         }
     }
 }
@@ -360,7 +389,7 @@ impl File {
             }
             "function_declaration" | "generator_function_declaration" => {
                 let Some(name) = reader.field(node, "name") else { return };
-                self.function(reader, span, node, name);
+                self.function(reader, span, node, &[name]);
             }
             "lexical_declaration" | "variable_declaration" => {
                 for declared in children(node).into_iter().filter(|child| child.kind() == "variable_declarator") {
@@ -371,8 +400,16 @@ impl File {
         }
     }
 
-    fn function(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>, name: String) {
-        let is_class = self.classes.contains(&name);
+    /// Where something with this path is, and its last name.
+    fn place(&self, path: &[String]) -> Option<(At, String)> {
+        let (name, objects) = path.split_last()?;
+        let space = objects.iter().fold(self.at.space.clone(), |space, object| joined(&space, object));
+        Some((At { space, outer: None }, name.clone()))
+    }
+
+    fn function(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>, path: &[String]) {
+        let Some((at, name)) = self.place(path) else { return };
+        let is_class = self.classes.contains(path);
         let kind = if is_class { MemberKind::Constructor } else { MemberKind::Method };
         let mut member = reader.member(span, if is_class { "constructor".to_owned() } else { name.clone() }, kind);
         member.member.parameters = Some(parameters(reader, node));
@@ -380,11 +417,9 @@ impl File {
             reader.add_member(None, span, member);
             return;
         }
-        let own = reader.add_type(&self.at, span, name, ClassKind::Class, vec![]);
+        let own = reader.add_type(&at, span, name, ClassKind::Class, vec![]);
         reader.add_member(Some(own), span, member);
-        if let Some(body) = node.child_by_field_name("body") {
-            attributes(reader, own, body);
-        }
+        attributes(reader, own, node);
     }
 
     fn variable(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>) {
@@ -412,7 +447,9 @@ impl File {
                 self.bind(reader, name.clone(), module, part.unwrap_or_else(|| WHOLE.to_owned()), false);
             }
             (None, Some(value)) if value.kind() == "class" => class(reader, &self.at, span, value, name.clone()),
-            (None, Some(value)) if is_function(&value) => self.function(reader, span, value, name.clone()),
+            (None, Some(value)) if is_function(&value) => {
+                self.function(reader, span, value, std::slice::from_ref(&name))
+            }
             (None, value) => {
                 let member = valued(reader, span, name.clone(), value);
                 reader.add_member(None, span, member);
@@ -448,8 +485,8 @@ impl File {
     }
 
     fn local(&self, reader: &Reader<'_>, path: &[String]) -> Option<usize> {
-        let [name] = path else { return None };
-        reader.source.types.iter().position(|class| class.outer.is_none() && class.name == *name)
+        let (at, name) = self.place(path)?;
+        reader.source.types.iter().position(|it| it.outer.is_none() && it.name == name && it.space == at.space)
     }
 
     /// Gives something to a class, which can be one of another file.
@@ -498,6 +535,7 @@ impl File {
 
     fn value(&self, reader: &mut Reader<'_>, span: Node<'_>, targets: &[Path], value: Node<'_>) {
         let mut others = Vec::new();
+        let is_exported = targets.iter().any(|target| exported_name(target).is_some());
         for target in targets {
             let prototype = target.iter().position(|name| name == "prototype").filter(|at| *at > 0);
             if let Some(name) = exported_name(target) {
@@ -540,9 +578,27 @@ impl File {
                     member.member.is_static = true;
                     self.give(reader, span, owner.to_vec(), vec![], vec![(span, member)]);
                 }
+            } else if !is_exported {
+                self.inside(reader, span, own_name(target).0, value);
             }
         }
         self.export(reader, span, others, value);
+    }
+
+    /// `SHOP.Order = class {}`, or a function that has a prototype.
+    fn inside(&self, reader: &mut Reader<'_>, span: Node<'_>, path: &[String], value: Node<'_>) {
+        if path.len() > DEEPEST
+            || path.first().is_none_or(|first| first == "this")
+            || self.local(reader, path).is_some()
+        {
+            return;
+        }
+        if value.kind() == "class" {
+            let Some((at, name)) = self.place(path) else { return };
+            class(reader, &at, span, value, name);
+        } else if is_function(&value) && self.classes.contains(path) {
+            self.function(reader, span, value, path);
+        }
     }
 
     /// `exports.a = exports.b = value`
@@ -575,7 +631,7 @@ impl File {
                 }
                 return;
             }
-            _ if is_function(&value) => self.function(reader, span, value, called.clone()),
+            _ if is_function(&value) => self.function(reader, span, value, std::slice::from_ref(&called)),
             _ if called != "default" => {
                 let member = valued(reader, span, called, Some(value));
                 reader.add_member(None, span, member);
