@@ -135,6 +135,71 @@ fn given_open_screen_when_the_file_changes_then_the_screen_goes_on_from_there() 
     assert_eq!(settings(&desk).starts_with, Some(StartsWith::Agent(AgentKind::Codex)));
 }
 
+#[rstest]
+#[case::other_keys(&["enter", "cmd-alt-y"], "[keys]|split_right = \"cmd+alt+y\"")]
+#[case::one_more(&["down", "right", "right", "enter", "cmd-alt-y"], "[keys]|split_right = [\"cmd+d\", \"cmd+alt+y\"]")]
+#[case::instead_of_one(&["down", "right", "enter", "cmd-alt-y"], "[keys]|split_right = \"cmd+alt+y\"")]
+#[case::none(&["enter", "backspace"], "[keys]|split_right = []")]
+#[case::without_one(&["down", "right", "enter", "backspace"], "[keys]|split_right = []")]
+#[case::nothing_after_all(&["enter", "escape"], "")]
+#[case::usual_ones_again(&["enter", "backspace", "right", "right", "enter"], "")]
+#[cfg(target_os = "macos")]
+fn given_command_when_using_only_the_keyboard_then_its_shortcuts_change(
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split_right");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+const GROUND: [u8; 3] = [0x12, 0x34, 0x56];
+
+#[rstest]
+#[case::to_the_left(&["down", "left"])]
+#[case::to_the_right_without_themes(&["down", "right"])]
+#[case::empty_field(&["enter", "enter"])]
+fn given_background_of_ones_own_when_no_theme_is_chosen_then_it_stays(#[case] pressed: &[&'static str]) {
+    // Given
+    let mut before = Settings::default();
+    before.terminal.background = Some(GROUND);
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write("terminal.theme");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.background, Some(GROUND));
+}
+
+/// A part at the left, while the screen has all of its rows.
+const PART_NOTIFICATIONS: (f32, f32) = (265.0, 328.0);
+
+#[test]
+fn given_shortcut_that_waits_for_keys_when_going_to_another_part_then_it_waits_no_more() {
+    // Given
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    desk.opened("se_1");
+    desk.does(ShowKeys);
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.click(MouseButton::Left, PART_NOTIFICATIONS.0, PART_NOTIFICATIONS.1);
+    desk.settle();
+    desk.press("cmd-alt-y", "ctrl-alt-y");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "[notifications]|permission = false");
+}
+
 #[test]
 fn given_file_that_cannot_be_read_when_changing_something_then_the_line_is_told_and_nothing_is_asked_for() {
     // Given
@@ -149,14 +214,16 @@ fn given_file_that_cannot_be_read_when_changing_something_then_the_line_is_told_
         &["down", "enter", "right", "down", "enter", "right", "down", "right", "down", "right", "down", "enter"],
     );
 
+    desk.write("split_right");
+    keys(&mut desk, &["enter", "cmd-alt-y", "ctrl-alt-y"]);
+    desk.write("terminal.background");
+    keys(&mut desk, &["enter", "#", "a", "b", "c", "enter"]);
+
     // Then
     shot(&mut desk.cx, desk.window.into(), "settings-broken");
     assert_eq!(settings(&desk), Settings::default());
     assert!(!desk.daemon.asked(|request| matches!(request, Request::ChangeSettings { .. })));
 }
-
-/// The switch of the first notification, after a click on their part at the left.
-const NOTIFICATIONS: (f32, f32) = (265.0, 328.0);
 
 #[test]
 fn given_screen_when_using_the_mouse_then_a_part_and_its_switches_can_be_reached() {
@@ -165,13 +232,52 @@ fn given_screen_when_using_the_mouse_then_a_part_and_its_switches_can_be_reached
     shot(&mut desk.cx, desk.window.into(), "settings");
 
     // When
-    desk.click(MouseButton::Left, NOTIFICATIONS.0, NOTIFICATIONS.1);
+    desk.click(MouseButton::Left, PART_NOTIFICATIONS.0, PART_NOTIFICATIONS.1);
     desk.settle();
     shot(&mut desk.cx, desk.window.into(), "settings-notifications");
     keys(&mut desk, &["enter"]);
 
     // Then
     assert_eq!(written(&desk), "[notifications]|permission = false");
+}
+
+/// The switch for the menu bar, which only macOS has.
+#[cfg(target_os = "macos")]
+const MENU_BAR: (f32, f32) = (917.0, 294.0);
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_click_on_a_switch_when_pressing_enter_then_it_is_for_the_same_setting() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+
+    // When
+    desk.click(MouseButton::Left, MENU_BAR.0, MENU_BAR.1);
+    desk.settle();
+    let after_click = settings(&desk).window.menu_bar;
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert!(!after_click);
+    assert_eq!(settings(&desk), Settings::default());
+}
+
+/// Right of what is typed in the search.
+const SEARCH: (f32, f32) = (900.0, 160.0);
+
+#[test]
+fn given_chosen_row_when_going_back_into_the_search_then_the_arrows_move_there() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("notifications");
+    keys(&mut desk, &["down", "up"]);
+
+    // When
+    desk.click(MouseButton::Left, SEARCH.0, SEARCH.1);
+    keys(&mut desk, &["left"]);
+
+    // Then
+    assert_eq!(written(&desk), "");
 }
 
 #[test]
@@ -191,8 +297,11 @@ fn given_command_for_shortcuts_when_opening_it_then_the_screen_begins_with_them(
     assert_eq!(settings(&desk).keys.into_keys().collect::<Vec<_>>(), ["set_up"]);
 }
 
+/// The button for larger letters in the smallest window.
+const LARGER: (f32, f32) = (538.0, 200.0);
+
 #[test]
-fn given_small_window_with_large_text_when_opening_the_screen_then_it_fits() {
+fn given_small_window_with_large_text_when_opening_the_screen_then_the_chosen_row_is_in_sight() {
     // Given
     let value = chosen(Settings { text: Some(175), ..Settings::default() }, busy());
     let mut desk = desk_of((640.0, 400.0), selected("ws_2"), value, |_| None);
@@ -200,11 +309,14 @@ fn given_small_window_with_large_text_when_opening_the_screen_then_it_fits() {
 
     // When
     desk.does(ShowSettings);
-    keys(&mut desk, &["down", "down", "down"]);
+    desk.write("terminal.larger");
+    keys(&mut desk, &["down"]);
+    shot(&mut desk.cx, desk.window.into(), "settings-small");
+    desk.click(MouseButton::Left, LARGER.0, LARGER.1);
+    desk.settle();
 
     // Then
-    shot(&mut desk.cx, desk.window.into(), "settings-small");
-    assert!(is_open(&desk));
+    assert_eq!(settings(&desk).terminal.larger, 1);
 }
 
 /// The tags of what the system was told, instead of the real one.

@@ -64,7 +64,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - "Settings…" has every setting in seven parts: look, terminals, agents, files and changes, notifications, network, and keyboard shortcuts. It opens with Cmd+, (Ctrl+, on Linux), from the list of commands, and from the menu beside "Agent". <!-- sync: crates/kw-gui/src/settings.rs::Part -->
 - It writes nothing but the entry that was changed, and shows a change made in the file as soon as the daemon has read it. A setting that is missing on the screen fails a test. <!-- sync: crates/kw-gui/src/settings.rs::LINES -->
 - The search finds settings by their words and by their names in the file, commands by name, and shortcuts by keys. Parts without a hit are pale.
-- The arrows go up and down and change a value, Enter switches or chooses, and Tab goes on to the buttons.
+- The arrows go up and down and change a value, and Enter switches or chooses. Tab goes down as well. In the row of a command the arrows to the sides choose one of its shortcuts, one more, or the usual ones, and Backspace takes away those that wait for keys. <!-- sync: crates/kw-gui/src/shortcuts.rs::Piece --> Everything on the screen can be done so; the file has a command of its own, "Open the file with the settings".
 - Entries that cannot be read are listed above it with their lines, with a button that opens the file. A file that is no TOML is told in the same place, and nothing can be changed until it is right again. <!-- sync: crates/kw-gui/src/settings.rs::settings_trouble -->
 
 ### Shortcuts

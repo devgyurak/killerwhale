@@ -474,8 +474,20 @@ impl Store {
         }
     }
 
+    /// A file that cannot be read is never written, so its settings stay as they are.
+    pub fn may_change_settings(&self) -> bool {
+        let view = &self.state.settings;
+        // A daemon of an earlier version says neither.
+        view.is_readable || view.problems.is_empty()
+    }
+
     /// Counts at once here, and as soon as the daemon has it in the file.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        if !self.may_change_settings() {
+            let why = "settings.toml cannot be read, so no setting changes until it is repaired";
+            cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
+            return;
+        }
         change(&mut self.settings);
         cx.notify();
         self.send_settings(cx);

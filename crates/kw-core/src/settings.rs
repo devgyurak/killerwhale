@@ -94,6 +94,10 @@ impl Notices {
             NoticeKind::Decision => self.decision,
         }
     }
+
+    pub fn has_any(&self) -> bool {
+        *self != Self { permission: false, question: false, done: false, failed: false, decision: false }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

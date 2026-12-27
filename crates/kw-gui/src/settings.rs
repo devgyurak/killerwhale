@@ -1,7 +1,9 @@
 //! One screen for everything that is in `settings.toml`.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div};
+use gpui::{
+    AnyElement, App, Context, Div, MouseButton, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div,
+};
 use gpui_component::input::Input;
 use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
@@ -9,7 +11,7 @@ use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
-use kw_core::ui::{StartsWith, TerminalLook};
+use kw_core::ui::StartsWith;
 
 use crate::assets::{CHECK, icon};
 use crate::commands::{Command, PLACES};
@@ -17,7 +19,7 @@ use crate::dialogs::{Field, Modal};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::Shell;
-use crate::shortcuts::{Recording, Slot};
+use crate::shortcuts::{Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
@@ -177,6 +179,13 @@ impl Row {
         }
     }
 
+    fn id(self) -> &'static str {
+        match self {
+            Self::Line(line) => line.id,
+            Self::Keys(command) => command.id,
+        }
+    }
+
     pub(crate) fn is_of(self, id: &str) -> bool {
         matches!(self, Self::Keys(command) if command.id == id)
     }
@@ -208,7 +217,7 @@ fn places(rows: &[Row]) -> Vec<usize> {
 }
 
 /// One further in this direction, or the same at the end.
-fn beside(at: usize, step: isize, count: usize) -> usize {
+pub(crate) fn beside(at: usize, step: isize, count: usize) -> usize {
     at.saturating_add_signed(step).min(count.saturating_sub(1))
 }
 
@@ -216,7 +225,9 @@ pub(crate) struct SettingsForm {
     pub(crate) query: Field,
     pub(crate) at: usize,
     /// The arrows to the sides change the chosen row, and do not move in the text.
-    is_on_row: bool,
+    pub(crate) is_on_row: bool,
+    /// In the row of a command.
+    pub(crate) piece: Piece,
     scroll: ScrollHandle,
     /// Of a shortcut.
     pub(crate) recording: Option<Recording>,
@@ -228,9 +239,11 @@ pub(crate) struct SettingsForm {
 
 impl SettingsForm {
     fn step(&mut self, step: isize, count: usize) {
-        self.at = beside(self.at, step, count);
-        self.is_on_row = true;
-        self.error = None;
+        self.go_to(beside(self.at, step, count));
+    }
+
+    fn go_to(&mut self, at: usize) {
+        (self.at, self.is_on_row, self.piece, self.error) = (at, true, Piece::Row, None);
     }
 
     /// The agent that was chosen may not be there any more, and still counts.
@@ -257,7 +270,8 @@ impl Shell {
     pub(crate) fn show_settings(&mut self, part: Option<Part>, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.field("Search settings, commands, or keys such as cmd+d", window, cx, |shell, _, cx| {
             if let Some(form) = shell.settings_form_mut() {
-                (form.at, form.is_on_row, form.error) = (0, false, None);
+                form.go_to(0);
+                form.is_on_row = false;
                 form.scroll.scroll_to_item(0);
                 shell.modal_scroll.set_offset(Point::default());
                 cx.notify();
@@ -268,6 +282,7 @@ impl Shell {
             query,
             at: 0,
             is_on_row: false,
+            piece: Piece::Row,
             scroll: ScrollHandle::new(),
             recording: None,
             error: None,
@@ -316,7 +331,9 @@ impl Shell {
         let (at, places) = (rows.iter().position(|row| row.part() == part), places(&rows));
         let Some(form) = self.settings_form_mut() else { return };
         let Some(at) = at else { return };
-        (form.at, form.is_on_row, form.error) = (at, true, None);
+        // It would go on out of sight.
+        form.recording = None;
+        form.go_to(at);
         // With the name of the part above it.
         form.scroll.scroll_to_top_of_item(places.get(at).map_or(0, |place| place - 1));
         cx.notify();
@@ -349,7 +366,7 @@ impl Shell {
 
     pub(crate) fn back_to_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.settings_form_mut() else { return };
-        form.is_on_row = true;
+        (form.is_on_row, form.recording) = (true, None);
         let input = form.query.input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -359,25 +376,25 @@ impl Shell {
         self.setting_rows(cx).get(self.settings_form()?.at).copied()
     }
 
-    /// Settings of a file that cannot be read stay as they are, because it is never written.
-    fn may_set(&self, cx: &App) -> bool {
-        let view = &self.store.read(cx).state.settings;
-        // A daemon of an earlier version says neither.
-        view.is_readable || view.problems.is_empty()
+    /// A click in a row chooses it, so that Enter is not for another one afterwards.
+    pub(crate) fn pick_setting(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_form().is_some_and(|form| form.recording.is_some()) {
+            self.end_recording(None, window, cx);
+        }
+        let at = self.setting_rows(cx).iter().position(|one| one.id() == row.id());
+        if let (Some(form), Some(at)) = (self.settings_form_mut(), at) {
+            form.go_to(at);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn may_set(&self, cx: &App) -> bool {
+        self.store.read(cx).may_change_settings()
     }
 
     fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        if self.may_set(cx) {
-            self.store.update(cx, |store, cx| store.change_settings(change, cx));
-        }
+        self.store.update(cx, |store, cx| store.change_settings(change, cx));
         cx.notify();
-    }
-
-    /// The same for the terminals, which follow at once.
-    fn set_look(&mut self, change: impl FnOnce(&mut TerminalLook), cx: &mut Context<Self>) {
-        if self.may_set(cx) {
-            self.change_look(change, cx);
-        }
     }
 
     /// Enter: changes the chosen setting, or goes to where it is typed.
@@ -389,7 +406,7 @@ impl Shell {
             return;
         }
         match self.chosen_setting(cx) {
-            Some(Row::Keys(command)) => self.record(command.id, Slot::All, window, cx),
+            Some(Row::Keys(command)) => self.accept_piece(command.id, window, cx),
             Some(Row::Line(line)) => self.next_value(line, window, cx),
             None => {}
         }
@@ -412,7 +429,7 @@ impl Shell {
                 self.set(|settings| settings.starts_with = next, cx);
             }
             Control::TextSize => self.set(|settings| settings.text = None, cx),
-            Control::Letters => self.set_look(|look| look.larger = 0, cx),
+            Control::Letters => self.change_look(|look| look.larger = 0, cx),
             Control::Ground | Control::Theme => {
                 if let Some(form) = self.settings_form() {
                     let is_theme = matches!(line.control, Control::Theme);
@@ -430,7 +447,14 @@ impl Shell {
         if self.is_in_setting(window, cx) || !is_free || form.recording.is_some() {
             return false;
         }
-        let Some(Row::Line(line)) = self.chosen_setting(cx) else { return false };
+        let line = match self.chosen_setting(cx) {
+            Some(Row::Line(line)) => line,
+            Some(Row::Keys(command)) => {
+                self.step_piece(command.id, step, cx);
+                return true;
+            }
+            None => return false,
+        };
         let settings = &self.store.read(cx).settings;
         match line.control {
             Control::Switch(_, set) => self.set(|settings| set(settings, step > 0), cx),
@@ -444,10 +468,9 @@ impl Shell {
                 self.set(|settings| settings.starts_with = next, cx);
             }
             Control::TextSize => self.set(|settings| settings.text = Some(settings.next_text_size(step > 0)), cx),
-            Control::Letters if self.may_set(cx) => self.enlarge(if step > 0 { 1 } else { -1 }, cx),
-            Control::Ground if self.may_set(cx) => self.step_ground(step, cx),
-            Control::Theme if self.may_set(cx) => self.step_theme(step, cx),
-            Control::Letters | Control::Ground | Control::Theme => {}
+            Control::Letters => self.enlarge(if step > 0 { 1 } else { -1 }, cx),
+            Control::Ground => self.step_ground(step, cx),
+            Control::Theme => self.step_theme(step, cx),
         }
         true
     }
@@ -487,7 +510,8 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .h(high)
+            // In a small window all of the dialog scrolls to its end, and below a few rows there would be nothing else.
+            .map(|list| if high > least { list.h(high) } else { list.max_h(high) })
             .overflow_y_scroll()
             .track_scroll(&form.scroll)
             .children(lines)
@@ -514,7 +538,12 @@ impl Shell {
         });
         let parts = div().flex().flex_col().flex_none().gap(dp(2.0)).w(dp(PARTS_WIDE)).children(parts);
         let hint = match rows.get(form.at) {
-            Some(Row::Keys(_)) => "Enter: other keys for this command",
+            Some(Row::Keys(_)) => match form.piece {
+                Piece::Row => "Enter: other keys for this command, \u{2192}: one of them, one more, or the usual ones",
+                Piece::Keys(Slot::New) => "Enter: one more shortcut",
+                Piece::Keys(_) => "Enter: other keys instead of these, or none",
+                Piece::Reset => "Enter: the usual keys",
+            },
             Some(Row::Line(line)) => match line.control {
                 Control::Switch(..) => "Enter: on or off",
                 Control::Choice(..) | Control::FirstAgent => "Enter, \u{2190} \u{2192}: another choice",
@@ -537,7 +566,17 @@ impl Shell {
             .child(hint)
             .child(close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))));
         Self::sheet("Settings")
-            .child(Input::new(&form.query.input))
+            .child(
+                div()
+                    // The arrows to the sides move in the text again.
+                    .capture_any_mouse_down(cx.listener(|shell, _, _, cx| {
+                        if let Some(form) = shell.settings_form_mut() {
+                            (form.is_on_row, form.recording) = (false, None);
+                            cx.notify();
+                        }
+                    }))
+                    .child(Input::new(&form.query.input)),
+            )
             .children(trouble.map(|(remark, _)| remark))
             .child(div().flex().gap(dp(14.0)).children(has_parts.then_some(parts)).child(list))
             .child(buttons)
@@ -632,7 +671,7 @@ impl Shell {
                 self.grounds(&form.look, cx).children(is_own.then(|| {
                     let plain = self.button("ground-plain", "As in Ghostty", false, cx).bg(palette.panel);
                     div().flex().child(plain.on_click(cx.listener(|shell, _, _, cx| {
-                        shell.set_look(|look| look.background = None, cx);
+                        shell.change_look(|look| look.background = None, cx);
                     })))
                 }))
             }
@@ -641,7 +680,7 @@ impl Shell {
                 self.themes(&form.look, cx).children(is_own.then(|| {
                     let plain = self.button("theme-plain", "As in Ghostty", false, cx).bg(palette.panel);
                     div().flex().child(plain.on_click(cx.listener(|shell, _, _, cx| {
-                        shell.set_look(|look| look.theme = None, cx);
+                        shell.change_look(|look| look.theme = None, cx);
                     })))
                 }))
             }
@@ -654,6 +693,12 @@ impl Shell {
             .rounded(theme::ROUND)
             .when(is_chosen, |row| row.bg(palette.selected))
             .when(!self.may_set(cx), |row| row.opacity(0.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.pick_setting(Row::Line(line), window, cx);
+                }),
+            )
             .child(content)
     }
 

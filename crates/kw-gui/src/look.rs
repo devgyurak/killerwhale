@@ -275,8 +275,19 @@ impl Shell {
     }
 
     fn wear_theme(&mut self, theme: Option<String>, cx: &mut Context<Self>) {
-        // A ground that was chosen before would hide the one of the theme.
-        self.change_look(|look| (look.theme, look.background) = (theme, None), cx);
+        if self.look.theme == theme {
+            return;
+        }
+        self.change_look(
+            |look| {
+                // A ground that was chosen before would hide the one of the theme.
+                if theme.is_some() {
+                    look.background = None;
+                }
+                look.theme = theme;
+            },
+            cx,
+        );
     }
 
     pub(crate) fn step_ground(&mut self, step: isize, cx: &mut Context<Self>) {

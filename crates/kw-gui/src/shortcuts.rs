@@ -5,14 +5,14 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers, Subscription,
-    Window, div,
+    App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers, MouseButton,
+    Subscription, Window, div,
 };
 use gpui_component::kbd::Kbd;
 use kw_core::keys::{Effective, Keyboard, Keyed, Scope, Shortcut, allowed, conflicts, effective};
 
 use crate::commands::{COMMANDS, Command, Does, LOCAL, NUMBERED, menus};
-use crate::settings::{SettingsForm, in_order};
+use crate::settings::{Row, SettingsForm, beside, in_order};
 use crate::shell::{NextChoice, NextRow, NextValue, PreviousChoice, PreviousRow, PreviousValue, Shell};
 use crate::theme::{self, Palette, dp};
 use crate::{commands, editor, review, terminal};
@@ -186,6 +186,16 @@ pub(crate) enum Slot {
     New,
 }
 
+/// What the arrows to the sides have chosen in the row of a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Piece {
+    /// Nothing of its own: Enter is for all of its keys.
+    #[default]
+    Row,
+    Keys(Slot),
+    Reset,
+}
+
 pub(crate) struct Recording {
     id: &'static str,
     slot: Slot,
@@ -230,6 +240,9 @@ impl Shell {
     }
 
     pub(crate) fn record(&mut self, id: &'static str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_set(cx) {
+            return;
+        }
         let at = self.place_of_keys(id, cx);
         let (own, shell) = (window.window_handle(), cx.weak_entity());
         // Before anything else gets them: the keys may do something already, also in the menu of macOS.
@@ -262,6 +275,11 @@ impl Shell {
             self.end_recording(None, window, cx);
             return true;
         }
+        if shortcut.key == "backspace" && keystroke.modifiers == Modifiers::default() {
+            self.end_recording(None, window, cx);
+            self.take_keys(id, slot, cx);
+            return true;
+        }
         let Some(keyed) = self.keys.keyed(id) else { return true };
         let read =
             shortcut.to_string().parse::<Shortcut>().and_then(|new| allowed(&self.keys.table, keyed, &new, KEYBOARD));
@@ -289,9 +307,46 @@ impl Shell {
         true
     }
 
-    fn end_recording(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes a shortcut of a command away, or all of them.
+    fn take_keys(&mut self, id: &'static str, slot: Slot, cx: &mut Context<Self>) {
+        let mut own = self.keys.of_command(id).to_vec();
+        match slot {
+            Slot::All => own.clear(),
+            Slot::One(nth) if nth < own.len() => drop(own.remove(nth)),
+            Slot::One(_) | Slot::New => return,
+        }
+        self.set_keys(id, own, cx);
+        if let Some(form) = self.settings_form_mut() {
+            form.piece = Piece::Row;
+        }
+    }
+
+    /// What can be chosen in the row of a command, from left to right.
+    fn pieces(&self, id: &str) -> Vec<Piece> {
+        let own = (0..self.keys.of_command(id).len()).map(|nth| Piece::Keys(Slot::One(nth)));
+        let reset = self.keys.chosen.contains_key(id).then_some(Piece::Reset);
+        std::iter::once(Piece::Row).chain(own).chain([Piece::Keys(Slot::New)]).chain(reset).collect()
+    }
+
+    pub(crate) fn step_piece(&mut self, id: &'static str, step: isize, cx: &mut Context<Self>) {
+        let pieces = self.pieces(id);
         let Some(form) = self.settings_form_mut() else { return };
-        (form.recording, form.error) = (None, error);
+        let at = pieces.iter().position(|piece| *piece == form.piece).unwrap_or_default();
+        form.piece = pieces.get(beside(at, step, pieces.len())).copied().unwrap_or_default();
+        cx.notify();
+    }
+
+    pub(crate) fn accept_piece(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings_form().map(|form| form.piece).unwrap_or_default() {
+            Piece::Row => self.record(id, Slot::All, window, cx),
+            Piece::Keys(slot) => self.record(id, slot, window, cx),
+            Piece::Reset => self.reset_keys(id, cx),
+        }
+    }
+
+    pub(crate) fn end_recording(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.settings_form_mut() else { return };
+        (form.recording, form.is_on_row, form.error) = (None, true, error);
         let input = form.query.input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -324,6 +379,9 @@ impl Shell {
         // Another command may have taken them meanwhile.
         let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual));
         let usual = keyed.usual.clone();
+        if let Some(form) = self.settings_form_mut() {
+            form.piece = Piece::Row;
+        }
         if refusal.is_none() {
             self.set_keys(id, usual, cx);
         }
@@ -353,7 +411,12 @@ impl Shell {
             let button = div().id(id).flex_none().px(dp(5.0)).rounded(theme::ROUND).cursor_pointer();
             button.text_color(palette.faint).hover(|style| style.bg(palette.hover).text_color(palette.text)).child(text)
         };
-        let listens = || div().text_color(palette.dim).child("Press the keys\u{2026} Esc cancels");
+        let listens = || {
+            let more = if slot == Some(Slot::New) { "" } else { ", Backspace takes them away" };
+            div().text_color(palette.dim).child(format!("Press the keys\u{2026} Esc cancels{more}"))
+        };
+        let is_at = |piece: Piece| is_chosen && form.piece == piece;
+        let edge = |piece| if is_at(piece) { palette.text } else { gpui::transparent_black() };
         let caps = own.iter().enumerate().map(|(nth, shortcut)| {
             if slot == Some(Slot::One(nth)) {
                 return listens().into_any_element();
@@ -363,18 +426,14 @@ impl Shell {
                 .px(dp(6.0))
                 .py(dp(1.0))
                 .border_1()
-                .border_color(palette.line)
+                .border_color(if is_at(Piece::Keys(Slot::One(nth))) { palette.text } else { palette.line })
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .child(shown(shortcut, is_numbered))
                 .on_click(cx.listener(move |shell, _, window, cx| shell.record(id, Slot::One(nth), window, cx)));
             let remove = small(("keys-remove", nth), "\u{d7}").on_click(cx.listener(move |shell, _, _, cx| {
-                let mut own = shell.keys.of_command(id).to_vec();
-                if nth < own.len() {
-                    own.remove(nth);
-                }
-                shell.set_keys(id, own, cx);
+                shell.take_keys(id, Slot::One(nth), cx);
             }));
             div().flex().items_center().child(cap).child(remove).into_any_element()
         });
@@ -383,10 +442,10 @@ impl Shell {
         if slot == Some(Slot::New) {
             keys.push(listens().into_any_element());
         }
-        let add = small(("keys-add", 0), "+");
+        let add = small(("keys-add", 0), "+").border_1().border_color(edge(Piece::Keys(Slot::New)));
         let add = add.on_click(cx.listener(move |shell, _, window, cx| shell.record(id, Slot::New, window, cx)));
         let is_changed = self.keys.chosen.contains_key(id);
-        let reset = small(("keys-reset", 0), "Reset");
+        let reset = small(("keys-reset", 0), "Reset").border_1().border_color(edge(Piece::Reset));
         let reset = reset.on_click(cx.listener(move |shell, _, _, cx| shell.reset_keys(id, cx)));
         div()
             .id(id)
@@ -397,6 +456,13 @@ impl Shell {
             .py(dp(4.0))
             .rounded(theme::ROUND)
             .when(is_chosen, |row| row.bg(palette.selected))
+            .when(!self.may_set(cx), |row| row.opacity(0.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.pick_setting(Row::Keys(command), window, cx);
+                }),
+            )
             .child(
                 div()
                     .flex()

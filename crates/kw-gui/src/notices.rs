@@ -136,7 +136,8 @@ impl Shell {
     pub fn lacks_notices(&self, cx: &App) -> bool {
         let store = self.store.read(cx);
         let is_silent = matches!(self.permission, Permission::Refused | Permission::NoService);
-        is_silent && store.is_ready() && !store.ui.knows_silence
+        // Whoever wants none misses nothing.
+        is_silent && store.is_ready() && !store.ui.knows_silence && store.settings.notifications.has_any()
     }
 
     /// Why the system shows none, when it does not.
