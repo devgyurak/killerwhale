@@ -128,7 +128,7 @@ gh repo create homebrew-tap --public --add-readme --description "killerwhale for
 
 Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes on. The AUR has closed its registration more than once in 2026 because of malicious packages, so there is no account yet. When there is one:
 
-1. Use an account that has only this package, because the AUR has no keys for a single one. See that nobody else has `killerwhale-bin` by then.
+1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name in `scripts/listings.py`, in `release.yml`, and where the window looks for it (`crates/kw-gui/src/versions.rs`, `crates/kw-core/src/release.rs`).
 2. Make the key, and set what it prints in the account, under My Account, SSH Public Key:
 
    ```bash
@@ -142,7 +142,8 @@ Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes
    )
    ```
 
-3. The next release makes the package with its first push. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none. Before that, somebody else could take the name, and we would send people to their package.
+3. The next release makes the package with its first push. To take the name at once, run the job `listings` of the last release again.
+4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
 
