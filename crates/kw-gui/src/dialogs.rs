@@ -957,6 +957,10 @@ impl Shell {
     fn step_with_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // It has fields as well, so the choice is left to the arrows.
         let has_fields = matches!(self.modal, Some(Modal::Handover(_)));
+        // Enter would still be for the field, and not for the setting that is chosen then.
+        if self.is_in_setting(window, cx) {
+            self.back_to_search(window, cx);
+        }
         if !has_fields && self.step_choice(step, cx) {
             return;
         }
