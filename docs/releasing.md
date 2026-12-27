@@ -142,7 +142,7 @@ Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes
    )
    ```
 
-3. The next release that GitHub marks as Latest makes the package with its first push. Versions to try and fixes for older versions write nothing to the AUR. To take the name at once, run the job `listings` of the release that is Latest now again, which GitHub allows for 30 days. That takes only the name this release was made with, because the job runs with the files of its tag. Another name needs a new release that becomes Latest.
+3. The job `listings` of the next release makes the package with its first push. It writes only when GitHub marks its own release as Latest at that moment, so publish one version at a time, and do not expect it from a version to try or a fix for an older one. To take the name at once, run this job of the release that is Latest now again, which GitHub allows for 30 days. That takes only the name this release was made with, because the job runs with the files of its tag. Another name needs a new release that becomes Latest.
 4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none, and set `IN_THE_AUR` in `crates/kw-gui/src/versions.rs`, with which the window names it, too. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
