@@ -37,7 +37,7 @@ killerwhale is a development environment for working with several coding agents 
 ## While you're away
 
 - **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
-- **You can go back.** The files are kept before and after each turn of an agent, and going back can be undone.
+- **You can go back.** The files are kept before and after each turn of an agent, and going back can be undone. [What is left out](docs/design/conflicts.md#going-back).
 - **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
 - **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent. It can do so each time an agent finishes, and it can check that new tests fail on the old code.
 
@@ -45,10 +45,10 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## When you're back
 
-- **See who needs you.** Orange means that an agent waits for you, and nothing else has that color. An agent you start deep in a monorepo is found, too, and shown under the right worktree.
+- **See who needs you.** Orange at an agent means that it waits for you. An agent you start deep in a monorepo is found, too, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
-- **Answer in the diff.** Leave notes at lines, and they go straight to the agent.
-- **Know what to merge first.** killerwhale proposes the order that leaves the least to solve.
+- **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
+- **Know what to merge first.** killerwhale proposes an order: what is ready goes first, and of these what is in the way of the fewest others.
 
 ## Get started
 

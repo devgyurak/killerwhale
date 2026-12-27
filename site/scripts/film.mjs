@@ -16,18 +16,18 @@ const names = (await readdir(folder)).filter((file) => file.endsWith(".png")).ma
 const address = pathToFileURL(path.join(HERE, "film.html"));
 address.search = new URLSearchParams({ names: names.join(), folder: pathToFileURL(path.resolve(folder)).href }).toString();
 
-const browser = await chromium.launch({ args: ["--allow-file-access-from-files"] });
 const frames = await mkdtemp(path.join(tmpdir(), "killerwhale-film-"));
+let browser;
 const file = (frame) => path.join(frames, `${String(frame).padStart(4, "0")}.jpg`);
 async function open() {
   const page = await browser.newPage();
-  page.on("pageerror", (error) => { throw error; });
-  await page.goto(address.href);
-  await page.waitForFunction("globalThis.isReady");
+  const failed = new Promise((_, reject) => page.on("pageerror", reject));
+  await Promise.race([failed, page.goto(address.href).then(() => page.waitForFunction("globalThis.isReady"))]);
   return page;
 }
 const draw = async (page, time) => Buffer.from(await page.evaluate((time) => globalThis.picture(time), time), "base64");
 try {
+  browser = await chromium.launch({ args: ["--allow-file-access-from-files"] });
   if (only !== undefined) {
     const page = await open();
     for (const time of only.split(",")) await writeFile(path.join(folder, `at-${time}.jpg`), await draw(page, Number(time)));
@@ -52,6 +52,6 @@ try {
     ffmpeg("-i", file(17 * RATE + 15), "-q:v", "3", path.join(SHOTS, "film.jpg"));
   }
 } finally {
-  await browser.close();
+  await browser?.close();
   await rm(frames, { recursive: true, force: true });
 }
