@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use kw_core::absence::Event;
+use kw_core::absence::{Event, LookedAt};
 use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
@@ -681,11 +681,9 @@ pub enum Request {
         decision: DecisionId,
         answer: String,
     },
-    /// The user has looked at a worktree, or without one does not want to look at any of what is new.
+    /// The user has looked at something new.
     SeeNews {
-        workspace: Option<WorkspaceId>,
-        /// What came later stays.
-        until: Millis,
+        seen: LookedAt,
     },
     /// How the window looked the last time.
     Ui,

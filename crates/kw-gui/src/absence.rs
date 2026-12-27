@@ -6,9 +6,9 @@ use gpui::{
     ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
 };
 use kw_app::api::Request;
-use kw_core::absence::{Event, Group, Sign, Subject, summary, time_away};
+use kw_core::absence::{Event, Group, LookedAt, Sign, Subject, summary, time_away};
 use kw_core::graph::NodeState;
-use kw_core::id::WorkspaceId;
+use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::layout::Content;
 use kw_core::path::one_line;
 use kw_core::project::Millis;
@@ -70,7 +70,7 @@ impl Store {
             && let Some(selected) = self.ui.selected.clone()
             && self.attendance.look(&selected, &self.state.news.events, now)
         {
-            self.tell_seen(Some(selected), now, cx);
+            self.tell_seen(LookedAt::Worktree { workspace: selected, until: now }, cx);
         }
         let (last, saved) = (self.attendance.last_input(), self.ui.last_input);
         let is_old = last.is_some_and(|last| last.saturating_sub(saved.unwrap_or(0)) >= EXACT);
@@ -86,24 +86,31 @@ impl Store {
         self.attendance.open(workspace, now);
         // A daemon of an earlier version has none, and does not know the question.
         if self.state.news.events.iter().any(|event| event.workspace == *workspace) {
-            self.tell_seen(Some(workspace.clone()), now, cx);
+            self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
         }
     }
 
+    /// The daemon still has something that has happened before the user has looked there.
+    pub(crate) fn tell_late_news(&self, cx: &Context<Self>) {
+        self.attendance.late(&self.state.news.events).into_iter().for_each(|seen| self.tell_seen(seen, cx));
+    }
+
     /// When the daemon does not hear of it, it tells these again. That is no trouble for anybody who opens a worktree.
-    fn tell_seen(&self, workspace: Option<WorkspaceId>, until: Millis, cx: &Context<Self>) {
-        self.request(Request::SeeNews { workspace, until }, cx).detach();
+    fn tell_seen(&self, seen: LookedAt, cx: &Context<Self>) {
+        self.request(Request::SeeNews { seen }, cx).detach();
     }
 
     /// The user has gone to what this is about.
-    pub(crate) fn look_at_news(&mut self, subject: &Subject) {
-        self.attendance.look_at(subject, &self.state.news.events);
+    pub(crate) fn look_at_news(&mut self, subject: &Subject, cx: &Context<Self>) {
+        if let Some(seen) = self.attendance.look_at(subject, &self.state.news.events) {
+            self.tell_seen(seen, cx);
+        }
     }
 
     pub fn see_all_news(&mut self, cx: &mut Context<Self>) {
-        let now = now();
-        self.attendance.see_all(now);
-        self.ask(Request::SeeNews { workspace: None, until: now }, cx);
+        if let Some(seen) = self.attendance.see_all(&self.state.news.events) {
+            self.ask(Request::SeeNews { seen }, cx);
+        }
         cx.notify();
     }
 
@@ -218,19 +225,30 @@ impl Shell {
 
     fn go_to_news(&mut self, (workspace, subject): &RowId, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(window, cx);
+        if let Some(Subject::Agent(id)) = subject
+            && self.has_terminal(id, cx)
+        {
+            // It can be in another worktree than the one this is about, of which the user then sees nothing else.
+            return self.show_agent(id, window, cx);
+        }
         self.store.update(cx, |store, cx| store.select(workspace, cx));
         self.is_sidebar_over = false;
         self.focus_tab(window, cx);
         match subject {
-            Some(Subject::Agent(id)) => self.show_agent(id, window, cx),
             Some(Subject::Decision(id)) => self.ask_decision(id, window, cx),
             Some(Subject::Conflict(_)) => self.open_tab(Content::Merges, window, cx),
             Some(Subject::Check) => {
                 let output = self.output_of_check(workspace, cx).map(Content::Terminal);
                 self.open_tab(output.unwrap_or(Content::Merges), window, cx);
             }
-            Some(Subject::Pull(_)) | None => {}
+            Some(Subject::Agent(_) | Subject::Pull(_)) | None => {}
         }
+    }
+
+    fn has_terminal(&self, id: &AgentId, cx: &App) -> bool {
+        let state = &self.store.read(cx).state;
+        let session = state.agents.iter().find(|agent| agent.id == *id).and_then(|agent| agent.session.as_ref());
+        session.is_some_and(|session| state.sessions.iter().any(|one| one.id == *session && one.workspace.is_some()))
     }
 
     fn told(&self, row: &Row, cx: &App) -> (NodeState, String, Option<Millis>) {

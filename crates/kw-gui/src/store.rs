@@ -236,6 +236,7 @@ impl Store {
                 self.remember();
                 self.tell_news(cx);
                 if self.is_ready {
+                    self.tell_late_news(cx);
                     self.arrange(&projects, cx);
                 } else {
                     self.load(cx);

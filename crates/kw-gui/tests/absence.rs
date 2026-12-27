@@ -6,7 +6,7 @@ mod support;
 
 use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
-use kw_core::absence::Sign;
+use kw_core::absence::{LookedAt, Sign};
 use kw_core::id::WorkspaceId;
 use kw_core::project::Millis;
 use kw_core::pull_request::PullAnswer;
@@ -77,9 +77,13 @@ fn places(desk: &Desk) -> Vec<String> {
     listed(desk).into_iter().map(|(_, place)| place).collect()
 }
 
-fn seen(desk: &Desk) -> Vec<Option<String>> {
+/// Worktrees, and what else the daemon has heard of.
+fn seen(desk: &Desk) -> Vec<String> {
     let seen = |request: &Request| match request {
-        Request::SeeNews { workspace, .. } => Some(workspace.as_ref().map(ToString::to_string)),
+        Request::SeeNews { seen: LookedAt::Worktree { workspace, .. } } => Some(workspace.to_string()),
+        Request::SeeNews { seen: LookedAt::These(events) } => {
+            Some(events.iter().map(|event| event.what.text()).collect::<Vec<_>>().join(", "))
+        }
         _ => None,
     };
     desk.daemon.requests.lock().unwrap().iter().filter_map(seen).collect()
@@ -158,7 +162,7 @@ fn given_news_when_using_the_worktree_that_was_open_then_it_stays_in_the_line_un
     let all = ["shop / checkout", "shop / fix-login", "notes / main"].map(str::to_owned).to_vec();
     // The daemon still has it for the next window, should this one end now.
     assert_eq!(while_typing, (vec![], all));
-    assert_eq!(seen(&desk), [Some("ws_2".to_owned())]);
+    assert_eq!(seen(&desk), ["ws_2"]);
     assert_eq!(places(&desk), ["shop / checkout", "notes / main"]);
 }
 
@@ -198,7 +202,8 @@ fn given_list_when_marking_all_as_seen_then_the_daemon_forgets_all_of_it() {
 
     // Then
     assert!(all);
-    assert_eq!((none, seen(&desk), words(&desk)), (vec![], vec![None], None));
+    let told = "Codex asks for permission, The check has failed, Claude Code is done";
+    assert_eq!((none, seen(&desk), words(&desk)), (vec![], vec![told.to_owned()], None));
 }
 
 #[test]
@@ -275,12 +280,31 @@ fn given_daemon_that_does_not_hear_of_news_when_opening_a_worktree_then_that_is_
     desk.settle();
 
     // Then
-    assert_eq!(seen(&desk), [Some("ws_2".to_owned())]);
+    assert_eq!(seen(&desk), ["ws_2"]);
     assert_eq!(desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned()), None);
 }
 
-#[test]
-fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it_then_its_news_is_known() {
+fn from_a_notification(desk: &mut Desk) {
+    let shell = desk.shell();
+    let window = desk.window;
+    window
+        .update(&mut desk.cx, |_, window, cx| shell.update(cx, |shell, cx| shell.answer_news("ag_2", window, cx)))
+        .unwrap();
+    desk.settle();
+}
+
+fn from_the_list(desk: &mut Desk) {
+    desk.does(ShowNews);
+    desk.press("enter", "enter");
+    desk.settle();
+}
+
+#[rstest]
+#[case::from_a_notification(from_a_notification)]
+#[case::from_the_list(from_the_list)]
+fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it_then_only_its_own_news_is_known(
+    #[case] go: fn(&mut Desk),
+) {
     // Given
     let mut value = eventful();
     value["news"]["events"][0]["workspace"] = json!("ws_4");
@@ -289,19 +313,32 @@ fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it
     front(&mut desk);
 
     // When
-    let shell = desk.shell();
-    desk.window
-        .update(&mut desk.cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.answer_news("ag_2", window, cx));
-        })
-        .unwrap();
-    desk.settle();
+    go(&mut desk);
 
     // Then
     assert_eq!(
         (desk.selected(), places(&desk)),
         ("ws_3".to_owned(), vec!["shop / fix-login".into(), "notes / main".into()])
     );
+    // So that the next window does not tell it again.
+    assert_eq!(seen(&desk), ["Codex asks for permission"]);
+}
+
+#[test]
+fn given_worktree_that_was_opened_when_the_daemon_tells_only_then_what_was_before_then_it_hears_that_it_was_seen() {
+    // Given
+    let mut desk = desk(left(42), busy());
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+    let before = seen(&desk);
+
+    // When
+    desk.states.send(state(eventful())).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!((before, seen(&desk)), (vec![], vec!["ws_2".to_owned()]));
 }
 
 #[test]

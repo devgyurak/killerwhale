@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::absence::{Chronicle, Event, Now};
+use kw_core::absence::{Chronicle, Event, LookedAt, Now};
 use kw_core::id::WorkspaceId;
 use kw_core::project::Millis;
 use kw_core::pull_request::PullAnswer;
@@ -78,11 +78,15 @@ impl Chronicler {
         self.change(|chronicle| chronicle.follow(now))
     }
 
-    pub fn hear(&self, workspace: &WorkspaceId, answer: &PullAnswer, now: Millis) -> Noted {
-        self.change(|chronicle| chronicle.hear(workspace, answer, now))
+    pub fn knows_pull(&self, workspace: &WorkspaceId, branch: &str) -> bool {
+        self.inner().now.knows_pull(workspace, branch)
     }
 
-    pub fn see(&self, workspace: Option<&WorkspaceId>, at: Millis) -> Noted {
-        self.change(|chronicle| chronicle.see(workspace, at))
+    pub fn hear(&self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) -> Noted {
+        self.change(|chronicle| chronicle.hear(workspace, branch, answer, now))
+    }
+
+    pub fn see(&self, seen: LookedAt) -> Noted {
+        self.change(|chronicle| chronicle.see(seen))
     }
 }

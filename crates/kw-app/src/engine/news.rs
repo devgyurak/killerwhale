@@ -1,8 +1,8 @@
 //! What has happened while the user did not look.
 
-use kw_core::absence::Now;
-use kw_core::id::WorkspaceId;
-use kw_core::project::Millis;
+use kw_core::absence::{Event, LookedAt, Now};
+use kw_core::forge::Forge;
+use kw_core::project::Workspace;
 use kw_core::pull_request::PullAnswer;
 
 use super::Engine;
@@ -21,23 +21,30 @@ impl Engine {
         }
     }
 
-    pub(super) fn hear_of_pull(&self, workspace: &WorkspaceId, answer: &PullAnswer) {
-        let now = self.sessions.agents().now();
-        if self.chronicler.hear(workspace, answer, now).is_new {
-            self.changes.announce();
+    pub(super) fn pull_request(&self, workspace: &Workspace, forge: Option<&Forge>) -> Result<PullAnswer, Failure> {
+        let had_one = |branch: &str| self.chronicler.knows_pull(&workspace.id, branch);
+        let (branch, answer) = self.working_trees.pull_request(&workspace.path, forge, had_one)?;
+        // Without a branch, such as in the middle of a rebase, that says nothing about any pull request.
+        if let Some(branch) = branch {
+            let now = self.sessions.agents().now();
+            if self.chronicler.hear(&workspace.id, &branch, &answer, now).is_new {
+                self.changes.announce();
+            }
         }
+        Ok(answer)
     }
 
-    pub(super) fn see_news(
-        &self,
-        caller: &Caller,
-        workspace: Option<&WorkspaceId>,
-        until: Millis,
-    ) -> Result<(), Failure> {
+    pub(super) fn see_news(&self, caller: &Caller, seen: LookedAt) -> Result<(), Failure> {
         self.check_user(caller, "say what they have looked at")?;
         // Nobody has looked at what comes later.
-        let until = until.min(self.sessions.agents().now());
-        let noted = self.chronicler.see(workspace, until);
+        let now = self.sessions.agents().now();
+        let seen = match seen {
+            LookedAt::Worktree { workspace, until } => LookedAt::Worktree { workspace, until: until.min(now) },
+            LookedAt::These(events) => {
+                LookedAt::These(events.into_iter().map(|event| Event { at: event.at.min(now), ..event }).collect())
+            }
+        };
+        let noted = self.chronicler.see(seen);
         if noted.is_new {
             self.changes.announce();
         }

@@ -990,11 +990,11 @@ impl Shell {
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);
-        // Its terminal can be in another worktree than the one it works in.
-        self.store.update(cx, |store, _| store.look_at_news(&Subject::Agent(id.clone())));
         if let Some(session) = &agent.session {
             self.show_session(session, window, cx);
         }
+        // Its terminal can be in another worktree than the one it works in.
+        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
     }
 
     pub(crate) fn show_session(&mut self, session: &SessionId, window: &mut Window, cx: &mut Context<Self>) {

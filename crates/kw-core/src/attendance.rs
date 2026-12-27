@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use crate::absence::{Event, Presence, Sign, Subject};
+use crate::absence::{Event, LookedAt, Presence, Sign, Subject};
 use crate::id::WorkspaceId;
 use crate::project::Millis;
 
@@ -31,11 +31,10 @@ pub struct Attendance {
     /// Of the worktree that was in the window when the user came back. It stays until they open it by themselves. The daemon
     /// hears of it only then, so that it is still told when the window ends before.
     kept: Vec<Event>,
-    /// What they have looked at in another worktree than the one it belongs to.
+    /// What they have looked at without opening the worktree it belongs to.
     known: Vec<Event>,
-    /// What the daemon has been told of what they have looked at.
+    /// Until when they have looked at each worktree.
     seen: BTreeMap<WorkspaceId, Millis>,
-    all_seen: Millis,
 }
 
 impl Attendance {
@@ -71,7 +70,7 @@ impl Attendance {
     }
 
     fn is_unseen(&self, event: &Event) -> bool {
-        event.at > self.all_seen.max(self.seen.get(&event.workspace).copied().unwrap_or(0))
+        self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !self.known.contains(event)
     }
 
     /// The user does something with a worktree before them. Says whether the daemon has to hear of it.
@@ -103,17 +102,33 @@ impl Attendance {
         self.seen.insert(workspace.clone(), now);
     }
 
-    /// The user has gone to this one, wherever it is shown.
-    pub fn look_at(&mut self, subject: &Subject, events: &[Event]) {
-        self.known.retain(|event| events.contains(event) && event.subject != *subject);
-        self.known.extend(events.iter().filter(|event| event.subject == *subject).cloned());
+    /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
+    pub fn look_at(&mut self, subject: &Subject, events: &[Event]) -> Option<LookedAt> {
+        let is_it = |event: &&Event| event.subject == *subject && (self.is_unseen(event) || self.kept.contains(event));
+        self.know(events.iter().filter(is_it).cloned().collect())
     }
 
-    /// The user does not want to look at any of it.
-    pub fn see_all(&mut self, now: Millis) {
-        self.kept.clear();
-        self.all_seen = now;
+    /// The user does not want to look at any of what they are told. They do not know of anything else yet.
+    pub fn see_all(&mut self, events: &[Event]) -> Option<LookedAt> {
+        let all = self.news(events);
         self.home = None;
+        self.know(all)
+    }
+
+    fn know(&mut self, events: Vec<Event>) -> Option<LookedAt> {
+        self.kept.retain(|event| !events.contains(event));
+        self.known.extend(events.iter().cloned());
+        (!events.is_empty()).then_some(LookedAt::These(events))
+    }
+
+    /// What has happened in a worktree before it was opened, and was told only after that.
+    pub fn late(&self, events: &[Event]) -> Vec<LookedAt> {
+        let has_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
+        let is_late = |id: &WorkspaceId, until: Millis| {
+            events.iter().any(|event| event.workspace == *id && event.at <= until && !self.known.contains(event))
+        };
+        let late = self.seen.iter().filter(|(id, until)| !has_kept(id) && is_late(id, **until));
+        late.map(|(id, until)| LookedAt::Worktree { workspace: id.clone(), until: *until }).collect()
     }
 
     /// Not now. What was not looked at comes again the next time.
@@ -131,7 +146,7 @@ impl Attendance {
     /// The daemon may not have heard what was told last.
     pub fn doubt(&mut self) {
         self.seen.clear();
-        self.all_seen = 0;
+        self.known.clear();
     }
 
     /// Those about which GitHub has not told anything since the user is back.
@@ -146,8 +161,7 @@ impl Attendance {
     pub fn news(&self, events: &[Event]) -> Vec<Event> {
         let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
         let is_new = |event: &Event| (self.is_unseen(event) && is_told(event)) || self.kept.contains(event);
-        let mut news: Vec<_> =
-            events.iter().filter(|event| is_new(event) && !self.known.contains(event)).cloned().collect();
+        let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
     }
@@ -316,23 +330,25 @@ mod tests {
         let events = [event("ws_1", own.clone(), DONE, 10), check("ws_1", 12)];
 
         // When
-        user.look_at(&own, &events);
+        let told = user.look_at(&own, &events);
+        let again = user.look_at(&own, &events);
 
         // Then
+        assert_eq!((told, again), (Some(LookedAt::These(events[..1].to_vec())), None));
         assert_eq!(user.news(&events), events[1..]);
         assert_eq!(user.news(&[event("ws_1", own, DONE, 20)]).len(), 1);
     }
 
     #[rstest]
-    #[case::not_now(Attendance::put_off, 1)]
-    #[case::nothing_of_it(|user: &mut Attendance| user.see_all(31 * MINUTE), 0)]
+    #[case::not_now(|user: &mut Attendance, _: &[Event]| user.put_off(), 1)]
+    #[case::nothing_of_it(|user: &mut Attendance, events: &[Event]| drop(user.see_all(events)), 0)]
     fn given_news_when_the_user_does_not_want_it_then_it_comes_again_unless_all_was_seen(
-        #[case] answer: fn(&mut Attendance),
+        #[case] answer: fn(&mut Attendance, &[Event]),
         #[case] expected: usize,
     ) {
         // Given
         let (mut user, events) = (back(), [check("ws_1", 10)]);
-        answer(&mut user);
+        answer(&mut user, &events);
         let is_told = user.time_away().is_some();
 
         // When
@@ -341,5 +357,46 @@ mod tests {
 
         // Then
         assert_eq!((is_told, user.news(&events).len()), (false, expected));
+    }
+
+    #[test]
+    fn given_news_from_after_the_return_when_all_is_marked_as_seen_then_what_was_not_listed_comes_the_next_time() {
+        // Given
+        let (mut user, events) = (back(), [check("ws_1", 10), check("ws_2", 31)]);
+
+        // When
+        let told = user.see_all(&events);
+        user.note(Sign::Input, 50 * MINUTE);
+
+        // Then
+        assert_eq!(told, Some(LookedAt::These(events[..1].to_vec())));
+        assert_eq!(user.news(&events), events[1..]);
+    }
+
+    #[test]
+    fn given_worktree_that_was_opened_when_its_news_comes_only_then_then_the_daemon_hears_of_it() {
+        // Given
+        let mut user = back();
+        let own = WorkspaceId::new("ws_1");
+        user.open(&own, 31 * MINUTE);
+
+        // When
+        let (before, after) = (user.late(&[check("ws_1", 32), check("ws_2", 10)]), user.late(&[check("ws_1", 30)]));
+
+        // Then
+        assert_eq!((before, after), (vec![], vec![LookedAt::Worktree { workspace: own, until: 31 * MINUTE }]));
+    }
+
+    #[test]
+    fn given_news_that_waits_to_be_opened_when_looking_for_late_ones_then_the_daemon_keeps_it() {
+        // Given
+        let (mut user, events) = (back(), [check("ws_1", 10)]);
+        user.look(&WorkspaceId::new("ws_1"), &events, 30 * MINUTE);
+
+        // When
+        let late = user.late(&events);
+
+        // Then
+        assert_eq!(late, []);
     }
 }

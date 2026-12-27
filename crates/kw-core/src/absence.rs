@@ -13,6 +13,9 @@ use crate::project::{Millis, Workspace};
 use crate::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
 use crate::radar::Findings;
 
+/// How many things that were looked at are remembered. Only those that are still there can be told again.
+const MOST_KNOWN: usize = 1000;
+
 /// Without a key, a click, or scrolling for so long, nobody is there.
 pub const AWAY: Millis = 10 * 60_000;
 
@@ -105,8 +108,8 @@ pub enum PullNews {
     ChangesRequested,
     ChecksFailed,
     ChecksPassed,
-    /// So GitHub cannot be asked what has become of it.
-    BranchGone,
+    /// GitHub knows no open one of the branch any more, and none that ended with the commits that are here.
+    Over,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +171,7 @@ impl What {
                 PullNews::ChangesRequested => "Changes requested in the pull request",
                 PullNews::ChecksFailed => "Checks of the pull request have failed",
                 PullNews::ChecksPassed => "Checks of the pull request have passed",
-                PullNews::BranchGone => "Branch of the pull request is no longer on GitHub",
+                PullNews::Over => "Pull request is no longer open",
             }
             .into(),
         }
@@ -206,9 +209,10 @@ pub struct Event {
 }
 
 impl Event {
-    /// Is it about the same thing? The newer one says how that is now.
-    pub fn is_like(&self, other: &Self) -> bool {
-        (&self.workspace, &self.subject) == (&other.workspace, &other.subject)
+    /// Is it about the same thing? The newer one says how that is now. An agent stays the same in another worktree.
+    fn is_like(&self, other: &Self) -> bool {
+        let is_anywhere = matches!(self.subject, Subject::Agent(_) | Subject::Decision(_));
+        self.subject == other.subject && (is_anywhere || self.workspace == other.workspace)
     }
 
     /// Does something that has waited still do so?
@@ -219,6 +223,16 @@ impl Event {
             _ => true,
         }
     }
+}
+
+/// What the user has looked at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookedAt {
+    /// They have opened a worktree. What came later stays.
+    Worktree { workspace: WorkspaceId, until: Millis },
+    /// Only these, and nothing that they have not been told.
+    These(Vec<Event>),
 }
 
 /// Of an agent that the end of the daemon has cut off, nobody has taken the question.
@@ -233,9 +247,6 @@ struct PullMark {
     state: PullState,
     review: Option<Review>,
     checks: Option<bool>,
-    /// Its branch is not on GitHub any more.
-    #[serde(default)]
-    is_gone: bool,
 }
 
 impl PullMark {
@@ -245,7 +256,7 @@ impl PullMark {
             Checks::Passed => Some(true),
             Checks::None | Checks::Cancelled | Checks::Pending | Checks::Neutral => None,
         };
-        Self { number: pull.number, state: pull.state, review: pull.review, checks, is_gone: false }
+        Self { number: pull.number, state: pull.state, review: pull.review, checks }
     }
 
     fn is_open(self) -> bool {
@@ -281,6 +292,15 @@ impl PullMark {
     }
 }
 
+/// What is known about the branches of one worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Branches {
+    /// The one that GitHub was asked about the last time.
+    current: String,
+    /// None when there was no pull request.
+    pulls: BTreeMap<String, Option<PullMark>>,
+}
+
 /// What the daemon knows right now.
 #[derive(Debug, Clone, Copy)]
 pub struct Now<'a> {
@@ -296,6 +316,13 @@ impl Now<'_> {
         self.teams.workers.iter().find(|worker| Some(&worker.session) == agent.session.as_ref())
     }
 
+    /// Workers report to their coordinator, which tells the user when all of it is done.
+    fn is_for_another(&self, event: &Event) -> bool {
+        let Subject::Agent(id) = &event.subject else { return false };
+        let is_worker = || self.agents.iter().any(|agent| agent.id == *id && self.worker_of(agent).is_some());
+        matches!(event.what, What::Done(_)) && is_worker()
+    }
+
     fn agents(&self) -> impl Iterator<Item = Event> {
         self.agents.iter().filter_map(|agent| {
             // Nobody can go to one in another application from here.
@@ -306,8 +333,7 @@ impl Now<'_> {
                 Activity::NeedsYou(_) => What::Question(agent.kind),
                 Activity::Done(Outcome::Failed) => What::Failed(agent.kind),
                 // Also when it has ended since then: nobody may have been there to see it.
-                // Workers report to their coordinator, which tells the user when all of it is done.
-                Activity::Done(Outcome::Completed) if self.worker_of(agent).is_none() => What::Done(agent.kind),
+                Activity::Done(Outcome::Completed) => What::Done(agent.kind),
                 _ => return None,
             };
             // Not that of its terminal, which can be the worktree around the folder the agent works in.
@@ -354,8 +380,9 @@ pub struct Chronicle {
     /// Those that are known. When they began is not known any more after a restart of the daemon.
     #[serde(with = "pairs")]
     conflicts: BTreeSet<Pair>,
-    /// None when there was no pull request.
-    pulls: BTreeMap<WorkspaceId, Option<PullMark>>,
+    pulls: BTreeMap<WorkspaceId, Branches>,
+    /// What was looked at, the last one at the end.
+    known: Vec<Event>,
 }
 
 /// JSON has no keys of several parts.
@@ -387,13 +414,31 @@ impl Chronicle {
 
     /// Worktrees whose pull request can still change.
     pub fn open_pulls(&self) -> Vec<WorkspaceId> {
-        let is_open = |mark: &Option<PullMark>| mark.is_some_and(|m| m.is_open() && !m.is_gone);
-        self.pulls.iter().filter(|(_, mark)| is_open(mark)).map(|(id, _)| id.clone()).collect()
+        let is_open =
+            |id: &WorkspaceId, branches: &Branches| self.pull(id, &branches.current).is_some_and(PullMark::is_open);
+        self.pulls.iter().filter(|(id, branches)| is_open(id, branches)).map(|(id, _)| id.clone()).collect()
+    }
+
+    fn pull(&self, workspace: &WorkspaceId, branch: &str) -> Option<PullMark> {
+        *self.pulls.get(workspace)?.pulls.get(branch)?
+    }
+
+    /// Was there one the last time?
+    pub fn knows_pull(&self, workspace: &WorkspaceId, branch: &str) -> bool {
+        self.pull(workspace, branch).is_some()
     }
 
     fn put(&mut self, event: Event) {
-        if event.at <= self.seen.get(&event.workspace).map_or(self.began, |seen| *seen.max(&self.began)) {
+        // Two threads may have looked at almost the same time.
+        let is_told =
+            |old: &Event| old.is_like(&event) && (event.at < old.at || (event.at, event.what) == (old.at, old.what));
+        let is_known = |old: &Event| old.is_like(&event) && event.at <= old.at;
+        if event.at <= self.began || self.events.iter().any(is_told) || self.known.iter().any(is_known) {
             return;
+        }
+        if self.seen.get(&event.workspace).is_some_and(|seen| event.at <= *seen) {
+            // An agent can go to another worktree later, which has not been opened.
+            return self.know(event);
         }
         match self.events.iter_mut().find(|old| old.is_like(&event)) {
             Some(old) => *old = event,
@@ -401,25 +446,34 @@ impl Chronicle {
         }
     }
 
+    fn know(&mut self, event: Event) {
+        if self.known.iter().any(|known| known.is_like(&event) && event.at <= known.at) {
+            return;
+        }
+        self.known.retain(|known| !known.is_like(&event));
+        self.known.push(event);
+        self.known.drain(..self.known.len().saturating_sub(MOST_KNOWN));
+    }
+
     pub fn follow(&mut self, now: &Now<'_>) {
         let is_known = |id: &WorkspaceId| now.workspaces.iter().any(|workspace| workspace.id == *id);
         self.seen.retain(|id, _| is_known(id));
         self.pulls.retain(|id, _| is_known(id));
-        // An agent can go to another worktree. Nothing is done twice because of that.
-        let is_elsewhere =
-            |event: &Event| match &event.subject {
-                Subject::Agent(id) => now.agents.iter().find(|agent| agent.id == *id).is_some_and(|agent| {
-                    agent.workspace.as_ref().is_some_and(|workspace| *workspace != event.workspace)
-                }),
-                _ => false,
-            };
+        // An agent can go to another worktree, and one that has ended gets another when its own is removed.
+        for event in &mut self.events {
+            let Subject::Agent(id) = &event.subject else { continue };
+            let place = now.agents.iter().find(|agent| agent.id == *id).and_then(|agent| agent.workspace.clone());
+            event.workspace = place.unwrap_or_else(|| event.workspace.clone());
+        }
         self.events.retain(|event| {
             is_known(&event.workspace)
-                && !is_elsewhere(event)
                 && (event.what.group() != Group::Waits || event.still_waits(now.agents, &now.teams.decisions))
         });
         let events: Vec<_> = now.agents().chain(now.decisions()).chain(now.checks()).collect();
-        events.into_iter().filter(|event| is_known(&event.workspace)).for_each(|event| self.put(event));
+        for event in events.into_iter().filter(|event| is_known(&event.workspace)) {
+            // Also when its run is forgotten, after which nobody knows that it was a worker.
+            if now.is_for_another(&event) { self.know(event) } else { self.put(event) }
+        }
         self.follow_conflicts(now);
     }
 
@@ -455,54 +509,57 @@ impl Chronicle {
         }
     }
 
-    /// GitHub has answered.
-    pub fn hear(&mut self, workspace: &WorkspaceId, answer: &PullAnswer, now: Millis) {
+    /// GitHub has answered about a branch.
+    pub fn hear(&mut self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) {
         let mark = match answer {
             PullAnswer::Found(pull) => Some(PullMark::of(pull)),
-            PullAnswer::None => None,
-            PullAnswer::Unpublished => match self.pulls.get_mut(workspace) {
-                // GitHub was not asked, so it may be merged, and its branch deleted with that.
-                Some(Some(known)) => {
-                    let is_new = known.is_open() && !known.is_gone;
-                    known.is_gone = true;
-                    let (subject, what) = (Subject::Pull(known.number), What::Pull(PullNews::BranchGone));
-                    if is_new {
-                        self.put(Event { workspace: workspace.clone(), subject, what, at: now });
-                    }
-                    return;
-                }
-                _ => None,
-            },
+            PullAnswer::None | PullAnswer::Unpublished => None,
             PullAnswer::Elsewhere => return,
         };
+        let branches = self.pulls.entry(workspace.clone()).or_default();
+        branch.clone_into(&mut branches.current);
+        if *answer == PullAnswer::Unpublished {
+            // GitHub was not asked, so what is known stays.
+            branches.pulls.entry(branch.to_owned()).or_default();
+            return;
+        }
         // While checks run, the last result stays what the next one is compared with.
-        let before = self.pulls.get(workspace).copied();
+        let before = branches.pulls.get(branch).copied();
         let kept = mark.map(|mark| {
             let old = before.flatten().filter(|old| old.number == mark.number && mark.checks.is_none());
             PullMark { checks: mark.checks.or_else(|| old?.checks), ..mark }
         });
-        self.pulls.insert(workspace.clone(), kept);
-        // The first answer about a worktree tells nothing about what has changed.
-        let (Some(before), Some(mark)) = (before, kept) else { return };
-        if let Some(news) = mark.news(before) {
-            let subject = Subject::Pull(mark.number);
-            self.put(Event { workspace: workspace.clone(), subject, what: What::Pull(news), at: now });
+        branches.pulls.insert(branch.to_owned(), kept);
+        // The first answer about a branch tells nothing about what has changed.
+        let Some(before) = before else { return };
+        let news = match (kept, before) {
+            (Some(mark), before) => mark.news(before).map(|news| (mark.number, news)),
+            (None, Some(before)) if before.is_open() => Some((before.number, PullNews::Over)),
+            (None, _) => None,
+        };
+        if let Some((number, news)) = news {
+            let (subject, what) = (Subject::Pull(number), What::Pull(news));
+            self.put(Event { workspace: workspace.clone(), subject, what, at: now });
         }
     }
 
-    /// The user has looked at a worktree, or does not want to look at any of them.
-    pub fn see(&mut self, workspace: Option<&WorkspaceId>, at: Millis) {
-        match workspace {
-            Some(id) => {
-                let seen = self.seen.entry(id.clone()).or_default();
-                *seen = at.max(*seen);
+    pub fn see(&mut self, seen: LookedAt) {
+        let events = match seen {
+            LookedAt::Worktree { workspace, until } => {
+                let (over, rest) =
+                    self.events.drain(..).partition(|event| event.workspace == workspace && event.at <= until);
+                self.events = rest;
+                let seen = self.seen.entry(workspace).or_default();
+                *seen = until.max(*seen);
+                over
             }
-            None => {
-                self.began = at.max(self.began);
-                self.seen.values_mut().for_each(|seen| *seen = at.max(*seen));
+            LookedAt::These(events) => {
+                let is_among = |event: &Event| events.iter().any(|one| one.is_like(event) && event.at <= one.at);
+                self.events.retain(|event| !is_among(event));
+                events
             }
-        }
-        self.events.retain(|event| workspace.is_some_and(|id| event.workspace != *id) || event.at > at);
+        };
+        events.into_iter().for_each(|event| self.know(event));
     }
 }
 
@@ -703,6 +760,10 @@ mod tests {
         told(chronicle).into_iter().map(|(_, text)| text).collect()
     }
 
+    fn opened(workspace: &str, until: Millis) -> LookedAt {
+        LookedAt::Worktree { workspace: WorkspaceId::new(workspace), until }
+    }
+
     const DONE: Activity = Activity::Done(Outcome::Completed);
     const ASKS: Activity = Activity::NeedsYou(Need::Question);
 
@@ -761,7 +822,7 @@ mod tests {
         chronicle.follow(&scene.now());
 
         // When
-        chronicle.see(Some(&WorkspaceId::new("ws_1")), 30);
+        chronicle.see(opened("ws_1", 30));
         chronicle.follow(&scene.now());
         let after_a_look = told(&chronicle);
         scene.agents[0] = agent("a", "ws_1", ASKS, 40);
@@ -786,14 +847,14 @@ mod tests {
     }
 
     #[test]
-    fn given_everything_marked_as_seen_when_an_older_look_comes_later_then_nothing_comes_back() {
+    fn given_open_worktree_when_an_older_look_comes_later_then_nothing_comes_back() {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
-        chronicle.see(None, 30);
+        chronicle.see(opened("ws_1", 30));
 
         // When
-        chronicle.see(Some(&WorkspaceId::new("ws_1")), 15);
+        chronicle.see(opened("ws_1", 15));
         chronicle.follow(&scene.now());
 
         // Then
@@ -801,19 +862,80 @@ mod tests {
     }
 
     #[test]
-    fn given_everything_marked_as_seen_when_following_again_then_nothing_comes_back() {
+    fn given_news_when_the_user_has_seen_only_what_they_were_told_then_the_rest_stays() {
         // Given
         let mut chronicle = Chronicle::begin(10);
-        let cards = vec![card("ws_3", &json!("passed"), 25)];
-        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], cards, ..scene() };
+        let cards = vec![card("ws_1", &json!("passed"), 25)];
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], cards, ..scene() };
+        chronicle.follow(&scene.now());
+        let listed = chronicle.events();
+        // Not in their list yet, although it is older than what is there.
+        scene.cards.push(card("ws_2", &json!({"failed": 1}), 22));
         chronicle.follow(&scene.now());
 
         // When
-        chronicle.see(None, 30);
+        chronicle.see(LookedAt::These(listed));
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(told(&chronicle), [("ws_2".to_owned(), "The check has failed".to_owned())]);
+    }
+
+    #[rstest]
+    #[case::before_it_was_told(false)]
+    #[case::after_it_was_told(true)]
+    fn given_result_that_was_seen_when_its_agent_gets_another_worktree_then_it_is_told_no_more(#[case] was_told: bool) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
+        let rounds = [scene.now()];
+        rounds.iter().take(usize::from(was_told)).for_each(|now| chronicle.follow(now));
+        chronicle.see(opened("ws_1", 30));
+        chronicle.follow(&scene.now());
+
+        // When
+        scene.workspaces.remove(0);
+        scene.agents[0].workspace = Some(WorkspaceId::new("ws_2"));
         chronicle.follow(&scene.now());
 
         // Then
         assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[test]
+    fn given_worker_that_is_done_when_its_run_is_forgotten_then_it_is_no_news() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let worker = json!({
+            "id": "wo_1", "run": "ru_1", "task": "ta_1", "kind": "claude", "session": "ses_a", "workspace": "ws_1",
+            "own_terminal": true, "depth": 1, "state": "succeeded", "note": null, "outcome": null, "started_at": 1,
+            "ended_at": 20,
+        });
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
+        scene.teams.workers.push(serde_json::from_value(worker).unwrap());
+        chronicle.follow(&scene.now());
+
+        // When
+        scene.teams.workers.clear();
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[test]
+    fn given_news_when_somebody_who_has_looked_earlier_tells_later_then_the_newer_stays() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let earlier = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
+        let later = Scene { agents: vec![agent("a", "ws_1", ASKS, 30)], ..scene() };
+
+        // When
+        chronicle.follow(&later.now());
+        chronicle.put(earlier.now().agents().next().unwrap());
+
+        // Then
+        assert_eq!(texts(&chronicle), ["Claude Code asks you something"]);
     }
 
     #[rstest]
@@ -867,7 +989,7 @@ mod tests {
         let findings = vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)];
         let before = Scene { agents: vec![agent("a", "ws_3", DONE, 20)], findings, ..scene() };
         chronicle.follow(&before.now());
-        chronicle.hear(&WorkspaceId::new("ws_2"), &pull(PullState::Open, None, Checks::None), 30);
+        chronicle.hear(&WorkspaceId::new("ws_2"), "fix", &pull(PullState::Open, None, Checks::None), 30);
 
         // When
         let mut again: Chronicle = serde_json::from_str(&serde_json::to_string(&chronicle).unwrap()).unwrap();
@@ -890,7 +1012,7 @@ mod tests {
         let mut chronicle = Chronicle::begin(10);
         let mut scene = Scene { findings: vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)], ..scene() };
         chronicle.follow(&scene.now());
-        chronicle.see(None, 40);
+        chronicle.see(LookedAt::These(chronicle.events()));
 
         // When
         scene.findings = vec![findings(found, &[], 50)];
@@ -929,19 +1051,8 @@ mod tests {
         &["Checks of the pull request have failed"]
     )]
     #[case::review(&[pull(PullState::Open, Some(Review::Approved), Checks::Passed)], &["Pull request approved"])]
-    #[case::gone(&[PullAnswer::None], &[])]
-    #[case::branch_was_deleted(
-        &[PullAnswer::Unpublished, PullAnswer::Unpublished],
-        &["Branch of the pull request is no longer on GitHub"]
-    )]
-    #[case::merged_after_its_branch_was_deleted(
-        &[PullAnswer::Unpublished, pull(PullState::Merged, None, Checks::Passed)],
-        &["Pull request merged"]
-    )]
-    #[case::branch_was_deleted_after_it_was_merged(
-        &[pull(PullState::Merged, None, Checks::Passed), PullAnswer::Unpublished],
-        &["Pull request merged"]
-    )]
+    #[case::gone(&[PullAnswer::None, PullAnswer::None], &["Pull request is no longer open"])]
+    #[case::github_was_not_asked(&[PullAnswer::Unpublished, pull(PullState::Open, None, Checks::Passed)], &[])]
     #[case::opened_again(&[PullAnswer::None, pull(PullState::Open, None, Checks::None)], &["Pull request opened"])]
     fn given_pull_request_when_github_answers_again_then_only_a_change_is_told(
         #[case] answers: &[PullAnswer],
@@ -950,13 +1061,34 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let own = WorkspaceId::new("ws_1");
-        chronicle.hear(&own, &pull(PullState::Open, None, Checks::Passed), 20);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::Passed), 20);
 
         // When
-        answers.iter().for_each(|answer| chronicle.hear(&own, answer, 30));
+        answers.iter().for_each(|answer| chronicle.hear(&own, "fix", answer, 30));
 
         // Then
         assert_eq!(texts(&chronicle), expected);
+    }
+
+    #[test]
+    fn given_pull_request_when_the_worktree_goes_to_another_branch_and_back_then_only_what_has_changed_is_told() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let own = WorkspaceId::new("ws_1");
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 20);
+
+        // When
+        chronicle.hear(&own, "next", &PullAnswer::Unpublished, 30);
+        let on_the_other = (texts(&chronicle), chronicle.open_pulls());
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 40);
+        let back = (texts(&chronicle), chronicle.open_pulls());
+        chronicle.hear(&own, "next", &PullAnswer::None, 50);
+        chronicle.hear(&own, "fix", &pull(PullState::Merged, None, Checks::None), 60);
+
+        // Then
+        assert_eq!(on_the_other, (vec![], vec![]));
+        assert_eq!(back, (vec![], vec![own]));
+        assert_eq!(texts(&chronicle), ["Pull request merged"]);
     }
 
     #[test]

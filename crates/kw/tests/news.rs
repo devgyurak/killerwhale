@@ -5,6 +5,7 @@
 mod support;
 
 use kw_app::api::{Caller, Request};
+use kw_core::absence::LookedAt;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_ipc::{Client, Endpoint};
 use serde_json::Value;
@@ -32,17 +33,40 @@ tell UserPromptSubmit
 tell Stop
 "#;
 
+/// Goes on at once after it has done something, as when a message waits in its queue.
+const BUSY: &str = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell UserPromptSubmit
+tell Stop
+tell UserPromptSubmit
+echo ready
+read -r line
+"#;
+
+fn state(world: &World) -> Value {
+    serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap()
+}
+
 fn news(world: &World) -> Vec<Value> {
-    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
-    state["news"]["events"].as_array().unwrap().clone()
+    state(world)["news"]["events"].as_array().unwrap().clone()
+}
+
+/// Those of the user have no terminal here.
+fn agents(world: &World) -> Vec<Value> {
+    let state = state(world);
+    state["agents"].as_array().unwrap().iter().filter(|agent| !agent["session"].is_null()).cloned().collect()
 }
 
 /// The way the window goes, which has no command.
-fn see(world: &World, session: Option<&str>, workspace: &Value, until: u64) -> Result<(), String> {
+fn see(world: &World, session: Option<&str>, seen: LookedAt) -> Result<(), String> {
     let caller = Caller { session: session.map(SessionId::new), cwd: None };
     let mut client = Client::connect(&Endpoint::new(world.path("kw")), caller).unwrap();
-    let workspace = workspace.as_str().map(WorkspaceId::new);
-    client.request(&Request::SeeNews { workspace, until }).map(drop).map_err(|e| e.to_string())
+    client.request(&Request::SeeNews { seen }).map(drop).map_err(|e| e.to_string())
+}
+
+fn until(told: &Value) -> LookedAt {
+    let workspace = WorkspaceId::new(told["workspace"].as_str().unwrap());
+    LookedAt::Worktree { workspace, until: told["at"].as_u64().unwrap() }
 }
 
 fn with_finished_agent() -> (World, String) {
@@ -100,7 +124,7 @@ fn given_agent_that_is_done_when_the_user_has_looked_at_it_then_only_what_comes_
     let told = news(&world)[0].clone();
 
     // When
-    let seen = see(&world, None, &told["workspace"], told["at"].as_u64().unwrap());
+    let seen = see(&world, None, until(&told));
     let after = news(&world);
     world.kw("", &["terminal", "send", &terminal, "more", "--enter"]);
     world.until_shown(&terminal, "again");
@@ -111,12 +135,49 @@ fn given_agent_that_is_done_when_the_user_has_looked_at_it_then_only_what_comes_
 }
 
 #[test]
+fn given_agent_that_goes_on_at_once_when_its_first_turn_ends_then_that_is_told() {
+    // Given
+    let world = World::new();
+    world.tool("claude", BUSY);
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let terminal = world.id(WEB, &["agent", "start", "claude"]);
+    world.until_shown(&terminal, "ready");
+
+    // Then
+    assert_eq!(news(&world)[0]["what"], serde_json::json!({"done": "claude"}));
+}
+
+#[test]
+fn given_result_that_was_seen_when_its_worktree_is_removed_then_no_other_one_has_it_as_news() {
+    // Given
+    let world = World::new();
+    world.tool("claude", HASTY);
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until("it is told", || news(&world).len() == 1);
+    see(&world, None, until(&news(&world)[0])).unwrap();
+
+    // When
+    world.git("app", &["worktree", "remove", "--force", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let main = || agents(&world)[0]["workspace"] == state(&world)["workspaces"][0]["id"];
+    world.until("its agent is in the main one", main);
+
+    // Then
+    assert_eq!(news(&world), [""; 0]);
+}
+
+#[test]
 fn given_agent_when_it_says_that_all_was_seen_then_it_is_refused() {
     // Given
     let (world, terminal) = with_finished_agent();
 
     // When
-    let refused = see(&world, Some(&terminal), &Value::Null, u64::MAX);
+    let refused = see(&world, Some(&terminal), LookedAt::These(serde_json::from_value(news(&world).into()).unwrap()));
 
     // Then
     assert!(refused.unwrap_err().contains("only the user can say what they have looked at"));
