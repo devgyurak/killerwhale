@@ -1,0 +1,218 @@
+//! The key of automatic backups. It is never in a file of ours.
+
+use std::path::Path;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use kw_app::ports::Keychain;
+use kw_core::backup::{Key, Recipe, Secret};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+const SERVICE: &str = "killerwhale settings backup";
+
+#[derive(Serialize, Deserialize)]
+struct Written {
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+    salt: String,
+    key: Secret,
+}
+
+fn written(key: &Key) -> Result<Zeroizing<Vec<u8>>, String> {
+    let Recipe { memory_kib, passes, lanes, salt } = key.recipe;
+    let all = Written {
+        memory_kib,
+        passes,
+        lanes,
+        salt: STANDARD.encode(salt),
+        key: Secret::new(STANDARD.encode(key.bytes)),
+    };
+    serde_json::to_vec(&all).map(Zeroizing::new).map_err(|e| e.to_string())
+}
+
+fn read(bytes: &[u8]) -> Result<Key, String> {
+    let wrong = || "what the keychain has is no key of killerwhale".to_owned();
+    let all: Written = serde_json::from_slice(bytes).map_err(|_| wrong())?;
+    let salt = STANDARD.decode(&all.salt).ok().and_then(|salt| salt.try_into().ok()).ok_or_else(wrong)?;
+    let key = Zeroizing::new(STANDARD.decode(all.key.expose()).map_err(|_| wrong())?);
+    let recipe = Recipe { memory_kib: all.memory_kib, passes: all.passes, lanes: all.lanes, salt };
+    Ok(Key { recipe, bytes: key.as_slice().try_into().map_err(|_| wrong())? })
+}
+
+/// Which keychain is used. Tests must not touch the one of whoever runs them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Which {
+    None,
+    Usual,
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "keychains are files on macOS only"))]
+    File(std::path::PathBuf),
+}
+
+pub struct SystemKeychain {
+    which: Which,
+    /// One entry for each data folder.
+    account: String,
+}
+
+impl SystemKeychain {
+    /// `instead`: the file of another keychain, or `none`.
+    pub fn new(home: &Path, instead: Option<&str>) -> Self {
+        let which = match instead {
+            None => Which::Usual,
+            Some(path) if cfg!(target_os = "macos") && path.starts_with('/') => Which::File(path.into()),
+            Some(_) => Which::None,
+        };
+        Self { which, account: home.to_string_lossy().into_owned() }
+    }
+}
+
+impl Keychain for SystemKeychain {
+    fn keep(&self, key: &Key) -> Result<(), String> {
+        system::keep(&self.which, &self.account, &written(key)?)
+    }
+
+    fn key(&self) -> Result<Option<Key>, String> {
+        system::key(&self.which, &self.account)?.map(|bytes| read(&bytes)).transpose()
+    }
+
+    fn forget(&self) -> Result<(), String> {
+        system::forget(&self.which, &self.account)
+    }
+}
+
+const NONE: &str = "there is no keychain";
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::sync::{Mutex, PoisonError};
+
+    use security_framework::base::{Error, Result as Outcome};
+    use security_framework::os::macos::keychain::SecKeychain;
+    use security_framework::os::macos::passwords::find_generic_password;
+    use security_framework::passwords::delete_generic_password;
+    use zeroize::Zeroizing;
+
+    use super::{NONE, SERVICE, Which};
+
+    /// Of `errSecItemNotFound`.
+    const NOT_FOUND: i32 = -25300;
+    /// Whether the system may ask is a setting of the whole process.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn told(error: Error) -> String {
+        format!("the keychain says: {}", error.message().unwrap_or_else(|| error.code().to_string()))
+    }
+
+    fn keychain(which: &Which) -> Result<SecKeychain, String> {
+        match which {
+            Which::None => Err(NONE.into()),
+            Which::Usual => SecKeychain::default().map_err(told),
+            Which::File(path) => SecKeychain::open(path).map_err(told),
+        }
+    }
+
+    /// Without a dialog of the system: nobody may be there, and it would come again and again.
+    fn quietly<T>(run: impl FnOnce() -> Outcome<T>) -> Result<Option<T>, String> {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _quiet = SecKeychain::disable_user_interaction().map_err(told)?;
+        match run() {
+            Ok(found) => Ok(Some(found)),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(told(e)),
+        }
+    }
+
+    pub fn keep(which: &Which, account: &str, bytes: &[u8]) -> Result<(), String> {
+        let keychain = keychain(which)?;
+        // In its place, so that there is always one.
+        let Err(why) = quietly(|| keychain.set_generic_password(SERVICE, account, bytes)) else { return Ok(()) };
+        if key(which, account).is_ok() {
+            return Err(why);
+        }
+        // One of an older version may not be readable any more. A new entry takes its place.
+        forget(which, account)?;
+        quietly(|| keychain.add_generic_password(SERVICE, account, bytes)).map(drop)
+    }
+
+    pub fn key(which: &Which, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let all = [keychain(which)?];
+        let found = quietly(|| find_generic_password(Some(&all), SERVICE, account))?;
+        Ok(found.map(|(bytes, _)| Zeroizing::new(bytes.to_vec())))
+    }
+
+    pub fn forget(which: &Which, account: &str) -> Result<(), String> {
+        match which {
+            Which::None => Ok(()),
+            // Also one that we may not read.
+            Which::Usual => quietly(|| delete_generic_password(SERVICE, account)).map(drop),
+            Which::File(_) => {
+                let all = [keychain(which)?];
+                let found = quietly(|| find_generic_password(Some(&all), SERVICE, account))?;
+                found.into_iter().for_each(|(_, item)| item.delete());
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod system {
+    use std::collections::HashMap;
+
+    use secret_service::blocking::{Collection, SecretService};
+    use secret_service::{EncryptionType, Error};
+    use zeroize::Zeroizing;
+
+    use super::{NONE, SERVICE, Which};
+
+    fn told(error: Error) -> String {
+        match error {
+            Error::Locked => "the keychain is locked".into(),
+            Error::Unavailable => "no program for keychains runs, such as GNOME Keyring or KWallet".into(),
+            error => format!("the keychain says: {error}"),
+        }
+    }
+
+    fn with<T>(which: &Which, run: impl FnOnce(&Collection<'_>) -> Result<T, Error>) -> Result<T, String> {
+        if *which == Which::None {
+            return Err(NONE.into());
+        }
+        let service = SecretService::connect(EncryptionType::Dh).map_err(told)?;
+        let keychain = service.get_default_collection().map_err(told)?;
+        run(&keychain).map_err(told)
+    }
+
+    fn attributes(account: &str) -> HashMap<&str, &str> {
+        HashMap::from([("service", SERVICE), ("account", account)])
+    }
+
+    pub fn keep(which: &Which, account: &str, bytes: &[u8]) -> Result<(), String> {
+        with(which, |keychain| {
+            // The user has just asked for it, so the system may ask them.
+            if keychain.is_locked()? {
+                keychain.unlock()?;
+            }
+            keychain.create_item(SERVICE, attributes(account), bytes, true, "application/json").map(drop)
+        })
+    }
+
+    /// Without a dialog of the system: nobody may be there, and it would come again and again.
+    pub fn key(which: &Which, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        with(which, |keychain| {
+            if keychain.is_locked()? {
+                return Err(Error::Locked);
+            }
+            let found = keychain.search_items(attributes(account))?;
+            found.first().map(|item| item.get_secret().map(Zeroizing::new)).transpose()
+        })
+    }
+
+    pub fn forget(which: &Which, account: &str) -> Result<(), String> {
+        if *which == Which::None {
+            return Ok(());
+        }
+        with(which, |keychain| keychain.search_items(attributes(account))?.iter().try_for_each(|item| item.delete()))
+    }
+}

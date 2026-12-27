@@ -118,6 +118,7 @@ actions!(
         ShowHooks,
         ShowKeys,
         ShowSettings,
+        ShowBackups,
         OpenSettings,
         ToggleChanges,
         ReviewChanges,
@@ -180,6 +181,8 @@ struct Followed {
     wraps: bool,
     review: ReviewStyle,
     problems: Vec<String>,
+    /// Why the settings are not backed up, when that does not pass by itself.
+    backup: Option<String>,
 }
 
 /// Which panels have room beside the content. The others lie over it.
@@ -612,6 +615,7 @@ impl Shell {
             wraps: settings.edit.wraps,
             review: settings.review,
             problems: store.state.settings.problems.iter().chain(&self.keys.problems).cloned().collect(),
+            backup: store.state.backup.trouble.clone().filter(|_| store.state.backup.needs_user),
         };
         if now == self.followed {
             return;
@@ -629,6 +633,11 @@ impl Shell {
             && let Some(first) = now.problems.first()
         {
             self.trouble = Some(format!("{FILE}: {first}").into());
+        }
+        if before.backup != now.backup
+            && let Some(why) = now.backup
+        {
+            self.trouble = Some(format!("The settings are not backed up any more: {why}").into());
         }
     }
 
@@ -1795,6 +1804,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ShowSettings, window, cx| {
                 shell.show_settings(None, window, cx)
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowBackups, window, cx| shell.show_backups(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)

@@ -47,7 +47,7 @@ impl SettingsFile for Shared {
         Ok(self.text.lock().unwrap().clone())
     }
 
-    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
         if self.is_read_only {
             return Err("it is read-only".into());
         }
@@ -58,7 +58,7 @@ impl SettingsFile for Shared {
         if text.as_deref() != before {
             return Err("changed".into());
         }
-        *text = Some(new.to_owned());
+        *text = new.map(str::to_owned);
         Ok(())
     }
 }

@@ -298,6 +298,7 @@ kw merge-order                            # what to merge first
 kw check set "cargo test"                 # how this project is tested
 kw check run fix-login                    # runs it, whatever the agent says
 kw rewind                                 # the files before and after each turn of an agent
+kw settings backup                        # the settings, encrypted, to a git repository of yours
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 
@@ -323,12 +324,13 @@ The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for four things:
+By itself, killerwhale uses the network for four things, and for a fifth one when you turn it on:
 
 - the list of its own releases on GitHub, about once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
+- backups of your settings, encrypted with a password that only you know, to a git repository that you choose
 
 Pictures from the web in a Markdown file are loaded only when you click "Load" or turn them on in the settings.
 

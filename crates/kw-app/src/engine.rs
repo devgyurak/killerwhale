@@ -1,5 +1,6 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+mod backup;
 mod checks;
 mod comebacks;
 mod conflicts;
@@ -32,6 +33,7 @@ use crate::api::{
     WorkPlace,
 };
 use crate::awake::{Wakefulness, is_at_work};
+use crate::backup::Backups;
 use crate::changes::Changes;
 use crate::checks::Checks;
 use crate::comebacks::Comebacks;
@@ -76,6 +78,7 @@ pub struct Parts {
     pub teams: Teams,
     pub window: Arc<Window>,
     pub preferences: Preferences,
+    pub backups: Backups,
     pub hook_word: Word,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
@@ -102,6 +105,7 @@ pub struct Engine {
     teams: Teams,
     window: Arc<Window>,
     preferences: Preferences,
+    backups: Backups,
     hook_word: Word,
     awake: Wakefulness,
     files: Arc<dyn Files>,
@@ -175,6 +179,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -201,6 +206,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -369,6 +375,7 @@ impl Engine {
             checks: self.checks.cards(),
             plans: self.checks.plans(),
             settings: self.preferences.view(),
+            backup: self.backups.view(&self.preferences),
         }
     }
 
@@ -1255,6 +1262,13 @@ impl Engine {
                 self.change_settings(caller, &from, &to)?;
                 Reply::Settings(Box::new(self.preferences.view()))
             }
+            Request::BackUpSettings(_)
+            | Request::StopBackups { .. }
+            | Request::ListBackups { .. }
+            | Request::RestoreSettings { .. }
+            | Request::UndoRestore
+            | Request::AskReaders { .. }
+            | Request::ListOrigins => self.answer_backup(caller, request)?,
             Request::ListRuns => Reply::Runs(self.teams.runs()),
             Request::ShowRun { run } => {
                 Reply::RunDetails(Box::new(self.teams.details(&self.teams.run_of(caller.session.as_ref(), run)?)?))

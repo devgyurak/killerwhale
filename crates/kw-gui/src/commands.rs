@@ -181,6 +181,7 @@ pub const COMMANDS: &[Command] = commands! {
     App new_versions: "Tell about new versions of killerwhale", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App settings: "Settings\u{2026}", Everywhere ["cmd+,"] ["ctrl+,"] => shell::ShowSettings;
+    App backup: "Back up or restore the settings\u{2026}", Everywhere [] [] => shell::ShowBackups;
     App shortcuts: "Keyboard shortcuts\u{2026}", Everywhere [] [] => shell::ShowKeys;
     App settings_file: "Open the file with the settings", Everywhere [] [] => shell::OpenSettings;
     App restart_language_servers: "Restart language servers and linters", Everywhere [] [] => shell::RestartServers;

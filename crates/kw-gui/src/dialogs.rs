@@ -24,6 +24,7 @@ use kw_core::source_control::Discard;
 use kw_core::ui::{StartsWith, TerminalLook};
 
 use crate::assets::{icon, icon_of};
+use crate::backups::BackupsForm;
 use crate::changes::describe_discard;
 use crate::checks::CheckForm;
 use crate::commands::{COMMANDS, Command, Switches};
@@ -77,6 +78,7 @@ pub(crate) enum Modal {
     Turns(Box<TurnsForm>),
     Handover(Box<HandoverForm>),
     Settings(Box<SettingsForm>),
+    Backups(Box<BackupsForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -229,6 +231,7 @@ impl Modal {
             Self::Check(open) => !open.is_busy,
             Self::Turns(open) => open.is_ready(),
             Self::Handover(open) => open.is_ready(),
+            Self::Backups(open) => open.is_ready(),
             Self::Name { is_busy, .. } => !is_busy,
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
@@ -791,16 +794,20 @@ impl Shell {
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
             Some(Modal::Settings(_)) => self.accept_setting(window, cx),
+            Some(Modal::Backups(_)) => self.accept_backups(window, cx),
             Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
 
     /// Escape, or a click beside the dialog.
-    fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.modal {
             Some(Modal::Welcome(_)) => self.leave_welcome(cx),
             _ if self.is_in_setting(window, cx) => self.back_to_search(window, cx),
             _ => {
+                if self.leave_shelf(window, cx) {
+                    return;
+                }
                 self.keep_text(cx);
                 self.dismiss(window, cx);
             }
@@ -956,7 +963,11 @@ impl Shell {
     /// Tab goes to the next choice, and in dialogs without one to the next field. A text of several lines would take it.
     fn step_with_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // It has fields as well, so the choice is left to the arrows.
-        let has_fields = matches!(self.modal, Some(Modal::Handover(_)));
+        let has_fields = match &self.modal {
+            Some(Modal::Handover(_)) => true,
+            Some(Modal::Backups(open)) => open.has_fields(),
+            _ => false,
+        };
         if !has_fields && self.step_on(step, window, cx) {
             return;
         }
@@ -999,6 +1010,10 @@ impl Shell {
         }
         if matches!(self.modal, Some(Modal::Settings(_))) {
             self.step_settings(step, cx);
+            return true;
+        }
+        if matches!(self.modal, Some(Modal::Backups(_))) {
+            self.step_backups(step, cx);
             return true;
         }
         let hooks = self.count_hooks();
@@ -1075,6 +1090,7 @@ impl Shell {
             Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Hooks { chosen } => self.hooks_sheet(*chosen, high, cx),
             Modal::Settings(form) => self.settings_sheet(form, (high, theme::pixels(LEAST_LIST, cx)), window, cx),
+            Modal::Backups(form) => self.backups_sheet(form, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1142,6 +1158,7 @@ impl Shell {
             .w(dp(match modal {
                 Modal::Welcome(_) => 700.0,
                 Modal::Settings(_) => settings::WIDE,
+                Modal::Backups(_) => 600.0,
                 _ => 520.0,
             }))
             .max_w(window.viewport_size().width - theme::pixels(24.0, cx))

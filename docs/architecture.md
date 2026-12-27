@@ -33,6 +33,7 @@ Begin with this page, then read the one about what you change. Each begins with 
 | [Window](design/window.md) | Layout, settings, shortcuts, sidebar, dialogs, and measurements |
 | [Terminals in the window](design/window-terminals.md) | Drawing, input methods, keys, search, and links |
 | [Files, editor, and review](design/editor.md) | Files, language servers, unsaved text, and notes about changes |
+| [Backup of the settings](design/backup.md) | Encrypted copies in a git repository |
 | [Computer use](design/computer-use.md) | Reading and operating other applications |
 | [Packages](design/packages.md) | What users get, and how releases are made |
 | [Open decisions](decisions.md) | What was chosen while building, and why |
@@ -64,6 +65,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
 | `kw-desktop` | adapter | Reads and operates the windows of other applications, in a program of its own |
 | `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
+| `kw-vault` | adapter | Encrypts the settings with a password, and keeps the key of automatic backups in the keychain of the system |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
 | `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
