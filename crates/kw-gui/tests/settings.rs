@@ -7,9 +7,10 @@ mod support;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{Mutex, mpsc};
 
 use gpui::MouseButton;
-use kw_app::api::{Reply, Request};
+use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::settings::Settings;
@@ -593,16 +594,22 @@ fn given_small_window_with_large_text_when_opening_the_screen_then_the_chosen_ro
     assert_eq!(settings(&desk).terminal.larger, 1);
 }
 
-/// The tags of what the system was told, instead of the real one.
-fn listen(desk: &mut Desk) -> Rc<RefCell<Vec<String>>> {
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let ear = heard.clone();
-    let tell = move |notice: Notice, _: &mut gpui::App| {
-        if let Notice::Show(notification) = notice {
-            ear.borrow_mut().push(notification.tag.to_string());
-        }
+type Tags = Rc<RefCell<Vec<String>>>;
+
+/// The tags of what the system was told, and of what was taken back, instead of the real one.
+fn listen_to_all(desk: &mut Desk) -> [Tags; 2] {
+    let all: [Tags; 2] = Default::default();
+    let [shown, gone] = all.clone();
+    let tell = move |notice: Notice, _: &mut gpui::App| match notice {
+        Notice::Show(notification) => shown.borrow_mut().push(notification.tag.to_string()),
+        Notice::TakeBack(tag) => gone.borrow_mut().push(tag.to_string()),
     };
     desk.cx.update(|cx| cx.set_global(Herald(Rc::new(tell))));
+    all
+}
+
+fn listen(desk: &mut Desk) -> Tags {
+    let [heard, _] = listen_to_all(desk);
     heard
 }
 
@@ -617,6 +624,13 @@ fn asks_for_a_decision(value: &mut Value) {
         "id": "dec_1", "run": "run_1", "task": "task_1", "question": "Which?", "options": [], "answer": null,
         "asked_at": kw_gui::store::now(), "answered_at": null,
     }]});
+}
+
+/// The first agent waits for all of this since then.
+fn waits_for(value: &mut Value, open: Value) {
+    let shown = open[0][0].clone();
+    comes_to(value, json!({"needs_you": shown}));
+    value["agents"][0]["status"]["open"] = open;
 }
 
 /// Settings in which this kind of notifications is the only one that is on, or the only one that is off.
@@ -674,4 +688,112 @@ fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_i
 
     // Then
     assert_eq!(heard.borrow().len(), 0);
+}
+
+#[test]
+fn given_open_permission_when_the_agent_also_asks_something_then_both_are_told_and_each_goes_when_it_is_answered() {
+    // Given
+    let before = busy();
+    let [mut permission, mut both, mut question] = [before.clone(), before.clone(), before.clone()];
+    waits_for(&mut permission, json!([["permission", 3]]));
+    waits_for(&mut both, json!([["permission", 3], ["question", 4]]));
+    waits_for(&mut question, json!([["question", 4]]));
+    let settings = Settings::default();
+    let mut desk = desk(selected("ws_2"), chosen(settings.clone(), before));
+    let [heard, gone] = listen_to_all(&mut desk);
+
+    // When
+    desk.learns(chosen(settings.clone(), permission));
+    desk.pass(2_000);
+    desk.learns(chosen(settings.clone(), both));
+    desk.pass(2_000);
+    desk.learns(chosen(settings, question));
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(*heard.borrow(), ["ag_1", "ag_1?"]);
+    assert_eq!(*gone.borrow(), ["ag_1"]);
+}
+
+#[test]
+fn given_only_questions_are_told_when_one_comes_while_a_permission_is_open_then_it_is_told() {
+    // Given
+    let settings = only("question", true);
+    let mut permission = busy();
+    waits_for(&mut permission, json!([["permission", 3]]));
+    let mut both = permission.clone();
+    waits_for(&mut both, json!([["permission", 3], ["question", 4]]));
+    let mut desk = desk(selected("ws_2"), chosen(settings.clone(), permission));
+    let heard = listen(&mut desk);
+
+    // When
+    desk.learns(chosen(settings, both));
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(*heard.borrow(), ["ag_1?"]);
+}
+
+/// The answer to a change of the settings is a failure, and comes when this is let go.
+fn refuses_when_let_go(desk: &Desk) -> mpsc::Sender<()> {
+    let (go, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    desk.answers(move |request| {
+        matches!(request, Request::ChangeSettings { .. }).then(|| {
+            // It ends with the test at the latest.
+            let _ = wait.lock().unwrap().recv();
+            Err(Failure::new(FailureKind::Unavailable, "the file is read-only"))
+        })
+    });
+    go
+}
+
+#[rstest]
+#[case::before_it_is_time(0)]
+#[case::after_it_was_time(2_000)]
+fn given_kind_that_cannot_be_turned_off_when_the_daemon_says_so_then_what_has_happened_is_told(#[case] passes: u64) {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), before));
+    let heard = listen(&mut desk);
+    desk.learns(chosen(Settings::default(), later));
+    let go = refuses_when_let_go(&desk);
+    let off = only("done", false).notifications;
+    desk.store.update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.notifications = off, cx));
+    desk.pass(passes);
+    let early = heard.borrow().len();
+
+    // When
+    go.send(()).unwrap();
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((early, heard.borrow().len()), (0, 1));
+}
+
+#[test]
+fn given_background_over_a_theme_when_choosing_the_same_theme_again_then_the_background_goes() {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("Material"), "background = 102030\n").unwrap();
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Material".into()));
+    let mut desk = desk(selected("ws_2"), chosen(before, busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.theme");
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write("Material");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    let terminal = settings(&desk).terminal;
+    assert_eq!((terminal.background, terminal.theme.as_deref()), (None, Some("Material")));
 }

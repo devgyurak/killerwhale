@@ -257,7 +257,7 @@ impl Drop for Permit<'_> {
 }
 
 #[test]
-fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_until_enter_was_pressed() {
+fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_until_each_part_was_typed() {
     // Given
     let s = setup("claude", Some("SessionStart"));
     let seen = Mutex::new(Vec::new());
@@ -269,7 +269,7 @@ fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_u
     // Then
     assert!(sent.is_ok());
     let submitted = format!("{TYPED}\r");
-    assert_eq!(seen.lock().unwrap()[..2], [String::new(), submitted]);
+    assert_eq!(seen.lock().unwrap()[..2], [TYPED.to_owned(), submitted]);
 }
 
 /// The new program may be anything, also a shell.

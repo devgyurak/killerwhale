@@ -156,7 +156,7 @@ impl Prompts {
     }
 
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
-    /// is held until Enter was pressed, so that nobody can say no between the last look and the key.
+    /// is held while the text is typed and while Enter is pressed, so that nobody can say no between a look and what follows.
     pub fn send_while<W>(
         &self,
         sessions: &Arc<Sessions>,
@@ -168,15 +168,15 @@ impl Prompts {
         let not_typed = |failure| Unsent { failure, typed: false };
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
-        if wanted().is_none() {
-            return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED)));
-        }
         let untouched = input.typing_count() + 1;
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
         // A queue that is full means that the program does not read, so there is no waiting for it.
+        let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
         input.write_whole(&bytes).map_err(not_typed)?;
+        // Not while the program takes it in: a "no" has to be heard meanwhile.
+        drop(permit);
         sessions.wait(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
         let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));

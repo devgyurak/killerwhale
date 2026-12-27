@@ -64,7 +64,7 @@ pub struct Store {
     /// What the user has chosen, also what the daemon has not heard yet.
     pub settings: Settings,
     /// The settings the daemon has told, or taken from us.
-    settled: Settings,
+    pub(crate) settled: Settings,
     settings_revision: u64,
     /// The change of settings that the daemon has not answered yet, from and to.
     sent_settings: Option<(Settings, Settings)>,
@@ -469,8 +469,8 @@ impl Store {
                 Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
                 None => view.settings.with_changes(&self.settled, &self.settings),
             };
-            self.drop_unwanted_news();
             self.settled = view.settings.clone();
+            self.drop_unwanted_news();
             self.state.settings = view;
         }
     }
@@ -491,7 +491,6 @@ impl Store {
             return;
         }
         change(&mut self.settings);
-        self.drop_unwanted_news();
         cx.notify();
         self.send_settings(cx);
     }
@@ -528,6 +527,7 @@ impl Store {
                         store.send_settings(cx);
                     }
                 }
+                store.tell_held(cx);
                 cx.notify();
             });
         })

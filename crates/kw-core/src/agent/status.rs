@@ -107,15 +107,9 @@ impl Call {
 struct Asked {
     #[serde(flatten)]
     call: Call,
-    #[serde(default = "Asked::usual")]
-    need: Need,
-}
-
-impl Asked {
-    /// An older version did not keep it.
-    fn usual() -> Need {
-        Need::Permission
-    }
+    /// None: an older version did not keep it. Then it is what the agent shows.
+    #[serde(default)]
+    need: Option<Need>,
 }
 
 /// More open questions than anybody has. A report that never ends must not fill the memory.
@@ -166,6 +160,9 @@ pub struct Status {
     /// Open questions the hooks have told about. Others may work on, or ask as well, while one is open.
     #[serde(default)]
     asked: Vec<Asked>,
+    /// Since when one of each kind is open, also while the activity shows only one of them.
+    #[serde(default)]
+    open: Vec<(Need, Millis)>,
     /// Tools that may need a permission and are not done.
     #[serde(default)]
     requested: Vec<Call>,
@@ -187,6 +184,7 @@ impl Status {
             escaped: None,
             hooked: false,
             asked: Vec::new(),
+            open: Vec::new(),
             requested: Vec::new(),
         }
     }
@@ -204,6 +202,7 @@ impl Status {
         self.activity = activity;
         if !matches!(activity, Activity::NeedsYou(_)) {
             self.asked.clear();
+            self.open.clear();
             if activity != Activity::Working {
                 (self.background, self.pending) = (false, None);
             }
@@ -240,18 +239,32 @@ impl Status {
 
     fn note(&mut self, call: &Call, need: Need) {
         if let Some(known) = self.asked.iter_mut().find(|asked| asked.call.is_same(call)) {
-            known.need = need;
+            // A report that names nothing can be about anything, and must not hide that work waits.
+            if known.need != Some(Need::Permission) || *call != Call::default() {
+                known.need = Some(need);
+            }
         } else if self.asked.len() < MAX_ASKED {
-            self.asked.push(Asked { call: call.clone(), need });
+            self.asked.push(Asked { call: call.clone(), need: Some(need) });
         }
     }
 
     /// Of several that are open, a permission is shown: work waits for it. A question that comes later must not hide it.
     fn show_need(&mut self, now: Millis) {
-        let has = |need| self.asked.iter().any(|asked| asked.need == need);
-        let need = [Need::Permission, Need::Question].into_iter().find(|need| has(*need));
-        if let (Activity::NeedsYou(_), Some(need)) = (self.activity, need) {
-            self.enter(Activity::NeedsYou(need), now);
+        let has = |need| self.asked.iter().any(|asked| asked.need == Some(need));
+        let open: Vec<_> = [Need::Permission, Need::Question].into_iter().filter(|need| has(*need)).collect();
+        let since = |need| self.open.iter().find(|(known, _)| *known == need).map_or(now, |(_, since)| *since);
+        self.open = open.iter().map(|need| (*need, since(*need))).collect();
+        if let (Activity::NeedsYou(_), Some(need)) = (self.activity, open.first()) {
+            self.enter(Activity::NeedsYou(*need), now);
+        }
+    }
+
+    /// Everything the user has to answer, and since when each kind of it is open.
+    pub fn needs(&self) -> Vec<(Need, Millis)> {
+        match self.activity {
+            Activity::NeedsYou(need) if self.open.is_empty() => vec![(need, self.since)],
+            Activity::NeedsYou(_) => self.open.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -262,7 +275,10 @@ impl Status {
 
     /// Takes in a report. True when something visible changed.
     pub fn apply_call(&mut self, signal: Signal, call: &Call, source: Source, now: Millis) -> bool {
-        let before = (self.activity, self.background, self.seen);
+        if let Activity::NeedsYou(need) = self.activity {
+            self.asked.iter_mut().for_each(|asked| asked.need = asked.need.or(Some(need)));
+        }
+        let before = (self.activity, self.background, self.seen, self.open.clone());
         if signal == Signal::Withdrawn {
             // What somebody else has told still stands.
             if self.source == source {
@@ -271,7 +287,7 @@ impl Status {
                     self.enter(Activity::Unknown, now);
                 }
             }
-            return before != (self.activity, self.background, self.seen);
+            return before != (self.activity, self.background, self.seen, self.open.clone());
         }
         let was_resting = self.title_rested.is_some();
         self.hooked |= source == Source::Hook;
@@ -387,7 +403,7 @@ impl Status {
                 if !self.asked.is_empty() {
                     // Another one still asks. The turn ends once it has its answer and is done, too.
                     self.show_need(now);
-                    return before != (self.activity, self.background, self.seen);
+                    return before != (self.activity, self.background, self.seen, self.open.clone());
                 }
                 if asked > 0 {
                     self.enter(Activity::Working, now);
@@ -401,7 +417,7 @@ impl Status {
             Signal::Withdrawn | Signal::Ended => {}
         }
         self.show_need(now);
-        before != (self.activity, self.background, self.seen)
+        before != (self.activity, self.background, self.seen, self.open.clone())
     }
 
     /// The user has written a prompt, which they cannot while a dialog is open.
@@ -860,17 +876,57 @@ mod tests {
     }
 
     #[test]
-    fn given_question_kept_by_an_older_version_when_reading_it_then_it_is_still_open() {
+    fn given_permission_that_is_open_when_a_question_follows_then_both_are_told_with_their_own_times() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
         status.apply_call(PERMISSION, &call("", "1", "x"), Source::Hook, 3);
-        let mut kept = serde_json::to_value(&status).unwrap();
+        let first = status.needs();
 
         // When
-        kept["asked"][0].as_object_mut().unwrap().remove("need");
+        status.apply_call(QUESTION, &call("", "2", "y"), Source::Hook, 4);
+        status.apply_call(QUESTION, &call("", "3", "z"), Source::Hook, 5);
+        let both = status.needs();
+        status.apply_call(Signal::Working, &call("", "2", "y"), Source::Hook, 6);
+        status.apply_call(Signal::Working, &call("", "3", "z"), Source::Hook, 7);
 
         // Then
-        assert_eq!(serde_json::from_value::<Status>(kept).unwrap(), status);
+        assert_eq!(first, [(Need::Permission, 3)]);
+        assert_eq!(both, [(Need::Permission, 3), (Need::Question, 4)]);
+        assert_eq!(status.needs(), [(Need::Permission, 3)]);
+    }
+
+    #[rstest]
+    #[case::permission(Need::Permission)]
+    #[case::question(Need::Question)]
+    fn given_need_kept_by_an_older_version_when_something_else_is_reported_then_it_is_still_the_same(
+        #[case] need: Need,
+    ) {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(Signal::NeedsYou(need), &call("", "1", "x"), Source::Hook, 3);
+        let mut kept = serde_json::to_value(&status).unwrap();
+        kept.as_object_mut().unwrap().remove("open");
+        kept["asked"][0].as_object_mut().unwrap().remove("need");
+        let mut old: Status = serde_json::from_value(kept).unwrap();
+
+        // When
+        old.apply_call(Signal::Working, &call("", "2", "y"), Source::Hook, 4);
+
+        // Then
+        assert_eq!((old.activity, old.since), (Activity::NeedsYou(need), 3));
+    }
+
+    #[test]
+    fn given_open_permission_when_a_question_without_a_name_is_reported_then_the_permission_is_still_shown() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &call("", "1", "x"), Source::Hook, 3);
+
+        // When
+        status.apply(QUESTION, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.activity, Activity::NeedsYou(Need::Permission));
     }
 
     #[test]

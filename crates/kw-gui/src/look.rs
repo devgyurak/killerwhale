@@ -308,7 +308,8 @@ impl Shell {
     }
 
     fn wear_theme(&mut self, theme: Option<String>, cx: &mut Context<Self>) {
-        if self.look.theme == theme {
+        // Choosing the same theme again still brings its own ground back.
+        if self.look.theme == theme && (theme.is_none() || self.look.background.is_none()) {
             return;
         }
         self.change_look(
@@ -334,7 +335,10 @@ impl Shell {
         // Until they are read nothing can be next.
         let Some(all) = form.and_then(|form| form.themes.as_ref()) else { return };
         let next = beside(self.look.theme.as_ref(), step, all);
-        self.wear_theme(next, cx);
+        // An arrow that leads nowhere chooses nothing.
+        if next != self.look.theme {
+            self.wear_theme(next, cx);
+        }
     }
 
     fn step(&self, id: &'static str, sign: &'static str, cx: &Context<Self>) -> Stateful<Div> {
