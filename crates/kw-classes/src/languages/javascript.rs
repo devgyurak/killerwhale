@@ -18,6 +18,8 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
     let statements = children(root);
     let mut file = File { at, classes: HashSet::new() };
+    let whole = whole(reader, &statements);
+    let given = |reader: &Reader<'_>, node| given(reader, node)?.with(whole.as_ref());
     for call in statements.iter().filter_map(|node| given(reader, *node)) {
         file.classes.extend(call.owner());
     }
@@ -51,7 +53,53 @@ enum Given<'t> {
     Property(Path, String),
 }
 
+/// The function or class that a file gives as `module.exports`. None when it is something else, or not always the same.
+fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
+    let mut found = Vec::new();
+    for statement in statements {
+        let assigned = children(*statement).into_iter().filter_map(|node| {
+            let own = node.child_by_field_name("name").filter(|_| node.kind() == "variable_declarator");
+            let (targets, value) = chain(reader, own.map_or(Some(node), |_| node.child_by_field_name("value"))?);
+            Some((own.map(|name| reader.owned(name)), targets, value))
+        });
+        for (own, targets, value) in assigned {
+            let exported: Vec<_> = targets.iter().filter_map(|target| exported_name(target)).collect();
+            if !exported.iter().any(|name| name == WHOLE) {
+                continue;
+            }
+            found.push(match own {
+                Some(own) => Some(vec![own]),
+                None if is_function(&value) || value.kind() == "class" => Some(vec![called(reader, &exported, value)]),
+                None => names(reader, value),
+            });
+        }
+    }
+    let first = found.first().cloned()??;
+    found.iter().all(|path| path.as_ref() == Some(&first)).then_some(first)
+}
+
+/// What a value without a name is called: by the name it is exported by, or by its own.
+fn called(reader: &Reader<'_>, exported: &[String], value: Node<'_>) -> String {
+    let called = exported.iter().find(|name| *name != WHOLE).cloned();
+    called.or_else(|| reader.field(value, "name")).unwrap_or_else(|| "default".to_owned())
+}
+
 impl Given<'_> {
+    /// `module.exports.prototype` is that of what the file gives as a whole. None when nobody knows what that is.
+    fn with(self, whole: Option<&Path>) -> Option<Self> {
+        let named = |path: Path| match path.split_first() {
+            Some((first, rest)) if first == WHOLE => Some([whole?, rest].concat()),
+            _ => Some(path),
+        };
+        Some(match self {
+            Self::Value(targets, value) => Self::Value(targets.into_iter().filter_map(named).collect(), value),
+            Self::Above(own, above) => Self::Above(named(own)?, named(above)?),
+            Self::Mixed(own, from) => Self::Mixed(named(own)?, from),
+            Self::Whole(from) => Self::Whole(from),
+            Self::Property(own, name) => Self::Property(named(own)?, name),
+        })
+    }
+
     /// The function that this makes a class.
     fn owner(&self) -> Vec<Path> {
         let of = |path: &Path| {
@@ -99,6 +147,14 @@ fn own_name(path: &[String]) -> (&[String], bool) {
     }
 }
 
+/// The same as one path that says how something is used, and not that it is exported. `module.exports` itself is `WHOLE`.
+fn used(path: &[String]) -> Path {
+    match own_name(path) {
+        (own, true) if own.first().is_none_or(|name| name == "prototype") => [&[WHOLE.to_owned()][..], own].concat(),
+        (own, _) => own.to_vec(),
+    }
+}
+
 /// What stands left of each `=`, and the value.
 fn chain<'t>(reader: &Reader<'_>, mut value: Node<'t>) -> (Vec<Path>, Node<'t>) {
     let mut targets = Vec::new();
@@ -117,21 +173,13 @@ fn given<'t>(reader: &Reader<'_>, statement: Node<'t>) -> Option<Given<'t>> {
     let node = children(node).into_iter().find(|node| node.kind() != "comment")?;
     if node.kind() == "assignment_expression" {
         let (targets, value) = chain(reader, node);
-        // Only how a name is used counts below, not that it is exported.
-        let plain = |path: Path| {
-            let (own, is_exported) = own_name(&path);
-            if own.iter().any(|name| name == "prototype") && is_exported { own.to_vec() } else { path }
-        };
+        let plain = |path: Path| if path.iter().any(|name| name == "prototype") { used(&path) } else { path };
         return Some(Given::Value(targets.into_iter().map(plain).collect(), value));
     }
     let called = Some(node).filter(|node| node.kind() == "call_expression")?;
     let function = names(reader, called.child_by_field_name("function")?)?;
     let arguments: Vec<_> = children(called.child_by_field_name("arguments")?);
-    let named = |at: usize| {
-        let path = names(reader, *arguments.get(at)?)?;
-        let own = own_name(&path).0.to_vec();
-        Some(own).filter(|own| !own.is_empty())
-    };
+    let named = |at: usize| Some(used(&names(reader, *arguments.get(at)?)?));
     let is_prototype = |path: &Path| path.last().is_some_and(|name| name == "prototype");
     let words: Vec<_> = function.iter().map(String::as_str).collect();
     match words[..] {
@@ -642,8 +690,7 @@ impl File {
             return;
         }
         // Its own name, or the one it is exported by.
-        let called = others.iter().find(|name| *name != WHOLE).cloned();
-        let called = called.or_else(|| reader.field(value, "name")).unwrap_or_else(|| "default".to_owned());
+        let called = called(reader, &others, value);
         match value.kind() {
             "class" => class(reader, &self.at, span, value, called.clone()),
             "object" if first == WHOLE => {

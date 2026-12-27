@@ -21,7 +21,8 @@ fn map(files: Files<'_>) -> ClassMap {
     for (path, text) in files.iter().filter(|(path, _)| Projects::is_manifest(path)) {
         projects.add(path, text);
     }
-    let parsed: Vec<_> = files.iter().filter_map(|(path, text)| read(path, text.as_bytes())).collect();
+    let sources = files.iter().filter(|(path, _)| !Projects::is_manifest(path));
+    let parsed: Vec<_> = sources.filter_map(|(path, text)| read(path, text.as_bytes())).collect();
     link(&parsed.iter().collect::<Vec<_>>(), &projects)
 }
 
@@ -159,6 +160,18 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
 #[case::name_only_in_javascript(
     &[("order.js", "export class Order {}"), ("order.d.ts", "export {};"), ("cart.ts", "import { Order } from './order';\nclass Cart { order: Order }")],
     &["cart/Cart Holds order/Order"]
+)]
+#[case::name_that_types_pass_on_beside_a_bundle(
+    &[("src/index.js", "class Order {}\nexport { Order };"), ("src/index.ts", "export { Order } from './order';"), ("src/order.ts", ORDER_TS), ("cart.ts", "import { Order } from './src';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds src/order/Order"]
+)]
+#[case::name_that_types_have_from_elsewhere_beside_a_bundle(
+    &[("index.js", "class Order {}\nexport { Order };"), ("index.d.ts", "export { Order } from 'orm';"), ("cart.ts", "import { Order } from './index';\nclass Cart { order: Order }")],
+    &[]
+)]
+#[case::name_that_javascript_keeps_from_its_types(
+    &[("order.js", "class Event {}\nexport class Cart {}"), ("order.d.ts", "export declare class Cart { last: Event }")],
+    &[]
 )]
 #[case::javascript_that_typescript_requires(
     &[("order.js", "module.exports = class Order {};"), ("cart.ts", "import Order = require('./order');\nclass Cart { order: Order }")],
@@ -534,6 +547,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::sources_that_the_manifest_makes_up(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Sources\", sources: shared), .target(name: \"B\"), .target(name: \"C\", dependencies: [\"B\"])])"), ("Sources/A/Data.swift", "class Data {}\nclass Cart { let data: Data }"), ("Sources/B/Bag.swift", "class Bag { let data: Data }")],
     &["Cart Holds Data"]
+)]
+#[case::sources_with_something_added(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Src\", sources: [\"A\"] + more), .target(name: \"B\", path: \"Lib\")])"), ("Src/A/Data.swift", "class Data {}"), ("Src/M/Bag.swift", "class Bag { let data: Data }")],
+    &["Bag Holds Data"]
 )]
 #[case::remark_in_a_remark(
     &[("Package.swift", "/* a /* b */ .target(name: \"Ghost\", path: \"App\") */\nlet package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Lib\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("Lib/Line.swift", "import Ghost\npublic class Line { let cart: Cart }")],

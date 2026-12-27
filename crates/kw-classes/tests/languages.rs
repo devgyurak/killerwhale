@@ -9,7 +9,8 @@ fn map(files: &[(&str, &str)]) -> ClassMap {
     for (path, text) in files.iter().filter(|(path, _)| Projects::is_manifest(path)) {
         projects.add(path, text);
     }
-    let parsed: Vec<_> = files.iter().filter_map(|(path, text)| read(path, text.as_bytes())).collect();
+    let sources = files.iter().filter(|(path, _)| !Projects::is_manifest(path));
+    let parsed: Vec<_> = sources.filter_map(|(path, text)| read(path, text.as_bytes())).collect();
     link(&parsed.iter().collect::<Vec<_>>(), &projects)
 }
 
@@ -376,6 +377,75 @@ fn given_older_javascript_when_a_function_has_a_prototype_then_it_is_a_class() {
     );
     assert_eq!(class(&map, "Order.Line").kind, ClassKind::Class);
     assert_eq!(members(class(&map, "a.js")), ["Public Method format()"]);
+}
+
+#[rstest]
+#[case::name("function Order() {}\nmodule.exports = Order;\nmodule.exports.prototype.pay = function () {};\n", "Order")]
+#[case::before_it_is_exported(
+    "module.exports.prototype = { pay() {} };\nfunction Order() {}\nmodule.exports = Order;\n",
+    "Order"
+)]
+#[case::function("module.exports = function Order() {};\nmodule.exports.prototype.pay = function () {};\n", "Order")]
+#[case::variable(
+    "var Order = module.exports = function () {};\nmodule.exports.prototype.pay = function () {};\n",
+    "Order"
+)]
+#[case::without_a_name("module.exports = function () {};\nmodule.exports.prototype.pay = function () {};\n", "default")]
+#[case::mixed(
+    "function Order() {}\nmodule.exports = Order;\nObject.assign(module.exports.prototype, { pay() {} });\n",
+    "Order"
+)]
+#[case::above(
+    "function Order() {}\nOrder.prototype.pay = function () {};\nutil.inherits(module.exports, Base);\nmodule.exports = Order;\n",
+    "Order"
+)]
+fn given_function_that_a_file_exports_as_a_whole_when_that_gets_a_prototype_then_it_is_a_class(
+    #[case] text: &str,
+    #[case] name: &str,
+) {
+    // Given
+    let cart = "const Own = require('./order');\nclass Cart { order = new Own(); }\n";
+
+    // When
+    let map = map(&[("order.js", &format!("{text}class Base {{}}\n")), ("cart.js", cart)]);
+
+    // Then
+    assert_eq!(members(class(&map, name))[..], ["Public Constructor constructor()", "Public Method pay()"]);
+    let own = format!("order/{name}");
+    assert!(relations(&map).contains(&("cart/Cart", RelationKind::Holds, &own)));
+    let has_base = relations(&map).contains(&(&own, RelationKind::Extends, "order/Base"));
+    assert_eq!(has_base, text.contains("Base"));
+}
+
+#[test]
+fn given_two_functions_as_a_whole_when_one_gets_a_prototype_then_nobody_guesses_which() {
+    // Given
+    let text = "function A() {}\nfunction B() {}\nmodule.exports = A;\nmodule.exports = B;\nmodule.exports.prototype.pay = 1;\n";
+
+    // When
+    let map = map(&[("a.js", text)]);
+
+    // Then
+    assert_eq!(map.classes.iter().map(|it| it.name.as_str()).collect::<Vec<_>>(), ["a.js"]);
+}
+
+#[test]
+fn given_many_files_with_names_from_elsewhere_when_linking_then_it_ends_soon() {
+    // Given
+    let names: String = (0..30).map(|at| format!("  let a{at}: UIView{at}\n")).collect();
+    let text = |at| format!("import UIKit\nimport Foundation\nclass Order{at} {{\n{names}}}\n");
+    let file = |at: usize| read(&format!("Sources/T{at}/a.swift"), text(at).as_bytes()).unwrap();
+    let files: Vec<_> = (0..6000).map(file).collect();
+    let mut projects = Projects::default();
+    projects.add("Package.swift", "let package = Package(name: \"Shop\")");
+    let start = std::time::Instant::now();
+
+    // When
+    let map = link(&files.iter().collect::<Vec<_>>(), &projects);
+
+    // Then
+    assert_eq!(map.relations.len(), 0);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]

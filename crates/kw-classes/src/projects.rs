@@ -7,10 +7,13 @@ use crate::source::{joined, relative};
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     name: String,
-    /// From the repository, where the manifest says it, or a single file. Otherwise the name of the folder is that of the target.
-    folder: Option<String>,
+    /// From the repository, where the manifest says it, or single files. Otherwise the name of the folder is that of the target.
+    folders: Vec<String>,
     is_test: bool,
 }
+
+/// Letters of all paths of one target. Each source is added to the folder of the target, and both can be long.
+const MOST_LETTERS: usize = 1 << 20;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Package {
@@ -84,7 +87,8 @@ impl Projects {
     pub(crate) fn home(&self, family: Family, path: &str) -> Option<String> {
         // A manifest can take a folder that is not below its own.
         let named = self.of(family).flat_map(|package| package.targets.iter().map(move |target| (package, target)));
-        let named = named.filter_map(|(package, target)| Some((package, target, target.folder.as_deref()?)));
+        let named =
+            named.flat_map(|(package, target)| target.folders.iter().map(move |it| (package, target, it.as_str())));
         let named = named.filter(|(_, _, folder)| *folder == path || below(folder, path).is_some());
         let named = named.max_by_key(|(package, _, folder)| (folder.len(), package.folder.len()));
         let own = self.of(family).filter_map(|it| Some((it, below(&it.folder, path)?)));
@@ -124,7 +128,7 @@ impl Package {
     /// The target that has this file in its usual folder, and how long the path of that is. Zero when it is only likely.
     fn target<'a>(&'a self, path: &'a str) -> Option<(&'a str, usize)> {
         let depth = |target: &Target| {
-            let (kind, rest) = path.split_once('/').filter(|_| target.folder.is_none())?;
+            let (kind, rest) = path.split_once('/').filter(|_| target.folders.is_empty())?;
             let is_usual = matches!(kind, "Sources" | "Source" | "src" | "srcs" | "Tests");
             let inside = below(&target.name, rest).filter(|_| is_usual).map(|_| kind.len() + 1 + target.name.len());
             inside.map(|inside| inside + if self.folder.is_empty() { 0 } else { self.folder.len() + 1 })
@@ -136,7 +140,7 @@ impl Package {
         let mut parts = path.split('/');
         let (kind, folder, file) = (parts.next()?, parts.next()?, parts.next());
         // One that is alone needs no folder of its own.
-        let mut others = self.targets.iter().filter(|it| self.is_complete && !it.is_test && it.folder.is_none());
+        let mut others = self.targets.iter().filter(|it| self.is_complete && !it.is_test && it.folders.is_empty());
         if let (Some(only), None, "Sources") = (others.next(), others.next(), kind) {
             return Some((&only.name, 0));
         }
@@ -221,11 +225,12 @@ fn tokens(mut rest: &str) -> Vec<Token> {
 fn list(value: &[Token]) -> Vec<&str> {
     let [Token::Sign(':'), Token::Sign('['), rest @ ..] = value else { return Vec::new() };
     let mut found = Vec::new();
-    for token in rest {
+    for (at, token) in rest.iter().enumerate() {
         match token {
             Token::Text(text) => found.push(text.trim_end_matches('/')),
             Token::Sign(',') => {}
-            Token::Sign(']') => return found,
+            // Nothing is added to it.
+            Token::Sign(']') if matches!(rest.get(at + 1), Some(Token::Sign(',' | ')'))) => return found,
             _ => break,
         }
     }
@@ -273,18 +278,16 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             }
         }
         is_complete &= name.is_some();
+        let letters = |folder: &String| sources.iter().map(|source| folder.len() + source.len()).sum::<usize>();
         let folders = match folder {
-            Some(folder) if !sources.is_empty() => {
+            Some(folder) if !sources.is_empty() && letters(&folder) <= MOST_LETTERS => {
                 // Outside of the repository there is no file of it.
                 let inside = |source| relative(&folder, source).unwrap_or_else(|| "..".to_owned());
-                sources.into_iter().map(|source| Some(inside(source))).collect()
+                sources.into_iter().map(inside).collect()
             }
-            folder => vec![folder],
+            folder => folder.into_iter().collect(),
         };
-        found.extend(name.into_iter().flat_map(|name| {
-            let is_test = kind == "testTarget";
-            folders.iter().map(move |folder| Target { name: name.clone(), folder: folder.clone(), is_test })
-        }));
+        found.extend(name.map(|name| Target { name, folders, is_test: kind == "testTarget" }));
         at += 3 + end;
     }
     (found, is_complete)

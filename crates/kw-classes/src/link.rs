@@ -120,6 +120,8 @@ struct Linker<'f> {
     homes: Vec<Option<String>>,
     /// All of them.
     targets: HashSet<String>,
+    /// Without the package.
+    target_names: HashSet<String>,
     nodes: Vec<Node<'f>>,
     /// Which node a type of a file is.
     of: HashMap<(usize, usize), usize>,
@@ -236,11 +238,13 @@ fn depths(relatives: &[Relative]) -> Vec<usize> {
 impl<'f> Linker<'f> {
     fn new(files: Vec<&'f Source>, projects: &'f Projects) -> Self {
         let homes: Vec<_> = files.iter().map(|file| projects.home(file.language.family(), &file.path)).collect();
-        let targets = homes.iter().flatten().cloned().collect();
+        let targets: HashSet<String> = homes.iter().flatten().cloned().collect();
+        let last = |home: &String| home.rsplit('/').next().unwrap_or(home).to_owned();
         let mut linker = Self {
             files,
             projects,
             homes,
+            target_names: targets.iter().map(last).collect(),
             targets,
             nodes: Vec::new(),
             of: HashMap::new(),
@@ -365,14 +369,8 @@ impl<'f> Linker<'f> {
             }
             // `order.js` beside `order.ts` is the same module, and an import takes the one with types.
             Family::Script if self.is_typed(near) => {
-                let is_meant = |file: usize| !self.has_typed_twin(file);
-                let is_meant_type = |node: &usize| is_meant(self.nodes[*node].parts[0].0);
-                // Otherwise it is only in the one without types. What is given as a whole is looked for in both by whoever asks.
-                let is_whole = id.rsplit('/').next().is_some_and(|name| matches!(name, "default" | WHOLE));
-                if is_whole || types.iter().any(is_meant_type) || aliases.iter().any(|alias| is_meant(alias.file)) {
-                    types.to_mut().retain(is_meant_type);
-                    aliases.to_mut().retain(|alias| is_meant(alias.file));
-                }
+                types.to_mut().retain(|node| !self.has_typed_twin(self.nodes[*node].parts[0].0));
+                aliases.to_mut().retain(|alias| !self.has_typed_twin(alias.file));
             }
             Family::Script if types.len() + aliases.len() > 1 => {
                 let is_first = |file: usize| file == near || self.is_typed(file);
@@ -397,6 +395,17 @@ impl<'f> Linker<'f> {
             (_, Some(alias)) | ([alias], None) => Some(Ok(Entity::Alias(*alias))),
             _ => Some(Err(Miss::Ambiguous)),
         }
+    }
+
+    /// What only the JavaScript beside a file with types has, for an import of it from another file with types.
+    fn declared_beside(&self, space: &str, name: &str, near: usize) -> Option<Found> {
+        // What is given as a whole is looked for in both by whoever asks.
+        if !self.is_typed(near) || self.files[near].space == space || matches!(name, "default" | WHOLE) {
+            return None;
+        }
+        let same = self.in_space.get(&(Family::Script, space)).into_iter().flatten();
+        let mut plain = same.copied().filter(|file| self.has_typed_twin(*file));
+        plain.find_map(|file| self.declared(Family::Script, &joined(space, name), file))
     }
 
     /// Has it types, other than JavaScript?
@@ -498,6 +507,11 @@ impl<'f> Linker<'f> {
                 }
                 if matches!(family, Family::Script | Family::Python | Family::Rust)
                     && let Some(found) = self.passed_on(family, space, name, steps + 1)
+                {
+                    return found;
+                }
+                if family == Family::Script
+                    && let Some(found) = self.declared_beside(space, name, near)
                 {
                     return found;
                 }
@@ -1034,12 +1048,13 @@ impl<'f> Linker<'f> {
         }
         // Something from elsewhere may be meant when the file takes everything from there.
         let is_own = |name: &String| family == Family::Swift && self.is_target(name);
-        let takes_all = imports.iter().any(|(index, import)| {
+        let is_from_elsewhere = |(index, import): &(usize, &Import)| {
             !import.module.as_ref().is_some_and(is_own) && self.target(*index, import, steps + 1).is_err()
-        });
+        };
         let last = path.last().map_or("", String::as_str);
+        // Most names are not known at all, and then nobody needs to look through the imports.
         let is_known = path.len() == 1 && self.known.contains(&(family, last));
-        Err(if is_known && !takes_all { Miss::Unknown } else { Miss::Outside })
+        Err(if is_known && !imports.iter().any(is_from_elsewhere) { Miss::Unknown } else { Miss::Outside })
     }
 
     /// Is it a type parameter of something around it, or what a protocol leaves to the types that have it? Extensions and
@@ -1069,7 +1084,7 @@ impl<'f> Linker<'f> {
     }
 
     fn is_target(&self, name: &str) -> bool {
-        self.homes.iter().flatten().any(|home| home.rsplit('/').next() == Some(name))
+        self.target_names.contains(name)
     }
 
     /// A name that nothing explains.
