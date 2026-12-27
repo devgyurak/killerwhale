@@ -390,6 +390,18 @@ fn given_older_javascript_when_a_function_has_a_prototype_then_it_is_a_class() {
     "var Order = module.exports = function () {};\nmodule.exports.prototype.pay = function () {};\n",
     "Order"
 )]
+#[case::with_a_name_of_its_own(
+    "module.exports = Order = function () {};\nmodule.exports.prototype.pay = function () {};\n",
+    "Order"
+)]
+#[case::under_two_names(
+    "function Order() {}\nvar own = module.exports = Order;\nmodule.exports.prototype.pay = function () {};\n",
+    "Order"
+)]
+#[case::exported_before(
+    "exports.Order = function () {};\nmodule.exports = exports.Order;\nmodule.exports.prototype.pay = function () {};\n",
+    "Order"
+)]
 #[case::without_a_name("module.exports = function () {};\nmodule.exports.prototype.pay = function () {};\n", "default")]
 #[case::mixed(
     "function Order() {}\nmodule.exports = Order;\nObject.assign(module.exports.prototype, { pay() {} });\n",
@@ -417,16 +429,53 @@ fn given_function_that_a_file_exports_as_a_whole_when_that_gets_a_prototype_then
     assert_eq!(has_base, text.contains("Base"));
 }
 
-#[test]
-fn given_two_functions_as_a_whole_when_one_gets_a_prototype_then_nobody_guesses_which() {
+#[rstest]
+#[case::one_after_the_other("module.exports = B;")]
+#[case::in_a_condition("if (old) {\n  module.exports = B;\n}")]
+#[case::in_a_part("old && (module.exports = B);")]
+fn given_two_functions_as_a_whole_when_one_gets_a_prototype_then_nobody_guesses_which(#[case] second: &str) {
     // Given
-    let text = "function A() {}\nfunction B() {}\nmodule.exports = A;\nmodule.exports = B;\nmodule.exports.prototype.pay = 1;\n";
+    let first = "function A() {}\nfunction B() {}\nmodule.exports = A;";
+    let text = format!("{first}\n{second}\nmodule.exports.prototype.pay = 1;\n");
 
     // When
-    let map = map(&[("a.js", text)]);
+    let map = map(&[("a.js", &text)]);
 
     // Then
     assert_eq!(map.classes.iter().map(|it| it.name.as_str()).collect::<Vec<_>>(), ["a.js"]);
+}
+
+#[test]
+fn given_very_long_name_as_a_whole_when_its_prototype_gets_much_then_it_is_not_written_each_time() {
+    // Given
+    let long = "a".repeat(200_000);
+    let rows = "module.exports.prototype.x = 1;\n".repeat(6_000);
+    let text = format!("function {long}() {{}}\nmodule.exports = {long};\n{rows}");
+
+    // When
+    let map = map(&[("a.js", &text)]);
+
+    // Then
+    assert_eq!(map.classes.iter().map(|it| it.kind).collect::<Vec<_>>(), [ClassKind::File]);
+}
+
+#[test]
+fn given_manifest_with_very_many_paths_when_reading_then_only_the_first_targets_are_known() {
+    // Given
+    let sources = "\"\",".repeat(300_000);
+    let text = format!(
+        "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Lib\"), .target(name: \"B\", path: \"App\", sources: [{sources}])])"
+    );
+    let mut projects = Projects::default();
+    projects.add("Package.swift", &text);
+    let files = [("Lib/Order.swift", "class Order {}"), ("Lib/Cart.swift", "class Cart { let order: Order }")];
+    let files = files.map(|(path, text)| read(path, text.as_bytes()).unwrap());
+
+    // When
+    let map = link(&files.iter().collect::<Vec<_>>(), &projects);
+
+    // Then
+    assert_eq!(relations(&map), [("Cart", RelationKind::Holds, "Order")]);
 }
 
 #[test]
@@ -522,6 +571,7 @@ fn name_after(import: &str) -> &str {
 #[case::module(&[("lib/order.js", "class Order {}\nmodule.exports = { Order };")], "const lib = require('./lib/order');\nconst Order = 1;")]
 #[case::passed_on(&[("lib/order.js", "module.exports = class Order {};"), ("lib/index.js", "module.exports = require('./order');")], "const Order = require('./lib');")]
 #[case::by_import(&[("lib/order.js", "module.exports = class Order {};")], "import Order from './lib/order.js';")]
+#[case::with_more_than_the_file(&[("lib/order.js", "module.exports = class Order {};")], "const Order = require('./lib/order', {});")]
 #[case::imported_and_given_on(&[("lib/order.js", "export class Order {}"), ("lib/index.js", "import { Order } from './order';\nexport default Order;")], "import Order from './lib';")]
 #[case::types_beside_it(&[("lib/order.js", "exports.Order = class Order {};"), ("lib/order.d.ts", "export class Order {}")], "import { Order } from './lib/order';")]
 fn given_module_of_javascript_when_its_class_is_taken_then_it_is_followed(
@@ -630,6 +680,39 @@ fn given_class_of_ruby_in_several_files_when_reading_then_it_is_one() {
     ];
     assert_eq!((order.places.len(), members(order)), (2, expected.map(str::to_owned).to_vec()));
     assert_eq!(relations(&map), [("Order", RelationKind::Holds, "Money")]);
+}
+
+#[test]
+fn given_methods_of_a_ruby_class_outside_of_it_when_reading_then_they_belong_to_it() {
+    // Given
+    let more = "class << Order\n  attr_reader :last\n  def make; end\n  private\n  def find; end\nend\ndef Order.of(line); end\ndef Bill.pay; end\n";
+
+    // When
+    let map = map(&[("order.rb", "class Order\nend\n"), ("more.rb", more)]);
+
+    // Then
+    let expected = [
+        "Public static Property last",
+        "Public static Method make()",
+        "Private static Method find()",
+        "Public static Method of(line)",
+    ];
+    assert_eq!(members(class(&map, "Order")), expected);
+    assert_eq!(members(class(&map, "more.rb")), ["Public static Method Bill::pay()"]);
+}
+
+#[test]
+fn given_nested_type_that_another_target_keeps_when_it_is_named_then_that_is_said() {
+    // Given
+    let core = ("Sources/Core/Order.swift", "public class Order { class Line {} }");
+    let app = ("Sources/App/Cart.swift", "import Core\nclass Cart { let line: Order.Line }");
+
+    // When
+    let map = map(&[("Package.swift", "let package = Package(name: \"Shop\")"), core, app]);
+
+    // Then
+    let doubts: Vec<_> = map.unresolved.iter().map(|it| (it.class.as_str(), it.name.as_str())).collect();
+    assert_eq!((doubts, relations(&map).len()), (vec![("Cart", "Order.Line")], 0));
 }
 
 #[test]

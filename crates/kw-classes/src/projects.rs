@@ -1,7 +1,7 @@
 //! What the files that name packages say about where a class of another package is.
 
 use crate::Family;
-use crate::source::{joined, relative};
+use crate::source::{SCRIPTS, joined, relative};
 
 /// A target of a `Package.swift`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,8 +9,20 @@ struct Target {
     name: String,
     /// From the repository, where the manifest says it, or single files. Otherwise the name of the folder is that of the target.
     folders: Vec<String>,
+    /// What the manifest leaves out: from the repository when it says where the target is, otherwise from its usual folder.
+    excluded: Vec<String>,
     is_test: bool,
 }
+
+impl Target {
+    /// Is this path left out? It begins where those of [`Target::excluded`] do.
+    fn is_without(&self, path: &str) -> bool {
+        self.excluded.iter().any(|it| it == path || below(it, path).is_some_and(|_| !it.is_empty()))
+    }
+}
+
+/// Targets of one manifest, and all that they name. Every file of Swift is compared with each of them.
+const MOST_PATHS: usize = 2_000;
 
 /// Letters of all paths of one target. Each source is added to the folder of the target, and both can be long.
 const MOST_LETTERS: usize = 1 << 20;
@@ -20,6 +32,8 @@ pub(crate) struct Package {
     pub family: Family,
     pub name: String,
     pub folder: String,
+    /// `"main"` of a `package.json`, without what says that it is JavaScript.
+    pub main: Option<String>,
     targets: Vec<Target>,
     /// The name of every target is written there.
     is_complete: bool,
@@ -47,6 +61,7 @@ impl Projects {
             let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
             Some(rest.trim().split(['"', '\'']).nth(1)?.to_owned())
         };
+        let mut main = None;
         let found = match name {
             "Cargo.toml" => {
                 let mut part = "";
@@ -64,9 +79,12 @@ impl Projects {
                 // The library may be called something else than the package.
                 names.into_iter().flatten().next().map(|name| (Family::Rust, name.replace('-', "_")))
             }
-            "package.json" => serde_json::from_str::<serde_json::Value>(text)
-                .ok()
-                .and_then(|json| Some((Family::Script, json.get("name")?.as_str()?.to_owned()))),
+            "package.json" => serde_json::from_str::<serde_json::Value>(text).ok().and_then(|json| {
+                let file = json.get("main").and_then(|main| main.as_str());
+                main =
+                    file.map(|file| SCRIPTS.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(file).to_owned());
+                Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
+            }),
             "go.mod" => text
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("module "))
@@ -78,7 +96,7 @@ impl Projects {
         };
         if let Some((family, name)) = found.filter(|(_, name)| !name.is_empty()) {
             let (targets, is_complete) = if family == Family::Swift { targets(folder, text) } else { (vec![], true) };
-            self.packages.push(Package { family, name, folder: folder.to_owned(), targets, is_complete });
+            self.packages.push(Package { family, name, folder: folder.to_owned(), main, targets, is_complete });
         }
     }
 
@@ -90,6 +108,7 @@ impl Projects {
         let named =
             named.flat_map(|(package, target)| target.folders.iter().map(move |it| (package, target, it.as_str())));
         let named = named.filter(|(_, _, folder)| *folder == path || below(folder, path).is_some());
+        let named = named.filter(|(_, target, _)| !target.is_without(path));
         let named = named.max_by_key(|(package, _, folder)| (folder.len(), package.folder.len()));
         let own = self.of(family).filter_map(|it| Some((it, below(&it.folder, path)?)));
         let Some((package, rest)) = own.max_by_key(|(it, _)| it.folder.len()) else {
@@ -130,12 +149,25 @@ impl Package {
         let depth = |target: &Target| {
             let (kind, rest) = path.split_once('/').filter(|_| target.folders.is_empty())?;
             let is_usual = matches!(kind, "Sources" | "Source" | "src" | "srcs" | "Tests");
-            let inside = below(&target.name, rest).filter(|_| is_usual).map(|_| kind.len() + 1 + target.name.len());
+            let inside = below(&target.name, rest).filter(|rest| is_usual && !target.is_without(rest));
+            let inside = inside.map(|_| kind.len() + 1 + target.name.len());
             inside.map(|inside| inside + if self.folder.is_empty() { 0 } else { self.folder.len() + 1 })
         };
         let named = self.targets.iter().filter_map(|target| Some((depth(target)?, target)));
         if let Some((depth, target)) = named.max_by_key(|(depth, _)| *depth) {
             return Some((&target.name, depth));
+        }
+        let is_left_out = |target: &Target| {
+            let own = path.split_once('/').and_then(|(_, rest)| below(&target.name, rest));
+            let full = joined(&self.folder, path);
+            if target.folders.is_empty() {
+                own.is_some_and(|own| target.is_without(own))
+            } else {
+                target.is_without(&full)
+            }
+        };
+        if self.targets.iter().any(is_left_out) {
+            return None;
         }
         let mut parts = path.split('/');
         let (kind, folder, file) = (parts.next()?, parts.next()?, parts.next());
@@ -242,7 +274,7 @@ fn list(value: &[Token]) -> Vec<&str> {
 fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
     let tokens = tokens(text);
     let mut found = Vec::new();
-    let (mut at, mut is_complete) = (0, true);
+    let (mut at, mut is_complete, mut count) = (0, true, 0);
     while let Some(rest) = tokens.get(at..).filter(|rest| !rest.is_empty()) {
         let [Token::Sign('.'), Token::Word(kind), Token::Sign('('), inside @ ..] = rest else {
             at += 1;
@@ -253,7 +285,7 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             continue;
         }
         let (mut name, mut folder, mut depth, mut end) = (None, None, 1, inside.len());
-        let mut sources = Vec::new();
+        let (mut sources, mut excluded) = (Vec::new(), Vec::new());
         for (index, token) in inside.iter().enumerate() {
             match token {
                 Token::Sign('(' | '[' | '{') => depth += 1,
@@ -261,6 +293,8 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                 Token::Word(key) if depth == 1 => {
                     if key == "sources" {
                         sources = list(inside.get(index + 1..).unwrap_or_default());
+                    } else if key == "exclude" {
+                        excluded = list(inside.get(index + 1..).unwrap_or_default());
                     } else if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
                         match key.as_str() {
                             "name" => name = Some(value.clone()),
@@ -278,7 +312,18 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             }
         }
         is_complete &= name.is_some();
-        let letters = |folder: &String| sources.iter().map(|source| folder.len() + source.len()).sum::<usize>();
+        count += 1 + sources.len() + excluded.len();
+        if count > MOST_PATHS {
+            return (found, false);
+        }
+        let base = folder.clone().unwrap_or_default();
+        let letters =
+            |folder: &String| sources.iter().chain(&excluded).map(|source| folder.len() + source.len()).sum::<usize>();
+        let excluded = if letters(&base) <= MOST_LETTERS {
+            excluded.iter().filter_map(|it| relative(&base, it)).filter(|it| *it != base).collect()
+        } else {
+            Vec::new()
+        };
         let folders = match folder {
             Some(folder) if !sources.is_empty() && letters(&folder) <= MOST_LETTERS => {
                 // Outside of the repository there is no file of it.
@@ -287,7 +332,7 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             }
             folder => folder.into_iter().collect(),
         };
-        found.extend(name.map(|name| Target { name, folders, is_test: kind == "testTarget" }));
+        found.extend(name.map(|name| Target { name, folders, excluded, is_test: kind == "testTarget" }));
         at += 3 + end;
     }
     (found, is_complete)

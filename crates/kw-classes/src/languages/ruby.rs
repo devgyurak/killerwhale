@@ -108,9 +108,34 @@ impl Around {
                     reader.add_member(None, node, member);
                 }
                 "assignment" => constant(reader, None, node),
+                "singleton_method" => {
+                    let owner = node.child_by_field_name("object").filter(|owner| is_name(*owner));
+                    let Some(owner) = owner.and_then(|owner| reader.mention(owner)) else { return };
+                    let mut member = method(reader, node, node);
+                    member.member.is_static = true;
+                    reader.add_detached(&self.at, node, (owner, vec![]), vec![], vec![(node, member)], &[]);
+                }
+                "singleton_class" => self.opened(reader, node),
                 _ => {}
             }
         });
+    }
+
+    /// `class << Order` outside of the class.
+    fn opened(&self, reader: &mut Reader<'_>, node: Node<'_>) {
+        let owner = node.child_by_field_name("value").filter(|owner| is_name(*owner));
+        let Some(owner) = owner.and_then(|owner| reader.mention(owner)) else { return };
+        // It is read like a class, and then given to the right one.
+        let own = reader.add_type(&self.at, node, String::new(), ClassKind::Class, vec![]);
+        let mut mode = Mode { seen: Visibility::Public, is_static: true };
+        let mut spans = Vec::new();
+        for part in body(node) {
+            reader.deeper(|reader| self.member(reader, own, &mut mode, part, part));
+            spans.resize(reader.source.types[own].members.len(), part);
+        }
+        let Some(read) = reader.source.types.pop() else { return };
+        let members = spans.into_iter().zip(read.members).collect();
+        reader.add_detached(&self.at, node, (owner, read.supers), vec![], members, &[]);
     }
 
     /// The types and modules in it. False when it is something else.

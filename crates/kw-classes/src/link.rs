@@ -404,8 +404,31 @@ impl<'f> Linker<'f> {
             return None;
         }
         let same = self.in_space.get(&(Family::Script, space)).into_iter().flatten();
-        let mut plain = same.copied().filter(|file| self.has_typed_twin(*file));
-        plain.find_map(|file| self.declared(Family::Script, &joined(space, name), file))
+        let plain = same.copied().filter(|file| self.has_typed_twin(*file));
+        let mut all = plain.filter_map(|file| self.declared(Family::Script, &joined(space, name), file));
+        let first = all.next()?;
+        // Nobody knows whether `order.mjs` or `order.cjs` is meant.
+        Some(if all.all(|other| other == first) { first } else { Err(Miss::Ambiguous) })
+    }
+
+    /// Do the types of a module pass on everything of one that is not here? Then nobody knows what they do not have.
+    fn passes_on_unknown(&self, space: &str) -> bool {
+        let (mut seen, mut open) = (HashSet::from([space.to_owned()]), vec![space.to_owned()]);
+        while let Some(space) = open.pop() {
+            let files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
+            for index in files.copied().filter(|file| self.is_typed(*file)) {
+                let imports = self.files[index].imports.iter();
+                let all = imports.filter(|it| it.space == space && it.is_passed_on && it.bound == Bound::Wildcard);
+                for module in all.filter_map(|import| import.module.as_ref()) {
+                    match self.module(index, module) {
+                        Ok(next) if seen.insert(next.clone()) => open.push(next),
+                        Ok(_) => {}
+                        Err(_) => return true,
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Has it types, other than JavaScript?
@@ -512,6 +535,7 @@ impl<'f> Linker<'f> {
                 }
                 if family == Family::Script
                     && let Some(found) = self.declared_beside(space, name, near)
+                    && !self.passes_on_unknown(space)
                 {
                     return found;
                 }
@@ -559,7 +583,8 @@ impl<'f> Linker<'f> {
         if plain.is_empty() || matches!(found, Some(Ok(_))) {
             return found;
         }
-        self.passed_on_by(&plain, family, space, name, steps).or(found)
+        let beside = self.passed_on_by(&plain, family, space, name, steps);
+        beside.filter(|_| typed.is_empty() || !self.passes_on_unknown(space)).or(found)
     }
 
     fn passed_on_by(&self, files: &[usize], family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
@@ -707,8 +732,16 @@ impl<'f> Linker<'f> {
                     let folder = &package.folder;
                     let Some(rest) = plain.strip_prefix(package.name.as_str()) else { continue };
                     if rest.is_empty() {
-                        let entry = module(joined(folder, "src")).or_else(|_| module(folder.clone()));
-                        return entry;
+                        let main = package.main.as_deref().and_then(|main| relative(folder, main));
+                        let main = || module(main.clone().ok_or(Miss::Outside)?);
+                        let source = || module(joined(folder, "src"));
+                        // What is built from the sources may be there, too.
+                        let entry = if self.is_typed(index) {
+                            source().or_else(|_| main())
+                        } else {
+                            main().or_else(|_| source())
+                        };
+                        return entry.or_else(|_| module(folder.clone()));
                     }
                     if let Some(rest) = rest.strip_prefix('/') {
                         let own = module(joined(folder, rest));
@@ -933,10 +966,22 @@ impl<'f> Linker<'f> {
                 {
                     Entity::Space(joined(self.full_name(&at), name))
                 }
+                // It is there, and another target keeps it to itself.
+                (Entity::Type(_), Err(Miss::Outside))
+                    if family == Family::Swift && self.is_there(&joined(self.full_name(&at), name)) =>
+                {
+                    return Err(Miss::Unknown);
+                }
                 (_, found) => found?,
             };
         }
         Ok(at)
+    }
+
+    /// Is there a type of Swift with this name, for whomever?
+    fn is_there(&self, id: &str) -> bool {
+        let key = (Family::Swift, id.to_owned());
+        self.types.contains_key(&key) || self.aliases.contains_key(&key)
     }
 
     fn full_name<'a>(&'a self, entity: &'a Entity) -> &'a str {
