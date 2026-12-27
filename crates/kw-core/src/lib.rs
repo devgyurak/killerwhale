@@ -27,6 +27,7 @@ pub mod markdown;
 pub mod name;
 pub mod notes;
 pub mod orchestration;
+pub mod order;
 pub mod path;
 pub mod prices;
 pub mod project;

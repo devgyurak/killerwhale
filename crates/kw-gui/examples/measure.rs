@@ -194,7 +194,7 @@ fn main() {
     println!("daemon started and window ready: {:?}", started.elapsed());
     let Reply::Pong { pid: daemon, .. } = bench.ask(Request::Ping) else { panic!("no answer") };
     let own = std::process::id();
-    bench.ask(Request::AddProject { path: folder.join("app"), as_folder: false });
+    bench.ask(Request::AddProject { path: folder.join("app"), as_folder: false, group: None });
     bench.until("the project", |b| b.store.read_with(&b.cx, |s, _| s.selected().is_some()));
     println!("empty: window {:.0} MiB, daemon {:.0} MiB", memory(own), memory(daemon));
     bench.report("opening");
