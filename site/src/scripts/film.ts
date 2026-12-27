@@ -14,11 +14,16 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
   // Some browsers stop at it with Tab, where no key does anything now.
   video.tabIndex = -1;
   controls.hidden = false;
-  const sources = [...video.querySelectorAll("source")];
-  // Trying again would not help: the browser has none of the formats. Its answer names the exact ones, so it is no guess.
-  if (sources.every(({ type }) => video.canPlayType(type) === "")) {
+  const sources = () => [...video.querySelectorAll("source")];
+  // Trying again would not help: the browser has none of the formats.
+  const giveUp = () => {
+    begin.hidden = true;
     player.classList.add("is-unplayable", "is-failed");
     failed.textContent = words.unplayable;
+  };
+  // The types name the exact formats, so the answer is no guess.
+  if (sources().every(({ type }) => video.canPlayType(type) === "")) {
+    giveUp();
     continue;
   }
   begin.hidden = false;
@@ -38,6 +43,7 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
     video.load();
   };
   const turn = () => {
+    if (player.classList.contains("is-unplayable")) return;
     if (!video.paused) return video.pause();
     load();
     // Refused, for example to save power: the button stays as it is.
@@ -63,6 +69,9 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
     wanted = Number(seek.value);
     isAsked = false;
     video.pause();
+    // It said that it can play this one, and could not. The next press takes the other one.
+    if (video.error?.code === MediaError.MEDIA_ERR_DECODE) sources().find(({ src }) => src === video.currentSrc)?.remove();
+    if (sources().length === 0) return giveUp();
     player.classList.add("is-failed");
     failed.textContent = words.failure;
   };
@@ -73,7 +82,8 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
   for (const name of ["waiting", "playing", "pause", "error"]) video.addEventListener(name, () => player.classList.toggle("is-waiting", name === "waiting"));
   // A file that cannot be found is told to its source, and one that breaks off to the film. The browser goes from one source
   // to the next, so only the last one means that there is no film.
-  for (const part of [video, sources.at(-1)!]) part.addEventListener("error", fail);
+  video.addEventListener("error", fail);
+  for (const source of sources()) source.addEventListener("error", () => source === sources().at(-1) && fail());
   seek.addEventListener("input", () => {
     begin.hidden = true;
     go(Number(seek.value));
