@@ -45,8 +45,8 @@ try {
     // GitHub plays no film that lies in the repository, but shows a moving picture.
     ffmpeg(...input, "-vf", `fps=${RATE / 3},scale=1200:-1`, path.join(frames, "small-%04d.png"));
     const small = (await readdir(frames)).filter((name) => name.startsWith("small-")).sort().map((name) => path.join(frames, name));
-    // A whole picture at least every 30, or traces of earlier ones stay in the dark parts.
-    const look = ["-lossy", "-q", "85", "-m", "4", "-kmin", "9", "-kmax", "30", "-d", String(3000 / RATE)];
+    // A whole picture at least every 5, or slow changes in the dark parts are not drawn until the next one.
+    const look = ["-lossy", "-q", "85", "-m", "4", "-kmin", "3", "-kmax", "5", "-d", String(3000 / RATE)];
     execFileSync("img2webp", ["-loop", "0", ...look, ...small, "-o", path.join(frames, "film.webp")], { stdio: ["ignore", "ignore", "inherit"] });
     ffmpeg("-i", file(17 * RATE + 15), "-q:v", "3", path.join(frames, "film.jpg"));
     // Only when all three are there, so that they never show different films.
