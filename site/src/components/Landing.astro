@@ -3,6 +3,7 @@ import "../styles/fonts.css";
 import "../styles/tokens.css";
 import "../styles/landing.css";
 import Feature from "./Feature.astro";
+import Film from "./Film.astro";
 import Icon from "./Icon.astro";
 import Order from "./Order.astro";
 import Proof from "./Proof.astro";
@@ -83,14 +84,14 @@ const systems = [
         <div class="hint wrap">
           <span class="demo">{t.demo}</span>
           <span data-said role="status"></span>
-          <button class="button small" data-shut>{t.shut}</button>
+          <button class="button small quiet" data-shut>{t.shut}</button>
         </div>
         <div class="holder wrap"><Window t={t} /></div>
         <div class="below deep">
           <div class="wrap">
             <div class="depth">
               <p><strong>{t.daemon}</strong> <span data-here>{t.here}</span><span data-away></span></p>
-              <button class="button small" data-open>{t.open}</button>
+              <button class="button small quiet" data-open>{t.open}</button>
             </div>
             <div class="keeps">
               {keeps.map(([id, icon, title, state]) => (
@@ -136,7 +137,7 @@ const systems = [
 
       <section class="real wrap">
         <figure>
-          <figcaption><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h2>{t.linesTitle}</h2><p class="text">{t.linesText}</p></figcaption>
+          <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h2>{t.linesTitle}</h2></div><p class="text">{t.linesText}</p></figcaption>
           <div class="pick" role="group" aria-label={t.views}>
             <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
             <button data-show="review" aria-pressed="false">{t.viewLines}</button>
@@ -155,9 +156,9 @@ const systems = [
       <section class="sorts wrap"><Order t={t} /></section>
 
       <section class="real wrap">
-        <figure>
+        <figure class="turned seven-five">
           <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
-          <div class="picture">
+          <div class="picture is-part">
             <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
             <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
           </div>
@@ -165,9 +166,7 @@ const systems = [
       </section>
 
       <section class="any wrap">
-        <Feature name={t.findName} />
-        <h2>{t.findTitle}</h2>
-        <p class="text">{t.findText}</p>
+        <div class="head five-seven"><div><Feature name={t.findName} /><h2>{t.findTitle}</h2></div><p class="text">{t.findText}</p></div>
         <Subfolder />
       </section>
 
@@ -179,7 +178,7 @@ const systems = [
       <section class="film wrap" id="film">
         <h2>{t.filmTitle}</h2>
         <p class="text">{t.filmText}</p>
-        <video controls muted playsinline preload="none" poster="/repo/shots/film.jpg" width="1920" height="1080" aria-label={t.filmAlt}><source src="/repo/shots/film.mp4" type="video/mp4" /></video>
+        <Film t={t} />
       </section>
 
       <section class="start five-seven wrap" id="start">
@@ -222,6 +221,7 @@ const systems = [
       import "../scripts/radar";
       import "../scripts/proof";
       import "../scripts/order";
+      import "../scripts/film";
       const views = [...document.querySelectorAll<HTMLElement>("[data-show]")];
       for (const button of views) {
         button.addEventListener("click", () => {

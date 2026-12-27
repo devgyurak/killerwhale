@@ -22,6 +22,9 @@
   --removed-ground: #f7e5dd;
   --removed-word: #eec5b7;
   --water: #171614;
+  --deepest: #0f0e0d;
+  --air: var(--ground);
+  --surface: var(--line);
   --font: "Hanken Grotesk Variable", "Pretendard Variable", sans-serif;
   --mono: "JetBrains Mono Variable", "Pretendard Variable", ui-monospace, monospace;
   --out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -49,5 +52,9 @@
   --removed-word: #58332b;
 }
 :root[data-theme="dark"] {
-  --water: #0f0e0d;
+  /* The page is nearly as dark as water, so the air is lighter just above it, and light lies on its surface. */
+  --water: #0a0908;
+  --deepest: #060505;
+  --air: #2e2a25;
+  --surface: #a0998c;
 }
