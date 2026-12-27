@@ -315,12 +315,13 @@ impl Review {
         cx.notify();
     }
 
-    /// Changes the list without moving what the user looks at.
+    /// Changes the list without moving what the user looks at, or the line they have stepped to.
     fn keep_place(&mut self, change: impl FnOnce(&mut Sheet)) {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
+        let own = self.cursor.and_then(|at| self.sheet.place_of(at));
         change(&mut self.sheet);
-        self.cursor = None;
+        self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
         if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
             self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });

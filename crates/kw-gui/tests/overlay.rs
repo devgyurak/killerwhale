@@ -339,6 +339,81 @@ fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_sin
     assert_eq!(notes(&desk, "ws_3"), [note]);
 }
 
+/// Something in `ws_3` is another one at each look, such as the number of its commits.
+fn busy_checkout(request: &Request, looks: &AtomicU32) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, workspace } if workspace.as_str() == "ws_3" => {
+            let tree = json!({
+                "head": "b", "branch": "checkout", "upstream": null, "ahead": looks.fetch_add(1, Ordering::SeqCst),
+                "behind": 0, "operation": null, "files": [], "left_out": 0,
+            });
+            Some(Ok(Reply::WorkingTree(Box::new(serde_json::from_value(tree).unwrap()))))
+        }
+        _ => answer(request, 2),
+    }
+}
+
+#[test]
+fn given_line_that_was_jumped_to_when_the_list_comes_again_then_a_note_still_goes_there() {
+    // Given
+    let looked = Arc::new(AtomicU32::new(0));
+    let own = looked.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| busy_checkout(request, &own));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, MEMBER.0, MEMBER.1);
+    settle(&mut desk);
+    let before = (looked.load(Ordering::SeqCst), looks(&desk));
+
+    // When
+    desk.pass(30_000);
+    settle(&mut desk);
+
+    // Then
+    assert!(looked.load(Ordering::SeqCst) > before.0 && looks(&desk) > before.1, "{before:?}");
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Say why");
+    desk.press("enter", "enter");
+    let note = Note { path: "src/order.py".into(), first: LATER, last: LATER, text: "Say why".into() };
+    assert_eq!(notes(&desk, "ws_3"), [note]);
+}
+
+/// Git takes too long for `ws_3` the first times.
+fn blind_at_first(request: &Request, tries: &AtomicU32, blind: u32) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::FindConflicts { .. } if tries.fetch_add(1, Ordering::SeqCst) < blind => {
+            let mut some = findings();
+            some.clashes.clear();
+            some.blind = serde_json::from_value(json!([{"workspace": "ws_3", "why": "git took too long"}])).unwrap();
+            Some(Ok(Reply::Conflicts(some)))
+        }
+        _ => answer(request, 1),
+    }
+}
+
+#[test]
+fn given_worktree_that_could_not_be_read_for_conflicts_when_time_passes_then_it_is_looked_at_again() {
+    // Given
+    let tries = Arc::new(AtomicU32::new(0));
+    let own = tries.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| blind_at_first(request, &own, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let (before, why) = (listed(&desk), gaps(&desk));
+
+    // When
+    (0..6).for_each(|_| desk.pass(130_000));
+    settle(&mut desk);
+
+    // Then
+    assert!(before.contains(&"src/order.py: ws_2, ws_3, ws_5 (unknown)".to_owned()), "{before:?}");
+    assert!(why.contains(&"Nobody knows whether checkout conflicts: git took too long".to_owned()), "{why:?}");
+    assert_eq!(listed(&desk)[0], "src/order.py: ws_2, ws_3, ws_5 (conflict)");
+    assert_eq!((gaps(&desk).len(), tries.load(Ordering::SeqCst)), (1, 2));
+}
+
 /// With findings of the watch that say nothing of a conflict.
 fn watched(mode: &str) -> Value {
     let mut value = crowd();

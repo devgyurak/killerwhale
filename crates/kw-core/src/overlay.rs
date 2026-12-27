@@ -295,8 +295,10 @@ pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a Cl
     let mut classes = Vec::new();
     for layers in &found {
         let changed: Vec<_> = layers.iter().filter(|(_, class)| class.change != Change::Same).collect();
-        // One that is gone here may be there elsewhere, and that one tells more.
-        let best = changed.iter().find(|(_, class)| class.change != Change::Removed).or(changed.first());
+        // One that is gone here may be there elsewhere, and that one tells more. One that has moved says where it is now.
+        let is_there = |class: &ClassChange| class.change != Change::Removed;
+        let moved = changed.iter().find(|(_, class)| is_there(class) && class.moved_from.is_some());
+        let best = moved.or_else(|| changed.iter().find(|(_, class)| is_there(class))).or(changed.first());
         let (_, best) = best.copied().unwrap_or(&layers[0]);
         let own = &best.class;
         let mut id = own.id.clone();
@@ -607,8 +609,8 @@ mod tests {
         let all = lay_classes([id("login"), id("cart")].iter().zip(&changes));
 
         // Then
-        let boxes: Vec<_> = all.classes.iter().map(|class| (class.by.len(), class.moved_from.as_deref())).collect();
-        assert_eq!(boxes, [(2, Some("s"))]);
+        let of = |shared: &SharedClass| (shared.by.len(), shared.moved_from.clone(), shared.space.clone());
+        assert_eq!(all.classes.iter().map(of).collect::<Vec<_>>(), [(2, Some("s".into()), "moved".into())]);
     }
 
     #[test]

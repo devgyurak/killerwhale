@@ -24,7 +24,7 @@ In short:
 - Those that conflict come first, then those that several have changed, then the others. <!-- sync: crates/kw-core/src/overlay.rs::lay_files -->
 - A file that one worktree has renamed is the same file as under its old name in the others, and also the same as one that got this name in another worktree.
 - A file of several worktrees says whether they conflict, from [merges that were tried out](conflicts.md). It says "not known" when nobody has tried, or when not all of the conflicts are named.
-- The tab looks for conflicts itself, once for each state of the changes, and only when several have changed the same file. What was found about a worktree does not count any more when its changes are other ones. <!-- sync: crates/kw-core/src/radar.rs::forget -->
+- The tab looks for conflicts itself, once for each state of the changes, and only when several have changed the same file. What was found about a worktree does not count any more when its changes are other ones. When one could not be read for that, the tab says why and looks again, less and less often. <!-- sync: crates/kw-core/src/radar.rs::forget -->
 - It does not take over what the watch of the daemon has found, because that may be from before the last change.
 - 300 files are shown at first, and more when asked. <!-- sync: crates/kw-gui/src/overlay.rs::MOST_SHOWN=300 -->
 
