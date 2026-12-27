@@ -17,10 +17,6 @@ concurrency:
   group: listings-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
-
 jobs:
   arch:
     runs-on: ubuntu-24.04
@@ -30,6 +26,9 @@ jobs:
         with:
           persist-credentials: false
       - run: gh release download --pattern '*-linux-x86_64.tar.gz' --dir built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - run: scripts/try_arch.sh built/*.tar.gz
 
   homebrew:
@@ -48,4 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - run: gh release download --pattern '*-macos-${{ matrix.machine }}.dmg' --dir built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - run: scripts/try_homebrew.sh built/*.dmg

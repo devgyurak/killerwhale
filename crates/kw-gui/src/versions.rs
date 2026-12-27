@@ -55,7 +55,8 @@ pub struct Installed(pub Option<Source>);
 
 impl Global for Installed {}
 
-/// Which package manager has put this program here. None for one that was unpacked or built by hand. `root` is `/`.
+/// Which package manager brings the next version of this program. None for one that was unpacked or built by hand, and
+/// for a package without our repository. `root` is `/`.
 pub fn source(program: &Path, root: &Path) -> Option<Source> {
     let has = |path: &str| root.join(path).exists();
     if program.starts_with(root.join("Applications/killerwhale.app")) {
@@ -65,13 +66,29 @@ pub fn source(program: &Path, root: &Path) -> Option<Source> {
     if program.parent()? != root.join("usr/bin") {
         return None;
     }
-    let managers = [
-        ("var/lib/dpkg/info/killerwhale.list", Source::Apt),
-        ("usr/bin/pacman", Source::Aur),
-        ("usr/bin/zypper", Source::Zypper),
-        ("usr/bin/dnf", Source::Dnf),
+    let repositories = [
+        ("etc/apt/sources.list.d/killerwhale.sources", Source::Apt),
+        ("etc/zypp/repos.d/killerwhale.repo", Source::Zypper),
+        ("etc/yum.repos.d/killerwhale.repo", Source::Dnf),
     ];
-    managers.into_iter().find(|(path, _)| has(path)).map(|(_, source)| source)
+    let known = repositories.into_iter().find(|(path, _)| has(path)).map(|(_, source)| source);
+    known.or_else(|| {
+        // Without such a folder there is no pacman.
+        let packages = std::fs::read_dir(root.join("var/lib/pacman/local")).ok()?;
+        let is_ours = |name: std::ffi::OsString| name.to_string_lossy().starts_with("killerwhale-bin-");
+        packages.flatten().any(|package| is_ours(package.file_name())).then_some(Source::Aur)
+    })
+}
+
+/// The notice, and what is told when the pointer is on it.
+fn told(version: &str, source: Option<Source>) -> (String, String) {
+    match source {
+        Some(source) => (
+            format!("Version {version} is out. Update {}", source.phrase()),
+            format!("{}. A click opens the page of the release", source.command()),
+        ),
+        None => (format!("Version {version} is out"), "Open the page of the release".to_owned()),
+    }
 }
 
 pub(crate) fn installed() -> Installed {
@@ -172,13 +189,7 @@ impl Shell {
                 gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
             }
         };
-        let (text, hint) = match source {
-            Some(source) => (
-                format!("Version {version} is out. Update {}", source.phrase()),
-                format!("{}. A click opens the page of the release", source.command()),
-            ),
-            None => (format!("Version {version} is out"), "Open the page of the release".to_owned()),
-        };
+        let (text, hint) = told(&version, source);
         let open = div().id("new-version").cursor_pointer().hover(|style| style.text_color(palette.text));
         let open = open.tooltip(tip(hint.into())).child(text);
         let close = div().id("new-version-dismiss").cursor_pointer().hover(|style| style.text_color(palette.text));
@@ -284,5 +295,39 @@ impl Shell {
             |_, _, _, _, _| {},
         );
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::by_hand(None, "Version 0.2.0 is out", "Open the page of the release")]
+    #[case::brew(
+        Some(Source::Homebrew),
+        "Version 0.2.0 is out. Update with brew",
+        "brew upgrade --cask killerwhale. A click opens the page of the release"
+    )]
+    #[case::arch(
+        Some(Source::Aur),
+        "Version 0.2.0 is out. Update from the AUR",
+        "yay -S killerwhale-bin. A click opens the page of the release"
+    )]
+    fn given_new_version_when_telling_about_it_then_its_package_manager_and_command_are_named(
+        #[case] source: Option<Source>,
+        #[case] text: &str,
+        #[case] hint: &str,
+    ) {
+        // Given
+        let version = "0.2.0";
+
+        // When
+        let told = told(version, source);
+
+        // Then
+        assert_eq!(told, (text.to_owned(), hint.to_owned()));
     }
 }

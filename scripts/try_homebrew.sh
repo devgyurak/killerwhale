@@ -14,14 +14,17 @@ work=$(mktemp -d)
 say() { printf '\n== %s\n' "$*"; }
 fail() { echo "error: $*" >&2; exit 1; }
 
-# The same programs under two versions.
+# The same programs under two versions. The other kind of Mac has an image that nobody fetches, and a checksum of its own,
+# because Homebrew takes two that are the same for a mistake.
+own=$(uname -m)
+if [ "$own" = arm64 ]; then other=x86_64; else other=arm64; fi
 list() {
 	mkdir -p "$work/v$1"
-	sum=$(shasum -a 256 "$image" | cut -d' ' -f1)
-	for machine in arm64 x86_64; do
-		cp "$image" "$work/v$1/killerwhale-$1-macos-$machine.dmg"
-		echo "$sum  killerwhale-$1-macos-$machine.dmg"
-	done > "$work/sums"
+	cp "$image" "$work/v$1/killerwhale-$1-macos-$own.dmg"
+	{
+		echo "$(shasum -a 256 "$image" | cut -d' ' -f1)  killerwhale-$1-macos-$own.dmg"
+		echo "$(printf other | shasum -a 256 | cut -d' ' -f1)  killerwhale-$1-macos-$other.dmg"
+	} > "$work/sums"
 	python3 "$here/listings.py" homebrew --version "$1" --sums "$work/sums" --out "$(brew --repository "$tap")" --releases "file://$work"
 }
 
@@ -42,7 +45,7 @@ codesign --verify --strict "$app"
 say "Work in a terminal"
 mkdir "$work/project"
 (cd "$work/project" && git init -q && kw project add && kw terminal create -- sleep 1000)
-sleeper=$(pgrep -x sleep -n) || fail "nothing runs in the terminal"
+sleeper=$(pgrep -f '^sleep 1000$') || fail "nothing runs in the terminal"
 mkdir -p "$HOME/.claude"
 kw hooks install claude
 
@@ -66,6 +69,6 @@ mkdir -p "$HOME/.killerwhale/worktrees/work"
 brew install --cask "$cask"
 kw daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
-[ ! -e "$HOME/.killerwhale/state.db" ] || fail "the data is still there"
 [ -d "$HOME/.killerwhale/worktrees/work" ] || fail "a worktree is gone"
+[ "$(ls -A "$HOME/.killerwhale")" = worktrees ] || fail "there is still more: $(ls -A "$HOME/.killerwhale")"
 say "It works"

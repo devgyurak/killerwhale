@@ -35,12 +35,17 @@ class ListingsTest(unittest.TestCase):
 
     def publish(self, message: str) -> subprocess.CompletedProcess:
         command = [ROOT / "scripts/publish_listing.sh", self.out, self.folder / "listing.git", "main", message]
-        environment = {**os.environ, "KEY": "not a key"}
+        environment = {**self.without_settings(), "KEY": "not a key"}
         return subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
 
     def git(self, *command: str) -> str:
         listing = self.folder / "listing.git"
-        return subprocess.run(["git", "-C", listing, *command], capture_output=True, text=True, check=True).stdout
+        command = ("git", "-C", listing, *command)
+        return subprocess.run(command, env=self.without_settings(), capture_output=True, text=True, check=True).stdout
+
+    def without_settings(self) -> dict[str, str]:
+        kept = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        return {**kept, "HOME": str(self.folder), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
     def test_given_a_release_when_listing_it_for_the_aur_then_each_computer_gets_its_archive_and_checksum(self) -> None:
         # When
@@ -82,7 +87,8 @@ class ListingsTest(unittest.TestCase):
 
     def test_given_a_listing_that_was_published_when_publishing_again_then_only_what_is_new_is_added(self) -> None:
         # Given
-        subprocess.run(["git", "init", "-q", "--bare", self.folder / "listing.git"], check=True)
+        listing = self.folder / "listing.git"
+        subprocess.run(["git", "init", "-q", "--bare", listing], env=self.without_settings(), check=True)
         self.make("homebrew")
         first = self.publish("killerwhale 0.2.0")
 

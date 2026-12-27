@@ -82,11 +82,12 @@ fn given_newer_version_when_the_window_starts_then_it_is_told_until_it_is_dismis
 #[case::brew("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], Some(Source::Homebrew))]
 #[case::brew_on_intel("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["usr/local/Caskroom/killerwhale"], Some(Source::Homebrew))]
 #[case::built_beside_that_of_brew("work/target/release/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], None)]
-#[case::apt("usr/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], Some(Source::Apt))]
-#[case::unpacked_beside_that_of_apt("home/me/.local/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], None)]
-#[case::dnf("usr/bin/killerwhale", &["usr/bin/dnf"], Some(Source::Dnf))]
-#[case::zypper_with_dnf_beside_it("usr/bin/killerwhale", &["usr/bin/zypper", "usr/bin/dnf"], Some(Source::Zypper))]
-#[case::arch("usr/bin/killerwhale", &["usr/bin/pacman"], Some(Source::Aur))]
+#[case::apt("usr/bin/killerwhale", &["etc/apt/sources.list.d/killerwhale.sources"], Some(Source::Apt))]
+#[case::package_without_a_repository("usr/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], None)]
+#[case::unpacked_beside_that_of_apt("home/me/.local/bin/killerwhale", &["etc/apt/sources.list.d/killerwhale.sources"], None)]
+#[case::dnf_with_pacman_beside_it("usr/bin/killerwhale", &["etc/yum.repos.d/killerwhale.repo", "var/lib/pacman/local"], Some(Source::Dnf))]
+#[case::zypper("usr/bin/killerwhale", &["etc/zypp/repos.d/killerwhale.repo"], Some(Source::Zypper))]
+#[case::arch("usr/bin/killerwhale", &["var/lib/pacman/local/killerwhale-bin-0.1.1-1"], Some(Source::Aur))]
 fn given_place_of_the_program_when_asking_what_updates_it_then_only_its_own_package_manager_is_named(
     #[case] program: &str,
     #[case] there: &[&str],
