@@ -40,6 +40,7 @@ log.workspace = true
 lsp-types.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
+mermaid-rs-renderer.workspace = true
 usvg.workspace = true
 
 [dev-dependencies]

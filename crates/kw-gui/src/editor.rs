@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div,
+    px, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
@@ -33,6 +34,7 @@ use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::links;
 use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
+use crate::reading::Finding;
 use crate::store::{Store, moment};
 use crate::syntax::{draw, language, usual_indent};
 use crate::theme::{self, Palette, dp};
@@ -70,6 +72,14 @@ pub enum EditorSignal {
     Follow(FileLink),
     /// Something that the user should know, but not in the way of the text.
     Trouble(SharedString),
+}
+
+/// Where a reader wants to go in the preview.
+enum Goto {
+    /// The place with this name.
+    Name(String),
+    /// The heading that begins here.
+    Heading(usize),
 }
 
 /// How a file with Markdown is shown.
@@ -145,13 +155,16 @@ pub struct FileView {
     /// What the user has chosen for this file, or what it needed.
     reading: Option<Reading>,
     preview: Option<Preview>,
+    pub(crate) finding: Option<Finding>,
+    /// Are the headings beside the preview?
+    pub(crate) has_contents: bool,
     /// Why there is no preview.
     obstacle: Option<SharedString>,
     /// Reads the text for the preview, and whether that is an old one by now.
     checking: Option<Task<()>>,
     is_outdated: bool,
     /// The name of a place that is shown as soon as the text is there.
-    wanted: Option<String>,
+    wanted: Option<Goto>,
     /// The cursor the preview has followed.
     followed: usize,
     _events: [Subscription; 3],
@@ -244,6 +257,8 @@ impl FileView {
             focus: cx.focus_handle(),
             reading: None,
             preview: None,
+            finding: None,
+            has_contents: false,
             obstacle: None,
             checking: None,
             is_outdated: false,
@@ -347,7 +362,8 @@ impl FileView {
             self.select(goal, cx);
         }
         match self.wanted.take() {
-            Some(name) => self.show_place(name, cx),
+            Some(Goto::Name(name)) => self.show_place(name, cx),
+            Some(Goto::Heading(at)) => self.show_heading(at, cx),
             None => self.refresh_preview(cx),
         }
         cx.notify();
@@ -885,6 +901,10 @@ impl FileView {
         self.preview.as_ref()
     }
 
+    pub(crate) fn preview_mut(&mut self) -> Option<&mut Preview> {
+        self.preview.as_mut()
+    }
+
     /// Why the preview shows nothing of the file.
     pub fn obstacle(&self) -> Option<&SharedString> {
         self.obstacle.as_ref()
@@ -893,6 +913,9 @@ impl FileView {
     pub fn read_as(&mut self, reading: Reading, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus.contains_focused(window, cx);
         self.reading = Some(reading);
+        if reading == Reading::Source {
+            self.stop_finding(window, cx);
+        }
         self.refresh_preview(cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
@@ -952,19 +975,25 @@ impl FileView {
         }
         if self.is_outdated {
             self.refresh_preview(cx);
-        } else if let Some(name) = self.wanted.take()
+        } else if let Some(wanted) = self.wanted.take()
             && let Some(preview) = &mut self.preview
         {
-            match preview.go(&name) {
+            let way = match &wanted {
+                Goto::Name(name) => preview.go(name),
+                Goto::Heading(at) => preview.go_to(*at),
+            };
+            match way {
                 Way::There => {}
                 Way::Hidden => {
                     // What hides it opens first.
-                    self.wanted = Some(name);
+                    self.wanted = Some(wanted);
                     self.refresh_preview(cx);
                 }
                 Way::Nowhere => {
-                    let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
-                    cx.emit(EditorSignal::Trouble(trouble.into()));
+                    if let Goto::Name(name) = wanted {
+                        let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
+                        cx.emit(EditorSignal::Trouble(trouble.into()));
+                    }
                 }
             }
         }
@@ -987,13 +1016,20 @@ impl FileView {
         if !is_markdown(&self.path) {
             return;
         }
-        self.wanted = Some(name);
+        self.wanted = Some(Goto::Name(name));
         if !matches!(self.shown, Shown::Text(_)) {
             return;
         }
         if self.reading(cx) == Reading::Source {
             self.reading = Some(Reading::Preview);
         }
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    /// Goes to a heading of the preview that begins here.
+    pub(crate) fn show_heading(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.wanted = Some(Goto::Heading(at));
         self.refresh_preview(cx);
         cx.notify();
     }
@@ -1042,6 +1078,19 @@ impl FileView {
             .child(button("source", "Source", Reading::Source))
             .child(button("both", "Side by side", Reading::Both))
             .child(button("preview", "Preview", Reading::Preview))
+            .when(reading != Reading::Source, |bar| {
+                let contents = toggle("contents", "Contents", self.has_contents, palette);
+                let has_headings = self.preview().is_some_and(|preview| !preview.headings().is_empty());
+                let find = toggle("find-in-preview", "Find", self.finding.is_some(), palette);
+                bar.child(div().flex_1())
+                    .child(find.on_click(cx.listener(|view, _, window, cx| view.find_in_preview(window, cx))))
+                    .children(has_headings.then(|| {
+                        contents.on_click(cx.listener(|view, _, _, cx| {
+                            view.has_contents = !view.has_contents;
+                            cx.notify();
+                        }))
+                    }))
+            })
     }
 
     fn draw_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1059,7 +1108,16 @@ impl FileView {
         let has_web = self.store.read(cx).settings.edit.web_pictures;
         let folder = place.parent().unwrap_or(&self.root);
         let Some(preview) = &mut self.preview else { return div().into_any_element() };
-        preview.draw(folder, &self.root, has_web, mono, window, cx)
+        let text = preview.draw(folder, &self.root, has_web, mono, window, cx);
+        // It takes the keys when somebody has clicked into it, also beside the source.
+        let text = div().flex_1().min_w_0().h_full().relative().child(text).children(self.finding_bar(cx));
+        let text = text.on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "f" {
+                cx.stop_propagation();
+                view.find_in_preview(window, cx);
+            }
+        }));
+        div().size_full().flex().child(text).children(self.contents(cx)).into_any_element()
     }
 
     /// Stands where a text would.
@@ -1329,8 +1387,13 @@ impl Render for FileView {
                 let is_shown = view.reading(cx) == Reading::Preview;
                 view.read_as(if is_shown { Reading::Source } else { Reading::Preview }, window, cx);
             }))
-            .on_key_down(cx.listener(|view, event, window, cx| {
-                if view.reading(cx) == Reading::Preview
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let is_find = event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "f";
+                if is_find && view.reading(cx) == Reading::Preview {
+                    cx.stop_propagation();
+                    view.find_in_preview(window, cx);
+                } else if view.reading(cx) == Reading::Preview
+                    && !view.is_finding(window, cx)
                     && view.preview.as_ref().is_some_and(|preview| preview.press(event, window, cx))
                 {
                     cx.stop_propagation();

@@ -582,6 +582,121 @@ fn given_open_preview_when_its_text_grows_then_it_is_read_from_its_beginning(#[c
     shop.wait_until_seen(&view, "*a *a");
 }
 
+/// Which place with the words is shown, and how many there are.
+fn found(shop: &Shop, view: &Entity<FileView>) -> (usize, usize) {
+    view.read_with(&shop.desk.cx, |view, _| view.preview().unwrap().found())
+}
+
+/// A long text in whose preview somebody looks for these words.
+fn looking_for(words: &str) -> (Shop, Entity<FileView>) {
+    let mut shop = Shop::new(&[("README.md", &long("# Shop"))]);
+    let view = shop.open("README.md", None);
+    shop.desk.press("cmd-f", "ctrl-f");
+    shop.desk.write(words);
+    shop.desk.settle();
+    (shop, view)
+}
+
+#[test]
+fn given_preview_when_looking_for_words_then_the_reader_goes_from_one_place_to_the_next_and_round() {
+    // Given: twice for each of the parts 5 and 50 to 59.
+    let (mut shop, view) = looking_for("PART 5");
+    let first = found(&shop, &view);
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-find");
+
+    // When
+    shop.desk.press("enter", "enter");
+    let next = found(&shop, &view);
+    shop.desk.press("shift-enter", "shift-enter");
+    shop.desk.press("shift-enter", "shift-enter");
+    let last = found(&shop, &view);
+
+    // Then
+    assert_eq!((first, next, last), ((0, 22), (1, 22), (21, 22)));
+    // The last one is far below what was seen at first.
+    let (window, mut top) = (shop.desk.window.into(), 0);
+    wait_for(&mut shop.desk.cx, "the last place", |cx| {
+        cx.update(|cx| view.update(cx, |_, cx| cx.notify()));
+        shot(cx, window, "markdown-find-last");
+        top = view.read_with(cx, |view, cx| view.preview().unwrap().scroll_top(cx).item_ix);
+        top > 60
+    });
+}
+
+#[test]
+fn given_words_that_were_found_when_an_agent_writes_more_then_the_new_places_count_too() {
+    // Given
+    let (mut shop, view) = looking_for("part 5");
+
+    // When
+    shop.others_write("README.md", &format!("{}\nAbout part 5 again.\n", long("# Shop")));
+    shop.wait_until_seen(&view, "again");
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-find-more");
+
+    // Then
+    assert_eq!(found(&shop, &view), (0, 23));
+}
+
+#[test]
+fn given_words_that_were_found_when_pressing_escape_then_nothing_is_marked_and_the_text_has_the_keyboard() {
+    // Given
+    let (mut shop, view) = looking_for("part 5");
+
+    // When
+    shop.desk.press("escape", "escape");
+    shop.desk.press("cmd-f", "ctrl-f");
+    let again = found(&shop, &view);
+    shop.desk.write("part 6");
+
+    // Then
+    assert_eq!((again, found(&shop, &view)), ((0, 0), (0, 2)));
+}
+
+/// The bar above the text.
+const CONTENTS: (f32, f32) = (1130.0, 82.0);
+/// The row of a part beside it, after that of the title.
+const PART_12: (f32, f32) = (1000.0, 430.0);
+
+#[test]
+fn given_contents_beside_a_text_when_clicking_a_heading_then_it_is_on_top() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", &long("# Shop"))]);
+    let view = shop.open("README.md", None);
+    shop.desk.click(MouseButton::Left, CONTENTS.0, CONTENTS.1);
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-contents");
+
+    // When
+    shop.desk.click(MouseButton::Left, PART_12.0, PART_12.1);
+
+    // Then: a heading and a text for each part, after the title.
+    shop.wait_until_on_top(&view, 25, "markdown-contents-heading");
+}
+
+#[test]
+fn given_diagram_with_a_mistake_when_an_agent_repairs_it_then_it_is_drawn() {
+    // Given
+    let block = |source: &str| format!("# Way\n\n```mermaid\n{source}\n```\n");
+    let mut shop = Shop::new(&[("README.md", &block("this is no diagram"))]);
+    let view = shop.open("README.md", None);
+    let window = shop.desk.window.into();
+    let is_refused = |cx: &gpui::HeadlessAppContext| {
+        view.read_with(cx, |view, cx| view.preview().unwrap().diagram_trouble("this is no diagram", cx).is_some())
+    };
+    wait_for(&mut shop.desk.cx, "the reason", |cx| {
+        shot(cx, window, "markdown-diagram-refused");
+        is_refused(cx)
+    });
+    shot(&mut shop.desk.cx, window, "markdown-diagram-refused");
+
+    // When
+    let repaired = "flowchart LR\n  A[Cart] --> B[Pay]\n  style A fill:#00c800";
+    shop.others_write("README.md", &block(repaired));
+
+    // Then
+    shop.wait_for_color(GREEN, LIGHT);
+    shot(&mut shop.desk.cx, window, "markdown-diagram");
+}
+
 #[test]
 fn given_text_with_a_drawing_when_opening_it_then_the_drawing_is_shown() {
     // Given

@@ -35,6 +35,7 @@ pub mod project;
 pub mod pull_request;
 pub mod radar;
 pub mod removal;
+pub mod seek;
 pub mod session;
 pub mod settings;
 pub mod source_control;

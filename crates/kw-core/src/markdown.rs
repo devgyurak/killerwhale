@@ -10,8 +10,10 @@ use markup5ever_rcdom::RcDom;
 
 use crate::path::decoded;
 
+mod diagram;
 mod github;
 
+pub use diagram::{LONGEST_DIAGRAM, is_diagram, plain_diagram};
 pub use github::{BESIDE, COLUMN, Cell, Fold, FoldHead, LETTER, Look, Shown, Table, fold_head, show, table};
 
 const EXTENSIONS: [&str; 3] = ["md", "mdx", "markdown"];
@@ -163,6 +165,16 @@ fn write_text(node: &Node, text: &mut String) {
     }
 }
 
+/// A heading, for the contents of a text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// From 1, the largest.
+    pub level: u8,
+    pub text: String,
+    /// Where it begins in the text.
+    pub at: usize,
+}
+
 /// The places of a text that have a name.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Places {
@@ -170,6 +182,7 @@ pub struct Places {
     found: HashMap<String, usize>,
     /// How often a heading was called so before.
     repeated: HashMap<String, usize>,
+    headings: Vec<Heading>,
 }
 
 impl Places {
@@ -179,6 +192,11 @@ impl Places {
         let is_top = clear.is_empty() || clear.eq_ignore_ascii_case("top");
         let found = [clear.as_str(), name, &clear.to_lowercase()].into_iter().find_map(|name| self.found.get(name));
         found.copied().or(is_top.then_some(0))
+    }
+
+    /// In the order of the text, those without words left out.
+    pub fn headings(&self) -> &[Heading] {
+        &self.headings
     }
 
     fn add_heading(&mut self, text: &str, at: usize) {
@@ -196,10 +214,14 @@ impl Places {
     fn walk(&mut self, node: &Node) {
         let at = node.position().map_or(0, |position| position.start.offset);
         match node {
-            Node::Heading(_) => {
+            Node::Heading(heading) => {
                 let mut text = String::new();
                 write_text(node, &mut text);
                 self.add_heading(&text, at);
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !text.is_empty() {
+                    self.headings.push(Heading { level: heading.depth, text, at });
+                }
             }
             Node::Html(html) => names_of_html(&html.value).for_each(|name| {
                 self.found.entry(name.to_owned()).or_insert(at);
@@ -627,6 +649,20 @@ mod tests {
 
         // Then
         assert_eq!(places, [Some(0), Some(4), Some(8)]);
+    }
+
+    #[test]
+    fn given_text_with_headings_when_reading_it_then_its_contents_are_in_their_order() {
+        // Given
+        let text = "# One `code`\n\n```\n# not one\n```\n\nTwo\nlines\n---\n\n#\n\n> ### In a *quote*\n";
+
+        // When
+        let places = read(text).unwrap();
+
+        // Then
+        let headings: Vec<_> =
+            places.headings().iter().map(|own| (own.level, own.text.as_str(), &text[own.at..][..3])).collect();
+        assert_eq!(headings, [(1, "One code", "# O"), (2, "Two lines", "Two"), (3, "In a quote", "###")]);
     }
 
     #[rstest]

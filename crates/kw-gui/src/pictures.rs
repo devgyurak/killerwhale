@@ -19,7 +19,7 @@ use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
 
-use crate::drawings::{dense, draw, painter};
+use crate::drawings::{dense, draw, draw_diagram, painter};
 use crate::web::web;
 
 /// The largest file.
@@ -36,6 +36,8 @@ const HIGHEST: u32 = 8192;
 const MOST_WASTED: Duration = Duration::from_secs(20);
 /// Requests at the same time.
 const MOST_FETCHING: usize = 4;
+/// Diagrams without a picture that are remembered.
+const MOST_REASONS: usize = 100;
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -86,6 +88,8 @@ pub struct Pictures {
     fetching: usize,
     frame: u64,
     wasted: Duration,
+    /// Why a diagram has no picture.
+    reasons: HashMap<SharedUri, SharedString>,
     views: HashSet<EntityId>,
     is_waiting: bool,
     reading: Option<Task<()>>,
@@ -111,6 +115,7 @@ impl Pictures {
             fetching: 0,
             frame: 0,
             wasted: Duration::ZERO,
+            reasons: HashMap::new(),
             views: HashSet::new(),
             is_waiting: true,
             reading: None,
@@ -148,21 +153,44 @@ impl Pictures {
                         if stamp.is_some_and(|stamp| stamp == found) {
                             return None;
                         }
+                        if let Some((source, is_dark)) = diagram_in(&address) {
+                            let source = source.to_owned();
+                            let draw = move || match painter {
+                                Some(painter) => {
+                                    let pixels = draw_diagram(&source, is_dark, &painter)?;
+                                    dense(pixels).ok_or_else(|| "it has no picture".to_owned())
+                                }
+                                None => Err("others in this text needed too much time".to_owned()),
+                            };
+                            let drawn =
+                                on_deep_stack(draw).await.unwrap_or_else(|| Err("it has no picture".to_owned()));
+                            return Some(match drawn {
+                                Ok(image) => (None, Some(image), None),
+                                Err(why) => (None, None, Some(SharedString::from(why))),
+                            });
+                        }
                         if found.is_none() && !address.starts_with("data:") {
-                            return Some((None, None));
+                            return Some((None, None, None));
                         }
                         let own = found.clone();
                         let image =
                             on_deep_stack(move || load(&address, own.as_ref(), painter.as_deref())).await.flatten();
-                        Some((found, image))
+                        Some((found, image, None))
                     })
                 });
                 let Ok(work) = work else { return };
                 let start = Instant::now();
-                let Some((stamp, image)) = work.await else { continue };
+                let Some((stamp, image, why)) = work.await else { continue };
                 let wasted = if image.is_none() { start.elapsed() } else { Duration::ZERO };
                 let keep = |pictures: &mut Self, cx: &mut Context<Self>| {
                     pictures.wasted += wasted;
+                    if let Some(why) = why {
+                        if pictures.reasons.len() >= MOST_REASONS {
+                            // Those of texts from before somebody went on writing.
+                            pictures.reasons.clear();
+                        }
+                        pictures.reasons.insert(address.clone(), why);
+                    }
                     pictures.keep(&address, stamp, image, cx);
                 };
                 if pictures.update(cx, keep).is_err() {
@@ -277,6 +305,13 @@ impl Pictures {
     }
 }
 
+impl Pictures {
+    /// Why there is no picture of this diagram.
+    pub fn reason(&self, address: &SharedUri) -> Option<SharedString> {
+        self.reasons.get(address).cloned()
+    }
+}
+
 struct Kept {
     address: SharedUri,
     wanted: u64,
@@ -350,6 +385,18 @@ pub fn pictures(scope: Scope, text: &Entity<TextViewState>, window: &mut Window,
         pictures.frame += 1;
     });
     pictures
+}
+
+/// Before the text of a diagram that is an address here.
+const DIAGRAM: [&str; 2] = ["diagram:", "dark-diagram:"];
+
+pub fn diagram(source: &str, is_dark: bool) -> SharedUri {
+    format!("{}{source}", DIAGRAM[usize::from(is_dark)]).into()
+}
+
+fn diagram_in(address: &str) -> Option<(&str, bool)> {
+    let own = |at: usize| Some((address.strip_prefix(DIAGRAM[at])?, at == 1));
+    own(0).or_else(|| own(1))
 }
 
 /// An address as something that can be drawn. gpui itself would ask the disk or the web for it.

@@ -95,6 +95,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
+| Mermaid diagrams | `mermaid-rs-renderer` (MIT), which adds about 4 MB to the program. `merman` keeps closer to Mermaid, but adds 20 to 26 MB. Mermaid itself needs a browser |
 | Pictures from the web in Markdown | Loaded after a click for one text, or always with a setting that is off at first. Orca loads them without asking. Text in a worktree is often written by an agent, and an address can carry away what it has read |
 | HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
