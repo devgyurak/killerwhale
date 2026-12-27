@@ -76,9 +76,9 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
 - The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
-- A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
 - The film in `README.md` and on the site is the window itself with a made-up project, drawn without a screen. `cargo run -p kw-gui --example film -- <folder>` draws its pictures, and `node scripts/film.mjs <folder>` in `site/` makes `film.mp4`, `film.webp` for GitHub, and `film.jpg` from them. It needs ffmpeg and `playwright-core`, which is no dependency of the site. Make it anew when the window looks different.
 - `waiting`, `conflict`, and `rewind-dark` in `assets/readme/` are cut out of the pictures of the same example.
+- A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
 - The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. CI does both.
 - A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does, so the site always describes a version that people can download.
 
