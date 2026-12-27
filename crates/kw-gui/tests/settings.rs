@@ -13,7 +13,7 @@ use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::settings::Settings;
-use kw_core::ui::StartsWith;
+use kw_core::ui::{StartsWith, TerminalLook};
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::{ShowKeys, ShowSettings};
 use rstest::rstest;
@@ -82,6 +82,39 @@ fn given_search_for_a_setting_when_using_only_the_keyboard_then_it_changes(
 
     // Then
     assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, true));
+}
+
+#[rstest]
+#[case::nothing_looked_for("", &["enter", "right", "left"])]
+#[case::no_color("terminal.background", &["enter", "enter"])]
+#[case::no_theme("terminal.theme", &["enter", "enter"])]
+fn given_chosen_look_when_pressing_enter_without_a_choice_then_it_stays(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let terminal = TerminalLook { background: Some([1, 2, 3]), theme: Some("Mine".into()), larger: 2 };
+    let before = Settings { text: Some(150), terminal, ..Settings::default() };
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!((settings(&desk), is_open(&desk)), (before, true));
+}
+
+#[test]
+fn given_open_screen_when_going_down_then_the_first_setting_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+
+    // When
+    keys(&mut desk, &["down", "right"]);
+
+    // Then
+    assert_eq!(written(&desk), "text_size = 115");
 }
 
 #[test]

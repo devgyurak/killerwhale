@@ -242,6 +242,11 @@ impl SettingsForm {
         self.go_to(beside(self.at, step, count));
     }
 
+    /// On the screen as it opens nothing is chosen, so that Enter changes nothing by accident.
+    fn has_choice(&self, cx: &App) -> bool {
+        self.is_on_row || !self.query.input.read(cx).value().is_empty()
+    }
+
     fn go_to(&mut self, at: usize) {
         (self.at, self.is_on_row, self.piece, self.error) = (at, true, Piece::Row, None);
     }
@@ -341,8 +346,9 @@ impl Shell {
 
     pub(crate) fn step_settings(&mut self, step: isize, cx: &mut Context<Self>) {
         let count = self.setting_rows(cx).len();
+        let has_choice = self.settings_form().is_some_and(|form| form.has_choice(cx));
         if let Some(form) = self.settings_form_mut() {
-            form.step(step, count);
+            if has_choice || step < 0 { form.step(step, count) } else { form.go_to(0) }
         }
         self.reveal_setting(cx);
         cx.notify();
@@ -373,7 +379,8 @@ impl Shell {
     }
 
     fn chosen_setting(&self, cx: &App) -> Option<Row> {
-        self.setting_rows(cx).get(self.settings_form()?.at).copied()
+        let form = self.settings_form().filter(|form| form.has_choice(cx))?;
+        self.setting_rows(cx).get(form.at).copied()
     }
 
     /// A click in a row chooses it, so that Enter is not for another one afterwards.
@@ -489,6 +496,7 @@ impl Shell {
         let high = (high - theme::pixels(taken, cx)).max(least);
         let has_parts = window.viewport_size().width >= theme::pixels(ROOM_FOR_PARTS, cx);
         let rows = self.setting_rows(cx);
+        let has_choice = form.has_choice(cx);
         let mut lines = Vec::new();
         let mut group = None;
         for (at, row) in rows.iter().enumerate() {
@@ -497,7 +505,7 @@ impl Shell {
                 group = Some(row.group());
                 lines.push(self.setting_head(*row, is_first, palette).into_any_element());
             }
-            let is_chosen = at == form.at;
+            let is_chosen = has_choice && at == form.at;
             lines.push(match row {
                 Row::Line(line) => self.setting_line(line, is_chosen, form, cx).into_any_element(),
                 Row::Keys(command) => self.keys_row(command, is_chosen, form, cx).into_any_element(),
@@ -537,7 +545,7 @@ impl Shell {
                 }))
         });
         let parts = div().flex().flex_col().flex_none().gap(dp(2.0)).w(dp(PARTS_WIDE)).children(parts);
-        let hint = match rows.get(form.at) {
+        let hint = match rows.get(form.at).filter(|_| has_choice) {
             Some(Row::Keys(_)) => match form.piece {
                 Piece::Row => "Enter: other keys for this command, \u{2192}: one of them, one more, or the usual ones",
                 Piece::Keys(Slot::New) => "Enter: one more shortcut",
@@ -552,7 +560,7 @@ impl Shell {
                 Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color",
                 Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes",
             },
-            None => "",
+            None => "\u{2191} \u{2193}: a setting, or type what you look for",
         };
         let hint = div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(hint);
         let file = self.button("open-settings", "Open settings.toml", false, cx);

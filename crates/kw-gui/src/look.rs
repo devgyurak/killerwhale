@@ -253,25 +253,20 @@ impl Shell {
             .child(step("text-larger", PLUS, true))
     }
 
-    /// What was typed for the look counts with Enter. False when it cannot be.
+    /// What was typed for the look counts with Enter, and nothing typed leaves it as it is. False when it cannot be.
     pub(crate) fn accept_look(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return true };
         if form.input(true).focus_handle(cx).is_focused(window) {
             let first = form.found(cx).next().cloned();
             let is_empty = form.theme.input.read(cx).value().trim().is_empty();
-            let is_known = first.is_some() || is_empty;
-            if is_known {
-                self.wear_theme(first, cx);
+            if first.is_some() {
+                self.wear_theme(first.clone(), cx);
             }
-            return is_known;
+            return first.is_some() || is_empty;
         }
         let typed = form.color.input.read(cx).value();
-        if typed.trim().is_empty() {
-            self.change_look(|look| look.background = None, cx);
-            return true;
-        }
-        // It counts since it was typed.
-        Color::read(&typed).is_some()
+        // It counts since it was typed. Nothing typed changes nothing: there is a button for the usual ground.
+        typed.trim().is_empty() || Color::read(&typed).is_some()
     }
 
     fn wear_theme(&mut self, theme: Option<String>, cx: &mut Context<Self>) {
