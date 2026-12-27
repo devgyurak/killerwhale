@@ -18,7 +18,7 @@ use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::Ui;
+use kw_core::ui::{TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
 use crate::news::Told;
@@ -83,6 +83,8 @@ pub struct Store {
     saver: mpsc::Sender<Look>,
     pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
+    /// The user wants to start a daemon of this version later.
+    pub(crate) put_off: Option<String>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -196,6 +198,7 @@ impl Store {
             saver,
             closed: ClosedTabs::default(),
             told: Told::default(),
+            put_off: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -273,6 +276,7 @@ impl Store {
             Ok(Reply::Ui(ui)) => {
                 self.ui = *ui;
                 self.is_ready = true;
+                self.follow_versions(cx);
                 self.arrange(&[], cx);
                 cx.notify();
             }
@@ -758,6 +762,12 @@ impl Store {
         if let Some(group) = group.or(project.group.as_deref()) {
             self.ui.collapsed_groups.remove(group);
         }
+        // One that is gone has another id when it comes again. One that is still to be asked about may just have been added,
+        // before the daemon has told about it here.
+        let projects = &self.state.projects;
+        let is_known = |id: &ProjectId| projects.iter().any(|project| project.id == *id);
+        self.ui.tests_questions.retain(|id, question| *question == TestsQuestion::Open || is_known(id));
+        self.ui.tests_questions.entry(project.id.clone()).or_insert(TestsQuestion::Open);
         self.save(cx);
     }
 

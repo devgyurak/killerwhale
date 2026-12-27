@@ -7,7 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kw_agents::Hooks;
+use kw_agents::{Hooks, were_added};
 use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -486,6 +486,91 @@ fn given_choice_of_the_user_when_adding_hooks_unasked_then_what_they_took_out_st
 
     // Then
     assert_eq!((added, s.hooks.state(AgentKind::Claude).unwrap()), (is_added, expected));
+}
+
+#[test]
+fn given_hooks_that_were_added_when_withdrawing_them_then_the_file_is_as_it_was_and_they_may_be_added_again() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+
+    // When
+    s.hooks.withdraw(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!(read(&path), SETTINGS);
+    assert!(s.hooks.add(AgentKind::Claude).unwrap());
+}
+
+/// Also when they had been added before.
+#[rstest]
+#[case::never_added(false)]
+#[case::added_before(true)]
+fn given_hooks_the_user_has_installed_when_withdrawing_more_than_once_then_they_stay(#[case] is_added: bool) {
+    // Given
+    let s = setup();
+    is_added.then(|| s.hooks.add(AgentKind::Codex).unwrap());
+    s.hooks.set(AgentKind::Codex, true).unwrap();
+
+    // When
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!(s.hooks.state(AgentKind::Codex).unwrap(), HookState::Installed);
+}
+
+#[test]
+fn given_hooks_the_user_took_out_again_when_they_are_withdrawn_and_added_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.hooks.set(AgentKind::Codex, true).unwrap();
+    s.hooks.set(AgentKind::Codex, false).unwrap();
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!((added, s.hooks.state(AgentKind::Codex).unwrap()), (false, HookState::Missing));
+}
+
+#[test]
+fn given_hooks_somebody_took_out_by_hand_when_the_others_are_withdrawn_and_added_again_then_these_stay_out() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    s.write(".claude/settings.json", SETTINGS);
+    s.hooks.withdraw(AgentKind::Claude).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).as_str()), (false, SETTINGS));
+}
+
+/// What was done with hooks that a new daemon may find.
+#[rstest]
+#[case::nothing(|_: &Hooks| (), false)]
+#[case::added(|hooks: &Hooks| assert!(hooks.add(AgentKind::Codex).unwrap()), true)]
+#[case::installed_by_the_user(|hooks: &Hooks| drop(hooks.set(AgentKind::Codex, true).unwrap()), false)]
+#[case::added_and_withdrawn(|hooks: &Hooks| { hooks.add(AgentKind::Codex).unwrap(); hooks.withdraw(AgentKind::Codex).unwrap(); }, false)]
+fn given_data_folder_when_asking_whether_hooks_were_added_then_only_those_without_the_user_count(
+    #[case] past: fn(&Hooks),
+    #[case] expected: bool,
+) {
+    // Given
+    let s = setup();
+    past(&s.hooks);
+
+    // When
+    let is_told = were_added(&s.path("kw"));
+
+    // Then
+    assert_eq!(is_told, expected);
 }
 
 #[test]

@@ -10,12 +10,16 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::stamp;
 use kw_core::text::{Document, LARGEST_FILE};
+use kw_core::toolchain;
 
 use crate::api::{Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Seen};
 use crate::ports::{FileError, FileRead, FileTree, SourceControl, Written};
 
 /// More files than this are not offered by name.
 const MOST_NAMES: usize = 100_000;
+
+/// A file that tells how a project is tested is not larger.
+const LARGEST_MANIFEST: u64 = 1024 * 1024;
 
 /// The folder that a question is about.
 pub struct Place {
@@ -63,6 +67,19 @@ fn check(path: &Path) -> Result<(), FileError> {
 impl WorkFiles {
     pub fn new(disk: Arc<dyn FileTree>, git: Arc<dyn SourceControl>) -> Self {
         Self { disk, git, searches: Mutex::default(), copies: Mutex::default() }
+    }
+
+    /// The command that tests the project in a folder, when its files tell exactly one.
+    pub fn test_command(&self, root: &CanonicalPath) -> Option<&'static str> {
+        let names = self.disk.list(root, Path::new("")).ok()?;
+        let names: Vec<_> =
+            names.into_iter().filter_map(|entry| entry.name.into_os_string().into_string().ok()).collect();
+        toolchain::test_command(&names, |name| {
+            match self.disk.read(root, Path::new(name), None, LARGEST_MANIFEST).ok()? {
+                FileRead::Bytes { bytes, .. } => String::from_utf8(bytes).ok(),
+                FileRead::Same | FileRead::TooLarge { .. } => None,
+            }
+        })
     }
 
     pub fn answer(&self, place: &Place, ask: FileAsk) -> Result<FileAnswer, Failure> {

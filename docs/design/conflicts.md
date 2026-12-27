@@ -69,6 +69,8 @@ The daemon runs the tests of a worktree itself, so that nobody has to believe an
 ### Consent
 
 - A check runs code of the repository in the account of the user. So nothing is run before the user has set a command for the project, with `kw check set` or in the window, and an agent in one of our terminals cannot set it. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
+- The window asks once for each project that is added in it whether the tests run whenever an agent is done, in the first questions or in a line above the terminals. "Not now" sets nothing and is not asked again. Projects that were there before, that came from `kw`, or that have a command are not asked about. <!-- sync: crates/kw-gui/src/checks.rs::tests_question -->
+- The field for the command has a suggestion when the files at the top of the project tell exactly one: the target `test` of a makefile, or else the usual command of the one tool that is used there. Nothing is run to find out, and what the user has typed stays. <!-- sync: crates/kw-core/src/toolchain.rs::test_command -->
 - Agents may start the check that is set. This keeps agents from doing it by themselves and is no wall, because their programs can do all that the user can.
 
 ### Running

@@ -36,7 +36,7 @@ killerwhale is a development environment for working with several coding agents 
 
 - **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and agents at work there can be told (Claude Code, Codex, Gemini, OpenCode, and Pi). An agent can solve it.
 - **Proposes the order to merge.** Worktrees that are ready go first, and of these the one that is in the way of the fewest others, so that there is least to solve.
-- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. With `--swap` it also tries new tests with the old code, where they have to fail.
+- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. The window asks whether that should happen whenever an agent is done. With `--swap` it also tries new tests with the old code, where they have to fail.
 - **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
 
 You have to agree to a check for each project, because it runs the code of the repository.
@@ -47,7 +47,7 @@ You have to agree to a check for each project, because it runs the code of the r
 - **You see who needs you.** Orange means that an agent waits for you, and nothing else in the window has that color.
 - **Agents are found wherever they start.** Deep in a monorepo, or in a terminal of another program, they belong to the right worktree.
 - **Work is hard to lose.** Removing a worktree archives it with everything that is not committed. When something cannot be checked, nothing is removed.
-- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks. Take them out, and they stay out.
+- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks, and not before you have been told. Take them out, and they stay out.
 
 ## Get started
 
@@ -207,12 +207,13 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!--
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. Everything else in these files stays. You can also decide that yourself:
+So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
 
 ```bash
 kw hooks status           # where hooks are
 kw hooks remove codex     # takes exactly those entries out, and they stay out
 kw hooks install codex    # puts them back
+kw hooks off              # adds none by itself, and takes out those it has added
 ```
 
 With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
@@ -262,8 +263,9 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for three things:
+By itself, killerwhale uses the network for four things:
 
+- the list of its own releases on GitHub, once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
