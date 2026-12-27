@@ -6,6 +6,8 @@
 !.env.example
 .DS_Store
 __pycache__/
+# A film that is being put in place, or whose run was interrupted (site/scripts/film-files.mjs)
+/assets/readme/.film-*/
 # generated files that were replaced while .git was on another file system, or while the generator was killed
 .replaced-*/
 .replacing-*/

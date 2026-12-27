@@ -96,6 +96,7 @@ jobs:
         with:
           node-version-file: site/.nvmrc
       - run: npm ci --ignore-scripts
+      - run: npm test
       - run: npm run check
       - run: npm run build
       # A release looks for this to see that its own site is online.
