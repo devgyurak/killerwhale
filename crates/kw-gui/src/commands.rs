@@ -58,6 +58,11 @@ pub struct Command {
 }
 
 impl Command {
+    /// Can it do anything on this system?
+    pub fn is_here(&self) -> bool {
+        cfg!(target_os = "macos") || self.id != "menu_bar_icon"
+    }
+
     pub fn action(&self) -> Box<dyn Action> {
         match self.does {
             Does::Once(action) => action(),
@@ -71,11 +76,18 @@ impl Command {
 pub struct Switches {
     pub edit: EditStyle,
     pub has_comebacks: bool,
+    pub menu_bar: bool,
+    pub new_versions: bool,
 }
 
 impl Switches {
     pub fn of(store: &Store) -> Self {
-        Self { edit: store.settings.edit, has_comebacks: store.state.has_comebacks }
+        Self {
+            edit: store.settings.edit,
+            has_comebacks: store.state.has_comebacks,
+            menu_bar: store.settings.window.menu_bar,
+            new_versions: store.settings.window.new_versions,
+        }
     }
 }
 
@@ -159,6 +171,8 @@ pub const COMMANDS: &[Command] = commands! {
     Changes class_diagram: "Class diagram of the changes", Everywhere ["cmd+alt+c"] ["ctrl+alt+c"] => shell::ReviewClasses;
     App set_up: "Set up killerwhale: default agent, look, first project\u{2026}", Everywhere [] [] => shell::SetUp;
     App show_around: "Show me around", Everywhere [] [] => shell::ShowAround;
+    App menu_bar_icon: "Show the agents in the menu bar of macOS", Everywhere [] [] => shell::ToggleMenuBar, on if |on| on.menu_bar;
+    App new_versions: "Tell about new versions of killerwhale", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App shortcuts: "Keyboard shortcuts\u{2026}", Everywhere [] [] => shell::ShowKeys;
     App settings_file: "Open the file with the settings", Everywhere [] [] => shell::OpenSettings;
@@ -241,7 +255,7 @@ mod tests {
         // Given
         let edit =
             EditStyle { wraps: false, saves_alone: true, previews: false, asks_servers: true, web_pictures: false };
-        let switches = Switches { edit, has_comebacks: true };
+        let switches = Switches { edit, has_comebacks: true, menu_bar: false, new_versions: true };
 
         // When
         let menus = menus(switches);
@@ -252,8 +266,12 @@ mod tests {
             let MenuItem::Action { name, checked: true, .. } = item else { return None };
             Some(name.to_string())
         });
-        let expected =
-            ["Use language servers and linters", "Save files automatically", "Let agents go on after a usage limit"];
+        let expected = [
+            "Tell about new versions of killerwhale",
+            "Use language servers and linters",
+            "Save files automatically",
+            "Let agents go on after a usage limit",
+        ];
         assert_eq!(checked.collect::<Vec<_>>(), expected);
     }
 }

@@ -33,6 +33,7 @@ pub mod prices;
 pub mod project;
 pub mod pull_request;
 pub mod radar;
+pub mod release;
 pub mod removal;
 pub mod session;
 pub mod settings;

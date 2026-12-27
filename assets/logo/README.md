@@ -13,7 +13,8 @@ A killer whale curls around the block cursor and keeps it safe, as the daemon ke
 | Name alone | `svg/wordmark.svg` |
 | App icon | `app/app-icon.svg`; for macOS `app/killerwhale.icns` |
 | Website | everything in `web/` |
-| A program that takes no SVG | `png/` |
+| Menu bar of macOS | `png/menu-bar-36.png`, made from `svg/symbol-small-black.svg` with 36 px. The system gives it its color |
+| A program that takes no SVG | everything else in `png/` |
 
 Each file in `svg/` also comes as `-reversed` for dark backgrounds, and as pure `-black` and `-white`. The reversed and white shapes are slightly thinner, because light shapes look heavier on dark.
 
