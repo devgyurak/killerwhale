@@ -84,6 +84,23 @@ fn given_remote_with_a_short_name_for_its_address_when_refreshing_then_the_owner
 }
 
 #[test]
+fn given_group_when_adding_folders_to_it_then_new_and_known_projects_are_in_it_and_without_one_they_stay() {
+    // Given
+    let mut s = setup();
+    let other = s.world.monorepo("other");
+
+    // When
+    let new = s.service.add_project_to(&other.join("packages/web"), false, Some(" Work ")).unwrap();
+    let known = s.service.add_project_to(&s.repo.join("packages/web"), false, Some("Work")).unwrap();
+    s.service.add_project(&other, false).unwrap();
+
+    // Then
+    let again = s.world.service();
+    let groups = [&new, &known].map(|id| again.project(id).unwrap().group.clone());
+    assert_eq!((known, groups), (s.project, [Some("Work".to_owned()), Some("Work".to_owned())]));
+}
+
+#[test]
 fn given_project_in_a_group_when_refreshing_and_starting_again_then_it_is_still_there() {
     // Given
     let mut s = setup();
