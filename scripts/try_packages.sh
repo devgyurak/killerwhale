@@ -26,7 +26,9 @@ elif command -v zypper > /dev/null; then
 	# The older one is not signed.
 	install_file() { zypper -n --no-gpg-checks install --no-recommends --allow-unsigned-rpm "$1"; }
 	# As users do it. It has to find what is new by itself.
-	add() { sed "s#$site#$address#" > /tmp/killerwhale.repo && zypper -n addrepo /tmp/killerwhale.repo; }
+	add() { sed "s#$site#$address#" > /tmp/killerwhale.repo && zypper -n addrepo /tmp/killerwhale.repo && looks_by_itself; }
+	# The first look comes in any case.
+	looks_by_itself() { grep -qx 'autorefresh=1' /etc/zypp/repos.d/killerwhale.repo || fail "zypper would never look for another version"; }
 	update() { zypper -n --gpg-auto-import-keys update --no-recommends killerwhale; }
 	installed() { rpm -q --qf '%{version}' killerwhale; }
 	remove() { zypper -n remove killerwhale; }

@@ -8,7 +8,12 @@ look() {
 	fi
 }
 look /usr/local
-while IFS=: read -r _ _ id _ _ home _; do
+# Whoever has asked for it may have an account that is not in the file.
+{
+	cat /etc/passwd
+	getent passwd "${SUDO_USER:-}"
+	getent passwd "${PKEXEC_UID:-}"
+} 2> /dev/null | sort -u | while IFS=: read -r _ _ id _ _ home _; do
 	if [ "$id" -ge 1000 ] 2> /dev/null && [ "$id" -lt 60000 ] && [ -n "$home" ]; then look "$home/.local"; fi
-done < /etc/passwd
+done
 exit 0
