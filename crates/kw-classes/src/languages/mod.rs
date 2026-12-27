@@ -102,10 +102,13 @@ fn has(words: &[String], word: &str) -> bool {
 
 /// A field that a constructor gives a value to. When the class names it already, this only says more about it.
 fn attribute(reader: &mut Reader<'_>, own: usize, mut field: ReadMember, seen: Visibility) {
-    // `@total` and a method `total` of Ruby are two things.
-    let is_ruby = reader.source.language == Language::Ruby;
-    let is_apart = |known: &Member| {
-        is_ruby && (known.is_static || !matches!(known.kind, MemberKind::Field | MemberKind::Property))
+    let language = reader.source.language;
+    let is_apart = |known: &Member| match language {
+        // `@total` and a method `total` are two things.
+        Language::Ruby => known.is_static || !matches!(known.kind, MemberKind::Field | MemberKind::Property),
+        // `static item` belongs to the class, and `this.item` to each object.
+        Language::JavaScript => known.is_static,
+        _ => false,
     };
     let members = &mut reader.source.types[own].members;
     let is_known = |known: &&mut ReadMember| known.member.name == field.member.name && !is_apart(&known.member);

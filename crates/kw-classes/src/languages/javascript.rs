@@ -9,7 +9,7 @@ use kw_core::classes::{Amount, ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use super::attribute;
-use super::typescript::{exported, import, module, passed_on};
+use super::typescript::{exported, give, import, module, passed_on};
 use crate::link::WHOLE;
 use crate::source::{Alias, At, Bound, DEEPEST, Path, ReadMember, Reader, Super, child, children, has_token, joined};
 use crate::written::Mention;
@@ -499,6 +499,7 @@ impl File {
         match node.kind() {
             "import_statement" => import(reader, at, node),
             "export_statement" => {
+                give(reader, node);
                 if let Some(module) = node.child_by_field_name("source") {
                     passed_on(reader, at, node, module);
                 } else if let Some(inner) = node.child_by_field_name("declaration") {

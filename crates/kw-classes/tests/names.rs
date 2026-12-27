@@ -1039,3 +1039,71 @@ fn given_class_of_this_name_in_another_language_when_one_is_deleted_then_only_th
     let told: Vec<_> = classes.map(|class| (class.class.places[0].path.to_str(), class.change)).collect();
     assert_eq!(told, [(Some("ruby/order.rb"), Change::Removed)]);
 }
+
+const BARREL: &str = "export * from './a';\nexport * from './b';";
+
+#[rstest]
+#[case::private(&[("a.js", "class Base {}\nexport const RATE = 1;"), ("b.js", "export class Base {}")], &["cart/Cart Extends b/Base"])]
+#[case::given_in_a_list(&[("a.js", "class Base {}\nexport { RATE };"), ("b.js", "class Base {}\nexport { Base };")], &["cart/Cart Extends b/Base"])]
+#[case::given_as_default(&[("a.js", "export default class Base {}"), ("b.js", "export class Base {}")], &["cart/Cart Extends b/Base"])]
+#[case::typed(&[("a.ts", "class Base {}\nexport type Rate = number;"), ("b.ts", "export declare class Base {}")], &["cart/Cart Extends b/Base"])]
+#[case::given_by_both(&[("a.js", "export class Base {}"), ("b.js", "export class Base {}")], &[])]
+fn given_module_that_passes_on_everything_of_two_when_both_have_the_class_then_only_an_exported_one_is_meant(
+    #[case] files: Files<'_>,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let cart = ("cart.js", "import { Base } from './all';\nclass Cart extends Base {}");
+
+    // When
+    let map = map(&[files, &[("all.js", BARREL), cart]].concat());
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+#[test]
+fn given_name_that_is_exported_twice_when_it_is_required_then_the_last_one_counts() {
+    // Given
+    let all = "exports.Base = require('./a').Base;\nexports.Base = require('./b').Base;";
+    let classes = [("a.js", "exports.Base = class Base {};"), ("b.js", "exports.Base = class Base {};")];
+    let cart = "const { Base } = require('./all');\nclass Cart extends Base {}";
+
+    // When
+    let map = map(&[classes[0], classes[1], ("all.js", all), ("cart.js", cart)]);
+
+    // Then
+    assert_eq!(relations(&map), ["cart/Cart Extends b/Base"]);
+}
+
+#[test]
+fn given_other_name_for_a_type_in_two_targets_of_swift_when_only_one_is_imported_then_that_one_is_meant() {
+    // Given
+    let core = ("Sources/Core/a.swift", "public class Real {}\npublic typealias Item = Real");
+    let fixtures = ("Sources/Fixtures/a.swift", "public class Fake {}\npublic typealias Item = Fake");
+    let app = ("Sources/App/a.swift", "import Core\nclass Cart { var item: Item }");
+    let manifest = (
+        "Package.swift",
+        "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\"), .target(name: \"Fixtures\"), .target(name: \"App\")])",
+    );
+
+    // When
+    let map = map(&[manifest, core, fixtures, app]);
+
+    // Then
+    assert_eq!(relations(&map), ["Cart Holds Real"]);
+}
+
+#[test]
+fn given_static_field_when_the_constructor_makes_one_of_the_same_name_then_they_are_two() {
+    // Given
+    let text = "class Catalog {}\nclass Line {}\nclass Cart { static item = new Catalog(); constructor() { this.item = new Line(); } }";
+
+    // When
+    let map = map(&[("cart.js", text)]);
+
+    // Then
+    let cart = map.classes.iter().find(|class| class.name == "Cart").unwrap();
+    let fields = cart.members.iter().filter(|member| member.name == "item").map(|member| member.is_static);
+    assert_eq!(fields.collect::<Vec<_>>(), [true, false]);
+}

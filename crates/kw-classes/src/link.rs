@@ -400,6 +400,11 @@ impl<'f> Linker<'f> {
                     self.reaches(near, file, Item::Type(at))
                 });
                 aliases.to_mut().retain(|alias| self.reaches(near, alias.file, Item::Alias(alias.at)));
+                let outermost = id.split('/').next();
+                let is_seen = |alias: &AliasId| self.sees_file(near, alias.file, outermost);
+                if aliases.len() > 1 && aliases.iter().any(is_seen) {
+                    aliases.to_mut().retain(is_seen);
+                }
             }
             // `order.js` beside `order.ts` is the same module, and an import takes the one with types.
             Family::Script if self.is_typed(near) => {
@@ -512,12 +517,15 @@ impl<'f> Linker<'f> {
 
     /// A target of Swift sees another one only when it imports it.
     fn sees(&self, near: usize, node: usize) -> bool {
+        self.sees_file(near, self.nodes[node].parts[0].0, self.nodes[node].id.split('/').next())
+    }
+
+    /// The same for something in this file, inside of what has this name.
+    fn sees_file(&self, near: usize, other: usize, outermost: Option<&str>) -> bool {
         let file = self.files[near];
         if file.language != Language::Swift {
             return true;
         }
-        let other = self.nodes[node].parts[0].0;
-        let outermost = self.nodes[node].id.split('/').next();
         let is_imported = |name: &str| {
             let mut named = file.imports.iter().filter(|import| import.module.as_deref() == Some(name));
             named.any(|import| import.only.is_none() || import.only.as_deref() == outermost)
@@ -615,7 +623,8 @@ impl<'f> Linker<'f> {
                 let is_named = matches!(&import.bound, Bound::Name(bound) if bound[..] == [name]);
                 import.is_passed_on && import.space == space && import.module.is_some() && is_named
             };
-            if let Some(import) = self.files[file].imports.iter().find(is_it) {
+            // What is given to `exports.Order` last counts.
+            if let Some(import) = self.files[file].imports.iter().rfind(is_it) {
                 // Also when that is not here: its own one is certainly not meant.
                 return Some(self.target(file, import, steps + 1));
             }
@@ -705,15 +714,14 @@ impl<'f> Linker<'f> {
                 return Some(own.unwrap_or_else(|| self.resolve(&scope, &[default.to_owned()], steps + 1)));
             }
             let imports = file.imports.iter().filter(|import| import.space == space && import.is_passed_on);
-            for import in imports {
-                match &import.bound {
-                    Bound::Name(bound) if bound.len() == 1 && bound[0] == name => {
-                        return Some(self.target(index, import, steps + 1));
-                    }
-                    Bound::Wildcard => from_all.push((index, import)),
-                    _ => {}
-                }
+            let is_named = |import: &&Import| matches!(&import.bound, Bound::Name(bound) if bound[..] == [name]);
+            // What a module of CommonJS gives last under a name counts.
+            let mut named = imports.clone().filter(is_named);
+            let named = if family == Family::Script { named.next_back() } else { named.next() };
+            if let Some(import) = named {
+                return Some(self.target(index, import, steps + 1));
             }
+            from_all.extend(imports.filter(|import| import.bound == Bound::Wildcard).map(|import| (index, import)));
         }
         self.by_wildcard(family, &from_all, name, steps)
     }
@@ -734,11 +742,25 @@ impl<'f> Linker<'f> {
                 }
             }
         }
+        // `export *` passes on only what the other module gives itself.
+        if found.len() > 1 && family == Family::Script {
+            found.retain(|entity| !self.is_kept(entity));
+        }
         match found.len() {
             0 => None,
             1 => found.pop().map(Ok),
             _ => Some(Err(Miss::Ambiguous)),
         }
+    }
+
+    /// Is this certainly not among what its module exports?
+    fn is_kept(&self, entity: &Entity) -> bool {
+        let (file, name) = match entity {
+            Entity::Type(node) => (self.nodes[*node].parts[0].0, self.nodes[*node].name.as_str()),
+            Entity::Alias(alias) => (alias.file, self.files[alias.file].aliases[alias.at].name.as_str()),
+            Entity::Space(_) => return false,
+        };
+        self.files[file].given.as_ref().is_some_and(|given| !given.contains(name))
     }
 
     /// What an import brings.

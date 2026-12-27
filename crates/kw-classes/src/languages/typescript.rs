@@ -19,6 +19,7 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
         match node.kind() {
             "import_statement" => import(reader, at, node),
             "export_statement" => {
+                give(reader, node);
                 if let Some(module) = node.child_by_field_name("source") {
                     passed_on(reader, at, node, module);
                 } else if let Some(inner) = node.child_by_field_name("declaration") {
@@ -132,6 +133,27 @@ fn specifiers(reader: &mut Reader<'_>, at: &At, list: Node<'_>, module: &str) {
         let bound = reader.field(part, "alias").unwrap_or_else(|| name.clone());
         reader.import(at, Bound::Name(vec![bound]), Some(module.to_owned()), vec![name]);
     }
+}
+
+/// Notes what an `export` gives of the file itself.
+pub(super) fn give(reader: &mut Reader<'_>, node: Node<'_>) {
+    // In a file with only types everything is given, also without the word, and `export =` gives one thing as a whole.
+    if [".d.ts", ".d.mts", ".d.cts"].iter().any(|end| reader.source.path.ends_with(end)) || has_token(node, "=") {
+        return;
+    }
+    let mut names = Vec::new();
+    let is_default = has_token(node, "default");
+    if let Some(inner) = node.child_by_field_name("declaration").filter(|_| !is_default) {
+        // `export const A = 1, B = 2` and `export declare class C {}` have them further in.
+        let all = [inner].into_iter().chain(children(inner));
+        names.extend(all.filter_map(|node| reader.field(node, "name")));
+    } else if node.child_by_field_name("source").is_none()
+        && let Some(list) = child(node, "export_clause")
+    {
+        let parts = children(list).into_iter();
+        names.extend(parts.filter_map(|part| reader.field(part, "alias").or_else(|| reader.field(part, "name"))));
+    }
+    reader.source.given.get_or_insert_default().extend(names);
 }
 
 /// `export { A, B as C }`

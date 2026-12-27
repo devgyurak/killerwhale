@@ -172,6 +172,8 @@ pub(crate) struct Source {
     pub default: Option<String>,
     /// `export { Order }`: also what the file itself has from an import.
     pub exported: HashSet<String>,
+    /// Its own names that `export` gives to others. None when the file has no `export`, or none is needed there.
+    pub given: Option<HashSet<String>>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
     pub is_given_up: bool,
@@ -282,6 +284,7 @@ impl<'s> Reader<'s> {
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
             default: None,
             exported: HashSet::new(),
+            given: None,
             has_errors: false,
             is_given_up: false,
             covered: Vec::new(),
