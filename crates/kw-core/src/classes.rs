@@ -6,7 +6,7 @@
 pub mod layout;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -393,24 +393,54 @@ fn all_of(class: &Class, change: Change) -> ClassChange {
     }
 }
 
-/// Classes that are gone from one place and appeared in another under the same name. The values are the ids before.
+/// The id of a class that has twins in other files, such as `Order@lib/order.rb`, without the file.
+fn told_apart(class: &Class) -> Option<&str> {
+    class.places.iter().find_map(|place| class.id.strip_suffix(place.path.to_str()?)?.strip_suffix('@'))
+}
+
+/// Classes of `many` that have a twin there and had none in `few`.
+fn without_twins<'a>(few: &[&'a Class], many: &[&'a Class]) -> Vec<(&'a str, &'a str)> {
+    let alone: HashMap<_, _> = few.iter().map(|class| (class.id.as_str(), *class)).collect();
+    let mut seen = HashSet::new();
+    let pairs = many.iter().filter_map(|class| {
+        let id = told_apart(class)?;
+        // A class of several files has only the first of them in its id.
+        let is_there = |path: &Path| class.places.iter().any(|place| place.path == path);
+        let one = alone.get(id).filter(|one| one.places.iter().any(|place| is_there(&place.path)))?;
+        seen.insert(id).then_some((one.id.as_str(), class.id.as_str()))
+    });
+    pairs.collect()
+}
+
+/// Classes that are gone from one place and appeared in another under the same name, and those that got or lost a twin in
+/// another file. The values are the ids before.
 fn moves<'a>(before: &'a ClassMap, after: &'a ClassMap) -> HashMap<&'a str, &'a str> {
     let ids = |map: &'a ClassMap| map.classes.iter().map(|class| class.id.as_str()).collect::<HashSet<_>>();
     let (old, new) = (ids(before), ids(after));
-    let only = |map: &'a ClassMap, other: &HashSet<&str>| {
+    let only = |map: &'a ClassMap, other: &HashSet<&str>| -> Vec<&'a Class> {
+        map.classes.iter().filter(|class| !other.contains(class.id.as_str())).collect()
+    };
+    let (mut gone, mut came) = (only(before, &new), only(after, &old));
+    let mut moved: HashMap<_, _> = without_twins(&gone, &came).into_iter().map(|(old, new)| (new, old)).collect();
+    moved.extend(without_twins(&came, &gone));
+    let known: HashSet<_> = moved.values().copied().collect();
+    gone.retain(|class| !known.contains(class.id.as_str()));
+    came.retain(|class| !moved.contains_key(class.id.as_str()));
+    let by_name = |classes: Vec<&'a Class>| {
         let mut by_name: HashMap<_, Vec<&str>> = HashMap::new();
-        for class in map.classes.iter().filter(|class| !other.contains(class.id.as_str())) {
+        for class in classes {
             by_name.entry((class.name.as_str(), class.kind == ClassKind::File)).or_default().push(&class.id);
         }
         by_name
     };
-    let (gone, came) = (only(before, &new), only(after, &old));
-    came.into_iter()
-        .filter_map(|(name, came)| match (&came[..], gone.get(&name).map(Vec::as_slice)) {
+    let gone = by_name(gone);
+    moved.extend(by_name(came).into_iter().filter_map(|(name, came)| {
+        match (&came[..], gone.get(&name).map(Vec::as_slice)) {
             ([came], Some([gone])) => Some((*came, *gone)),
             _ => None,
-        })
-        .collect()
+        }
+    }));
+    moved
 }
 
 /// `Uses` next to another relation of the same two classes says nothing more.
@@ -727,6 +757,56 @@ mod tests {
         // Then
         assert_eq!(seen(&changes), [("Order", Change::Same), ("Line", Change::Changed)]);
         assert_eq!((changes.classes[0].members.len(), changes.relations.len()), (0, 1));
+    }
+
+    #[rstest]
+    #[case::one_was_added(false)]
+    #[case::one_was_removed(true)]
+    fn given_class_that_gets_or_loses_a_twin_in_another_file_when_comparing_then_it_is_the_same_class(
+        #[case] is_reversed: bool,
+    ) {
+        // Given
+        let order = |id: &str, path: &str, name: &str| {
+            let place = Place { path: path.into(), first: 1, last: 3 };
+            let of = class("Order", vec![member(name, "int", 1)]);
+            Class { id: id.into(), places: vec![place], ..of }
+        };
+        let cart = || class("Cart", vec![]);
+        let one = map(
+            vec![order("Order", "lib/order.rb", "a"), cart()],
+            vec![relation("Cart", RelationKind::Extends, "Order")],
+        );
+        let two = map(
+            vec![order("Order@lib/order.rb", "lib/order.rb", "a"), order("Order@test/a.rb", "test/a.rb", "b"), cart()],
+            vec![relation("Cart", RelationKind::Extends, "Order@lib/order.rb")],
+        );
+        let maps = [one, two];
+
+        // When
+        let changes = compare(&maps[usize::from(is_reversed)], &maps[usize::from(!is_reversed)]);
+
+        // Then
+        let expected = [Change::Added, Change::Removed][usize::from(is_reversed)];
+        assert_eq!(seen(&changes), [("Order@test/a.rb", expected)]);
+        assert!(changes.relations.is_empty(), "{:?}", changes.relations);
+    }
+
+    #[test]
+    fn given_class_that_gets_a_twin_and_a_first_file_when_comparing_then_it_is_the_same_class() {
+        // Given
+        let order = |id: &str, paths: &[&str]| {
+            let places = paths.iter().map(|path| Place { path: path.into(), first: 1, last: 3 }).collect();
+            Class { id: id.into(), places, ..class("Order", vec![member("r", "int", 1)]) }
+        };
+        let before = map(vec![order("Order", &["order.rb"])], vec![]);
+        let after =
+            map(vec![order("Order@a/x.rb", &["a/x.rb", "order.rb"]), order("Order@b/x.rb", &["b/x.rb"])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Order@b/x.rb", Change::Added)]);
     }
 
     #[test]

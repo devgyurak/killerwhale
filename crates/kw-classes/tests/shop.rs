@@ -29,8 +29,7 @@ fn map(language: &str) -> ClassMap {
         let text = std::fs::read(&path).unwrap();
         if Projects::is_manifest(name) {
             projects.add(name, std::str::from_utf8(&text).unwrap());
-        }
-        if Language::of(name).is_some() {
+        } else if Language::of(name).is_some() {
             parsed.extend(read(name, &text));
         }
     }

@@ -126,14 +126,16 @@ fn class(reader: &mut Reader<'_>, at: &At, owner: Option<Owner>, node: Node<'_>)
         _ => true,
     });
     reader.source.types[own].supers = supers;
-    let is_open = matches!(kind, ClassKind::Interface | ClassKind::Enum);
     let words = words(reader, node);
     if let Some(reach) = reach(&words, owner.map_or(Visibility::Internal, |owner| owner.usual)) {
         reader.source.reach.insert(Item::Type(own), reach);
     }
-    let usual = if is_open { seen(&words, Visibility::Internal) } else { Visibility::Internal };
+    let of_type = seen(&words, Visibility::Internal);
     let inner = At { space: at.space.clone(), outer: Some(own) };
     for part in parts {
+        // Only what a protocol asks for and the cases of an enum are seen as far as the type itself.
+        let is_open = kind == ClassKind::Interface || part.kind() == "enum_entry";
+        let usual = if is_open { of_type } else { Visibility::Internal };
         declaration(reader, &inner, Some(Owner { kind, usual }), part);
     }
 }

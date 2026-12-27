@@ -18,6 +18,8 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
     let statements = children(root);
     let mut file = File { at, classes: HashSet::new() };
+    let whole = whole(reader, &statements);
+    let given = |reader: &Reader<'_>, node| given(reader, node)?.with(whole.as_ref());
     for call in statements.iter().filter_map(|node| given(reader, *node)) {
         file.classes.extend(call.owner());
     }
@@ -51,7 +53,112 @@ enum Given<'t> {
     Property(Path, String),
 }
 
+/// Letters of what a file gives as `module.exports`, or by another name. It is written again for each statement about its
+/// prototype, and for each name.
+const LONGEST: usize = 500;
+
+fn letters(path: &[String]) -> usize {
+    path.iter().map(String::len).sum()
+}
+
+/// The function or class that a file gives as `module.exports`. None when it is something else, or not always the same.
+fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
+    let mut found = Vec::new();
+    for statement in statements {
+        let assigned = children(*statement).into_iter().filter_map(|node| {
+            let own = node.child_by_field_name("name").filter(|_| node.kind() == "variable_declarator");
+            let (targets, value) = chain(reader, own.map_or(Some(node), |_| node.child_by_field_name("value"))?);
+            Some((own.map(|name| reader.owned(name)), targets, value))
+        });
+        for (own, targets, value) in assigned {
+            let exported: Vec<_> = targets.iter().filter_map(|target| exported_name(target)).collect();
+            if !exported.iter().any(|name| name == WHOLE) {
+                continue;
+            }
+            found.push(match (own, names(reader, value)) {
+                // `exports` itself says nothing.
+                (_, Some(path)) => Some(used(&path)).filter(|path| path[0] != WHOLE),
+                (Some(own), None) => Some(vec![own]),
+                (None, None) if is_function(&value) || value.kind() == "class" => {
+                    let plain = plain_name(&targets).map(<[String]>::to_vec);
+                    Some(plain.unwrap_or_else(|| vec![called(reader, &exported, value)]))
+                }
+                (None, None) => None,
+            });
+        }
+    }
+    let first = found.first().cloned()??;
+    let is_short = first.len() <= DEEPEST && letters(&first) <= LONGEST;
+    let is_same = is_short && found.iter().all(|path| path.as_ref() == Some(&first));
+    (is_same && !statements.iter().any(|statement| gives_within(reader, *statement))).then_some(first)
+}
+
+/// Is something given to `module.exports` further in, such as in an `if`? What a function does is left out.
+fn gives_within<'t>(reader: &Reader<'_>, statement: Node<'t>) -> bool {
+    let mut open = vec![statement];
+    if matches!(statement.kind(), "expression_statement" | "lexical_declaration" | "variable_declaration") {
+        let value = |node: Node<'t>| match node.kind() {
+            "variable_declarator" => node.child_by_field_name("value"),
+            _ => Some(node),
+        };
+        // What stands there by itself is known.
+        open = children(statement).into_iter().filter_map(value).map(|node| chain(reader, node).1).collect();
+    }
+    while let Some(node) = open.pop() {
+        match node.kind() {
+            "assignment_expression" => {
+                let left = node.child_by_field_name("left").and_then(|left| names(reader, left));
+                if left.and_then(|left| exported_name(&left)).is_some_and(|name| name == WHOLE) {
+                    return true;
+                }
+                open.extend(node.child_by_field_name("right"));
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "arrow_function"
+            | "class"
+            | "class_declaration" => {}
+            _ => open.extend(children(node)),
+        }
+    }
+    false
+}
+
+/// `Order` in `module.exports = Order = function () {}`: what the file itself calls it.
+fn plain_name(targets: &[Path]) -> Option<&[String]> {
+    let is_plain = |path: &&Path| {
+        exported_name(path).is_none()
+            && path.len() <= DEEPEST
+            && letters(path) <= LONGEST
+            && !path.iter().any(|name| matches!(name.as_str(), "prototype" | "this" | "exports"))
+    };
+    targets.iter().find(is_plain).map(Vec::as_slice)
+}
+
+/// What a value without a name is called: by the name it is exported by, or by its own.
+fn called(reader: &Reader<'_>, exported: &[String], value: Node<'_>) -> String {
+    let called = exported.iter().find(|name| *name != WHOLE).cloned();
+    called.or_else(|| reader.field(value, "name")).unwrap_or_else(|| "default".to_owned())
+}
+
 impl Given<'_> {
+    /// `module.exports.prototype` is that of what the file gives as a whole. None when nobody knows what that is.
+    fn with(self, whole: Option<&Path>) -> Option<Self> {
+        let named = |path: Path| match path.split_first() {
+            Some((first, rest)) if first == WHOLE => Some([whole?, rest].concat()),
+            _ => Some(path),
+        };
+        Some(match self {
+            Self::Value(targets, value) => Self::Value(targets.into_iter().filter_map(named).collect(), value),
+            Self::Above(own, above) => Self::Above(named(own)?, named(above)?),
+            Self::Mixed(own, from) => Self::Mixed(named(own)?, from),
+            Self::Whole(from) => Self::Whole(from),
+            Self::Property(own, name) => Self::Property(named(own)?, name),
+        })
+    }
+
     /// The function that this makes a class.
     fn owner(&self) -> Vec<Path> {
         let of = |path: &Path| {
@@ -99,6 +206,14 @@ fn own_name(path: &[String]) -> (&[String], bool) {
     }
 }
 
+/// The same as one path that says how something is used, and not that it is exported. `module.exports` itself is `WHOLE`.
+fn used(path: &[String]) -> Path {
+    match own_name(path) {
+        (own, true) if own.first().is_none_or(|name| name == "prototype") => [&[WHOLE.to_owned()][..], own].concat(),
+        (own, _) => own.to_vec(),
+    }
+}
+
 /// What stands left of each `=`, and the value.
 fn chain<'t>(reader: &Reader<'_>, mut value: Node<'t>) -> (Vec<Path>, Node<'t>) {
     let mut targets = Vec::new();
@@ -117,21 +232,13 @@ fn given<'t>(reader: &Reader<'_>, statement: Node<'t>) -> Option<Given<'t>> {
     let node = children(node).into_iter().find(|node| node.kind() != "comment")?;
     if node.kind() == "assignment_expression" {
         let (targets, value) = chain(reader, node);
-        // Only how a name is used counts below, not that it is exported.
-        let plain = |path: Path| {
-            let (own, is_exported) = own_name(&path);
-            if own.iter().any(|name| name == "prototype") && is_exported { own.to_vec() } else { path }
-        };
+        let plain = |path: Path| if path.iter().any(|name| name == "prototype") { used(&path) } else { path };
         return Some(Given::Value(targets.into_iter().map(plain).collect(), value));
     }
     let called = Some(node).filter(|node| node.kind() == "call_expression")?;
     let function = names(reader, called.child_by_field_name("function")?)?;
     let arguments: Vec<_> = children(called.child_by_field_name("arguments")?);
-    let named = |at: usize| {
-        let path = names(reader, *arguments.get(at)?)?;
-        let own = own_name(&path).0.to_vec();
-        Some(own).filter(|own| !own.is_empty())
-    };
+    let named = |at: usize| Some(used(&names(reader, *arguments.get(at)?)?));
     let is_prototype = |path: &Path| path.last().is_some_and(|name| name == "prototype");
     let words: Vec<_> = function.iter().map(String::as_str).collect();
     match words[..] {
@@ -170,8 +277,15 @@ fn required(reader: &Reader<'_>, value: Node<'_>) -> Option<(String, Option<Stri
     };
     let function = Some(call).filter(|call| call.kind() == "call_expression")?.child_by_field_name("function")?;
     let arguments = children(call.child_by_field_name("arguments")?);
-    let [file] = arguments[..] else { return None };
+    let file = *arguments.first()?;
     (reader.written(function) == "require" && file.kind() == "string").then(|| (module(reader, file), name))
+}
+
+fn bind(reader: &mut Reader<'_>, at: &At, name: String, module: String, part: String, is_passed_on: bool) {
+    reader.import(at, Bound::Name(vec![name]), Some(module), vec![part]);
+    if let Some(import) = reader.source.imports.last_mut() {
+        import.is_passed_on = is_passed_on;
+    }
 }
 
 /// `Base.prototype`, without the last name.
@@ -192,6 +306,10 @@ fn base(reader: &Reader<'_>, value: Node<'_>) -> Option<Path> {
 
 /// Takes the place of an earlier one, as an assignment does.
 pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) {
+    // It is written again for each name.
+    if letters(&path) > LONGEST {
+        return;
+    }
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
@@ -280,7 +398,14 @@ fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, name:
         child(node, "class_heritage").and_then(|part| children(part).into_iter().find(|part| part.kind() != "comment"))
     {
         // `extends Loud(Base)` is a class that only exists while the program runs.
-        let path = names(reader, above).unwrap_or_else(|| vec![reader.line(above)]);
+        let path = names(reader, above).unwrap_or_else(|| {
+            let called = reader.line(above);
+            // `extends require('./order')`
+            if let Some((module, part)) = required(reader, above) {
+                bind(reader, at, called.clone(), module, part.unwrap_or_else(|| WHOLE.to_owned()), false);
+            }
+            vec![called]
+        });
         reader.source.types[own].supers.push((Super::Extends, mentioned(path)));
     }
     let mut start = None;
@@ -454,7 +579,7 @@ impl File {
         let name = reader.owned(name);
         match (required, value) {
             (Some((module, part)), _) => {
-                self.bind(reader, name.clone(), module, part.unwrap_or_else(|| WHOLE.to_owned()), false);
+                bind(reader, &self.at, name.clone(), module, part.unwrap_or_else(|| WHOLE.to_owned()), false);
             }
             (None, Some(value)) if value.kind() == "class" => class(reader, &self.at, span, value, name.clone()),
             (None, Some(value)) if is_function(&value) => {
@@ -465,15 +590,11 @@ impl File {
                 reader.add_member(None, span, member);
             }
         }
+        // `var own = module.exports = Order`
+        let meant = value.and_then(|value| names(reader, value)).map(|path| used(&path));
+        let meant = meant.filter(|path| path[0] != WHOLE && path[0] != "this").unwrap_or_else(|| vec![name]);
         for name_of_others in targets.iter().filter_map(|target| exported_name(target)) {
-            alias(reader, &self.at, name_of_others, vec![name.clone()]);
-        }
-    }
-
-    fn bind(&self, reader: &mut Reader<'_>, name: String, module: String, part: String, is_passed_on: bool) {
-        reader.import(&self.at, Bound::Name(vec![name]), Some(module), vec![part]);
-        if let Some(import) = reader.source.imports.last_mut() {
-            import.is_passed_on = is_passed_on;
+            alias(reader, &self.at, name_of_others, meant.clone());
         }
     }
 
@@ -489,7 +610,7 @@ impl File {
                 _ => continue,
             };
             if let Some(bound) = bound {
-                self.bind(reader, bound, module.to_owned(), name, false);
+                bind(reader, &self.at, bound, module.to_owned(), name, false);
             }
         }
     }
@@ -557,6 +678,16 @@ impl File {
     fn value(&self, reader: &mut Reader<'_>, span: Node<'_>, targets: &[Path], value: Node<'_>) {
         let mut others = Vec::new();
         let is_exported = targets.iter().any(|target| exported_name(target).is_some());
+        let own = plain_name(targets).filter(|own| is_exported && self.local(reader, own).is_none());
+        if let Some(own) = own {
+            self.inside(reader, span, own, value);
+            if self.local(reader, own).is_some() {
+                for name in targets.iter().filter_map(|target| exported_name(target)) {
+                    alias(reader, &self.at, name, own.to_vec());
+                }
+                return;
+            }
+        }
         for target in targets {
             let prototype = target.iter().position(|name| name == "prototype").filter(|at| *at > 0);
             if let Some(name) = exported_name(target) {
@@ -630,20 +761,23 @@ impl File {
                 if name == WHOLE && part.is_none() {
                     reader.import(&self.at, Bound::Wildcard, Some(module.clone()), vec![]);
                 }
-                self.bind(reader, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
+                bind(reader, &self.at, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
             }
             return;
         }
-        let path = names(reader, value).filter(|path| path[0] != "this");
-        if let Some(path) = path {
+        let path = names(reader, value).map(|path| used(&path));
+        // `module.exports.Order = module.exports` is for those who import it in another way.
+        if path.as_ref().is_some_and(|path| path[..] == [WHOLE]) {
+            return;
+        }
+        if let Some(path) = path.filter(|path| path[0] != "this" && path[0] != WHOLE) {
             for name in others {
                 alias(reader, &self.at, name, path.clone());
             }
             return;
         }
         // Its own name, or the one it is exported by.
-        let called = others.iter().find(|name| *name != WHOLE).cloned();
-        let called = called.or_else(|| reader.field(value, "name")).unwrap_or_else(|| "default".to_owned());
+        let called = called(reader, &others, value);
         match value.kind() {
             "class" => class(reader, &self.at, span, value, called.clone()),
             "object" if first == WHOLE => {

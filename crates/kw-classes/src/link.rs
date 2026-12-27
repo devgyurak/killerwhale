@@ -13,7 +13,7 @@ use kw_core::classes::{
     without_repetition,
 };
 
-use crate::projects::Projects;
+use crate::projects::{Package, Projects};
 use crate::source::{
     Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Relative, SCRIPTS, Source, Super, joined,
     number, relative,
@@ -120,6 +120,8 @@ struct Linker<'f> {
     homes: Vec<Option<String>>,
     /// All of them.
     targets: HashSet<String>,
+    /// Without the package.
+    target_names: HashSet<String>,
     nodes: Vec<Node<'f>>,
     /// Which node a type of a file is.
     of: HashMap<(usize, usize), usize>,
@@ -134,11 +136,28 @@ struct Linker<'f> {
     asked_supers: Asked<usize, Vec<usize>>,
     asked_aliases: Asked<AliasId, Vec<(usize, Amount)>>,
     asked_spaces: Asked<(Family, String, String), Option<Found>>,
+    /// See [`Linker::passes_on_unknown`].
+    unknown: RefCell<HashMap<String, bool>>,
 }
 
 fn all_spaces(space: &str) -> impl Iterator<Item = &str> {
     let ends = space.match_indices('/').map(|(at, _)| at).chain([space.len()]);
     ends.map(|end| &space[..end])
+}
+
+/// Is one of two files in the folder of the other, or further in? Without a Gemfile nothing says that two folders beside
+/// each other are one program.
+fn is_along(one: &str, other: &str) -> bool {
+    let is_in = |folder: &str, path: &str| {
+        folder.is_empty() || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+    };
+    let folder = |path: &'_ str| path.rsplit_once('/').map_or(0, |(folder, _)| folder.len());
+    is_in(&one[..folder(one)], other) || is_in(&other[..folder(other)], one)
+}
+
+/// How many folders two have in common from the outermost on.
+fn shared(one: &str, other: &str) -> usize {
+    one.split('/').zip(other.split('/')).take_while(|(one, other)| !one.is_empty() && one == other).count()
 }
 
 fn outer(space: &str) -> Option<&str> {
@@ -236,11 +255,13 @@ fn depths(relatives: &[Relative]) -> Vec<usize> {
 impl<'f> Linker<'f> {
     fn new(files: Vec<&'f Source>, projects: &'f Projects) -> Self {
         let homes: Vec<_> = files.iter().map(|file| projects.home(file.language.family(), &file.path)).collect();
-        let targets = homes.iter().flatten().cloned().collect();
+        let targets: HashSet<String> = homes.iter().flatten().cloned().collect();
+        let last = |home: &String| home.rsplit('/').next().unwrap_or(home).to_owned();
         let mut linker = Self {
             files,
             projects,
             homes,
+            target_names: targets.iter().map(last).collect(),
             targets,
             nodes: Vec::new(),
             of: HashMap::new(),
@@ -253,6 +274,7 @@ impl<'f> Linker<'f> {
             asked_supers: Asked::default(),
             asked_aliases: Asked::default(),
             asked_spaces: Asked::default(),
+            unknown: RefCell::default(),
         };
         for index in 0..linker.files.len() {
             linker.declare(index);
@@ -316,7 +338,10 @@ impl<'f> Linker<'f> {
                 let (other, first) = self.nodes[*node].parts[0];
                 let is_partial = class.is_partial
                     && self.files[other].types[first].is_partial
-                    && self.homes[other] == self.homes[index];
+                    && self.homes[other] == self.homes[index]
+                    && (family != Family::Ruby
+                        || self.homes[index].is_some()
+                        || is_along(&self.files[other].path, &file.path));
                 is_partial || other == index
             });
             let node = whole.unwrap_or_else(|| {
@@ -365,14 +390,8 @@ impl<'f> Linker<'f> {
             }
             // `order.js` beside `order.ts` is the same module, and an import takes the one with types.
             Family::Script if self.is_typed(near) => {
-                let is_meant = |file: usize| !self.has_typed_twin(file);
-                let is_meant_type = |node: &usize| is_meant(self.nodes[*node].parts[0].0);
-                // Otherwise it is only in the one without types. What is given as a whole is looked for in both by whoever asks.
-                let is_whole = id.rsplit('/').next().is_some_and(|name| matches!(name, "default" | WHOLE));
-                if is_whole || types.iter().any(is_meant_type) || aliases.iter().any(|alias| is_meant(alias.file)) {
-                    types.to_mut().retain(is_meant_type);
-                    aliases.to_mut().retain(|alias| is_meant(alias.file));
-                }
+                types.to_mut().retain(|node| !self.has_typed_twin(self.nodes[*node].parts[0].0));
+                aliases.to_mut().retain(|alias| !self.has_typed_twin(alias.file));
             }
             Family::Script if types.len() + aliases.len() > 1 => {
                 let is_first = |file: usize| file == near || self.is_typed(file);
@@ -397,6 +416,49 @@ impl<'f> Linker<'f> {
             (_, Some(alias)) | ([alias], None) => Some(Ok(Entity::Alias(*alias))),
             _ => Some(Err(Miss::Ambiguous)),
         }
+    }
+
+    /// What only the JavaScript beside a file with types has, for an import of it from another file with types.
+    fn declared_beside(&self, space: &str, name: &str, near: usize) -> Option<Found> {
+        // What is given as a whole is looked for in both by whoever asks.
+        if !self.is_typed(near) || self.files[near].space == space || matches!(name, "default" | WHOLE) {
+            return None;
+        }
+        let same = self.in_space.get(&(Family::Script, space)).into_iter().flatten();
+        let plain = same.copied().filter(|file| self.has_typed_twin(*file));
+        let mut all = plain.filter_map(|file| self.declared(Family::Script, &joined(space, name), file));
+        let first = all.next()?;
+        // Nobody knows whether `order.mjs` or `order.cjs` is meant.
+        Some(if all.all(|other| other == first) { first } else { Err(Miss::Ambiguous) })
+    }
+
+    /// Do the types of a module pass on everything of one that is not here? Then nobody knows what they do not have.
+    fn passes_on_unknown(&self, space: &str) -> bool {
+        if let Some(known) = self.unknown.borrow().get(space) {
+            return *known;
+        }
+        let found = self.has_unknown_behind(space);
+        self.unknown.borrow_mut().insert(space.to_owned(), found);
+        found
+    }
+
+    fn has_unknown_behind(&self, space: &str) -> bool {
+        let (mut seen, mut open) = (HashSet::from([space.to_owned()]), vec![space.to_owned()]);
+        while let Some(space) = open.pop() {
+            let files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
+            for index in files.copied().filter(|file| self.is_typed(*file)) {
+                let imports = self.files[index].imports.iter();
+                let all = imports.filter(|it| it.space == space && it.is_passed_on && it.bound == Bound::Wildcard);
+                for module in all.filter_map(|import| import.module.as_ref()) {
+                    match self.module(index, module) {
+                        Ok(next) if seen.insert(next.clone()) => open.push(next),
+                        Ok(_) => {}
+                        Err(_) => return true,
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Has it types, other than JavaScript?
@@ -501,6 +563,12 @@ impl<'f> Linker<'f> {
                 {
                     return found;
                 }
+                if family == Family::Script
+                    && let Some(found) = self.declared_beside(space, name, near)
+                    && !self.passes_on_unknown(space)
+                {
+                    return found;
+                }
                 if family == Family::Script && name == WHOLE {
                     return Ok(entity.clone());
                 }
@@ -545,7 +613,10 @@ impl<'f> Linker<'f> {
         if plain.is_empty() || matches!(found, Some(Ok(_))) {
             return found;
         }
-        self.passed_on_by(&plain, family, space, name, steps).or(found)
+        let beside = self.passed_on_by(&plain, family, space, name, steps);
+        // `export *` leaves out what a module gives as `default`.
+        let is_sure = || typed.is_empty() || name == "default" || !self.passes_on_unknown(space);
+        beside.filter(|_| is_sure()).or(found)
     }
 
     fn passed_on_by(&self, files: &[usize], family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
@@ -668,6 +739,30 @@ impl<'f> Linker<'f> {
         Some(joined(folder, "src")).filter(|space| self.has_space(Family::Rust, space))
     }
 
+    /// What is meant by the name of a package with `rest` behind it. `module` finds a file or the `index` of a folder.
+    fn in_package(
+        &self,
+        index: usize,
+        package: &Package,
+        rest: &str,
+        module: &impl Fn(String) -> Result<String, Miss>,
+    ) -> Result<String, Miss> {
+        let folder = &package.folder;
+        if !rest.is_empty() {
+            let given = package.part(rest).ok_or(Miss::Outside)?;
+            if let Some(found) = given.into_iter().find_map(|file| module(file).ok()) {
+                return Ok(found);
+            }
+            // What is built may be missing, while its source is there.
+            return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
+        }
+        let main = || package.mains.iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
+        let source = || module(joined(folder, "src"));
+        // What is built from the sources may be there, too.
+        let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
+        entry.or_else(|_| module(folder.clone()))
+    }
+
     /// The space of the file or folder that an import names.
     fn module(&self, index: usize, module: &str) -> Result<String, Miss> {
         let file = self.files[index];
@@ -689,21 +784,29 @@ impl<'f> Linker<'f> {
                 if plain.starts_with('.') {
                     return module(relative(folder, plain).ok_or(Miss::Outside)?);
                 }
-                for package in self.projects.of(family) {
-                    let folder = &package.folder;
-                    let Some(rest) = plain.strip_prefix(package.name.as_str()) else { continue };
-                    if rest.is_empty() {
-                        let entry = module(joined(folder, "src")).or_else(|_| module(folder.clone()));
-                        return entry;
-                    }
-                    if let Some(rest) = rest.strip_prefix('/') {
-                        let own = module(joined(folder, rest));
-                        let own = own.or_else(|_| module(joined(&joined(folder, "src"), rest)));
+                let rest = |name: &str| {
+                    let rest = plain.strip_prefix(name)?;
+                    if rest.is_empty() { Some(rest) } else { rest.strip_prefix('/') }
+                };
+                let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
+                if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
+                    let meant = named().filter(|(package, _)| package.name.len() == longest);
+                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest).is_none());
+                    let found = meant.filter_map(|(package, rest)| {
+                        Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
+                    });
+                    let mut found: Vec<_> = found.collect();
+                    // Several can have the same name, such as a copy for a test. The one with most folders in common is meant.
+                    let nearest = found.iter().map(|(shared, _)| *shared).max();
+                    found.retain(|(shared, _)| Some(*shared) == nearest);
+                    found.dedup();
+                    return match &found[..] {
+                        [_, _, ..] => Err(Miss::Ambiguous),
+                        [(_, space)] => Ok(space.clone()),
                         // The package can have a folder with its name.
-                        return own.or_else(|miss| {
-                            if plain.starts_with('@') { Err(miss) } else { self.ending_with(index, plain) }
-                        });
-                    }
+                        _ if plain.starts_with('@') || plain.len() == longest || is_closed => Err(Miss::Outside),
+                        _ => self.ending_with(index, plain),
+                    };
                 }
                 // `@/order` and `~/order` are names for a folder of the project.
                 let short = ["@/", "~/", "#/"].iter().find_map(|start| plain.strip_prefix(start));
@@ -919,10 +1022,22 @@ impl<'f> Linker<'f> {
                 {
                     Entity::Space(joined(self.full_name(&at), name))
                 }
+                // It is there, and another target keeps it to itself.
+                (Entity::Type(_), Err(Miss::Outside))
+                    if family == Family::Swift && self.is_there(&joined(self.full_name(&at), name)) =>
+                {
+                    return Err(Miss::Unknown);
+                }
                 (_, found) => found?,
             };
         }
         Ok(at)
+    }
+
+    /// Is there a type of Swift with this name, for whomever?
+    fn is_there(&self, id: &str) -> bool {
+        let key = (Family::Swift, id.to_owned());
+        self.types.contains_key(&key) || self.aliases.contains_key(&key)
     }
 
     fn full_name<'a>(&'a self, entity: &'a Entity) -> &'a str {
@@ -1034,12 +1149,13 @@ impl<'f> Linker<'f> {
         }
         // Something from elsewhere may be meant when the file takes everything from there.
         let is_own = |name: &String| family == Family::Swift && self.is_target(name);
-        let takes_all = imports.iter().any(|(index, import)| {
+        let is_from_elsewhere = |(index, import): &(usize, &Import)| {
             !import.module.as_ref().is_some_and(is_own) && self.target(*index, import, steps + 1).is_err()
-        });
+        };
         let last = path.last().map_or("", String::as_str);
+        // Most names are not known at all, and then nobody needs to look through the imports.
         let is_known = path.len() == 1 && self.known.contains(&(family, last));
-        Err(if is_known && !takes_all { Miss::Unknown } else { Miss::Outside })
+        Err(if is_known && !imports.iter().any(is_from_elsewhere) { Miss::Unknown } else { Miss::Outside })
     }
 
     /// Is it a type parameter of something around it, or what a protocol leaves to the types that have it? Extensions and
@@ -1069,7 +1185,7 @@ impl<'f> Linker<'f> {
     }
 
     fn is_target(&self, name: &str) -> bool {
-        self.homes.iter().flatten().any(|home| home.rsplit('/').next() == Some(name))
+        self.target_names.contains(name)
     }
 
     /// A name that nothing explains.
