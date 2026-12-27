@@ -706,17 +706,23 @@ fn given_somebody_who_saves_the_file_while_it_is_restored_when_undoing_then_what
     assert_eq!(laptop.store.load("settings_copy").unwrap().len(), 1);
 }
 
-#[test]
-fn given_settings_that_only_killerwhale_wrote_when_listing_on_a_new_computer_then_nothing_unknown_is_told() {
+fn silent(mut settings: Settings) -> Settings {
+    settings.agents.awake = AwakeMode::Off;
+    settings
+}
+
+#[rstest]
+#[case::text_first(&Settings { text: Some(150), ..Settings::default() })]
+#[case::table_first(&silent(Settings::default()))]
+fn given_settings_that_only_killerwhale_wrote_when_listing_on_a_new_computer_then_nothing_unknown_is_told(
+    #[case] first: &Settings,
+) {
     // Given
     let repository = Arc::new(Repository::default());
     let desk = computer_with("desk", &repository, None, Keys::default());
-    let usual = Settings::default();
-    let large = Settings { text: Some(150), ..usual.clone() };
-    let mut quiet = large.clone();
-    quiet.agents.awake = AwakeMode::Off;
-    desk.preferences.change(&usual, &large).unwrap();
-    desk.preferences.change(&large, &quiet).unwrap();
+    let both = silent(Settings { text: Some(150), ..Settings::default() });
+    desk.preferences.change(&Settings::default(), first).unwrap();
+    desk.preferences.change(first, &both).unwrap();
     desk.back_up(&with(PASSWORD)).unwrap();
     let laptop = computer_with("laptop", &repository, None, Keys::default());
 
@@ -741,6 +747,24 @@ fn given_plan_that_cannot_be_read_when_starting_then_the_user_is_told_that_nothi
     // Then
     let view = desk.view();
     assert_eq!((view.repository, view.needs_user), (None, true));
+}
+
+#[test]
+fn given_plan_that_cannot_be_read_when_restoring_then_the_repository_is_known_again() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    computer("laptop", &repository, MINE).back_up(&with(PASSWORD)).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let json = "{not json".to_owned();
+    store.commit(&[Change::Put { kind: "settings_backup", id: "plan".into(), json }]).unwrap();
+    let desk = computer_on(store, "desk", &repository, Some(MINE), Keys::default(), Arc::new(PasswordVault::cheap()));
+
+    // When
+    desk.backups.restore(Some(REPOSITORY), &secret(PASSWORD), "v0", &desk.preferences).unwrap();
+
+    // Then
+    let view = desk.view();
+    assert_eq!((view.repository.as_deref(), view.trouble, view.needs_user), (Some(REPOSITORY), None, false));
 }
 
 #[rstest]

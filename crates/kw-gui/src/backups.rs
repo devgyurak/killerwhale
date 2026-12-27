@@ -120,7 +120,12 @@ pub(crate) fn state_of(view: &BackupView) -> (String, Option<String>) {
         }
         (Some(_), Some(last)) => format!("Last backup {}, {how}.", since(last)),
     };
-    (state, view.trouble.as_ref().map(|why| format!("The last backup failed: {}", one_line(why))))
+    let trouble = view.trouble.as_deref().map(one_line);
+    let trouble = trouble.map(|why| match view.repository {
+        Some(_) => format!("The last backup failed: {why}"),
+        None => format!("Nothing is backed up: {why}"),
+    });
+    (state, trouble)
 }
 
 /// What would change, a line for each setting.

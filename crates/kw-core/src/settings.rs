@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use toml_edit::{Array, Decor, Document, DocumentMut, Item, RawString, Table, TableLike, TomlError, Value};
+use toml_edit::{Array, Document, DocumentMut, Item, Table, TableLike, TomlError, Value};
 
 use crate::agent::AgentKind;
 use crate::awake::AwakeMode;
@@ -466,27 +466,61 @@ pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Prob
     Ok(format!("{mark}{new}"))
 }
 
-/// What a table says, by its names: values with the remarks at them, without empty lines.
-fn told(table: &Table, path: &str, all: &mut BTreeMap<String, String>) {
-    let tidy = |text: &str| text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
-    let remark = |decor: Option<&Decor>| {
-        let prefix = decor.and_then(Decor::prefix).and_then(RawString::as_str);
-        tidy(prefix.unwrap_or_default())
+/// What an entry says, by the names of all that is in it. Neither the order nor remarks nor the way it is written count.
+fn told(item: &Item, path: String, all: &mut BTreeMap<String, String>) {
+    if let Some(table) = item.as_table_like() {
+        return table.iter().for_each(|(name, item)| told(item, format!("{path}\n{name}"), all));
+    }
+    let list: Option<Vec<Item>> = match item {
+        Item::ArrayOfTables(list) => Some(list.iter().cloned().map(Item::Table).collect()),
+        Item::Value(Value::Array(list)) => Some(list.iter().cloned().map(Item::Value).collect()),
+        _ => None,
     };
-    let own = remark(Some(table.decor()));
-    if !own.is_empty() {
-        all.insert(path.to_owned(), own);
-    }
-    for (name, item) in table {
-        let path = format!("{path}\n{name}");
-        match item {
-            Item::Table(inner) => told(inner, &path, all),
-            item => {
-                let above = remark(table.key(name).map(toml_edit::Key::leaf_decor));
-                all.insert(path, format!("{above}\n{}", tidy(&item.to_string())));
-            }
+    match (list, item.as_value()) {
+        (Some(list), _) => {
+            all.insert(path.clone(), format!("{} in a list", list.len()));
+            list.iter().enumerate().for_each(|(at, item)| told(item, format!("{path}\n{at}"), all));
         }
+        (None, Some(value)) => drop(all.insert(path, value.clone().decorated("", "").to_string())),
+        (None, None) => {}
     }
+}
+
+/// The remarks in a text that can be read, wherever they are. The one that every file of killerwhale begins with is none.
+fn remarks(text: &str) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['#', '"', '\'']) {
+        rest = &rest[at..];
+        let quote = &rest[..1];
+        let long = quote.repeat(3);
+        rest = if quote == "#" {
+            let (remark, below) = rest.split_once('\n').unwrap_or((rest, ""));
+            all.push(remark.trim_end());
+            below
+        } else if rest.starts_with(&long) {
+            // Up to two more of them belong to the text.
+            behind(&rest[3..], &long, quote == "\"").trim_start_matches(quote)
+        } else {
+            behind(&rest[1..], quote, quote == "\"")
+        };
+    }
+    all.retain(|remark| *remark != HEAD.trim_end());
+    all.sort_unstable();
+    all
+}
+
+/// What is left behind the end of a text in quotes.
+fn behind<'a>(text: &'a str, end: &str, has_escapes: bool) -> &'a str {
+    let mut from = 0;
+    while let Some(rest) = text.get(from..).filter(|rest| !rest.is_empty()) {
+        if let Some(rest) = rest.strip_prefix(end) {
+            return rest;
+        }
+        let is_escape = has_escapes && rest.starts_with('\\');
+        from += rest.chars().take(if is_escape { 2 } else { 1 }).map(char::len_utf8).sum::<usize>();
+    }
+    ""
 }
 
 /// Do two files say the same, also in remarks and in entries that are not known here? Their order does not count.
@@ -494,10 +528,10 @@ pub fn is_alike(one: &str, other: &str) -> bool {
     let read = |text: &str| {
         let document: DocumentMut = text.trim_start_matches(BYTE_ORDER).parse().ok()?;
         let mut all = BTreeMap::new();
-        told(document.as_table(), "", &mut all);
-        Some((all, document.trailing().as_str().unwrap_or_default().trim().to_owned()))
+        told(document.as_item(), String::new(), &mut all);
+        Some(all)
     };
-    one == other || read(one).is_some_and(|one| Some(one) == read(other))
+    one == other || remarks(one) == remarks(other) && read(one).is_some_and(|one| Some(one) == read(other))
 }
 
 fn changed(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
@@ -621,6 +655,31 @@ toggle-panel = []
         // Then
         assert_eq!(settings, written());
         assert_eq!(problems.iter().map(ToString::to_string).collect::<Vec<_>>(), ["line 4: nothing is called later"]);
+    }
+
+    #[rstest]
+    #[case::own_heading_at_another_entry(&[HEAD, "[agents]\nawake = \"off\"\n"].concat(), "[agents]\nawake = \"off\"\n", true)]
+    #[case::order("a = 1\n# mine\nb = 2\n", "b = 2\na = 1 # mine\n", true)]
+    #[case::other_way_to_write_a_table("a.b = 1\n", "[a]\nb = 1\n", true)]
+    #[case::remark_behind_a_table("[agents] # mine\n", "[agents]\n", false)]
+    #[case::remark_in_a_list("[[later]]\n# mine\nof = 1\n", "[[later]]\nof = 1\n", false)]
+    #[case::value_in_a_list("[[later]]\nof = 1\n", "[[later]]\nof = 2\n", false)]
+    #[case::longer_list("later = [1]\n", "later = [1, 1]\n", false)]
+    #[case::no_remark_in_quotes("a = \"\\\"# one\"\nb = '# two'\n", "b = '# two'\na = \"\\\"# one\"\n", true)]
+    #[case::remark_behind_long_quotes("a = \"\"\"# \"one\"\"\"\" # mine\n", "a = \"\"\"# \"one\"\"\"\"\n", false)]
+    fn given_two_files_when_comparing_them_then_only_what_they_say_counts(
+        #[case] one: &str,
+        #[case] other: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let files = (one, other);
+
+        // When
+        let found = is_alike(files.0, files.1);
+
+        // Then
+        assert_eq!((found, is_alike(other, one)), (expected, expected));
     }
 
     #[rstest]

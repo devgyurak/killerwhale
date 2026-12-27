@@ -309,6 +309,42 @@ fn given_own_repository_that_was_damaged_when_backing_up_then_it_is_made_anew(#[
     assert_eq!((sealed(again), added), (vec!["first\n".to_owned()], Ok(())));
 }
 
+/// Empties the file of the branch, or of something that its newest commit has.
+fn empty(place: &Place, what: &str) {
+    let folder = place.path("one/sha1");
+    let branch = git(&folder, &["for-each-ref", "--format=%(refname)"]);
+    let file = match what {
+        "" => folder.join(&branch),
+        what => {
+            let id = git(&folder, &["rev-parse", &format!("{branch}{what}")]);
+            folder.join("objects").join(&id[..2]).join(&id[2..])
+        }
+    };
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(file, "").unwrap();
+}
+
+#[rstest]
+#[case::branch("")]
+#[case::commit("^{commit}")]
+#[case::folder("^{tree}")]
+#[case::settings(":settings.sealed")]
+fn given_file_that_was_lost_with_the_power_when_backing_up_then_the_repository_is_made_anew(#[case] what: &str) {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    let first = one.fetch(&place.server()).unwrap();
+    empty(&place, what);
+
+    // When
+    let again = one.fetch(&place.server());
+    let added = one.add(&place.server(), Some(&first[0].id), "second\n");
+
+    // Then
+    assert_eq!((sealed(again), added), (vec!["first\n".to_owned()], Ok(())));
+}
+
 #[test]
 fn given_git_that_shall_keep_branches_in_another_way_from_now_on_when_backing_up_then_it_still_works() {
     // Given

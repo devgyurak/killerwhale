@@ -121,6 +121,15 @@ fn is_kind(error: &(dyn std::error::Error + 'static), kind: FailureKind) -> bool
     matches!(error.downcast_ref(), Some(ClientError::Refused(failure)) if failure.kind == kind)
 }
 
+/// Why the password is needed although there is a key, such as when another computer has replaced it.
+fn or_why_password<T>(done: Result<T>) -> Result<std::result::Result<T, String>> {
+    match done {
+        Ok(done) => Ok(Ok(done)),
+        Err(error) if is_kind(error.as_ref(), FailureKind::NeedsPassword) => Ok(Err(error.to_string())),
+        Err(error) => Err(error),
+    }
+}
+
 fn told(view: &BackupView) -> String {
     let Some(repository) = &view.repository else {
         let why = view.trouble.as_ref().map(|why| format!("{}\n", one_line(why))).unwrap_or_default();
@@ -221,13 +230,12 @@ impl App {
         // The key is in the keychain already.
         let has_key = now.is_automatic && !is_new && !replaces_password;
         let done = has_key.then(|| self.backup_view(&Request::BackUpSettings(ask.clone())));
-        let view = match done {
-            // Another computer may have replaced the password.
-            Some(Err(error)) if is_kind(error.as_ref(), FailureKind::NeedsPassword) => {
-                eprintln!("{error}");
+        let view = match done.map(or_why_password).transpose()? {
+            Some(Err(why)) => {
+                eprintln!("{why}");
                 None
             }
-            done => done.transpose()?,
+            done => done.and_then(std::result::Result::ok),
         };
         let view = match view {
             Some(view) => view,
@@ -300,7 +308,26 @@ impl App {
 mod tests {
     use rstest::rstest;
 
+    use kw_app::api::Failure;
+
     use super::*;
+
+    #[rstest]
+    #[case::other_password(FailureKind::NeedsPassword, true)]
+    #[case::no_network(FailureKind::Unavailable, false)]
+    fn given_backup_that_was_refused_when_there_is_a_key_then_only_another_password_is_asked_for(
+        #[case] kind: FailureKind,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let refused: Result<()> = Err(ClientError::Refused(Failure::new(kind, "no")).into());
+
+        // When
+        let found = or_why_password(refused);
+
+        // Then
+        assert_eq!((found.is_ok_and(|found| found.is_err()), expected), (expected, expected));
+    }
 
     #[rstest]
     #[case::plain(b"blue otter\r", Some("blue otter"))]

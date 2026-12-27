@@ -25,7 +25,7 @@ const AUTHOR: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "backup@killerwhale.invalid"),
 ];
 /// What the user has set for their own repositories must not run or sign anything here.
-const PLAIN: [&str; 10] = [
+const PLAIN: [&str; 12] = [
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -36,6 +36,9 @@ const PLAIN: [&str; 10] = [
     "push.recurseSubmodules=no",
     "-c",
     "fetch.recurseSubmodules=no",
+    // Without this, a computer that loses its power has empty files instead of the newest commits.
+    "-c",
+    "core.fsync=all",
 ];
 const LIMIT: Duration = Duration::from_secs(60);
 /// Versions that are looked at, the newest ones.
@@ -211,13 +214,31 @@ impl BackupRepository {
     }
 
     /// Tries it in one way to name commits, and in the other one when that is what the server uses.
-    fn either<T>(&self, action: impl Fn(&Path) -> Result<T, GitError>) -> Result<T, PlaceError> {
+    fn either<T>(&self, action: &impl Fn(&Path) -> Result<T, GitError>) -> Result<T, PlaceError> {
         match action(&self.prepare(Names::Sha1)?) {
             Err(GitError::Failed { message, .. }) if is_other_name(&message) => {
                 action(&self.prepare(Names::Sha256)?).map_err(failed)
             }
             other => other.map_err(failed),
         }
+    }
+
+    /// The same, and once more with new repositories here when it fails in a way that damage to them could explain:
+    /// git finds a broken commit only when it needs it.
+    fn mended<T>(
+        &self,
+        is_odd: impl Fn(&T) -> bool,
+        action: impl Fn(&Path) -> Result<T, GitError>,
+    ) -> Result<T, PlaceError> {
+        let found = self.either(&action);
+        let is_done = match &found {
+            Ok(found) => !is_odd(found),
+            Err(why) => !matches!(why, PlaceError::Failed(_)),
+        };
+        let folders = [Names::Sha1, Names::Sha256].map(|names| self.folder.join(names.label()));
+        let is_gone = |folder: &PathBuf| !folder.exists() || std::fs::remove_dir_all(folder).is_ok();
+        // Without the first answer nobody would know why it does not work.
+        if is_done || !folders.iter().all(is_gone) { found } else { self.either(&action) }
     }
 
     /// Where the branch of this repository is kept here.
@@ -296,7 +317,12 @@ impl BackupRepository {
 impl BackupPlace for BackupRepository {
     fn fetch(&self, address: &str) -> Result<Vec<SealedVersion>, PlaceError> {
         let _one = self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
-        self.either(|folder| self.fetch_into(folder, address))?.ok_or(PlaceError::Foreign)
+        // A file that is gone looks as if somebody else had written the commit.
+        let is_odd = |found: &Option<Vec<SealedVersion>>| match found {
+            Some(all) => all.first().is_some_and(|newest| newest.sealed.is_empty()),
+            None => true,
+        };
+        self.mended(is_odd, |folder| self.fetch_into(folder, address))?.ok_or(PlaceError::Foreign)
     }
 
     fn add(&self, address: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError> {
@@ -304,7 +330,7 @@ impl BackupPlace for BackupRepository {
         match after {
             // The one before is only in the repository that it was fetched into.
             Some(id) => self.add_from(&self.prepare(Names::of(id))?, address, after, sealed).map_err(failed),
-            None => self.either(|folder| self.add_from(folder, address, None, sealed)),
+            None => self.mended(|()| false, |folder| self.add_from(folder, address, None, sealed)),
         }
     }
 }

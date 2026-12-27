@@ -476,6 +476,8 @@ impl Backups {
             let known =
                 if newest { (Some(found.made_at), Some(mark(&found.settings))) } else { (plan.last, plan.mark) };
             self.set_plan(Some(Plan { last: known.0, mark: known.1, ..plan }))?;
+            // Which repository it is, is known again.
+            lock(&self.inner).trouble.take_if(|why| why == UNREADABLE);
         }
         Ok(())
     }
