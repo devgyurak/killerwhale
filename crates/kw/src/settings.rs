@@ -123,7 +123,8 @@ fn is_kind(error: &(dyn std::error::Error + 'static), kind: FailureKind) -> bool
 
 fn told(view: &BackupView) -> String {
     let Some(repository) = &view.repository else {
-        return "the settings are not backed up; `kw settings backup --to <address>` begins with it".to_owned();
+        let why = view.trouble.as_ref().map(|why| format!("{}\n", one_line(why))).unwrap_or_default();
+        return format!("{why}the settings are not backed up; `kw settings backup --to <address>` begins with it");
     };
     let mut lines = vec![format!("{repository}, branch {BRANCH}")];
     lines.push(match view.last {
@@ -163,10 +164,12 @@ fn listed(shelf: &Shelf) -> String {
 
 /// Folders are meant from here, not from where the daemon runs.
 fn from_here(address: String) -> Result<String> {
-    if address.starts_with('.') && !address.contains(':') {
-        return Ok(std::path::absolute(address)?.to_string_lossy().into_owned());
+    if address.is_empty() || address.starts_with(['-', '/']) || address.contains(':') {
+        return Ok(address);
     }
-    Ok(address)
+    // The shell leaves this alone behind an equals sign.
+    let home = address.strip_prefix("~/").and_then(|rest| Some(std::env::home_dir()?.join(rest)));
+    Ok(std::path::absolute(home.unwrap_or_else(|| address.into()))?.to_string_lossy().into_owned())
 }
 
 impl App {
@@ -198,7 +201,7 @@ impl App {
                 self.show(&view, || "the settings from before are back; the same again takes that back".to_owned())
             }
             SettingsCommand::Restore { backup, from, list, yes, .. } => {
-                self.restore(backup.as_deref(), from, list, yes)
+                self.restore(backup.as_deref(), from.map(from_here).transpose()?, list, yes)
             }
         }
     }
@@ -213,12 +216,26 @@ impl App {
                 eprintln!("Everybody who sees it also sees the branch {BRANCH}, and it may start their CI.");
             }
         }
+        let is_automatic = auto.then_some(true);
+        let ask = BackUp { repository: Some(repository.clone()), password: None, is_automatic, replaces_password };
         // The key is in the keychain already.
-        let needs_none = now.is_automatic && !is_new && !replaces_password;
-        let password = if needs_none { None } else { Some(self.password_for(&repository, replaces_password)?) };
-        let ask =
-            BackUp { repository: Some(repository), password, is_automatic: auto.then_some(true), replaces_password };
-        let view = self.backup_view(&Request::BackUpSettings(ask))?;
+        let has_key = now.is_automatic && !is_new && !replaces_password;
+        let done = has_key.then(|| self.backup_view(&Request::BackUpSettings(ask.clone())));
+        let view = match done {
+            // Another computer may have replaced the password.
+            Some(Err(error)) if is_kind(error.as_ref(), FailureKind::NeedsPassword) => {
+                eprintln!("{error}");
+                None
+            }
+            done => done.transpose()?,
+        };
+        let view = match view {
+            Some(view) => view,
+            None => {
+                let password = Some(self.password_for(&repository, replaces_password)?);
+                self.backup_view(&Request::BackUpSettings(BackUp { password, ..ask }))?
+            }
+        };
         self.show(&view, || told(&view))
     }
 

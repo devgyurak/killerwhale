@@ -13,7 +13,7 @@ In short:
 - It also says that a branch in a shared repository is seen by everybody there, and may start their CI.
 - Restoring begins with a list: date, computer, and what would change here. Nothing changes before one of them is chosen.
 - What was in `settings.toml` before is kept, the last ten times, so restoring can be undone. <!-- sync: crates/kw-app/src/backup.rs::MOST_COPIES=10 -->
-- Agents can neither back up, list, restore, nor stop it through `kw`: whoever restores settings can turn anything on. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
+- In the terminal of an agent `kw` refuses to back up, list, restore, or stop it: whoever restores settings can turn anything on. That keeps an agent from doing it by mistake, not a program that wants to get around it. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
 
 ## Backups by themselves
 
@@ -29,9 +29,10 @@ In short:
 - The branch is `killerwhale/settings`. It shares no history with the code. <!-- sync: crates/kw-core/src/backup.rs::BRANCH=killerwhale/settings -->
 - It has two files: `settings.sealed`, and a `README.md` that says what this is. Each backup is a commit.
 - The commit names neither the user nor the computer, and its message is always the same. It ends with `[skip ci]`. <!-- sync: crates/kw-git/src/backup.rs::MESSAGE -->
-- Commits are made in a repository in the data folder, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
+- Repositories with SHA-1 and with SHA-256 both work. <!-- sync: crates/kw-git/src/backup.rs::Names -->
+- Commits are made in a repository in the data folder, which is made anew when it is damaged, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
 - Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. Then its password has to be the same, unless ours is meant to replace it. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
-- The newest 100 backups are listed, as far as they are not larger than 64 MB together. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
+- The newest 100 backups are listed, without those larger than 4 MB, and up to 64 MB together. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
 - When the newest thing in the branch is not from killerwhale, nothing is added. What is below it can still be restored.
 - A password or a name in an `https://` address is left out, because other programs could see it. In the other kinds it is refused, except that `ssh://` keeps the name. git gets it from where the user keeps it. <!-- sync: crates/kw-core/src/backup.rs::address -->
 

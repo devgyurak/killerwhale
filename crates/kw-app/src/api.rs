@@ -931,6 +931,8 @@ pub enum FailureKind {
     Conflict,
     /// git, the disk or a program failed.
     Unavailable,
+    /// The key that is kept here is not enough.
+    NeedsPassword,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

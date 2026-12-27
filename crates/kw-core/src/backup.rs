@@ -248,7 +248,11 @@ pub fn address(text: &str) -> Result<String, String> {
         && text
             .split_once(':')
             .is_some_and(|(host, path)| !host.is_empty() && !host.contains(['/', ' ']) && !path.is_empty());
-    if is_folder || is_short { Ok(text.to_owned()) } else { wrong("this is no address of a repository") }
+    if is_folder || is_short {
+        Ok(text.to_owned())
+    } else {
+        wrong("this is no address of a repository; a folder begins with a slash")
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use kw_app::ports::SettingsFile;
 
 /// No settings are this large, and it is read every few seconds.
 const LARGEST: u64 = 1 << 20;
+const READ_ONLY: &str = "it is read-only";
 
 pub struct TextFile {
     path: PathBuf,
@@ -30,7 +31,7 @@ impl TextFile {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(failed)?;
         let mode = std::fs::metadata(&target).map_or(0o600, |meta| meta.permissions().mode() & 0o777);
         if mode & 0o200 == 0 {
-            return Err("it is read-only".into());
+            return Err(READ_ONLY.into());
         }
         // Only one daemon runs for a folder, and it changes one file at a time.
         let name = target.file_name().unwrap_or_default().to_string_lossy();
@@ -85,7 +86,14 @@ impl SettingsFile for TextFile {
                 if self.read()?.as_deref() != before {
                     return Err("somebody else has just changed it".into());
                 }
-                before.map_or(Ok(()), |_| std::fs::remove_file(&self.path).map_err(|e| e.to_string()))
+                if before.is_none() {
+                    return Ok(());
+                }
+                let mode = std::fs::metadata(&self.path).map_err(|e| e.to_string())?.permissions().mode();
+                if mode & 0o200 == 0 {
+                    return Err(READ_ONLY.into());
+                }
+                std::fs::remove_file(&self.path).map_err(|e| e.to_string())
             }
             new => self.replace(before, new.unwrap_or_default()),
         }

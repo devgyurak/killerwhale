@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use toml_edit::{Array, Document, DocumentMut, Item, Table, TableLike, TomlError, Value};
+use toml_edit::{Array, Decor, Document, DocumentMut, Item, RawString, Table, TableLike, TomlError, Value};
 
 use crate::agent::AgentKind;
 use crate::awake::AwakeMode;
@@ -464,6 +464,40 @@ pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Prob
     let is_windows = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
     let new = if is_windows { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
     Ok(format!("{mark}{new}"))
+}
+
+/// What a table says, by its names: values with the remarks at them, without empty lines.
+fn told(table: &Table, path: &str, all: &mut BTreeMap<String, String>) {
+    let tidy = |text: &str| text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    let remark = |decor: Option<&Decor>| {
+        let prefix = decor.and_then(Decor::prefix).and_then(RawString::as_str);
+        tidy(prefix.unwrap_or_default())
+    };
+    let own = remark(Some(table.decor()));
+    if !own.is_empty() {
+        all.insert(path.to_owned(), own);
+    }
+    for (name, item) in table {
+        let path = format!("{path}\n{name}");
+        match item {
+            Item::Table(inner) => told(inner, &path, all),
+            item => {
+                let above = remark(table.key(name).map(toml_edit::Key::leaf_decor));
+                all.insert(path, format!("{above}\n{}", tidy(&item.to_string())));
+            }
+        }
+    }
+}
+
+/// Do two files say the same, also in remarks and in entries that are not known here? Their order does not count.
+pub fn is_alike(one: &str, other: &str) -> bool {
+    let read = |text: &str| {
+        let document: DocumentMut = text.trim_start_matches(BYTE_ORDER).parse().ok()?;
+        let mut all = BTreeMap::new();
+        told(document.as_table(), "", &mut all);
+        Some((all, document.trailing().as_str().unwrap_or_default().trim().to_owned()))
+    };
+    one == other || read(one).is_some_and(|one| Some(one) == read(other))
 }
 
 fn changed(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {

@@ -11,9 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use kw_app::api::{Failure, FailureKind};
 use kw_app::backup::{BackUp, BackupPorts, Backups};
-use kw_app::ports::{Audience, BackupPlace, Keychain, PlaceError, SealedVersion, SettingsFile, Store, Unsealed, Vault};
+use kw_app::ports::{
+    Audience, BackupPlace, Change, Keychain, PlaceError, SealedVersion, SettingsFile, Store, Unsealed, Vault,
+};
 use kw_app::settings::Preferences;
+use kw_core::awake::AwakeMode;
 use kw_core::backup::{BackupView, Key, Readers, Recipe, Secret};
+use kw_core::settings::Settings;
 use kw_vault::PasswordVault;
 use rstest::rstest;
 use support::{MemoryStore, SetClock};
@@ -24,7 +28,7 @@ const PASSWORD: &str = "blue otter plays chess";
 const OTHER: &str = "green lamp sings opera";
 
 #[derive(Default)]
-struct File(Mutex<Option<String>>);
+struct File(Mutex<Option<String>>, Mutex<Option<String>>);
 
 impl SettingsFile for File {
     fn path(&self) -> &Path {
@@ -37,6 +41,10 @@ impl SettingsFile for File {
 
     fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
         let mut text = self.0.lock().unwrap();
+        // Somebody else writes right before.
+        if let Some(other) = self.1.lock().unwrap().take() {
+            *text = Some(other);
+        }
         if text.as_deref() != before {
             return Err("changed".into());
         }
@@ -137,8 +145,19 @@ fn computer_with_vault(
     keys: Keys,
     vault: Arc<dyn Vault>,
 ) -> Computer {
-    let file = Arc::new(File(Mutex::new(text.map(str::to_owned))));
-    let (store, clock, keys) = (Arc::new(MemoryStore::default()), Arc::new(SetClock::default()), Arc::new(keys));
+    computer_on(Arc::default(), name, repository, text, keys, vault)
+}
+
+fn computer_on(
+    store: Arc<MemoryStore>,
+    name: &str,
+    repository: &Arc<Repository>,
+    text: Option<&str>,
+    keys: Keys,
+    vault: Arc<dyn Vault>,
+) -> Computer {
+    let file = Arc::new(File(Mutex::new(text.map(str::to_owned)), Mutex::default()));
+    let (clock, keys) = (Arc::new(SetClock::default()), Arc::new(keys));
     clock.0.store(1_000_000, Ordering::Relaxed);
     let ports = BackupPorts {
         store: store.clone(),
@@ -382,6 +401,7 @@ fn given_other_computer_with_a_new_password_when_backing_up_by_itself_then_it_as
     desk.after(10);
     let count = repository.count();
     let trouble = desk.view().trouble.unwrap();
+    let by_hand = desk.back_up(&BackUp::default()).unwrap_err().kind;
     desk.back_up(&with(OTHER)).unwrap();
     desk.edit("text_size = 175\n");
     desk.after(1);
@@ -389,6 +409,7 @@ fn given_other_computer_with_a_new_password_when_backing_up_by_itself_then_it_as
 
     // Then
     assert!(trouble.contains("give the password again"), "{trouble}");
+    assert_eq!(by_hand, FailureKind::NeedsPassword);
     assert_eq!((count, repository.count(), desk.view().trouble), (2, 4, None));
     let shelf = desk.backups.shelf(None, &secret(OTHER), &desk.preferences).unwrap();
     assert_eq!((shelf.kept.len(), shelf.closed), (3, 1));
@@ -396,7 +417,7 @@ fn given_other_computer_with_a_new_password_when_backing_up_by_itself_then_it_as
 
 #[rstest]
 #[case::weak(with("password1"), FailureKind::Invalid)]
-#[case::none_at_all(BackUp { password: None, ..with(PASSWORD) }, FailureKind::Invalid)]
+#[case::none_at_all(BackUp { password: None, ..with(PASSWORD) }, FailureKind::NeedsPassword)]
 #[case::no_repository(BackUp { repository: None, ..with(PASSWORD) }, FailureKind::Invalid)]
 #[case::program_as_address(BackUp { repository: Some("ext::sh -c id".into()), ..with(PASSWORD) }, FailureKind::Invalid)]
 fn given_something_missing_when_setting_backups_up_then_it_is_refused_and_nothing_is_pushed(
@@ -545,12 +566,13 @@ fn pushed_by_another(password: &str) -> String {
 }
 
 #[rstest]
-#[case::first_backup_of_both(false, with(PASSWORD))]
-#[case::replaced_there(true, with(PASSWORD))]
-#[case::replaced_there_while_it_runs_by_itself(true, BackUp::default())]
+#[case::first_backup_of_both(false, with(PASSWORD), FailureKind::Conflict)]
+#[case::replaced_there(true, with(PASSWORD), FailureKind::Conflict)]
+#[case::replaced_there_while_it_runs_by_itself(true, BackUp::default(), FailureKind::NeedsPassword)]
 fn given_other_computer_that_adds_one_with_another_password_meanwhile_when_backing_up_then_that_one_stays_the_newest(
     #[case] has_backup: bool,
     #[case] ask: BackUp,
+    #[case] expected: FailureKind,
 ) {
     // Given
     let repository = Arc::new(Repository::default());
@@ -563,7 +585,7 @@ fn given_other_computer_that_adds_one_with_another_password_meanwhile_when_backi
     let refused = desk.back_up(&ask).unwrap_err();
 
     // Then
-    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(refused.kind, expected);
     assert_eq!(repository.count(), usize::from(before.is_some()) + 1);
     assert_eq!(desk.keys.key.lock().unwrap().is_some(), before.is_some());
     assert_eq!(desk.ids(OTHER).len(), 1);
@@ -666,10 +688,66 @@ fn given_no_settings_yet_when_undoing_what_was_restored_then_there_is_no_file_ag
     assert_eq!((after_undo, laptop.text().as_str()), (None, MINE));
 }
 
+#[test]
+fn given_somebody_who_saves_the_file_while_it_is_restored_when_undoing_then_what_they_saved_is_back() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    computer("desk", &repository, MINE).back_up(&with(PASSWORD)).unwrap();
+    let laptop = computer("laptop", &repository, "text_size = 100\n");
+    *laptop.file.1.lock().unwrap() = Some("text_size = 150\n".to_owned());
+    laptop.restore("v0").unwrap();
+    let restored = laptop.text();
+
+    // When
+    laptop.backups.undo(&laptop.preferences).unwrap();
+
+    // Then
+    assert_eq!((restored.as_str(), laptop.text().as_str()), (MINE, "text_size = 150\n"));
+    assert_eq!(laptop.store.load("settings_copy").unwrap().len(), 1);
+}
+
+#[test]
+fn given_settings_that_only_killerwhale_wrote_when_listing_on_a_new_computer_then_nothing_unknown_is_told() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer_with("desk", &repository, None, Keys::default());
+    let usual = Settings::default();
+    let large = Settings { text: Some(150), ..usual.clone() };
+    let mut quiet = large.clone();
+    quiet.agents.awake = AwakeMode::Off;
+    desk.preferences.change(&usual, &large).unwrap();
+    desk.preferences.change(&large, &quiet).unwrap();
+    desk.back_up(&with(PASSWORD)).unwrap();
+    let laptop = computer_with("laptop", &repository, None, Keys::default());
+
+    // When
+    let shelf = laptop.backups.shelf(Some(REPOSITORY), &secret(PASSWORD), &laptop.preferences).unwrap();
+
+    // Then
+    assert_eq!(shelf.kept[0].summary(), "2 settings are different");
+}
+
+#[test]
+fn given_plan_that_cannot_be_read_when_starting_then_the_user_is_told_that_nothing_is_backed_up() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let store = Arc::new(MemoryStore::default());
+    let json = "{not json".to_owned();
+    store.commit(&[Change::Put { kind: "settings_backup", id: "plan".into(), json }]).unwrap();
+
+    // When
+    let desk = computer_on(store, "desk", &repository, Some(MINE), Keys::default(), Arc::new(PasswordVault::cheap()));
+
+    // Then
+    let view = desk.view();
+    assert_eq!((view.repository, view.needs_user), (None, true));
+}
+
 #[rstest]
 #[case::only_the_setting("text_size = 115\n", "text_size = 150\n", (1, false))]
 #[case::a_remark_as_well("# mine\ntext_size = 115\n", "text_size = 150\n", (1, true))]
 #[case::own_remark_that_would_go("text_size = 115\n", "# here\ntext_size = 150\n", (1, true))]
+#[case::only_the_order("[agents]\ndefault = \"codex\"\n\n[keys]\n", "[keys]\n[agents]\ndefault = \"codex\"\n", (0, false))]
 #[case::only_an_unknown_entry("text_size = 115\nnew = 1\n", "text_size = 115\n", (0, true))]
 fn given_backup_with_differences_when_listing_then_all_of_them_are_said(
     #[case] theirs: &str,

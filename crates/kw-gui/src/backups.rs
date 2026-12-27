@@ -26,6 +26,12 @@ const TYPED: Duration = Duration::from_millis(600);
 const NAMED: usize = 8;
 const ORIGINS: usize = 6;
 
+/// The address in the field, also of a folder below the home of the user.
+fn typed(text: &str) -> Result<String, String> {
+    let home = text.trim().strip_prefix("~/").and_then(|rest| Some(std::env::home_dir()?.join(rest)));
+    home.map_or_else(|| address(text), |folder| address(&folder.to_string_lossy()))
+}
+
 /// Why the password is typed once more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Again {
@@ -210,7 +216,7 @@ impl Shell {
             // An error means everywhere here that the window is gone.
             let request = shell.update(cx, |shell, cx| {
                 let open = shell.backups_form(asked)?;
-                let address = address(&text(&open.repository, cx)).ok()?;
+                let address = typed(&text(&open.repository, cx)).ok()?;
                 if open.readers.as_ref().is_some_and(|(known, _)| *known == address) {
                     return None;
                 }
@@ -337,7 +343,7 @@ impl Shell {
 
     fn back_up_or_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::Backups(open)) = &self.modal else { return };
-        let repository = match address(&text(&open.repository, cx)) {
+        let repository = match typed(&text(&open.repository, cx)) {
             Ok(repository) => repository,
             Err(why) => return self.refuse_backup(why, cx),
         };
@@ -402,7 +408,7 @@ impl Shell {
     fn list_backups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::Backups(open)) = &self.modal else { return };
         let password = secret(&open.password, cx);
-        let repository = match address(&text(&open.repository, cx)) {
+        let repository = match typed(&text(&open.repository, cx)) {
             Ok(repository) => repository,
             Err(why) => return self.refuse_backup(why, cx),
         };
@@ -466,7 +472,7 @@ impl Shell {
         let does = |does| cx.listener(move |shell, _, window, cx| shell.do_with_backups(does, window, cx));
         let (state, trouble) = state_of(view);
         let trouble = trouble.map(|why| small(why).text_color(palette.danger));
-        let is_same = |known: &String| address(&text(&open.repository, cx)).as_ref() == Ok(known);
+        let is_same = |known: &String| typed(&text(&open.repository, cx)).as_ref() == Ok(known);
         let readers = open.readers.as_ref().filter(|(known, _)| is_same(known)).map(|(_, readers)| readers.text());
         let origins = open.origins.iter().take(ORIGINS).enumerate().map(|(nth, origin)| {
             let address = origin.address.clone();

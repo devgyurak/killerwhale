@@ -97,12 +97,12 @@ fn given_read_only_file_with_a_neighbor_when_writing_then_both_stay() {
     let file = TextFile::new(path.clone());
 
     // When
-    let refused = file.write(Some("mine"), Some("new"));
+    let refused = [file.write(Some("mine"), Some("new")), file.write(Some("mine"), None)];
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let written = file.write(Some("mine"), Some("new"));
 
     // Then
-    assert_eq!((refused, written), (Err("it is read-only".into()), Ok(())));
+    assert_eq!((refused, written), ([Err("it is read-only".into()), Err("it is read-only".into())], Ok(())));
     assert_eq!(std::fs::read_to_string(neighbor).unwrap(), "mine, too");
 }
 

@@ -258,8 +258,8 @@ fn given_git_that_uses_bare_repositories_only_by_name_when_backing_up_then_it_wo
 fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_only_our_own_is_used() {
     // Given
     let place = place();
-    std::fs::create_dir(place.path("code/data")).unwrap();
-    std::fs::write(place.path("code/data/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(place.path("code/data/sha1")).unwrap();
+    std::fs::write(place.path("code/data/sha1/HEAD"), "ref: refs/heads/main\n").unwrap();
     let one = place.computer("code/data");
 
     // When
@@ -269,6 +269,60 @@ fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_o
     // Then
     assert_eq!(sealed(found), ["sealed"]);
     assert_eq!(git(&place.path("code"), &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+}
+
+#[test]
+fn given_server_that_names_commits_in_the_newer_way_when_backing_up_twice_then_both_are_there() {
+    // Given
+    let place = place();
+    git(&place.path(""), &["init", "-q", "--bare", "--object-format=sha256", "modern.git"]);
+    let (one, server) = (place.computer("one"), place.path("modern.git").display().to_string());
+
+    // When
+    let before = one.fetch(&server).unwrap();
+    one.add(&server, None, "first\n").unwrap();
+    let first = one.fetch(&server).unwrap();
+    one.add(&server, Some(&first[0].id), "second\n").unwrap();
+
+    // Then
+    assert_eq!(before, []);
+    assert_eq!(sealed(place.computer("other").fetch(&server)), ["second\n", "first\n"]);
+}
+
+#[rstest]
+#[case::empty_file("HEAD", "")]
+#[case::other_way_to_keep_branches("HEAD", "ref: refs/heads/.invalid\n")]
+#[case::broken_settings("config", "[core\n")]
+fn given_own_repository_that_was_damaged_when_backing_up_then_it_is_made_anew(#[case] file: &str, #[case] text: &str) {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    let first = one.fetch(&place.server()).unwrap();
+    std::fs::write(place.path("one/sha1").join(file), text).unwrap();
+
+    // When
+    let again = one.fetch(&place.server());
+    let added = one.add(&place.server(), Some(&first[0].id), "second\n");
+
+    // Then
+    assert_eq!((sealed(again), added), (vec!["first\n".to_owned()], Ok(())));
+}
+
+#[test]
+fn given_git_that_shall_keep_branches_in_another_way_from_now_on_when_backing_up_then_it_still_works() {
+    // Given
+    let place = place();
+    place.computer("one").add(&place.server(), None, "first\n").unwrap();
+    let config = place.path("config");
+    std::fs::write(&config, "[init]\n\tdefaultRefFormat = reftable\n").unwrap();
+    let one = place.computer_with("one", vec![("GIT_CONFIG_GLOBAL".into(), config.into())]);
+
+    // When
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["first\n"]);
 }
 
 #[test]

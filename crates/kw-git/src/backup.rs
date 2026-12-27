@@ -2,7 +2,7 @@
 //! repository of our own, so nothing in the projects of the user changes.
 
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -45,8 +45,34 @@ const LARGEST: usize = 4 << 20;
 /// Of all versions together. Those that are older than what fits are left out.
 const LARGEST_OF_ALL: usize = 64 << 20;
 
+/// How a repository names its commits. Two that do it differently cannot talk to each other.
+#[derive(Clone, Copy)]
+enum Names {
+    Sha1,
+    Sha256,
+}
+
+impl Names {
+    fn of(id: &str) -> Self {
+        if id.len() == 64 { Self::Sha256 } else { Self::Sha1 }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+        }
+    }
+}
+
+/// Has the server refused because it names its commits in the other way?
+fn is_other_name(message: &str) -> bool {
+    message.contains("mismatched algorithms") || message.contains("does not support this repository's hash algorithm")
+}
+
 pub struct BackupRepository {
     git: SystemGit,
+    /// With one repository for each way to name commits.
     folder: PathBuf,
     one_at_a_time: Mutex<()>,
 }
@@ -146,24 +172,52 @@ impl BackupRepository {
     }
 
     /// Names the repository: git must not look for another one around it, and may not be allowed to find this one.
-    fn read(&self, args: &[&str]) -> Invocation<'_> {
-        Invocation::read(&self.folder, &["--git-dir=."]).args(args)
+    fn read<'a>(folder: &'a Path, args: &[&str]) -> Invocation<'a> {
+        Invocation::read(folder, &["--git-dir=."]).args(args)
     }
 
-    fn write(&self, args: &[&str]) -> Invocation<'_> {
-        let call = Invocation { writes: true, ..self.read(&PLAIN) };
+    fn write<'a>(folder: &'a Path, args: &[&str]) -> Invocation<'a> {
+        let call = Invocation { writes: true, ..Self::read(folder, &PLAIN) };
         let call = AUTHOR.iter().fold(call, |call, (key, value)| call.env(key, value));
         // They would open a window, and nobody may be there.
         let call = call.env("GCM_INTERACTIVE", "never").env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
         call.args(args)
     }
 
-    /// Also completes one that was only half made.
-    fn prepare(&self) -> Result<(), PlaceError> {
-        std::fs::create_dir_all(&self.folder).map_err(|e| PlaceError::Failed(e.to_string()))?;
-        let call = Invocation::write(&self.folder, &["init", "--quiet", "--bare", "--template=", "."]);
-        // What the user prefers for new repositories does not fit to those that there are.
-        self.git.ok(call.env("GIT_DEFAULT_HASH", "sha1")).map(drop).map_err(failed)
+    /// Makes the repository here, or makes it anew when it is broken: all that is in it can be fetched again.
+    fn prepare(&self, names: Names) -> Result<PathBuf, PlaceError> {
+        let unusable = |e: std::io::Error| PlaceError::Failed(e.to_string());
+        let folder = self.folder.join(names.label());
+        let is_usable = || match self.git.ok(Self::read(&folder, &["rev-parse", "--git-dir"])) {
+            Ok(_) => Ok(true),
+            Err(GitError::Failed { .. }) => Ok(false),
+            Err(e) => Err(failed(e)),
+        };
+        let make = || {
+            std::fs::create_dir_all(&folder).map_err(unusable)?;
+            let call = Invocation::write(&folder, &["init", "--quiet", "--bare", "--template=", "."]);
+            // What the user prefers for new repositories does not fit to those that there are.
+            let call = call.env("GIT_DEFAULT_HASH", names.label()).env("GIT_DEFAULT_REF_FORMAT", "files");
+            self.git.ok(call).map(drop).map_err(failed)
+        };
+        if folder.is_dir() {
+            if is_usable()? {
+                return Ok(folder);
+            }
+            std::fs::remove_dir_all(&folder).map_err(unusable)?;
+        }
+        make()?;
+        Ok(folder)
+    }
+
+    /// Tries it in one way to name commits, and in the other one when that is what the server uses.
+    fn either<T>(&self, action: impl Fn(&Path) -> Result<T, GitError>) -> Result<T, PlaceError> {
+        match action(&self.prepare(Names::Sha1)?) {
+            Err(GitError::Failed { message, .. }) if is_other_name(&message) => {
+                action(&self.prepare(Names::Sha256)?).map_err(failed)
+            }
+            other => other.map_err(failed),
+        }
     }
 
     /// Where the branch of this repository is kept here.
@@ -173,13 +227,13 @@ impl BackupRepository {
         format!("refs/backups/{:016x}", hasher.finish())
     }
 
-    fn versions(&self, place: &str) -> Result<Vec<SealedVersion>, PlaceError> {
-        let call = self.read(&["log", "--first-parent", "--format=%H", MOST, "--end-of-options"]);
-        let ids = text(&self.git.ok(call.arg(place)).map_err(failed)?);
+    fn versions(&self, folder: &Path, place: &str) -> Result<Option<Vec<SealedVersion>>, GitError> {
+        let call = Self::read(folder, &["log", "--first-parent", "--format=%H", MOST, "--end-of-options"]);
+        let ids = text(&self.git.ok(call.arg(place))?);
         let names: String = ids.lines().map(|id| format!("{id}:{FILE}\n")).collect();
-        let mut sizes = self.read(&["cat-file", "--batch-check"]);
+        let mut sizes = Self::read(folder, &["cat-file", "--batch-check"]);
         sizes.input = Some(names.into_bytes());
-        let sizes = text(&self.git.ok(sizes).map_err(failed)?);
+        let sizes = text(&self.git.ok(sizes)?);
         let mut left = LARGEST_OF_ALL;
         let mut is_fit = |line: &str| {
             let size = line.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok());
@@ -189,55 +243,68 @@ impl BackupRepository {
             rest.is_some()
         };
         let fit: Vec<_> = ids.lines().zip(sizes.lines()).filter(|(_, line)| is_fit(line)).collect();
-        // Whatever is there was not written by us.
-        let Some((newest, _)) = fit.first() else { return Err(PlaceError::Foreign) };
+        // Whatever is there was not written by us. That is None.
+        let Some((newest, _)) = fit.first() else { return Ok(None) };
         let foreign = ids.lines().next().filter(|id| id != newest);
-        let mut contents = self.read(&["cat-file", "--batch"]);
+        let mut contents = Self::read(folder, &["cat-file", "--batch"]);
         let wanted = fit.iter().filter_map(|(_, line)| line.split(' ').next());
         contents.input = Some(wanted.map(|id| format!("{id}\n")).collect::<String>().into_bytes());
-        let contents = self.git.ok(contents).map_err(failed)?;
+        let contents = self.git.ok(contents)?;
         let all = fit.iter().zip(blobs(&contents)).filter_map(|((id, _), blob)| {
             let sealed = String::from_utf8_lossy(blob?).into_owned();
             Some(SealedVersion { id: (*id).to_owned(), sealed })
         });
         // Nothing is added to it, but what is below can still be restored.
         let foreign = foreign.map(|id| SealedVersion { id: id.to_owned(), sealed: String::new() });
-        Ok(foreign.into_iter().chain(all).collect())
+        Ok(Some(foreign.into_iter().chain(all).collect()))
     }
 
-    fn put(&self, call: Invocation<'_>, input: String) -> Result<String, PlaceError> {
+    fn put(&self, call: Invocation<'_>, input: String) -> Result<String, GitError> {
         let call = Invocation { input: Some(input.into_bytes()), ..call };
-        self.git.ok(call).map(|output| text(&output)).map_err(failed)
+        self.git.ok(call).map(|output| text(&output))
+    }
+
+    fn fetch_into(&self, folder: &Path, address: &str) -> Result<Option<Vec<SealedVersion>>, GitError> {
+        let place = Self::place(address);
+        // What is here only follows what is there.
+        let wanted = format!("+refs/heads/{BRANCH}:{place}");
+        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--end-of-options", address, &wanted];
+        match self.git.ok(Self::write(folder, &args)) {
+            Ok(_) => self.versions(folder, &place),
+            Err(GitError::Failed { message, .. }) if message.contains("couldn't find remote ref") => {
+                Ok(Some(Vec::new()))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn add_from(&self, folder: &Path, address: &str, after: Option<&str>, sealed: &str) -> Result<(), GitError> {
+        let blob = |text: &str| self.put(Self::write(folder, &["hash-object", "-w", "--stdin"]), text.to_owned());
+        let (readme, sealed) = (blob(README)?, blob(sealed)?);
+        let tree = format!("100644 blob {readme}\tREADME.md\n100644 blob {sealed}\t{FILE}\n");
+        let tree = self.put(Self::write(folder, &["mktree"]), tree)?;
+        let parent = after.map(|after| ["-p", after]);
+        let commit = Self::write(folder, &["commit-tree", &tree]);
+        let commit = commit.args(parent.as_ref().map_or(&[], |parent| parent.as_slice()));
+        let commit = self.put(commit, MESSAGE.to_owned())?;
+        // Without a plus sign: when somebody was faster, git refuses.
+        let wanted = format!("{commit}:refs/heads/{BRANCH}");
+        self.git.ok(Self::write(folder, &["push", "--quiet", "--end-of-options", address, &wanted])).map(drop)
     }
 }
 
 impl BackupPlace for BackupRepository {
     fn fetch(&self, address: &str) -> Result<Vec<SealedVersion>, PlaceError> {
         let _one = self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
-        self.prepare()?;
-        let place = Self::place(address);
-        // What is here only follows what is there.
-        let wanted = format!("+refs/heads/{BRANCH}:{place}");
-        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--end-of-options", address, &wanted];
-        match self.git.ok(self.write(&args)) {
-            Ok(_) => self.versions(&place),
-            Err(GitError::Failed { message, .. }) if message.contains("couldn't find remote ref") => Ok(Vec::new()),
-            Err(e) => Err(failed(e)),
-        }
+        self.either(|folder| self.fetch_into(folder, address))?.ok_or(PlaceError::Foreign)
     }
 
     fn add(&self, address: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError> {
         let _one = self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
-        self.prepare()?;
-        let blob = |text: &str| self.put(self.write(&["hash-object", "-w", "--stdin"]), text.to_owned());
-        let (readme, sealed) = (blob(README)?, blob(sealed)?);
-        let tree = format!("100644 blob {readme}\tREADME.md\n100644 blob {sealed}\t{FILE}\n");
-        let tree = self.put(self.write(&["mktree"]), tree)?;
-        let parent = after.map(|after| ["-p", after]);
-        let commit = self.write(&["commit-tree", &tree]).args(parent.as_ref().map_or(&[], |parent| parent.as_slice()));
-        let commit = self.put(commit, MESSAGE.to_owned())?;
-        // Without a plus sign: when somebody was faster, git refuses.
-        let wanted = format!("{commit}:refs/heads/{BRANCH}");
-        self.git.ok(self.write(&["push", "--quiet", "--end-of-options", address, &wanted])).map(drop).map_err(failed)
+        match after {
+            // The one before is only in the repository that it was fetched into.
+            Some(id) => self.add_from(&self.prepare(Names::of(id))?, address, after, sealed).map_err(failed),
+            None => self.either(|folder| self.add_from(folder, address, None, sealed)),
+        }
     }
 }

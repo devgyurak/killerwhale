@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::backup::{Backup, BackupView, Kept, Key, Readers, Recipe, Secret, Shelf, address};
 use kw_core::project::Millis;
-use kw_core::settings::{Settings, differences, edited};
+use kw_core::settings::{Settings, differences, edited, is_alike};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Failure, FailureKind};
@@ -27,6 +27,7 @@ const LONGEST_RETRY: Millis = 60 * RETRY;
 /// A key takes a while to make, and whoever can write to the repository can make up as many salts as they like, and make each
 /// take long. This is enough for a hundred of ours, about ten seconds.
 const MOST_WORK: u64 = 100 * 64 * 1024 * 3;
+const UNREADABLE: &str = "what was set up for the backups cannot be read; choose the repository again";
 const CLOSED: &str = "the password does not open the backups there, or they were changed since";
 
 /// What the user has set up here.
@@ -140,10 +141,17 @@ fn unopened(why: Unsealed) -> Failure {
 impl Backups {
     pub fn open(ports: BackupPorts) -> Result<Self, StoreError> {
         let plan = ports.store.load(PLAN.0)?.into_iter().find(|(id, _)| id == PLAN.1);
-        // One that cannot be read is as if none was set up: the user is asked again, and the repository has all of it.
-        let plan = plan.and_then(|(_, json)| serde_json::from_str(&json).ok());
+        // The repository has all of it, but the user has to say again which one that is.
+        let (plan, trouble) = match plan.map(|(_, json)| serde_json::from_str(&json)) {
+            Some(Err(_)) => (None, Some(UNREADABLE.to_owned())),
+            plan => (plan.and_then(Result::ok), None),
+        };
         let has_copy = !ports.store.load(COPIES)?.is_empty();
-        Ok(Self { ports, inner: Mutex::new(Inner { plan, has_copy, ..Inner::default() }), busy: Mutex::default() })
+        Ok(Self {
+            ports,
+            inner: Mutex::new(Inner { plan, has_copy, trouble, ..Inner::default() }),
+            busy: Mutex::default(),
+        })
     }
 
     pub fn view(&self, preferences: &Preferences) -> BackupView {
@@ -274,11 +282,11 @@ impl Backups {
             }
             (None, newest) => {
                 let key = self.ports.keychain.key().map_err(unavailable)?;
-                let key = key.ok_or_else(|| invalid("the password is needed"))?;
+                let key = key.ok_or_else(|| Failure::new(FailureKind::NeedsPassword, "the password is needed"))?;
                 if let Some(newest) = newest {
                     let other = || {
                         let why = "the key in the keychain does not open the newest backup; give the password again";
-                        Failure::new(FailureKind::Conflict, why)
+                        Failure::new(FailureKind::NeedsPassword, why)
                     };
                     vault.open(&key, &newest.sealed).map_err(|why| match why {
                         Unsealed::Closed => other(),
@@ -435,7 +443,7 @@ impl Backups {
                 made_at: one.made_at,
                 computer: one.computer,
                 system: one.system,
-                differs_elsewhere: like.is_none_or(|like| like != one.settings),
+                differs_elsewhere: like.is_none_or(|like| !is_alike(&like, &one.settings)),
                 is_readable: theirs.is_ok(),
                 changes,
             })
@@ -474,22 +482,27 @@ impl Backups {
 
     fn put_in_place(&self, text: Option<&str>, preferences: &Preferences) -> Result<(), Failure> {
         let store = &self.ports.store;
-        preferences.replace(text, |before| {
-            let mut ids: Vec<_> =
-                store.load(COPIES).map_err(|e| e.to_string())?.into_iter().map(|(id, _)| id).collect();
-            ids.sort();
-            let last = ids.last().and_then(|last| last.parse::<Millis>().ok()).unwrap_or_default();
-            // Of a fixed length, so that they are in the order of time.
-            let id = format!("{:020}", self.ports.clock.now().max(last + 1));
+        let ids = store.load(COPIES).map_err(|e| unavailable(e.to_string()))?;
+        let mut ids: Vec<_> = ids.into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        let last = ids.last().and_then(|last| last.parse::<Millis>().ok()).unwrap_or_default();
+        // Of a fixed length, so that they are in the order of time. The same one for each try: what counts is what was
+        // there right before the last.
+        let id = format!("{:020}", self.ports.clock.now().max(last + 1));
+        let replaced = preferences.replace(text, |before| {
             let copy = Copy { text: before.map(str::to_owned) };
             let json = serde_json::to_string(&copy).map_err(|e| e.to_string())?;
-            let old = ids.iter().rev().skip(MOST_COPIES - 1).cloned();
-            let mut changes: Vec<_> = old.map(|id| Change::Delete { kind: COPIES, id }).collect();
-            changes.push(Change::Put { kind: COPIES, id, json });
-            store.commit(&changes).map_err(|e| e.to_string())
-        })?;
+            store.commit(&[Change::Put { kind: COPIES, id: id.clone(), json }]).map_err(|e| e.to_string())
+        });
+        let old = ids.iter().rev().skip(MOST_COPIES - 1).cloned().map(|id| Change::Delete { kind: COPIES, id });
+        let needless = match &replaced {
+            Ok(()) => old.collect(),
+            Err(_) => vec![Change::Delete { kind: COPIES, id }],
+        };
+        // One copy too many does no harm.
+        let _ = store.commit(&needless);
         lock(&self.inner).has_copy = !store.load(COPIES).is_ok_and(|all| all.is_empty());
-        Ok(())
+        replaced
     }
 
     /// Brings back what was there before the last time that settings were restored. Doing it again takes that back.
