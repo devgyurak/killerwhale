@@ -278,16 +278,16 @@ pub fn effective(
         }
     }
     problems.truncate(MOST_PROBLEMS);
-    for late in all.iter().filter(|command| command.yields && !own.contains(command.id)) {
-        let is_free = |usual: &Shortcut| {
-            let is_theirs = |other: &&Keyed| own.contains(other.id);
-            !conflicts(all, &now, late, usual).iter().any(is_theirs)
-        };
-        let left = late.usual.iter().filter(|usual| is_free(usual)).cloned().collect();
-        now.insert(late.id, left);
-    }
-    // One that gets its usual shortcuts back can be in the way of the next.
+    // One that gets its usual shortcuts back can be in the way of the next, and leaves its own to a late one again.
     loop {
+        for late in all.iter().filter(|command| command.yields && !own.contains(command.id)) {
+            let is_free = |usual: &Shortcut| {
+                let is_theirs = |other: &&Keyed| own.contains(other.id);
+                !conflicts(all, &now, late, usual).iter().any(is_theirs)
+            };
+            let left = late.usual.iter().filter(|usual| is_free(usual)).cloned().collect();
+            now.insert(late.id, left);
+        }
         let is_in_the_way = |command: &&Keyed| {
             let mine = now.get(command.id).into_iter().flatten();
             own.contains(command.id) && mine.into_iter().any(|own| !conflicts(all, &now, command, own).is_empty())
@@ -440,6 +440,20 @@ mod tests {
 
         // Then
         assert_eq!((now["split"].len(), now["settings"].len(), problems), (2, 0, vec![]));
+    }
+
+    #[test]
+    fn given_command_that_came_later_when_who_has_its_shortcut_does_not_count_then_it_keeps_its_own() {
+        // Given
+        let all = [all(), vec![Keyed { yields: true, ..keyed("settings", Scope::Everywhere, &["cmd+,"]) }]].concat();
+        let chosen = chosen(&[("split", "cmd+, cmd+=")]);
+
+        // When
+        let (now, problems) = effective(&all, &chosen, Keyboard::Mac);
+
+        // Then
+        assert_eq!(now, effective(&all, &BTreeMap::new(), Keyboard::Mac).0);
+        assert_eq!(problems, ["these shortcuts conflict and do not count: split"]);
     }
 
     #[rstest]

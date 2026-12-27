@@ -139,8 +139,14 @@ fn given_themes_with_similar_names_when_pressing_enter_then_the_one_that_fits_be
     assert_eq!(settings(&desk).terminal.theme.as_deref(), Some(expected));
 }
 
-#[test]
-fn given_text_in_the_field_of_the_theme_when_tab_goes_to_another_setting_then_enter_is_for_that_one() {
+#[rstest]
+#[case::tab("tab")]
+#[case::tab_back("shift-tab")]
+#[case::down("down")]
+#[case::up("up")]
+fn given_text_in_the_field_of_the_theme_when_tab_goes_to_another_setting_then_enter_is_for_that_one(
+    #[case] key: &'static str,
+) {
     // Given
     let themes = tempfile::tempdir().unwrap();
     std::fs::write(themes.path().join("Material"), "background = 102030\n").unwrap();
@@ -155,7 +161,7 @@ fn given_text_in_the_field_of_the_theme_when_tab_goes_to_another_setting_then_en
     desk.write("Material");
 
     // When
-    keys(&mut desk, &["shift-tab", "enter"]);
+    keys(&mut desk, &[key, "enter"]);
 
     // Then
     assert_eq!(settings(&desk).terminal.theme, None);
