@@ -54,7 +54,7 @@ const CODEX: &[&str] = &[
 const ANSWERED: &[&str] = &[
     "\x1b[2J\x1b[H\x1b[1m› Port the checkout\x1b[0m\r\n\r\n• \x1b[1mRan\x1b[0m npm install @shop/payments\r\n",
     "  \x1b[90m└ added 4 packages\x1b[0m\r\n",
-    "\r\n• The checkout uses the new payments now.\r\n",
+    "\r\n• The checkout uses the new payments now. It is committed.\r\n",
 ];
 const NOTES: &[&str] = &[
     "\x1b[2J\x1b[H\x1b[1m> Sort the notes\x1b[0m\r\n",
@@ -163,7 +163,7 @@ fn order() -> MergeOrder {
         "base": "refs/remotes/origin/main", "blind": [],
         "steps": [
             {"workspace": "ws_3", "missing": [], "files": 2, "conflict": null, "with": []},
-            {"workspace": "ws_2", "missing": ["check"], "files": 2, "conflict": {"files": [FILE], "count": 1},
+            {"workspace": "ws_2", "missing": ["commit", "check"], "files": 2, "conflict": {"files": [FILE], "count": 1},
              "with": [{"workspace": "ws_3", "conflict": {"files": [FILE], "count": 1}}]},
         ],
     }))
@@ -353,6 +353,14 @@ fn returns(folder: PathBuf) {
     film.desk.press("enter", "enter");
     film.desk.settle();
     film.take("noted");
+    // Only a worktree at rest whose check has passed is ready, so that the first place in the order is true.
+    let mut ready = world(3, [done(), done(), done()], true, true);
+    let mut passed = ready["checks"][0].clone();
+    passed["workspace"] = json!("ws_3");
+    passed["evidence"]["workspace"] = json!("ws_3");
+    passed["evidence"]["ending"] = json!("passed");
+    ready["checks"].as_array_mut().unwrap().push(passed);
+    film.desk.learns(ready);
     film.desk.press("cmd-shift-m", "ctrl-shift-m");
     film.desk.settle();
     film.take("order");

@@ -118,7 +118,8 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 
 /* Words, and beside them a part of the window at its own size. */
 .beside { align-items: center; row-gap: 32px; }
-.beside img { width: auto; max-width: 100%; height: auto; max-height: 420px; margin-inline: auto; border: 1px solid var(--line); border-radius: 10px; }
+.beside .on-light { display: block; } [data-theme="dark"] .beside .on-light { display: none; }
+.beside img { height: auto; margin-inline: auto; border: 1px solid var(--line); border-radius: 10px; }
 /* This one has an edge of its own. */
 .rising .beside img { border: 0; }
 .waits { padding-block: calc(var(--space) - 60px) 0; } .waits + .real { padding-block: var(--space); }

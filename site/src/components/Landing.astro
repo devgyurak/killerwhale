@@ -14,6 +14,8 @@ interface Props { lang: string; other: { href: string; label: string }; t: Recor
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
 const [REWIND, WAITING] = [[1044, 828], [560, 600]];
+// The place is kept before the picture is there.
+const room = ([width, height]: number[]) => `width: min(100%, ${Math.round((420 * width) / height)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
@@ -116,7 +118,7 @@ const systems = [
       <section class="deep scene rising">
         <div class="beside five-seven wrap">
           <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText}</p></div>
-          <img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} loading="lazy" />
+          <img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" />
         </div>
       </section>
 
@@ -126,8 +128,8 @@ const systems = [
         <div class="beside five-seven">
           <div><Feature name={t.waitName} /><h2>{t.waitTitle}</h2><p class="text">{t.waitText}</p></div>
           <div>
-            <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} loading="lazy" />
-            <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} loading="lazy" />
+            <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
+            <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
           </div>
         </div>
       </section>
