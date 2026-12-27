@@ -33,7 +33,7 @@ In short:
 - Commits are made in a repository in the data folder, which is made anew when it is damaged or when git fails for a reason that is not known, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
 - Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. Then its password has to be the same, unless ours is meant to replace it. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
 - The newest 100 backups are listed, without those larger than 4 MB, and up to 64 MB together. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
-- When the newest thing in the branch is not from killerwhale, nothing is added. What is below it can still be restored.
+- When the newest thing in the branch is not from killerwhale, or has other files beside ours, nothing is added. What is below it can still be restored.
 - A password or a name in an `https://` address is left out, because other programs could see it. In the other kinds it is refused, except that `ssh://` keeps the name. git gets it from where the user keeps it. <!-- sync: crates/kw-core/src/backup.rs::address -->
 
 ## Encryption
@@ -41,6 +41,7 @@ In short:
 - AES-256-GCM with a new random nonce for each backup. The first line of the file says how it was made, and is authenticated with the rest. <!-- sync: crates/kw-vault/src/lib.rs::Header -->
 - The key comes from the password with Argon2id, 64 MiB and three passes, a random salt, and a fixed text of killerwhale. <!-- sync: crates/kw-vault/src/lib.rs::PASSES=3 -->
 - Whoever can write to the repository can also write these numbers, so there are limits to each, and to the time for all backups together. <!-- sync: crates/kw-vault/src/lib.rs::MOST_PASSES=16 --> <!-- sync: crates/kw-app/src/backup.rs::MOST_WORK -->
+- A new password has 1,024 bytes at most. <!-- sync: crates/kw-core/src/backup.rs::LONGEST_PASSWORD=1024 -->
 - A password that is easy to guess is refused, because everybody who can read the repository can try as often as they like. <!-- sync: crates/kw-vault/src/lib.rs::STRONG=3 -->
 - Date, computer, and system are encrypted, too, and the length is rounded up. <!-- sync: crates/kw-core/src/backup.rs::BLOCK=4096 -->
 - A wrong password and a changed file look the same. The window says that it can be either.

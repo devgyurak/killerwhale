@@ -266,7 +266,11 @@ impl BackupRepository {
         let fit: Vec<_> = ids.lines().zip(sizes.lines()).filter(|(_, line)| is_fit(line)).collect();
         // Whatever is there was not written by us. That is None.
         let Some((newest, _)) = fit.first() else { return Ok(None) };
-        let foreign = ids.lines().next().filter(|id| id != newest);
+        let tip = ids.lines().next().unwrap_or(newest);
+        let files = text(&self.git.ok(Self::read(folder, &["ls-tree", "--name-only", "-z", "--end-of-options", tip]))?);
+        // With a file of somebody else beside ours, the next backup would take it away.
+        let has_others = files.split('\0').any(|name| !matches!(name, "" | FILE | "README.md"));
+        let foreign = (tip != *newest || has_others).then_some(tip);
         let mut contents = Self::read(folder, &["cat-file", "--batch"]);
         let wanted = fit.iter().filter_map(|(_, line)| line.split(' ').next());
         contents.input = Some(wanted.map(|id| format!("{id}\n")).collect::<String>().into_bytes());

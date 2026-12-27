@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 use clap::Subcommand;
 use kw_app::api::{FailureKind, Reply, Request};
 use kw_app::backup::BackUp;
-use kw_core::backup::{BRANCH, BackupView, Kept, Readers, Secret, Shelf, date};
+use kw_core::backup::{BRANCH, BackupView, Kept, LONGEST_PASSWORD, Readers, Secret, Shelf, date};
 use kw_core::path::one_line;
 use kw_core::settings::Difference;
 use kw_ipc::ClientError;
@@ -17,8 +17,8 @@ use crate::agents::ago;
 use crate::{App, Result};
 
 const NO_TERMINAL: &str = "the password is only read from a terminal";
-/// No password is longer, and somebody may have pasted a file.
-const LONGEST: usize = 1024;
+/// The same password can have more bytes from one keyboard than from another.
+const LONGEST: usize = 4 * LONGEST_PASSWORD;
 
 #[derive(Subcommand)]
 pub enum SettingsCommand {
@@ -84,7 +84,8 @@ fn typed(mut input: impl Read) -> std::io::Result<Option<Secret>> {
             21 => bytes.clear(),
             8 | 127 => while bytes.pop().is_some_and(|byte| byte & 0xc0 == 0x80) {},
             byte if bytes.len() < LONGEST => bytes.push(byte),
-            _ => {}
+            // Without its end it would be another password.
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "this is too long for a password")),
         }
     }
 }
@@ -347,5 +348,17 @@ mod tests {
 
         // Then
         assert_eq!(found, expected.map(|text| Secret::new(text.to_owned())));
+    }
+
+    #[test]
+    fn given_password_that_is_too_long_when_reading_it_then_it_is_refused_and_not_cut() {
+        // Given
+        let keys = [b"a".repeat(4097), b"\n".to_vec()].concat();
+
+        // When
+        let found = typed(&keys[..]);
+
+        // Then
+        assert_eq!(found.unwrap_err().to_string(), "this is too long for a password");
     }
 }

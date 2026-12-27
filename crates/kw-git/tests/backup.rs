@@ -240,6 +240,26 @@ fn given_something_else_on_top_when_fetching_then_the_backup_below_is_still_ther
 }
 
 #[test]
+fn given_file_of_somebody_else_beside_the_backup_when_fetching_then_the_newest_is_not_taken_for_ours() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "sealed").unwrap();
+    git(&place.path(""), &["clone", "-q", "-b", "killerwhale/settings", "server.git", "other"]);
+    let other = place.path("other");
+    std::fs::write(other.join("notes.md"), "do not lose this\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "notes"]);
+    git(&other, &["push", "-q"]);
+
+    // When
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["", "sealed", "sealed"]);
+}
+
+#[test]
 fn given_git_that_uses_bare_repositories_only_by_name_when_backing_up_then_it_works() {
     // Given
     let place = place();

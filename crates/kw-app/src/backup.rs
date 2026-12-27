@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::backup::{Backup, BackupView, Kept, Key, Readers, Recipe, Secret, Shelf, address};
+use kw_core::backup::{Backup, BackupView, Kept, Key, LONGEST_PASSWORD, Readers, Recipe, Secret, Shelf, address};
 use kw_core::project::Millis;
 use kw_core::settings::{Settings, differences, edited, is_alike};
 use serde::{Deserialize, Serialize};
@@ -222,16 +222,18 @@ impl Backups {
             pushed.and_then(|used| if is_automatic && used != key { self.keep_key(&used).map(drop) } else { Ok(()) });
         if let Err(why) = pushed {
             if is_automatic {
-                self.take_key_back(old_key.filter(|_| was_automatic));
+                self.take_key_back(old_key.clone().filter(|_| was_automatic));
             }
             return Err(why);
         }
-        self.set_plan(Some(Plan {
-            repository,
-            is_automatic,
-            last: Some(self.ports.clock.now()),
-            mark: Some(mark(&text)),
-        }))?;
+        let is_elsewhere = before.is_none_or(|plan| plan.repository != repository);
+        let last = Some(self.ports.clock.now());
+        let kept = self.set_plan(Some(Plan { repository, is_automatic, last, mark: Some(mark(&text)) }));
+        if kept.is_err() && is_automatic && (is_elsewhere || !was_automatic) {
+            // The automatic ones go on as before, and need the key for that.
+            self.take_key_back(old_key.filter(|_| was_automatic));
+        }
+        kept?;
         if !is_automatic && was_automatic {
             self.ports.keychain.forget().map_err(unavailable)?;
         }
@@ -263,6 +265,9 @@ impl Backups {
     fn key_for(&self, ask: &BackUp, newest: Option<&SealedVersion>) -> Result<Key, Failure> {
         let vault = &self.ports.vault;
         let new = |password: &Secret| {
+            if password.expose().len() > LONGEST_PASSWORD {
+                return Err(invalid(format!("a password has {LONGEST_PASSWORD} bytes at most")));
+            }
             vault.weakness(password).map_or(Ok(()), |why| Err(invalid(why)))?;
             let recipe = vault.new_recipe().map_err(unavailable)?;
             vault.key(password, &recipe).map_err(unavailable)

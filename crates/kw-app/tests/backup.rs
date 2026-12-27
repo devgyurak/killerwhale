@@ -468,6 +468,40 @@ fn given_server_that_refuses_when_turning_automatic_backups_on_then_no_key_stays
     assert_eq!((desk.keys.key(), desk.view()), (Ok(None), BackupView::default()));
 }
 
+#[rstest]
+#[case::to_another_repository("git@example.com:me/other.git", true)]
+#[case::only_with_another_password(REPOSITORY, false)]
+fn given_full_disk_when_moving_automatic_backups_then_the_key_still_opens_those_where_they_go(
+    #[case] repository: &str,
+    #[case] is_old_key: bool,
+) {
+    // Given
+    let desk = computer("desk", &Arc::default(), MINE);
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+    let before = desk.keys.key();
+    desk.store.1.store(true, Ordering::Relaxed);
+
+    // When
+    let ask = BackUp { repository: Some(repository.into()), replaces_password: true, ..automatic(OTHER) };
+    let moved = desk.back_up(&ask);
+
+    // Then
+    assert!(moved.is_err());
+    assert_eq!((desk.keys.key() == before, desk.view().repository), (is_old_key, Some(REPOSITORY.into())));
+}
+
+#[test]
+fn given_password_that_is_too_long_when_backing_up_then_it_is_refused() {
+    // Given
+    let desk = computer("desk", &Arc::default(), MINE);
+
+    // When
+    let refused = desk.back_up(&with(&"blue otter ".repeat(94)));
+
+    // Then
+    assert_eq!(refused.unwrap_err().message, "a password has 1024 bytes at most");
+}
+
 #[test]
 fn given_automatic_backups_when_stopping_then_the_key_is_gone_and_changes_stay_here() {
     // Given
@@ -773,6 +807,8 @@ fn given_plan_that_cannot_be_read_when_restoring_then_the_repository_is_known_ag
 #[case::own_remark_that_would_go("text_size = 115\n", "# here\ntext_size = 150\n", (1, true))]
 #[case::only_the_order("[agents]\ndefault = \"codex\"\n\n[keys]\n", "[keys]\n[agents]\ndefault = \"codex\"\n", (0, false))]
 #[case::only_an_unknown_entry("text_size = 115\nnew = 1\n", "text_size = 115\n", (0, true))]
+#[case::only_an_empty_table("text_size = 115\n\n[future]\n", "text_size = 115\n", (0, true))]
+#[case::only_an_empty_table_that_is_known("text_size = 115\n\n[terminal]\n", "text_size = 115\n", (0, false))]
 fn given_backup_with_differences_when_listing_then_all_of_them_are_said(
     #[case] theirs: &str,
     #[case] own: &str,
