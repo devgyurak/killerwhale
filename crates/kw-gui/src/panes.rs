@@ -541,7 +541,7 @@ impl Shell {
             shell.ask(Request::RestartSession { session: again.clone(), size: None }, cx);
         }));
         let forget = self.button("forget", "Close", false, cx).on_click(cx.listener(move |shell, _, _, cx| {
-            shell.ask(Request::ForgetSession { session: gone.clone() }, cx);
+            shell.end_session(&gone, Request::ForgetSession { session: gone.clone() }, cx);
         }));
         let bar = div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(6.0));
         let bar = bar.bg(palette.panel).border_t_1().border_color(palette.line).text_size(theme::BODY);
@@ -559,7 +559,8 @@ impl Shell {
             Some(Content::Terminal(session)) => session,
             Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
             Some(Content::Agents | Content::Merges | Content::Review(_)) => {
-                self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
+                let Some(workspace) = store.ui.selected.clone() else { return };
+                self.end_page(&workspace, tab, cx);
                 self.focus_tab(window, cx);
                 return;
             }
@@ -573,11 +574,12 @@ impl Shell {
         if store.state.sessions.iter().any(|s| s.id == session && s.is_running()) {
             // The daemon knows whether something would be lost. Only then the user is asked.
             let close = store.request(Request::CloseSession { session: session.clone(), force: false }, cx);
+            let closed = self.terminal_to_close(&session, cx);
             cx.spawn_in(window, async move |shell, cx| {
                 let answer = close.await;
                 // The window may be gone.
                 let _ = shell.update_in(cx, |shell, window, cx| match answer {
-                    Ok(_) => {}
+                    Ok(_) => shell.store.update(cx, |store, _| store.closed.extend(closed)),
                     Err(failure) if failure.kind == FailureKind::Conflict && shell.modal.is_none() => {
                         shell.ask_stop(session, window, cx);
                     }
@@ -589,7 +591,7 @@ impl Shell {
             })
             .detach();
         } else {
-            self.ask(Request::ForgetSession { session }, cx);
+            self.end_session(&session, Request::ForgetSession { session: session.clone() }, cx);
         }
     }
 }

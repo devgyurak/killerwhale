@@ -5,6 +5,7 @@
 mod support;
 
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use gpui::{App, MouseButton};
 use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
@@ -141,13 +142,14 @@ fn with_changes() -> Ui {
 
 fn knows(desk: &mut Desk) {
     desk.asked("the numbers", |request| matches!(request, Request::Look { look: Look::Digest, .. }));
-    // One after the other, with pauses in between.
-    desk.pass(2_000);
-    desk.pass(2_000);
-    desk.pass(2_000);
     let shell = desk.shell();
     let is_known = |shell: &Shell, cx: &App| shell.knows_changes(cx) && shell.knows_outcome(cx);
-    wait_for(&mut desk.cx, "all numbers", |cx| shell.read_with(cx, is_known));
+    // One after the other, with pauses in between. They are longer when the answers took longer, which is measured with a
+    // real clock, so nobody can say before how far this one has to go.
+    wait_for(&mut desk.cx, "all numbers", |cx| {
+        cx.advance_clock(Duration::from_millis(200));
+        shell.read_with(cx, is_known)
+    });
     desk.settle();
 }
 

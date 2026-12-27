@@ -1070,6 +1070,24 @@ fn given_agent_that_outlived_its_daemon_when_asking_then_it_is_named_until_it_en
 }
 
 #[test]
+fn given_agent_that_outlived_its_daemon_and_whose_terminal_is_closed_when_asking_for_its_conversation_then_it_is_named()
+{
+    // Given
+    let s = setup();
+    let agents = outlived(&s);
+    agents.forget(&session());
+
+    // When
+    let own = agents.outlived_with(AgentKind::Claude, "c1");
+    let others = [agents.outlived_with(AgentKind::Claude, "c2"), agents.outlived_with(AgentKind::Codex, "c1")];
+    s.processes.end(200);
+    let ended = agents.outlived_with(AgentKind::Claude, "c1");
+
+    // Then
+    assert_eq!((own, others, ended), (Some((AgentKind::Claude, 200)), [None, None], None));
+}
+
+#[test]
 fn given_number_of_an_ended_agent_that_another_program_has_when_asking_then_nothing_is_left() {
     // Given
     let s = setup();

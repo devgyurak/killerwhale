@@ -81,6 +81,7 @@ actions!(
         StartAgent,
         StartWithNotes,
         CloseTab,
+        ReopenTab,
         SplitRight,
         SplitDown,
         NextPane,
@@ -558,6 +559,7 @@ impl Shell {
         self.enter_awaited(window, cx);
         self.reveal_added(cx);
         self.welcome_new_user(window, cx);
+        self.look_before_telling(window, cx);
         self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
@@ -1487,6 +1489,7 @@ impl Shell {
             }
             _ => {
                 let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
+                let question = question.or_else(|| self.hooks_question(cx)).or_else(|| self.tests_question(cx));
                 return question.or_else(|| self.silence(cx));
             }
         };
@@ -1617,6 +1620,7 @@ impl Render for Shell {
                     shell.close_tab(tab, window, cx);
                 }
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReopenTab, window, cx| shell.reopen_tab(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SplitRight, window, cx| {
                 shell.new_terminal(Some(Edge::Right), window, cx);
             }))

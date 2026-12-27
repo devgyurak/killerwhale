@@ -4,14 +4,17 @@
 
 mod support;
 
+use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::project::Project;
+use kw_core::ui::{TestsQuestion, Ui};
 use kw_gui::checks::{in_words, part};
 use kw_gui::shell::{CheckWorktree, SetCheck};
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{busy, desk_with, selected, state};
+use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
 
 fn card(workspace: &str, ending: &Value, standing: &str, swap: &Value, stage: &Value) -> Value {
@@ -66,6 +69,103 @@ fn given_project_without_a_check_when_checking_a_worktree_then_the_user_says_how
     let run = Request::RunCheck { workspace: WorkspaceId::new("ws_2"), swaps: None };
     desk.asked("the worktree is checked", move |request| *request == run);
     assert_eq!(asked_at_once, 0);
+}
+
+/// Somebody who has added the project here and was not asked about its tests yet.
+fn asks_about_tests() -> Desk {
+    let ui = Ui { tests_questions: [(ProjectId::new("pr_1"), TestsQuestion::Open)].into(), ..selected("ws_2") };
+    let suggests = |request: &Request| {
+        let suggestion = || Ok(Reply::Suggestion(Some("cargo test".to_owned())));
+        matches!(request, Request::SuggestCheck { .. }).then(suggestion)
+    };
+    let mut desk = desk_with(ui, busy(), suggests);
+    desk.opened("se_1");
+    shot(&mut desk.cx, desk.window.into(), "tests-question");
+    desk
+}
+
+fn question(desk: &Desk) -> Option<TestsQuestion> {
+    desk.store.read_with(&desk.cx, |store, _| store.ui.tests_questions.get(&ProjectId::new("pr_1")).copied())
+}
+
+#[test]
+fn given_project_that_was_added_later_when_the_user_wants_its_tests_to_run_then_they_only_have_to_agree() {
+    // Given
+    let mut desk = asks_about_tests();
+
+    // When
+    desk.click(MouseButton::Left, YES.0, YES.1);
+    desk.asked("a command", |request| matches!(request, Request::SuggestCheck { .. }));
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "tests-command");
+    desk.press("enter", "enter");
+
+    // Then
+    let plan = CheckPlan { is_automatic: true, ..plan("cargo test") };
+    desk.asked("the plan is set", move |request| *request == Request::SetCheck(plan.clone()));
+    desk.settle();
+    assert_eq!(question(&desk), Some(TestsQuestion::Answered));
+}
+
+#[test]
+fn given_project_that_was_added_later_when_the_user_does_not_want_its_tests_to_run_then_the_question_is_gone() {
+    // Given
+    let mut desk = asks_about_tests();
+
+    // When
+    desk.click(MouseButton::Left, NO.0, NO.1);
+
+    // Then
+    assert_eq!(question(&desk), Some(TestsQuestion::Answered));
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::SetCheck(_) | Request::SuggestCheck { .. })));
+}
+
+/// One that the daemon has just told about in its answer, and not yet to everybody.
+fn new_project(id: &str) -> Project {
+    let project = json!({"id": id, "name": id, "root": "/code/new", "kind": "git", "start_dir": null, "added_at": 0});
+    serde_json::from_value(project).unwrap()
+}
+
+#[test]
+fn given_two_projects_that_were_added_at_once_when_the_answers_come_first_then_each_is_asked_about() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |_| None);
+    desk.opened("se_1");
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.added(&new_project("pr_8"), None, cx);
+        store.added(&new_project("pr_9"), None, cx);
+    });
+
+    // Then
+    let asked = desk.store.read_with(&desk.cx, |store, _| store.ui.tests_questions.clone());
+    let open = |id| (ProjectId::new(id), TestsQuestion::Open);
+    assert_eq!(asked, [open("pr_8"), open("pr_9")].into());
+}
+
+const NO: (f32, f32) = (956.0, 51.0);
+const YES: (f32, f32) = (1080.0, 51.0);
+
+#[test]
+fn given_command_the_user_types_when_a_suggestion_comes_later_then_theirs_stays() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |_| None);
+    desk.does(SetCheck);
+    desk.write("make");
+    let asked = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+
+    // When
+    desk.answers(|request| {
+        matches!(request, Request::SuggestCheck { .. }).then(|| Ok(Reply::Suggestion(Some("npm test".into()))))
+    });
+    desk.does(SetCheck);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    assert!(asked);
+    desk.asked("the plan is set", |request| *request == Request::SetCheck(plan("make")));
 }
 
 #[test]

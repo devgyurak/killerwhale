@@ -15,6 +15,8 @@ use kw_core::files::{Cut, Found, FoundFile, FoundLine, HIDDEN, Search};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::by_number;
 
+use crate::bring::is_part;
+
 /// A look through files should not take the computer from the agents.
 const THREADS: usize = 4;
 const MOST_MATCHES: usize = 2000;
@@ -26,7 +28,8 @@ fn walk(root: &CanonicalPath, skip: &HashSet<CanonicalPath>) -> WalkBuilder {
     let mut walk = WalkBuilder::new(root.as_path());
     let skip: HashSet<PathBuf> = skip.iter().map(|path| path.as_path().to_path_buf()).collect();
     let is_wanted = move |entry: &DirEntry| {
-        let is_hidden = HIDDEN.iter().any(|hidden| entry.file_name() == *hidden) || entry.file_name() == ".jj";
+        let name = entry.file_name();
+        let is_hidden = HIDDEN.iter().any(|hidden| name == *hidden) || name == ".jj" || is_part(name);
         entry.depth() == 0 || !(is_hidden || skip.contains(entry.path()))
     };
     // Files with a dot in front are as good as others. `.ignore` files are for other programs.

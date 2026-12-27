@@ -30,6 +30,18 @@ fn nothing<T>() -> Done<T> {
     Err(FileError::Unfit(PathBuf::new(), "not part of this test"))
 }
 
+/// Fails when nobody stops it.
+fn until_stopped<T: Default>(stop: &AtomicBool) -> Done<T> {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !stop.load(Ordering::Relaxed) {
+        if Instant::now() > until {
+            return nothing();
+        }
+        std::thread::yield_now();
+    }
+    Ok(T::default())
+}
+
 impl FileTree for Disk {
     fn list(&self, _: &CanonicalPath, _: &Path) -> Done<Vec<Entry>> {
         nothing()
@@ -46,6 +58,10 @@ impl FileTree for Disk {
     fn copy(&self, _: &CanonicalPath, _: &Path) -> Done<PathBuf> {
         nothing()
     }
+    fn bring(&self, _: &CanonicalPath, _: &Path, _: &Path, stop: &AtomicBool) -> Done<(PathBuf, usize)> {
+        self.searches.send(()).unwrap();
+        until_stopped(stop)
+    }
     fn rename(&self, _: &CanonicalPath, _: &Path, _: &Path, _: &[CanonicalPath]) -> Done<()> {
         nothing()
     }
@@ -60,14 +76,7 @@ impl FileTree for Disk {
     }
     fn search(&self, _: &CanonicalPath, _: &[CanonicalPath], search: &Search, stop: &AtomicBool) -> Done<Found> {
         self.searches.send(()).unwrap();
-        let until = Instant::now() + Duration::from_secs(30);
-        while search.text == "first" && !stop.load(Ordering::Relaxed) {
-            if Instant::now() > until {
-                return nothing();
-            }
-            std::thread::yield_now();
-        }
-        Ok(Found::default())
+        if search.text == "first" { until_stopped(stop) } else { Ok(Found::default()) }
     }
 }
 
@@ -154,7 +163,7 @@ impl SourceControl for NoGit {
     }
 }
 
-/// The second value hears of every search that begins.
+/// The second value hears of every search and copy that begins.
 fn files() -> (Arc<WorkFiles>, mpsc::Receiver<()>) {
     let (searches, begun) = mpsc::channel();
     (Arc::new(WorkFiles::new(Arc::new(Disk { searches }), Arc::new(NoGit))), begun)
@@ -195,4 +204,28 @@ fn given_search_that_runs_when_another_one_begins_in_the_workspace_then_the_firs
     // Then
     assert!(second);
     assert!(first.join().unwrap(), "it was not told to stop");
+}
+
+#[test]
+fn given_file_that_is_copied_when_told_to_stop_then_it_ends_and_that_of_another_workspace_does_not() {
+    // Given
+    let (files, begun) = files();
+    let bring = || FileAsk::Bring { from: "/tmp/large".into(), into: PathBuf::new() };
+    let start = |place: Place| {
+        let own = files.clone();
+        std::thread::spawn(move || own.answer(&place, bring()).is_ok())
+    };
+    let other = || Place { workspace: WorkspaceId::new("ws_2"), ..place() };
+    let (first, second) = (start(place()), start(other()));
+    let _ = [(); 2].map(|()| begun.recv().unwrap());
+
+    // When
+    let answer = files.answer(&place(), FileAsk::StopBringing);
+    let has_ended = first.join().unwrap();
+    let goes_on = !second.is_finished();
+    files.answer(&other(), FileAsk::StopBringing).unwrap();
+
+    // Then
+    assert_eq!((answer.unwrap(), has_ended, goes_on), (FileAnswer::Done, true, true));
+    assert!(second.join().unwrap());
 }

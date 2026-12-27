@@ -18,6 +18,7 @@ use kw_app::checks::Checks;
 use kw_app::comebacks::Comebacks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
+use kw_app::hook_word::Word;
 use kw_app::ledger::Ledger;
 use kw_app::radar::Radar;
 use kw_app::rewinds::Rewinds;
@@ -77,6 +78,8 @@ pub fn home() -> Result<PathBuf, String> {
 fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let home = endpoint.home();
     let store = Arc::new(SqliteStore::open(&home.join("state.db"))?);
+    // Before anybody else writes into it.
+    let hook_word = Word::open(store.clone(), kw_agents::were_added(home))?;
     let (files, changes) = (Arc::new(SystemFiles), Arc::new(Changes::default()));
     let env = vec![
         ("KILLERWHALE_HOME".into(), home.to_string_lossy().into_owned()),
@@ -139,6 +142,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         teams,
         window,
         preferences,
+        hook_word,
         awake,
         files,
         git,
