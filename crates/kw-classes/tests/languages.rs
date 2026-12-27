@@ -659,7 +659,7 @@ fn given_class_of_ruby_in_several_files_when_reading_then_it_is_one() {
     let second = "class Order\n  LARGEST = 3\n  def self.of(line); end\n  def more; end\n  alias_method :plus, :more\n  private_class_method :of\n  private :more\n  private_constant :LARGEST\nend\n";
 
     // When
-    let map = map(&[("a/order.rb", first), ("b/order.rb", second)]);
+    let map = map(&[("Gemfile", ""), ("a/order.rb", first), ("b/order.rb", second)]);
 
     // Then
     let order = class(&map, "Order");

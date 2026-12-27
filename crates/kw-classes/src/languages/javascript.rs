@@ -53,8 +53,13 @@ enum Given<'t> {
     Property(Path, String),
 }
 
-/// Letters of what a file gives as `module.exports`. It is written again for each statement about its prototype.
+/// Letters of what a file gives as `module.exports`, or by another name. It is written again for each statement about its
+/// prototype, and for each name.
 const LONGEST: usize = 500;
+
+fn letters(path: &[String]) -> usize {
+    path.iter().map(String::len).sum()
+}
 
 /// The function or class that a file gives as `module.exports`. None when it is something else, or not always the same.
 fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
@@ -83,7 +88,7 @@ fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
         }
     }
     let first = found.first().cloned()??;
-    let is_short = first.len() <= DEEPEST && first.iter().map(String::len).sum::<usize>() <= LONGEST;
+    let is_short = first.len() <= DEEPEST && letters(&first) <= LONGEST;
     let is_same = is_short && found.iter().all(|path| path.as_ref() == Some(&first));
     (is_same && !statements.iter().any(|statement| gives_within(reader, *statement))).then_some(first)
 }
@@ -126,6 +131,7 @@ fn plain_name(targets: &[Path]) -> Option<&[String]> {
     let is_plain = |path: &&Path| {
         exported_name(path).is_none()
             && path.len() <= DEEPEST
+            && letters(path) <= LONGEST
             && !path.iter().any(|name| matches!(name.as_str(), "prototype" | "this" | "exports"))
     };
     targets.iter().find(is_plain).map(Vec::as_slice)
@@ -300,6 +306,10 @@ fn base(reader: &Reader<'_>, value: Node<'_>) -> Option<Path> {
 
 /// Takes the place of an earlier one, as an assignment does.
 pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) {
+    // It is written again for each name.
+    if letters(&path) > LONGEST {
+        return;
+    }
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
@@ -756,6 +766,10 @@ impl File {
             return;
         }
         let path = names(reader, value).map(|path| used(&path));
+        // `module.exports.Order = module.exports` is for those who import it in another way.
+        if path.as_ref().is_some_and(|path| path[..] == [WHOLE]) {
+            return;
+        }
         if let Some(path) = path.filter(|path| path[0] != "this" && path[0] != WHOLE) {
             for name in others {
                 alias(reader, &self.at, name, path.clone());

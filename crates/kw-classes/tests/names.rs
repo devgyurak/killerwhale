@@ -209,6 +209,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"./lib/order.js\"}"), ("shop/lib/order.js", "module.exports = class Order {};"), ("shop/index.js", "module.exports = class Old {};"), ("cart.js", "const Order = require('shop');\nclass Cart extends Order {}")],
     &["cart/Cart Extends shop/lib/order/Order"]
 )]
+#[case::package_that_names_its_file_in_exports(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": {\"types\": \"./x.d.ts\", \"import\": \"./lib/order.js\"}}}"), ("shop/lib/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/lib/order/Order"]
+)]
+#[case::two_packages_of_one_name(
+    &[("a/package.json", "{\"name\": \"shop\"}"), ("b/package.json", "{\"name\": \"shop\"}"), ("a/index.js", "export class Order {}"), ("b/index.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &[]
+)]
+#[case::two_packages_of_one_name_and_one_is_empty(
+    &[("a/package.json", "{\"name\": \"shop\"}"), ("b/package.json", "{\"name\": \"shop\"}"), ("b/index.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends b/Order"]
+)]
+#[case::package_with_the_longest_name(
+    &[("a/package.json", "{\"name\": \"@shop\"}"), ("b/package.json", "{\"name\": \"@shop/core\"}"), ("a/core/index.js", "export class Order {}"), ("b/index.js", "export class Order {}"), ("cart.js", "import { Order } from '@shop/core';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends b/Order"]
+)]
+#[case::default_beside_types_that_pass_on_a_package(
+    &[("index.ts", "export * from '@far/away';"), ("index.js", "export default class Order {}"), ("cart.ts", "import Order from './index';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds Order"]
+)]
 #[case::file_of_a_package_that_is_built_from_types(
     &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"lib/index.js\"}"), ("shop/lib/index.js", "export class Order {}"), ("shop/src/index.ts", "export class Order {}"), ("cart.ts", "import { Order } from 'shop';\nclass Cart { order: Order }")],
     &["cart/Cart Holds shop/src/Order"]
@@ -528,6 +548,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("pkg/Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"../lib\"), .target(name: \"App\", path: \"App\")])"), ("lib/Order.swift", "class Order {}\npublic class Line {}"), ("pkg/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let line: Line }")],
     &["Cart Holds Line"]
 )]
+#[case::what_two_targets_leave_out(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"A\", exclude: [\"Old\"]), .target(name: \"B\", exclude: [\"Old\"])])"), ("A/Old/Order.swift", "class Order {}"), ("Sources/B/Old/Cart.swift", "class Cart { let order: Order }"), ("A/Old/Bag.swift", "class Bag { let order: Order }")],
+    &["Bag Holds Order"]
+)]
 #[case::file_outside_of_every_target(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\")])"), ("Sources/Core/Order.swift", "class Order {}"), ("Cart.swift", "class Cart { let order: Order }"), ("Other.swift", "class Other { let cart: Cart }")],
     &["Other Holds Cart"]
@@ -706,6 +730,14 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
     &["Cart Implements Cart/Loud"]
 )]
 #[case::elsewhere(&[("a.rb", "module Shop\n  class Line; end\nend\nclass Cart < Line; end")], &[])]
+#[case::folders_without_a_program(
+    &[("a/line.rb", "class Line; end"), ("b/line.rb", "class Line; end"), ("b/cart.rb", "class Cart < Line; end")],
+    &[]
+)]
+#[case::class_in_two_files_without_a_program(
+    &[("lib/line.rb", "class Line; end"), ("lib/line/size.rb", "class Line\n  class Size; end\nend"), ("lib/cart.rb", "class Cart < Line; end")],
+    &["Cart Extends Line"]
+)]
 #[case::own_program_first(
     &[GEMS[0], GEMS[1], ("a/line.rb", "class Line; end"), ("b/line.rb", "class Line; end"), ("b/cart.rb", "class Cart < Line; end")],
     &["Cart Extends Line@b/line.rb"]

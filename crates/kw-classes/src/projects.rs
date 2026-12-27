@@ -17,12 +17,33 @@ struct Target {
 impl Target {
     /// Is this path left out? It begins where those of [`Target::excluded`] do.
     fn is_without(&self, path: &str) -> bool {
-        self.excluded.iter().any(|it| it == path || below(it, path).is_some_and(|_| !it.is_empty()))
+        self.excluding(path).is_some()
+    }
+
+    /// What of [`Target::excluded`] leaves it out.
+    fn excluding(&self, path: &str) -> Option<&str> {
+        let is_it = |it: &&String| *it == path || below(it, path).is_some_and(|_| !it.is_empty());
+        self.excluded.iter().find(is_it).map(String::as_str)
     }
 }
 
 /// Targets of one manifest, and all that they name. Every file of Swift is compared with each of them.
 const MOST_PATHS: usize = 2_000;
+
+/// As long as a system takes one.
+const LONGEST_PATH: usize = 4096;
+
+/// The file behind `"exports"` of a `package.json`, for whoever names only the package.
+fn entry(given: &serde_json::Value, depth: usize) -> Option<&str> {
+    if let Some(file) = given.as_str() {
+        return Some(file);
+    }
+    let given = given.as_object().filter(|_| depth < 5)?;
+    if let Some(own) = given.get(".") {
+        return entry(own, depth + 1);
+    }
+    ["import", "require", "node", "default"].iter().find_map(|kind| entry(given.get(*kind)?, depth + 1))
+}
 
 /// Letters of all paths of one target. Each source is added to the folder of the target, and both can be long.
 const MOST_LETTERS: usize = 1 << 20;
@@ -32,7 +53,7 @@ pub(crate) struct Package {
     pub family: Family,
     pub name: String,
     pub folder: String,
-    /// `"main"` of a `package.json`, without what says that it is JavaScript.
+    /// The file that a `package.json` gives, from the repository and without what says that it is JavaScript.
     pub main: Option<String>,
     targets: Vec<Target>,
     /// The name of every target is written there.
@@ -80,9 +101,10 @@ impl Projects {
                 names.into_iter().flatten().next().map(|name| (Family::Rust, name.replace('-', "_")))
             }
             "package.json" => serde_json::from_str::<serde_json::Value>(text).ok().and_then(|json| {
-                let file = json.get("main").and_then(|main| main.as_str());
-                main =
-                    file.map(|file| SCRIPTS.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(file).to_owned());
+                let file = json.get("exports").and_then(|given| entry(given, 0));
+                let file = file.or_else(|| json.get("main")?.as_str()).filter(|file| file.len() <= LONGEST_PATH);
+                let plain = |file| SCRIPTS.iter().find_map(|end| str::strip_suffix(file, end)).unwrap_or(file);
+                main = file.and_then(|file| relative(folder, plain(file)));
                 Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
             }),
             "go.mod" => text
@@ -126,7 +148,10 @@ impl Projects {
                     Some((of, target, folder)) if usual.is_none_or(|(_, inside)| folder.len() >= inside) => {
                         Some(joined(&of.folder, &target.name))
                     }
-                    _ => usual.map(|(name, _)| joined(&package.folder, name)),
+                    _ => {
+                        let usual = usual.map(|(name, _)| joined(&package.folder, name));
+                        usual.or_else(|| package.left_out(rest))
+                    }
                 }
             }
             _ => None,
@@ -144,6 +169,22 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 }
 
 impl Package {
+    /// What a target leaves out is part of nothing, and not of what another one leaves out either. It gets a name that no
+    /// target can have.
+    fn left_out(&self, path: &str) -> Option<String> {
+        let own = path.split_once('/').map(|(_, rest)| rest);
+        let full = joined(&self.folder, path);
+        let mut all = self.targets.iter().filter_map(|target| {
+            let part = if target.folders.is_empty() {
+                target.excluding(below(&target.name, own?)?)
+            } else {
+                target.excluding(&full)
+            };
+            Some(format!("{} without {}", target.name, part?.replace('/', ":")))
+        });
+        all.next().map(|name| joined(&self.folder, &name))
+    }
+
     /// The target that has this file in its usual folder, and how long the path of that is. Zero when it is only likely.
     fn target<'a>(&'a self, path: &'a str) -> Option<(&'a str, usize)> {
         let depth = |target: &Target| {
@@ -157,16 +198,7 @@ impl Package {
         if let Some((depth, target)) = named.max_by_key(|(depth, _)| *depth) {
             return Some((&target.name, depth));
         }
-        let is_left_out = |target: &Target| {
-            let own = path.split_once('/').and_then(|(_, rest)| below(&target.name, rest));
-            let full = joined(&self.folder, path);
-            if target.folders.is_empty() {
-                own.is_some_and(|own| target.is_without(own))
-            } else {
-                target.is_without(&full)
-            }
-        };
-        if self.targets.iter().any(is_left_out) {
+        if self.left_out(path).is_some() {
             return None;
         }
         let mut parts = path.split('/');

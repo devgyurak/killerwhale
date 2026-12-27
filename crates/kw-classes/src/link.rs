@@ -13,7 +13,7 @@ use kw_core::classes::{
     without_repetition,
 };
 
-use crate::projects::Projects;
+use crate::projects::{Package, Projects};
 use crate::source::{
     Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Relative, SCRIPTS, Source, Super, joined,
     number, relative,
@@ -136,11 +136,23 @@ struct Linker<'f> {
     asked_supers: Asked<usize, Vec<usize>>,
     asked_aliases: Asked<AliasId, Vec<(usize, Amount)>>,
     asked_spaces: Asked<(Family, String, String), Option<Found>>,
+    /// See [`Linker::passes_on_unknown`].
+    unknown: RefCell<HashMap<String, bool>>,
 }
 
 fn all_spaces(space: &str) -> impl Iterator<Item = &str> {
     let ends = space.match_indices('/').map(|(at, _)| at).chain([space.len()]);
     ends.map(|end| &space[..end])
+}
+
+/// Is one of two files in the folder of the other, or further in? Without a Gemfile nothing says that two folders beside
+/// each other are one program.
+fn is_along(one: &str, other: &str) -> bool {
+    let is_in = |folder: &str, path: &str| {
+        folder.is_empty() || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+    };
+    let folder = |path: &'_ str| path.rsplit_once('/').map_or(0, |(folder, _)| folder.len());
+    is_in(&one[..folder(one)], other) || is_in(&other[..folder(other)], one)
 }
 
 fn outer(space: &str) -> Option<&str> {
@@ -257,6 +269,7 @@ impl<'f> Linker<'f> {
             asked_supers: Asked::default(),
             asked_aliases: Asked::default(),
             asked_spaces: Asked::default(),
+            unknown: RefCell::default(),
         };
         for index in 0..linker.files.len() {
             linker.declare(index);
@@ -320,7 +333,10 @@ impl<'f> Linker<'f> {
                 let (other, first) = self.nodes[*node].parts[0];
                 let is_partial = class.is_partial
                     && self.files[other].types[first].is_partial
-                    && self.homes[other] == self.homes[index];
+                    && self.homes[other] == self.homes[index]
+                    && (family != Family::Ruby
+                        || self.homes[index].is_some()
+                        || is_along(&self.files[other].path, &file.path));
                 is_partial || other == index
             });
             let node = whole.unwrap_or_else(|| {
@@ -413,6 +429,15 @@ impl<'f> Linker<'f> {
 
     /// Do the types of a module pass on everything of one that is not here? Then nobody knows what they do not have.
     fn passes_on_unknown(&self, space: &str) -> bool {
+        if let Some(known) = self.unknown.borrow().get(space) {
+            return *known;
+        }
+        let found = self.has_unknown_behind(space);
+        self.unknown.borrow_mut().insert(space.to_owned(), found);
+        found
+    }
+
+    fn has_unknown_behind(&self, space: &str) -> bool {
         let (mut seen, mut open) = (HashSet::from([space.to_owned()]), vec![space.to_owned()]);
         while let Some(space) = open.pop() {
             let files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
@@ -584,7 +609,9 @@ impl<'f> Linker<'f> {
             return found;
         }
         let beside = self.passed_on_by(&plain, family, space, name, steps);
-        beside.filter(|_| typed.is_empty() || !self.passes_on_unknown(space)).or(found)
+        // `export *` leaves out what a module gives as `default`.
+        let is_sure = || typed.is_empty() || name == "default" || !self.passes_on_unknown(space);
+        beside.filter(|_| is_sure()).or(found)
     }
 
     fn passed_on_by(&self, files: &[usize], family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
@@ -707,6 +734,25 @@ impl<'f> Linker<'f> {
         Some(joined(folder, "src")).filter(|space| self.has_space(Family::Rust, space))
     }
 
+    /// What is meant by the name of a package with `rest` behind it. `module` finds a file or the `index` of a folder.
+    fn in_package(
+        &self,
+        index: usize,
+        package: &Package,
+        rest: &str,
+        module: &impl Fn(String) -> Result<String, Miss>,
+    ) -> Result<String, Miss> {
+        let folder = &package.folder;
+        if !rest.is_empty() {
+            return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
+        }
+        let main = || module(package.main.clone().ok_or(Miss::Outside)?);
+        let source = || module(joined(folder, "src"));
+        // What is built from the sources may be there, too.
+        let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
+        entry.or_else(|_| module(folder.clone()))
+    }
+
     /// The space of the file or folder that an import names.
     fn module(&self, index: usize, module: &str) -> Result<String, Miss> {
         let file = self.files[index];
@@ -728,29 +774,25 @@ impl<'f> Linker<'f> {
                 if plain.starts_with('.') {
                     return module(relative(folder, plain).ok_or(Miss::Outside)?);
                 }
-                for package in self.projects.of(family) {
-                    let folder = &package.folder;
-                    let Some(rest) = plain.strip_prefix(package.name.as_str()) else { continue };
-                    if rest.is_empty() {
-                        let main = package.main.as_deref().and_then(|main| relative(folder, main));
-                        let main = || module(main.clone().ok_or(Miss::Outside)?);
-                        let source = || module(joined(folder, "src"));
-                        // What is built from the sources may be there, too.
-                        let entry = if self.is_typed(index) {
-                            source().or_else(|_| main())
-                        } else {
-                            main().or_else(|_| source())
-                        };
-                        return entry.or_else(|_| module(folder.clone()));
-                    }
-                    if let Some(rest) = rest.strip_prefix('/') {
-                        let own = module(joined(folder, rest));
-                        let own = own.or_else(|_| module(joined(&joined(folder, "src"), rest)));
+                let rest = |name: &str| {
+                    let rest = plain.strip_prefix(name)?;
+                    if rest.is_empty() { Some(rest) } else { rest.strip_prefix('/') }
+                };
+                let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
+                if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
+                    let meant = named().filter(|(package, _)| package.name.len() == longest);
+                    let mut found: Vec<_> =
+                        meant.map(|(package, rest)| self.in_package(index, package, rest, &module)).collect();
+                    // Several can have the same name, such as an example and a copy of it.
+                    found.sort_by_key(Result::is_err);
+                    found.dedup();
+                    return match &found[..] {
+                        [Ok(_), Ok(_), ..] => Err(Miss::Ambiguous),
+                        [Ok(space), ..] => Ok(space.clone()),
                         // The package can have a folder with its name.
-                        return own.or_else(|miss| {
-                            if plain.starts_with('@') { Err(miss) } else { self.ending_with(index, plain) }
-                        });
-                    }
+                        _ if plain.starts_with('@') || plain.len() == longest => Err(Miss::Outside),
+                        _ => self.ending_with(index, plain),
+                    };
                 }
                 // `@/order` and `~/order` are names for a folder of the project.
                 let short = ["@/", "~/", "#/"].iter().find_map(|start| plain.strip_prefix(start));
