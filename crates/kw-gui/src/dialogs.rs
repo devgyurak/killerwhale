@@ -785,10 +785,7 @@ impl Shell {
                 self.open_file(path, true, goal, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
-            Some(Modal::Look { .. }) => {
-                self.finish_look(window, cx);
-                self.dismiss(window, cx);
-            }
+            Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Tour(_)) => self.step_tour(1, window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),

@@ -158,12 +158,21 @@ impl Shell {
     pub(crate) fn look_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> LookForm {
         let color = self.field("#1e1f22", window, cx, |shell, _, cx| {
             let Some(form) = shell.modal.as_ref().and_then(Modal::look_form) else { return };
-            if let Some(Color(red, green, blue)) = Color::read(&form.color.input.read(cx).value()) {
+            let typed = form.color.input.read(cx).value();
+            if let Some(Color(red, green, blue)) = Color::read(&typed) {
                 shell.change_look(|look| look.background = Some([red, green, blue]), cx);
+            } else if is_plain(&typed) {
+                shell.change_look(|look| look.background = None, cx);
             }
             cx.notify();
         });
-        let theme = self.field("Part of a name", window, cx, |_, _, cx| cx.notify());
+        let theme = self.field("Part of a name", window, cx, |shell, _, cx| {
+            let Some(form) = shell.modal.as_ref().and_then(Modal::look_form) else { return };
+            if is_plain(&form.theme.input.read(cx).value()) {
+                shell.wear_theme(None, cx);
+            }
+            cx.notify();
+        });
         let places = self.places.clone();
         let places = (*places).clone();
         let themes = off_thread(move || places.all_themes());
@@ -271,21 +280,6 @@ impl Shell {
         Self::steps("Text size of the window", format!("{now} %"), cx)
             .child(step("text-smaller", MINUS, false))
             .child(step("text-larger", PLUS, true))
-    }
-
-    /// Takes away what was chosen when the field with the keyboard says "As in Ghostty". The rest counted when it was typed
-    /// or clicked.
-    pub(crate) fn finish_look(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return };
-        let says_plain = |is_theme: bool| {
-            let input = form.input(is_theme);
-            input.focus_handle(cx).is_focused(window) && is_plain(&input.read(cx).value())
-        };
-        match (says_plain(true), says_plain(false)) {
-            (true, _) => self.wear_theme(None, cx),
-            (_, true) => self.change_look(|look| look.background = None, cx),
-            _ => {}
-        }
     }
 
     /// What was typed for the look counts with Enter, and nothing typed leaves it as it is. False when it cannot be.

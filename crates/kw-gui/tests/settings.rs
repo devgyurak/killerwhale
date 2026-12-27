@@ -379,10 +379,12 @@ fn given_question_about_usage_that_was_not_asked_when_choosing_then_no_comes_bef
 }
 
 #[rstest]
-#[case::theme(&["tab", "tab"], "[terminal]|background = \"#123456\"")]
-#[case::background(&["tab"], "[terminal]|theme = \"Mine\"")]
+#[case::theme(&["tab", "tab"], &["enter"], "[terminal]|background = \"#123456\"")]
+#[case::background(&["tab"], &["enter"], "[terminal]|theme = \"Mine\"")]
+#[case::background_and_on_to_the_next_field(&["tab"], &["tab", "enter"], "[terminal]|theme = \"Mine\"")]
 fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
     #[case] first: &[&'static str],
+    #[case] last: &[&'static str],
     #[case] expected: &str,
 ) {
     // Given
@@ -396,7 +398,7 @@ fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
     // When
     desk.write("as in Ghostty");
     shot(&mut desk.cx, desk.window.into(), "look-plain");
-    keys(&mut desk, &["enter"]);
+    keys(&mut desk, last);
 
     // Then
     assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, false));
