@@ -124,7 +124,10 @@ In short:
 ### Colors of code
 
 - Colors of code come from tree-sitter for a chosen set of languages, in the editor, in the review of changes, and in code in Markdown, where the name of the language may be written as `Rust` or `RUST`, too. <!-- sync: crates/kw-gui/src/syntax.rs::NAMES -->
-- Script and style parts inside of HTML, Svelte, and Astro have the colors of their own language. Of more than about 16,000 expressions in one file the last ones stay plain, and in one block of code in Markdown those after the first 640. So do those that are not found within three seconds. <!-- sync: crates/kw-gui/src/syntax.rs::LONGEST -->
-- Such parts inside of a block of code in Markdown stay plain where the source is shown, and have their colors in the preview.
+- Script and style parts inside of HTML, Svelte, and Astro have the colors of their own language, and so have expressions. The library reads up to 640 such parts each time that it is asked for colors.
+  - The review asks piece by piece. Of more than about 16,000 parts in one file the last ones stay plain there, and so do those that are not found within three seconds. <!-- sync: crates/kw-gui/src/syntax.rs::LONGEST -->
+  - The editor asks for what is in view whenever it draws. With more than 640 parts not read yet, the last ones in view get their colors when it draws the next time.
+  - The preview of Markdown asks once for each block of code, so in one block those after the first 640 stay plain.
+- Where the source of Markdown is shown, a block of code has the colors of its language. Parts of it in yet another language, such as a script inside of HTML, stay plain there and have their colors in the preview.
 - The rules of the library for GraphQL, Lua, Protocol Buffers, CMake, Svelte, Astro, and diffs miss colors or give wrong ones. They are corrected when the window starts. <!-- sync: crates/kw-gui/src/syntax.rs::prepare -->
 - Other files are shown without colors. <!-- sync: crates/kw-gui/src/syntax.rs::language -->

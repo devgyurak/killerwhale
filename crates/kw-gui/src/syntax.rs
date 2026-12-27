@@ -248,7 +248,7 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     while start < text.len() && began.elapsed() < LONGEST {
         let end = text.ceil_char_boundary(start + PIECE);
         let (mut last, mut same) = (Vec::new(), 0);
-        while same < SETTLED {
+        while same < SETTLED && began.elapsed() < LONGEST {
             let styles = highlighter.styles(&(start..end), &*theme);
             same = if styles == last { same + 1 } else { 0 };
             last = styles;
@@ -351,18 +351,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::svelte("App.svelte", "<script lang=\"ts\">\n  const total = \"one\";\n</script>\n{#if total}<p>{total}</p>{/if}\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "if", "p>", "color"])]
-    #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "p class", "class", "color"])]
-    #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &["# one", "type", "User", "id", "@key", "\"x\"", "query", "Find", "$id", "user("])]
-    #[case::arguments_of_graphql("a.graphql", "type A @key(name: \"x\") { b(first: Int): B }\nquery { user(id: 1) { c } }\n", &["name", "first", "id"])]
-    #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  optional string name = 1;\n  map<string, int32> all = 2;\n}\nservice Users { rpc All(stream User) returns (User); }\n", &["syntax", "\"proto3\"", "message", "User", "optional", "string", "1", "map", "stream"])]
-    #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "WIN32", "set", "\"x\"", "endif"])]
-    #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &["-- one", "local", "run", "\"x\"", "end"])]
-    #[case::diff("a.patch", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n", &["--- a", "+++ b", "@@", "-old", "+new"])]
-    fn given_file_of_a_language_when_coloring_then_its_parts_have_colors(
+    #[case::svelte("App.svelte", "<script lang=\"ts\">\n  const total = \"one\";\n</script>\n{#if total}<p>{total}</p>{/if}\n<style>\n  p { color: red; }\n</style>\n", &[("const", "keyword"), ("\"one\"", "string"), ("if", "keyword"), ("p>", "tag"), ("color", "property")])]
+    #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &[("const", "keyword"), ("\"one\"", "string"), ("p class", "tag"), ("class", "property"), ("color", "property")])]
+    #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &[("# one", "comment"), ("type", "keyword"), ("User", "type"), ("id", "property"), ("@key", "attribute"), ("\"x\"", "string"), ("query", "keyword"), ("Find", "function"), ("$id", "variable.special"), ("user(", "property")])]
+    #[case::arguments_of_graphql("a.graphql", "type A @key(name: \"x\") { b(first: Int): B }\nquery { user(id: 1) { c } }\n", &[("name", "property"), ("first", "property"), ("id", "property")])]
+    #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  optional string name = 1;\n  map<string, int32> all = 2;\n}\nservice Users { rpc All(stream User) returns (User); }\n", &[("syntax", "keyword"), ("\"proto3\"", "string"), ("message", "keyword"), ("User", "type"), ("optional", "keyword"), ("string", "type"), ("1", "number"), ("map", "keyword"), ("stream", "keyword")])]
+    #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &[("# one", "comment"), ("if", "keyword"), ("WIN32", "constant"), ("set", "function"), ("\"x\"", "string"), ("endif", "keyword")])]
+    #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &[("-- one", "comment"), ("local", "keyword"), ("run", "function"), ("\"x\"", "string"), ("end", "keyword")])]
+    #[case::diff("a.patch", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n", &[("--- a", "constant"), ("+++ b", "string"), ("@@", "attribute"), ("-old", "constant"), ("+new", "string")])]
+    fn given_file_of_a_language_when_coloring_then_its_parts_have_the_colors_of_what_they_are(
         #[case] path: &str,
         #[case] text: &str,
-        #[case] parts: &[&str],
+        #[case] parts: &[(&str, &str)],
     ) {
         // Given
         let path = Path::new(path);
@@ -371,12 +371,14 @@ mod tests {
         let inks = inks(text, path, true);
 
         // Then
-        let has_color = |part: &&&str| {
-            let at = u32::try_from(text.find(**part).unwrap()).unwrap();
-            inks.iter().any(|ink| (ink.start..ink.end).contains(&at))
+        let theme = HighlightTheme::default_dark();
+        let has_its_color = |(part, name): &&(&str, &str)| {
+            let at = u32::try_from(text.find(*part).unwrap()).unwrap();
+            let color = inks.iter().find(|ink| (ink.start..ink.end).contains(&at)).map(|ink| ink.color);
+            color.is_some() && color == theme.style(name).and_then(|style| style.color)
         };
-        let plain: Vec<_> = parts.iter().filter(|part| !has_color(part)).collect();
-        assert!(plain.is_empty(), "without a color: {plain:?}");
+        let others: Vec<_> = parts.iter().filter(|part| !has_its_color(part)).collect();
+        assert!(others.is_empty(), "in another color: {others:?}");
     }
 
     #[rstest]
