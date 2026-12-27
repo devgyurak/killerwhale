@@ -327,6 +327,15 @@ impl Desk {
 
     /// Drops files of another application, as the system tells about it.
     pub fn drops(&mut self, files: &[&Path], (x, y): (f32, f32), name: &str) {
+        self.hovers(files, (x, y));
+        shot(&mut self.cx, self.window.into(), name);
+        let last = PlatformInput::FileDrop(FileDropEvent::Submit { position: point(px(x), px(y)) });
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(last, cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// They are above this place and not let go yet.
+    pub fn hovers(&mut self, files: &[&Path], (x, y): (f32, f32)) {
         let (position, paths) =
             (point(px(x), px(y)), ExternalPaths(files.iter().map(|file| file.to_path_buf()).collect()));
         let steps = [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }];
@@ -335,10 +344,6 @@ impl Desk {
             self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(step, cx)).unwrap();
             self.cx.run_until_parked();
         }
-        shot(&mut self.cx, self.window.into(), name);
-        let last = PlatformInput::FileDrop(FileDropEvent::Submit { position });
-        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(last, cx)).unwrap();
-        self.cx.run_until_parked();
     }
 
     /// The projects of each group, as the sidebar shows them.

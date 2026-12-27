@@ -20,6 +20,14 @@ In short:
 - The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
 - A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
 
+## Tabs that were closed
+
+- `cmd+shift+t`, on Linux `ctrl+alt+shift+t`, brings back the tab closed last, up to 30 of them, one after the other. They are remembered until the application quits. <!-- sync: crates/kw-core/src/closed.rs::ClosedTabs -->
+- Each comes back to its workspace and to its place among the tabs, as far as that is still there. <!-- sync: crates/kw-core/src/layout.rs::put_back -->
+- A file comes back with the cursor where it was.
+- A terminal starts anew in the same folder, because closing it has ended its program. With an agent in it, the conversation goes on. When that cannot be, the window says why, and a shell opens in the folder. It opens in the workspace when the folder is gone or not in it, because nobody would see a terminal that belongs to no workspace. <!-- sync: crates/kw-gui/src/closed.rs::successors -->
+- A shell that somebody has left with `exit` is not remembered.
+
 ## An agent that does not start
 
 An agent that does not start gives its prompt back: the question about it opens again with the text and the same agent. <!-- sync: crates/kw-gui/src/dialogs.rs::offer_again -->

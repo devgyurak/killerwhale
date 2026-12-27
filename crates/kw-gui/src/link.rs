@@ -287,7 +287,8 @@ mod tests {
     #[case::moving(FileAsk::Move { from: "a".into(), to: "b".into() }, Some(60))]
     #[case::to_the_trash(FileAsk::Trash { path: "a".into() }, Some(60))]
     #[case::deleting(FileAsk::Delete { path: "a".into() }, Some(60))]
-    #[case::copying_a_large_folder(FileAsk::Copy { path: "a".into() }, None)]
+    #[case::copying_a_large_file(FileAsk::Copy { path: "a".into() }, None)]
+    #[case::bringing_a_large_folder(FileAsk::Bring { from: "/a".into(), into: "b".into() }, None)]
     fn given_request_for_a_file_when_the_daemon_does_not_answer_then_an_open_file_is_not_held_forever(
         #[case] ask: FileAsk,
         #[case] seconds: Option<u64>,
@@ -314,6 +315,11 @@ mod tests {
         );
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux starts no file that somebody writes. A test that starts a program right now has this one open until then.
+        let is_busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+        while Command::new(&program).arg("--version").output().is_err_and(is_busy) {
+            std::thread::yield_now();
+        }
         Daemon::new(Endpoint::new(dir), program)
     }
 

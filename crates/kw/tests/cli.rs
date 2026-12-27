@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, StreamEvent};
-use kw_core::id::SessionId;
+use kw_app::api::{Caller, NewSession, Request, StreamEvent};
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated};
@@ -954,6 +954,57 @@ fn given_agent_that_goes_on_after_a_crash_when_restarting_its_terminal_then_no_s
     assert!(kill.success() && end.success(), "it had ended by itself");
     assert!(refusal.contains(&format!("still runs without it (pid {pid})")), "{refusal}");
     world.until_listed("codex");
+}
+
+#[test]
+fn given_agent_that_goes_on_after_a_crash_when_continuing_its_conversation_elsewhere_then_no_second_one_starts() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\ntrap '' HUP\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
+         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+         echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\n\
+         for i in $(seq 60); do sleep 1; done\n",
+    );
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until("the conversation is known", || world.kw("", &["--json", "agent", "list"]).contains("talk-7"));
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let pid = find(&state["agents"], |agent| agent["session"] == terminal.as_str())["pid"].to_string();
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    world.kw("", &["terminal", "close", &terminal]);
+
+    // When
+    let refusal = world.refusal("app", &["agent", "start", "claude", "--resume", "talk-7"]);
+    let end = Command::new("kill").args(["-9", &pid]).status().unwrap();
+
+    // Then
+    assert!(kill.success() && end.success(), "it had ended by itself");
+    assert!(refusal.contains(&format!("still runs without it (pid {pid})")), "{refusal}");
+}
+
+#[test]
+fn given_folder_outside_a_worktree_when_starting_a_terminal_there_for_the_worktree_then_nothing_starts() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("elsewhere")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("app", &["--json", "status"])).unwrap();
+    let app = WorkspaceId::new(state["workspaces"][0]["id"].as_str().unwrap());
+    let start = |dir: PathBuf| {
+        let (dir, workspace) = (Some(dir), Some(app.clone()));
+        let new = NewSession { dir, workspace, command: vec!["cat".into()], name: None, size: None };
+        world.client().request(&Request::CreateSession(new)).map(drop).map_err(|e| e.to_string())
+    };
+
+    // When
+    let outside = start(world.path("elsewhere"));
+    let inside = start(world.path("app/packages/web"));
+
+    // Then
+    assert!(outside.as_ref().is_err_and(|why| why.contains("elsewhere is not in the workspace")), "{outside:?}");
+    assert_eq!(inside, Ok(()));
+    assert_eq!(world.kw("", &["terminal", "list"]).lines().count(), 1);
 }
 
 /// A computer that shuts down sends the signal.

@@ -36,7 +36,7 @@ killerwhale is a development environment for working with several coding agents 
 
 - **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and agents at work there can be told (Claude Code, Codex, Gemini, OpenCode, and Pi). An agent can solve it.
 - **Proposes the order to merge.** Worktrees that are ready go first, and of these the one that is in the way of the fewest others, so that there is least to solve.
-- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. With `--swap` it also tries new tests with the old code, where they have to fail.
+- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. The window asks whether that should happen whenever an agent is done. With `--swap` it also tries new tests with the old code, where they have to fail.
 - **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
 
 You have to agree to a check for each project, because it runs the code of the repository.
@@ -47,7 +47,7 @@ You have to agree to a check for each project, because it runs the code of the r
 - **You see who needs you.** Orange means that an agent waits for you, and nothing else in the window has that color.
 - **Agents are found wherever they start.** Deep in a monorepo, or in a terminal of another program, they belong to the right worktree.
 - **Work is hard to lose.** Removing a worktree archives it with everything that is not committed. When something cannot be checked, nothing is removed.
-- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks. Take them out, and they stay out.
+- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks, and not before you have been told. Take them out, and they stay out.
 
 ## Get started
 
@@ -211,7 +211,7 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 ### An editor with language servers
 
-Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview, with its source one key away.
+Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview with its contents, search, and Mermaid diagrams, and its source is one key away.
 
 </td>
 <td width="55%">
@@ -242,12 +242,13 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!--
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. Everything else in these files stays. You can also decide that yourself:
+So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
 
 ```bash
 kw hooks status           # where hooks are
 kw hooks remove codex     # takes exactly those entries out, and they stay out
 kw hooks install codex    # puts them back
+kw hooks off              # adds none by itself, and takes out those it has added
 ```
 
 With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
@@ -286,6 +287,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | New worktree | <kbd>⌘ N</kbd> | <kbd>Ctrl Shift N</kbd> |
 | Start an agent | <kbd>⌘ ⌥ T</kbd> | <kbd>Ctrl Alt T</kbd> |
 | New terminal | <kbd>⌘ T</kbd> | <kbd>Ctrl Shift T</kbd> |
+| Open the closed tab again | <kbd>⌘ ⇧ T</kbd> | <kbd>Ctrl Alt Shift T</kbd> |
 | Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |

@@ -65,7 +65,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Without a remote or a `main` branch, Orca's fallbacks apply; with a remote but no known default branch both ask for a base | Same behavior, noted because the message differs |
 | Agents are found by their process, hooks only add detail; Orca relies on hooks | An agent is recognized in every folder and terminal, also without hooks |
 | A prompt the agent wrote itself, such as the notice of a finished task, leaves every open question open | Nobody has answered it |
-| Hooks are given per run where the agent allows it, and added for all runs by the daemon at its start, as Orca does. What the user has taken out or changed stays so; Orca writes it again at its next start. When the login shell does not tell where the settings of the agent are, nothing is written | The user has said what they want in their settings |
+| Hooks are given per run where the agent allows it, and added for all runs by the daemon at its start, as Orca does. What the user has taken out or changed stays so; Orca writes it again at its next start. When the login shell does not tell where the settings of the agent are, nothing is written, and neither is anything before the user was told; Orca tells nobody | The user has said what they want in their settings |
 | Subagents of Grok, Gemini, Copilot, OpenCode, and extensions of Pi are shown one by one, with the one that started them | Orca lists them for Claude Code and Codex. The user wants to see them for each |
 | A permission Copilot asks for stays open until every tool that had begun by then is done, or the turn is over; Orca ends it with the next event of any tool, and an error Copilot gets over counts as work there and as nothing here | A prompt is typed only when nothing is open, and Enter would allow something nobody has read |
 | Hooks call `kw` over the daemon's socket instead of a local HTTP port | No open port and no token to protect |
@@ -109,13 +109,15 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
 | Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
-| Files cannot be dropped into the explorer from other applications | Not yet done |
+| Folders dropped into the explorer are copied under a name of their own first, and links in them are counted for the user | Nobody takes half a copy for a whole one, and nothing is missing without a word |
+| Closed tabs come back from one list for the whole window, 30 at most | The last one closed is the one meant, whichever worktree it was in |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |
 | Animated pictures stand still in a preview, and pictures in a drawing are left out | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
-| A preview has no search, table of contents, formulas, Mermaid diagrams, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
+| Mermaid diagrams are drawn by a library in Rust, in a process of its own, and not by Mermaid in a browser | There is no browser here. Some details of a diagram look different, and tags in its words are left out |
+| A preview has no formulas, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |
@@ -128,7 +130,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | A new version is told with a link in the status bar, and nothing is downloaded; Orca downloads it and installs it with a restart | Packages come from several places, and an app that updates itself is not ported yet |
 | A daemon of an earlier version always goes on until the user restarts it; Orca replaces one without terminals by itself | One rule is easier to foresee, and nothing ends without a click |
 | Whether notifications are allowed is looked up at the start and when the window comes to the front; Orca looks every few seconds while its card is open | Whoever comes back from the settings brings the window to the front |
-| The first questions are about the agent, the look, and the project; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
+| The first questions are about the agent and its hooks, the look, the project, and its tests; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
 | One tour goes through the whole window, darkens the rest of it, and leaves out what is not there; Orca has several short ones that point at a tab, a split, or a new worktree while the window can be used, and end when their part goes away | The user asked for every button to be explained at the first project |
 | Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |

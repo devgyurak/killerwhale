@@ -48,6 +48,14 @@ pub struct Tab {
     pub is_preview: bool,
 }
 
+/// Where a tab is, to put it back later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    /// Its group, and then the others, the nearest first.
+    groups: Vec<GroupId>,
+    at: usize,
+}
+
 /// Tabs of which one is visible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
@@ -360,6 +368,28 @@ impl Layout {
         Some(taken)
     }
 
+    pub fn spot(&self, tab: TabId) -> Option<Spot> {
+        let groups = self.groups();
+        let own = groups.iter().position(|group| group.tabs.iter().any(|own| own.id == tab))?;
+        let at = groups[own].tabs.iter().position(|own| own.id == tab)?;
+        let mut near: Vec<_> =
+            groups.iter().enumerate().map(|(place, group)| (place.abs_diff(own), group.id)).collect();
+        // Of two that are as near, the one before it, which has got its room.
+        near.sort_by_key(|(far, _)| *far);
+        Some(Spot { groups: near.into_iter().map(|(_, id)| id).collect(), at })
+    }
+
+    /// Shows this where it was, or in the nearest group that is left.
+    pub fn put_back(&mut self, content: Content, spot: &Spot) {
+        let tab = self.open(content);
+        let left = spot.groups.iter().find(|id| self.groups().iter().any(|group| group.id == **id)).copied();
+        if let Some(group) = left {
+            let is_own = spot.groups.first() == Some(&group);
+            let place = if is_own { spot.at } else { usize::MAX };
+            self.move_to(tab, group, place);
+        }
+    }
+
     pub fn close(&mut self, tab: TabId) {
         self.take(tab);
         self.tidy();
@@ -555,6 +585,54 @@ mod tests {
             _ => None,
         };
         layout.tabs().filter_map(name).collect()
+    }
+
+    #[test]
+    fn given_closed_tab_when_putting_it_back_then_it_is_where_it_was() {
+        // Given
+        let mut layout = layout(&["a", "b", "c"]);
+        layout.split(Edge::Right, terminal("d"));
+        let spot = layout.spot(tab(&layout, "b")).unwrap();
+        layout.close(tab(&layout, "b"));
+
+        // When
+        layout.put_back(terminal("new"), &spot);
+
+        // Then
+        assert_eq!(drawn(&layout), "(a,[new],c* [d])");
+    }
+
+    #[test]
+    fn given_split_that_is_gone_when_putting_its_tab_back_then_the_nearest_one_gets_it() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        layout.split(Edge::Right, terminal("c"));
+        let spot = layout.spot(tab(&layout, "c")).unwrap();
+        layout.close(tab(&layout, "c"));
+        layout.show(tab(&layout, "a"));
+
+        // When
+        layout.put_back(terminal("new"), &spot);
+
+        // Then
+        assert_eq!(drawn(&layout), "([a] b,[new]*)");
+    }
+
+    #[test]
+    fn given_new_terminal_that_got_a_tab_already_when_putting_it_back_then_it_has_only_one() {
+        // Given
+        let mut layout = layout(&["a", "b"]);
+        layout.split(Edge::Right, terminal("c"));
+        let spot = layout.spot(tab(&layout, "a")).unwrap();
+        layout.close(tab(&layout, "a"));
+        layout.follow(&["b", "c", "new"].map(SessionId::new));
+
+        // When
+        layout.put_back(terminal("new"), &spot);
+
+        // Then
+        assert_eq!(drawn(&layout), "([new],b* [c])");
     }
 
     #[test]

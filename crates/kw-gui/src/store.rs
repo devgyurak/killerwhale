@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
@@ -17,7 +18,7 @@ use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::Ui;
+use kw_core::ui::{TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
 use crate::news::Told;
@@ -80,6 +81,7 @@ pub struct Store {
     /// Since when a change waits to be sent.
     waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
+    pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
@@ -194,6 +196,7 @@ impl Store {
             kept,
             waits_since: None,
             saver,
+            closed: ClosedTabs::default(),
             told: Told::default(),
             put_off: None,
             _release: cx.on_release(|store, _| {
@@ -759,6 +762,12 @@ impl Store {
         if let Some(group) = group.or(project.group.as_deref()) {
             self.ui.collapsed_groups.remove(group);
         }
+        // One that is gone has another id when it comes again. One that is still to be asked about may just have been added,
+        // before the daemon has told about it here.
+        let projects = &self.state.projects;
+        let is_known = |id: &ProjectId| projects.iter().any(|project| project.id == *id);
+        self.ui.tests_questions.retain(|id, question| *question == TestsQuestion::Open || is_known(id));
+        self.ui.tests_questions.entry(project.id.clone()).or_insert(TestsQuestion::Open);
         self.save(cx);
     }
 

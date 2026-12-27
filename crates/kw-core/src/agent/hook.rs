@@ -22,6 +22,19 @@ pub enum HookState {
     Missing,
 }
 
+/// Whether the user has heard that installed agents get our hooks by themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookWord {
+    /// They are new here. No agent gets any before they have heard it.
+    Waits,
+    /// An earlier version has added them without a word.
+    Owed,
+    /// Also what a daemon means that does not know the question.
+    #[default]
+    Told,
+}
+
 /// What an agent has in its settings, for the user to decide about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentHooks {

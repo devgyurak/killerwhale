@@ -81,7 +81,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### First questions
 
 - Who opens the window for the first time is welcomed with the logo and a sentence about what killerwhale is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
-- Who has no project yet is asked which agent they use most, how terminals look, and for the first project. Below the agents they read that hooks are added to them: [agents.md](agents.md#hooks-in-the-window). <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
+- Who has no project yet is asked which agent they use most, how terminals look, and for the first project. Below the agents they read that hooks are added to them, and can leave them off: [agents.md](agents.md#hooks-in-the-window). <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
+- After the first project they are asked whether its tests run whenever an agent is done: [conflicts.md](conflicts.md#consent). A folder without git is not asked about.
 - Every answer counts at once, and who closes the window in between is asked the rest the next time.
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
 - "Set up killerwhale" in the list of commands asks again.
