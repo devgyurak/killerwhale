@@ -36,6 +36,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
 | Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
 | Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
+| Order of new projects | User decision: at the bottom, also below the groups. What is new is told from what was there by a list of all places in the look of the window, which a window before 0.1.1 ignores |
 | Groups of projects | Names the user gives, on one level. Orca also has groups in groups and makes them from the folders it scans |
 
 ## Agents

@@ -120,7 +120,7 @@ impl Shell {
             return div().into_any_element();
         }
         let add = self.button("welcome-add", "Add project\u{2026}", true, cx);
-        let add = add.on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)));
+        let add = add.on_click(cx.listener(|shell, _, window, cx| shell.add_project(None, window, cx)));
         let line = "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it.";
         self.message("No projects yet", vec![line.into_any_element(), div().flex().child(add).into_any_element()], cx)
     }
