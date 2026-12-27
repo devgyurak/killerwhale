@@ -539,7 +539,7 @@ fn given_typescript_when_a_file_is_built_beside_it_then_the_class_keeps_its_name
 
     // Then
     let ids: Vec<_> = map.classes.iter().filter(|it| it.kind == ClassKind::Class).map(|it| it.id.as_str()).collect();
-    assert_eq!(ids, ["order/Order", "order/Order@order.js"]);
+    assert_eq!(ids, ["order/Order@order.js", "order/Order"]);
 }
 
 #[test]

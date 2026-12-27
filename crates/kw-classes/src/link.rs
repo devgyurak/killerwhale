@@ -75,12 +75,14 @@ struct Scope<'a> {
     is_in_body: bool,
     /// See [`Source::nesting`].
     nesting: Option<&'a [String]>,
+    /// See [`crate::source::Reader::block`].
+    block: usize,
 }
 
 impl<'a> Scope<'a> {
     /// Where the name of an extended type is written.
     fn around_extension(file: usize, space: &'a str) -> Self {
-        Self { file, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None }
+        Self { file, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None, block: 0 }
     }
 }
 
@@ -460,8 +462,8 @@ impl<'f> Linker<'f> {
             for index in files.copied().filter(|file| self.is_typed(*file)) {
                 let imports = self.files[index].imports.iter();
                 let all = imports.filter(|it| it.space == space && it.is_passed_on && it.bound == Bound::Wildcard);
-                for module in all.filter_map(|import| import.module.as_ref()) {
-                    match self.module(index, module) {
+                for (import, module) in all.filter_map(|import| Some((import, import.module.as_ref()?))) {
+                    match self.module(index, module, import.is_required) {
                         Ok(next) if seen.insert(next.clone()) => open.push(next),
                         Ok(_) => {}
                         Err(_) => return true,
@@ -515,7 +517,11 @@ impl<'f> Linker<'f> {
             return true;
         }
         let other = self.nodes[node].parts[0].0;
-        let is_imported = |name: &str| file.imports.iter().any(|import| import.module.as_deref() == Some(name));
+        let outermost = self.nodes[node].id.split('/').next();
+        let is_imported = |name: &str| {
+            let mut named = file.imports.iter().filter(|import| import.module.as_deref() == Some(name));
+            named.any(|import| import.only.is_none() || import.only.as_deref() == outermost)
+        };
         self.homes[near] == self.homes[other] || self.is_named(near, other, is_imported)
     }
 
@@ -686,8 +692,15 @@ impl<'f> Linker<'f> {
                     let whole = self.declared(family, &joined(space, WHOLE), index);
                     return whole.or_else(|| self.passed_on(family, space, WHOLE, steps + 1));
                 };
-                let scope =
-                    Scope { file: index, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None };
+                let scope = Scope {
+                    file: index,
+                    space,
+                    around: vec![],
+                    hidden: vec![],
+                    is_in_body: false,
+                    nesting: None,
+                    block: 0,
+                };
                 let own = self.declared(family, &joined(space, default), index);
                 return Some(own.unwrap_or_else(|| self.resolve(&scope, &[default.to_owned()], steps + 1)));
             }
@@ -736,7 +749,7 @@ impl<'f> Linker<'f> {
         let family = self.files[index].language.family();
         let mut path = &import.path[..];
         let mut at = match &import.module {
-            Some(module) => Entity::Space(self.module(index, module)?),
+            Some(module) => Entity::Space(self.module(index, module, import.is_required)?),
             None if family == Family::Rust => {
                 let (start, rest) = self.rust_start(index, import, steps)?;
                 path = rest;
@@ -795,10 +808,11 @@ impl<'f> Linker<'f> {
         index: usize,
         package: &Package,
         rest: &str,
+        is_required: bool,
         module: &impl Fn(String) -> Result<String, Miss>,
     ) -> Result<String, Miss> {
         let folder = &package.folder;
-        let given = package.part(rest).ok_or(Miss::Outside)?;
+        let given = package.part(rest, is_required).ok_or(Miss::Outside)?;
         if !rest.is_empty() {
             let rest = plain(rest);
             if let Some(found) = given.into_iter().find_map(|file| module(file).ok()) {
@@ -807,7 +821,7 @@ impl<'f> Linker<'f> {
             // What is built may be missing, while its source is there.
             return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
         }
-        let main = || package.mains.iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
+        let main = || package.mains(is_required).iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
         let source = || module(joined(folder, "src"));
         // What is built from the sources may be there, too.
         let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
@@ -815,7 +829,7 @@ impl<'f> Linker<'f> {
     }
 
     /// The space of the file or folder that an import names.
-    fn module(&self, index: usize, module: &str) -> Result<String, Miss> {
+    fn module(&self, index: usize, module: &str, is_required: bool) -> Result<String, Miss> {
         let file = self.files[index];
         let family = file.language.family();
         let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
@@ -843,9 +857,12 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
-                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest).is_none());
+                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest, is_required).is_none());
                     let found = meant.filter_map(|(package, rest)| {
-                        Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
+                        Some((
+                            shared(&package.folder, folder),
+                            self.in_package(index, package, rest, is_required, &module).ok()?,
+                        ))
                     });
                     let mut found: Vec<_> = found.collect();
                     // Several can have the same name, such as a copy for a test. The one with most folders in common is meant.
@@ -960,6 +977,7 @@ impl<'f> Linker<'f> {
                 hidden: vec![&class.hidden],
                 is_in_body: false,
                 nesting: self.nesting(*index, *at),
+                block: class.block,
             };
             let (how, mention) = &class.supers[*nth];
             let types = if *how == Super::Within {
@@ -1021,6 +1039,7 @@ impl<'f> Linker<'f> {
             hidden: vec![&of.hidden],
             is_in_body: true,
             nesting: None,
+            block: 0,
         };
         let direct = of.mentions.iter().filter(|mention| mention.is_direct);
         direct
@@ -1363,7 +1382,8 @@ impl<'f> Linker<'f> {
     ) -> Result<Option<(Entity, usize)>, Miss> {
         let file = self.files[scope.file];
         let mut best: Option<(usize, &Import)> = None;
-        for import in file.imports.iter().filter(|import| import.space == space && !import.is_for_others) {
+        let holds = |import: &&Import| import.space == space && import.block == scope.block && !import.is_for_others;
+        for import in file.imports.iter().filter(holds) {
             let used = match &import.bound {
                 Bound::Name(bound) if path.starts_with(bound) => bound.len(),
                 Bound::Package
@@ -1383,7 +1403,7 @@ impl<'f> Linker<'f> {
     }
 
     fn is_called(&self, index: usize, module: &str, name: &str) -> bool {
-        let own = self.module(index, module).ok().and_then(|space| {
+        let own = self.module(index, module, false).ok().and_then(|space| {
             let files = self.in_space.get(&(Family::Go, space.as_str()))?;
             files.iter().filter_map(|file| self.files[*file].package.as_deref()).find(|name| !name.ends_with("_test"))
         });
@@ -1504,6 +1524,7 @@ impl Builder<'_, '_> {
             hidden: vec![&class.hidden],
             is_in_body,
             nesting: linker.nesting(index, at),
+            block: class.block,
         };
         let outside = scope(linker.around(index, class.outer), false);
         let within = scope(linker.around(index, Some(at)), false);
@@ -1583,7 +1604,10 @@ impl Builder<'_, '_> {
 
 /// Joins what all files declare to one map.
 pub fn link(files: &[&File], projects: &Projects) -> ClassMap {
-    let files = settled(files, projects);
+    // The parts of a class that is written in several files are in the same order before and after a change.
+    let mut files = files.to_vec();
+    files.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    let files = settled(&files, projects);
     let linker = Linker::new(files.iter().map(AsRef::as_ref).collect(), projects);
     let count = linker.types.values().map(Vec::len);
     debug_assert_eq!(count.sum::<usize>(), linker.nodes.len());

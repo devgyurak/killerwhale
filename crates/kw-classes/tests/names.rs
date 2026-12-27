@@ -913,6 +913,117 @@ fn given_ruby_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: F
     assert_eq!(relations(&map), expected);
 }
 
+const BOTH_FORMS: (&str, &str) = (
+    "shop/package.json",
+    "{\"name\": \"shop\", \"exports\": {\".\": {\"import\": \"./new.mjs\", \"require\": \"./old.cjs\"}, \"./pay\": {\"import\": \"./new.mjs\", \"require\": \"./old.cjs\"}}}",
+);
+
+#[rstest]
+#[case::import("import { Base } from 'shop';", "shop/new/Base")]
+#[case::require("const { Base } = require('shop');", "shop/old/Base")]
+#[case::import_of_a_part("import { Base } from 'shop/pay';", "shop/new/Base")]
+#[case::require_of_a_part("const { Base } = require('shop/pay');", "shop/old/Base")]
+fn given_package_with_other_files_for_require_when_a_class_is_taken_from_it_then_the_way_of_taking_it_counts(
+    #[case] taken: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let cart = format!("{taken}\nclass Cart extends Base {{}}");
+    let new = ("shop/new.mjs", "export class Base {}");
+    let old = ("shop/old.cjs", "exports.Base = class Base {};");
+
+    // When
+    let map = map(&[BOTH_FORMS, new, old, ("cart.js", &cart)]);
+
+    // Then
+    assert_eq!(relations(&map), [format!("cart/Cart Extends {expected}")]);
+}
+
+#[rstest]
+#[case::with_braces(["namespace Shop {", "}\nnamespace Shop {", "}"])]
+#[case::without_braces(["namespace Shop;", "namespace Shop;", ""])]
+fn given_namespace_of_php_that_is_declared_twice_when_both_import_the_same_name_then_each_has_its_own(
+    #[case] around: [&str; 3],
+) {
+    // Given
+    let [first, second, end] = around;
+    let text = format!(
+        "<?php\n{first}\nuse A\\Item;\nclass Cart {{ private Item $item; }}\n{second}\nuse B\\Item;\nclass Bag {{ private Item $item; }}\n{end}\n"
+    );
+    let items = [("a.php", "<?php\nnamespace A;\nclass Item {}"), ("b.php", "<?php\nnamespace B;\nclass Item {}")];
+
+    // When
+    let map = map(&[items[0], items[1], ("shop.php", &text)]);
+
+    // Then
+    assert_eq!(relations(&map), ["Shop/Bag Holds B/Item", "Shop/Cart Holds A/Item"]);
+}
+
+#[rstest]
+#[case::another_type("import struct Core.Marker\nimport Other", "Item@Sources/Other/a.swift")]
+#[case::this_type("import struct Core.Item", "Item@Sources/Core/a.swift")]
+fn given_import_of_one_type_of_swift_when_a_type_is_named_then_only_that_one_comes_from_there(
+    #[case] imports: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let cart = format!("{imports}\nclass Cart {{ var item: Item }}");
+    let core = ("Sources/Core/a.swift", "public struct Marker {}\npublic struct Item {}");
+    let other = ("Sources/Other/a.swift", "public struct Item {}");
+
+    // When
+    let map = map(&[("Package.swift", ""), core, other, ("Sources/Shop/a.swift", &cart)]);
+
+    // Then
+    assert_eq!(relations(&map), [format!("Cart Holds {expected}")]);
+}
+
+#[rstest]
+#[case::types_come(
+    [false, true],
+    &[("order.d.ts", Change::Added)],
+    &[("order/Order", Change::Added), ("order/Order@order.js", Change::Removed)]
+)]
+#[case::types_go(
+    [true, false],
+    &[("order.d.ts", Change::Removed)],
+    &[("order/Order", Change::Added), ("order/Order@order.d.ts", Change::Removed)]
+)]
+fn given_class_of_javascript_when_a_file_with_its_types_comes_or_goes_then_the_class_itself_is_the_same(
+    #[case] has_types: [bool; 2],
+    #[case] expected: &[(&str, Change)],
+    #[case] meant: &[(&str, Change)],
+) {
+    // Given
+    let code = ("order.js", "export class Order { pay() {} }");
+    let types = ("order.d.ts", "export declare class Order { pay(): void; cancel(): void }");
+    let user = ("cart.ts", "import { Order } from './order';\nclass Cart { order: Order }");
+    let [before, after] = has_types.map(|has| map(&[code, user, types][..2 + usize::from(has)]));
+
+    // When
+    let changes = compare(&before, &after);
+
+    // Then
+    let classes = changes.classes.iter().filter(|class| class.class.name == "Order" && class.change != Change::Same);
+    let told: Vec<_> = classes.map(|class| (class.class.places[0].path.to_str().unwrap(), class.change)).collect();
+    assert_eq!(told, expected);
+    let relations: Vec<_> = changes.relations.iter().map(|it| (it.relation.to.as_str(), it.change)).collect();
+    assert_eq!(relations, meant);
+}
+
+#[test]
+fn given_class_in_several_files_when_they_are_read_in_another_order_then_it_is_the_same() {
+    // Given
+    let first = ("a.rb", "class Order\n  include Paid\nend");
+    let second = ("b.rb", "class Order\n  include Audited\nend");
+
+    // When
+    let maps = [map(&[first, second]), map(&[second, first])];
+
+    // Then
+    assert_eq!(maps[0], maps[1]);
+}
+
 #[test]
 fn given_class_of_this_name_in_another_language_when_one_is_deleted_then_only_that_one_is_gone() {
     // Given

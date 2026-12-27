@@ -159,7 +159,9 @@ pub(super) fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
         if let (Some(name), Some(source)) = (name, clause.child_by_field_name("source")) {
             let module = self::module(reader, source);
             reader.import(at, Bound::Name(vec![name]), Some(module), vec![WHOLE.to_owned()]);
-            reader.source.imports.last_mut().into_iter().for_each(|import| import.is_passed_on = false);
+            reader.source.imports.last_mut().into_iter().for_each(|import| {
+                (import.is_passed_on, import.is_required) = (false, true);
+            });
         }
         return;
     }

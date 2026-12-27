@@ -281,10 +281,16 @@ fn required(reader: &Reader<'_>, value: Node<'_>) -> Option<(String, Option<Stri
     (reader.written(function) == "require" && file.kind() == "string").then(|| (module(reader, file), name))
 }
 
+/// `module.exports = require('./order')`
+fn everything(reader: &mut Reader<'_>, at: &At, module: String) {
+    reader.import(at, Bound::Wildcard, Some(module), vec![]);
+    reader.source.imports.last_mut().into_iter().for_each(|import| import.is_required = true);
+}
+
 fn bind(reader: &mut Reader<'_>, at: &At, name: String, module: String, part: String, is_passed_on: bool) {
     reader.import(at, Bound::Name(vec![name]), Some(module), vec![part]);
     if let Some(import) = reader.source.imports.last_mut() {
-        import.is_passed_on = is_passed_on;
+        (import.is_passed_on, import.is_required) = (is_passed_on, true);
         // An assignment to `exports` gives the file itself no name.
         import.is_for_others = is_passed_on;
     }
@@ -661,7 +667,7 @@ impl File {
             Given::Whole(from) => {
                 for from in from {
                     if let Some((module, None)) = required(reader, from) {
-                        reader.import(&self.at, Bound::Wildcard, Some(module), vec![]);
+                        everything(reader, &self.at, module);
                     } else if from.kind() == "object" {
                         for (node, name, value) in parts(reader, from) {
                             self.exported_part(reader, node, name, value);
@@ -761,7 +767,7 @@ impl File {
         if let Some((module, part)) = required(reader, value) {
             for name in others {
                 if name == WHOLE && part.is_none() {
-                    reader.import(&self.at, Bound::Wildcard, Some(module.clone()), vec![]);
+                    everything(reader, &self.at, module.clone());
                 }
                 bind(reader, &self.at, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
             }
