@@ -69,6 +69,11 @@ impl Attendance {
         self.home.as_ref().map(|home| home.back.saturating_sub(home.since))
     }
 
+    /// When the user came back, as long as they want to be told.
+    pub fn back(&self) -> Option<Millis> {
+        self.home.as_ref().map(|home| home.back)
+    }
+
     fn is_unseen(&self, event: &Event) -> bool {
         self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !self.known.contains(event)
     }

@@ -82,8 +82,16 @@ impl Chronicler {
         self.inner().now.knows_pull(workspace, branch)
     }
 
-    pub fn hear(&self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) -> Noted {
-        self.change(|chronicle| chronicle.hear(workspace, branch, answer, now))
+    /// `asked` is when the question began.
+    pub fn hear(
+        &self,
+        workspace: &WorkspaceId,
+        branch: &str,
+        answer: &PullAnswer,
+        asked: Millis,
+        now: Millis,
+    ) -> Noted {
+        self.change(|chronicle| chronicle.hear(workspace, branch, answer, asked, now))
     }
 
     pub fn see(&self, seen: LookedAt) -> Noted {

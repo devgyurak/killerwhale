@@ -1,6 +1,6 @@
 //! What the worktrees in the sidebar have come to: how much they changed, and what became of their pull requests.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Hsla, Subscription, Task};
@@ -8,7 +8,7 @@ use kw_app::api::{Look, Reply, Request};
 use kw_core::agent::Activity;
 use kw_core::forge::Forge;
 use kw_core::id::WorkspaceId;
-use kw_core::project::{Project, ProjectKind, Workspace};
+use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 use kw_core::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
 use kw_core::source_control::{Digest, short_ref};
 
@@ -73,6 +73,9 @@ pub struct Outcomes {
     selected: Option<WorkspaceId>,
     /// There are some that only a user who was away wants to know of.
     has_unheard: bool,
+    /// When the user came back the last time, and which of those were asked about since then.
+    back: Option<Millis>,
+    asked_since: HashSet<WorkspaceId>,
     is_window_active: bool,
     is_live: bool,
     looking: Option<Task<()>>,
@@ -118,6 +121,8 @@ impl Outcomes {
             urgent: None,
             selected: None,
             has_unheard: false,
+            back: None,
+            asked_since: HashSet::new(),
             is_window_active: true,
             is_live: false,
             looking: None,
@@ -141,9 +146,10 @@ impl Outcomes {
         self.trouble.as_deref()
     }
 
-    /// Why nobody knows about this one. An answer about another one says nothing about it.
-    pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<&str> {
-        self.pulls.get(workspace).and_then(|pull| pull.refused.as_deref()).or(self.trouble())
+    /// Why nobody knows about this one. What was wrong with another one may have nothing to do with it.
+    pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<String> {
+        let own = self.pulls.get(workspace).and_then(|pull| pull.refused.clone());
+        own.or_else(|| Some(format!("not asked yet, because another question failed: {}", self.trouble()?)))
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
@@ -218,7 +224,13 @@ impl Outcomes {
             self.pulls.values_mut().for_each(|pull| pull.refused = None);
         }
         let has_unheard = !self.unheard(&shown, cx).is_empty();
-        let is_other = self.selected != selected || (has_unheard && !self.has_unheard);
+        let back = self.store.read(cx).attendance.back();
+        let is_return = back.is_some() && back != self.back;
+        if is_return {
+            self.asked_since.clear();
+        }
+        self.back = back;
+        let is_other = self.selected != selected || is_return || (has_unheard && !self.has_unheard);
         self.has_unheard = has_unheard;
         (self.is_live, self.selected) = (is_live, selected);
         if has_changed {
@@ -375,16 +387,20 @@ impl Outcomes {
         if !rest.is_zero() {
             return Next::Wait(rest);
         }
+        let store = self.store.read(cx);
+        let unheard = store.attendance.unheard(&store.state.news.open_pulls);
+        // An answer from before the user went away does not say what has happened meanwhile.
+        let is_awaited = |id: &WorkspaceId| unheard.contains(&id) && !self.asked_since.contains(id);
         let wait = |id: &WorkspaceId| {
-            let Some(pull) = self.pulls.get(id) else { return Duration::ZERO };
+            let Some(pull) = self.pulls.get(id).filter(|_| !is_awaited(id)) else { return Duration::ZERO };
             let is_selected = self.selected.as_ref() == Some(id);
             keeps(pull.answer.as_ref(), is_selected).saturating_sub(now.saturating_duration_since(pull.asked))
         };
-        // The one the user looks at comes first when several are due.
+        // When several are due, first those that the user is told about, and then the one they look at.
         let next = own
             .iter()
-            .map(|id| (wait(id), self.selected.as_ref() != Some(id), *id))
-            .min_by_key(|(wait, other, _)| (*wait, *other));
+            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), *id))
+            .min_by_key(|(wait, turn, _)| (*wait, *turn));
         match next {
             Some((Duration::ZERO, _, id)) => Next::Ask(id.clone()),
             Some((wait, ..)) => Next::Wait(wait),
@@ -396,6 +412,7 @@ impl Outcomes {
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
+        self.asked_since.insert(workspace.clone());
         let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked, refused: None });
         known.asked = asked;
         let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());

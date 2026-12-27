@@ -264,7 +264,7 @@ impl Shell {
                 (state_of(event.what.group()), text, Some(event.at))
             }
             Row::Unknown(workspace) => {
-                let why = self.outcomes.read(cx).trouble_with(workspace).map(one_line).unwrap_or_default();
+                let why = self.outcomes.read(cx).trouble_with(workspace).as_deref().map(one_line).unwrap_or_default();
                 (NodeState::Unknown, format!("Pull request not known: {why}"), None)
             }
         }

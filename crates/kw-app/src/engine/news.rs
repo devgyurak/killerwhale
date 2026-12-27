@@ -22,12 +22,13 @@ impl Engine {
     }
 
     pub(super) fn pull_request(&self, workspace: &Workspace, forge: Option<&Forge>) -> Result<PullAnswer, Failure> {
+        let asked = self.sessions.agents().now();
         let had_one = |branch: &str| self.chronicler.knows_pull(&workspace.id, branch);
         let (branch, answer) = self.working_trees.pull_request(&workspace.path, forge, had_one)?;
         // Without a branch, such as in the middle of a rebase, that says nothing about any pull request.
         if let Some(branch) = branch {
             let now = self.sessions.agents().now();
-            if self.chronicler.hear(&workspace.id, &branch, &answer, now).is_new {
+            if self.chronicler.hear(&workspace.id, &branch, &answer, asked, now).is_new {
                 self.changes.announce();
             }
         }

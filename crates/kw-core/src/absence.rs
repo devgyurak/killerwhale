@@ -297,6 +297,9 @@ impl PullMark {
 struct Branches {
     /// The one that GitHub was asked about the last time.
     current: String,
+    /// When that was.
+    #[serde(default)]
+    asked: Millis,
     /// None when there was no pull request.
     pulls: BTreeMap<String, Option<PullMark>>,
 }
@@ -509,14 +512,20 @@ impl Chronicle {
         }
     }
 
-    /// GitHub has answered about a branch.
-    pub fn hear(&mut self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) {
+    /// GitHub has answered about a branch. An answer to an older question than the last one counts no more: two windows can
+    /// ask at the same time.
+    pub fn hear(&mut self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, asked: Millis, now: Millis) {
         let mark = match answer {
             PullAnswer::Found(pull) => Some(PullMark::of(pull)),
             PullAnswer::None | PullAnswer::Unpublished => None,
             PullAnswer::Elsewhere => return,
         };
         let branches = self.pulls.entry(workspace.clone()).or_default();
+        // One from the future is from before the clock was set back.
+        if asked < branches.asked && branches.asked <= now {
+            return;
+        }
+        branches.asked = asked;
         branch.clone_into(&mut branches.current);
         if *answer == PullAnswer::Unpublished {
             // GitHub was not asked, so what is known stays.
@@ -989,7 +998,7 @@ mod tests {
         let findings = vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)];
         let before = Scene { agents: vec![agent("a", "ws_3", DONE, 20)], findings, ..scene() };
         chronicle.follow(&before.now());
-        chronicle.hear(&WorkspaceId::new("ws_2"), "fix", &pull(PullState::Open, None, Checks::None), 30);
+        chronicle.hear(&WorkspaceId::new("ws_2"), "fix", &pull(PullState::Open, None, Checks::None), 30, 30);
 
         // When
         let mut again: Chronicle = serde_json::from_str(&serde_json::to_string(&chronicle).unwrap()).unwrap();
@@ -1061,13 +1070,29 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let own = WorkspaceId::new("ws_1");
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::Passed), 20);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::Passed), 20, 20);
 
         // When
-        answers.iter().for_each(|answer| chronicle.hear(&own, "fix", answer, 30));
+        answers.iter().for_each(|answer| chronicle.hear(&own, "fix", answer, 30, 30));
 
         // Then
         assert_eq!(texts(&chronicle), expected);
+    }
+
+    #[test]
+    fn given_two_questions_at_the_same_time_when_the_older_answer_comes_last_then_it_changes_nothing() {
+        // Given
+        let (mut chronicle, own) = (Chronicle::begin(0), WorkspaceId::new("ws_1"));
+        let [open, merged] = [PullState::Open, PullState::Merged].map(|state| pull(state, None, Checks::None));
+        chronicle.hear(&own, "fix", &open, 10, 10);
+        chronicle.hear(&own, "fix", &merged, 21, 22);
+
+        // When
+        chronicle.hear(&own, "fix", &open, 20, 23);
+
+        // Then
+        assert_eq!(texts(&chronicle), ["Pull request merged"]);
+        assert_eq!(chronicle.open_pulls(), []);
     }
 
     #[test]
@@ -1075,15 +1100,15 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let own = WorkspaceId::new("ws_1");
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 20);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 20, 20);
 
         // When
-        chronicle.hear(&own, "next", &PullAnswer::Unpublished, 30);
+        chronicle.hear(&own, "next", &PullAnswer::Unpublished, 30, 30);
         let on_the_other = (texts(&chronicle), chronicle.open_pulls());
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 40);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 40, 40);
         let back = (texts(&chronicle), chronicle.open_pulls());
-        chronicle.hear(&own, "next", &PullAnswer::None, 50);
-        chronicle.hear(&own, "fix", &pull(PullState::Merged, None, Checks::None), 60);
+        chronicle.hear(&own, "next", &PullAnswer::None, 50, 50);
+        chronicle.hear(&own, "fix", &pull(PullState::Merged, None, Checks::None), 60, 60);
 
         // Then
         assert_eq!(on_the_other, (vec![], vec![]));

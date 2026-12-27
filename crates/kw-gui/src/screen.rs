@@ -141,6 +141,7 @@ mod system {
     use super::{Cover, News};
 
     const LOGIN: &str = "org.freedesktop.login1";
+    const SESSION: &str = "org.freedesktop.login1.Session";
     /// For messages of one kind that are rare.
     const MOST_QUEUED: usize = 16;
 
@@ -158,9 +159,17 @@ mod system {
         rule: MatchRule<'_>,
         connection: &Connection,
         tell: &Sender<News>,
+        first: impl FnOnce() -> Option<News>,
         read: impl Fn(&Message) -> Option<News>,
     ) -> zbus::Result<()> {
-        for message in MessageIterator::for_match_rule(rule, connection, Some(MOST_QUEUED))? {
+        let news = MessageIterator::for_match_rule(rule, connection, Some(MOST_QUEUED))?;
+        // Only now, so that no change is missed in between.
+        if let Some(news) = first()
+            && tell.send_blocking(news).is_err()
+        {
+            return Ok(());
+        }
+        for message in news {
             if let Some(news) = read(&message?)
                 && tell.send_blocking(news).is_err()
             {
@@ -173,7 +182,7 @@ mod system {
     fn hear_saver(name: &'static str, cover: Cover, tell: &Sender<News>) -> zbus::Result<()> {
         let rule = MatchRule::builder().msg_type(Type::Signal).interface(name)?.member("ActiveChanged")?.build();
         let read = |message: &Message| message.body().deserialize::<bool>().ok().map(|is_there| (cover, is_there));
-        tell_each(rule, &Connection::session()?, tell, read)
+        tell_each(rule, &Connection::session()?, tell, || None, read)
     }
 
     fn find_session<B: Serialize + DynamicType>(bus: &Connection, how: &str, of: &B) -> zbus::Result<OwnedObjectPath> {
@@ -190,7 +199,7 @@ mod system {
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(LOGIN)?
-            .path(path)?
+            .path(path.clone())?
             .interface("org.freedesktop.DBus.Properties")?
             .member("PropertiesChanged")?
             .build();
@@ -200,7 +209,14 @@ mod system {
             let hint = changed.get("LockedHint")?;
             bool::try_from(hint).ok().map(|is_locked| (Cover::Session, is_locked))
         };
-        tell_each(rule, &bus, tell, read)
+        // It can be locked already, and then the first news would be that it is no longer.
+        let first = || {
+            let (properties, what) = (Some("org.freedesktop.DBus.Properties"), (SESSION, "LockedHint"));
+            let hint = bus.call_method(Some(LOGIN), &path, properties, "Get", &what).ok()?;
+            let hint = hint.body().deserialize::<OwnedValue>().ok()?;
+            bool::try_from(&hint).ok().filter(|is_locked| *is_locked).map(|is_locked| (Cover::Session, is_locked))
+        };
+        tell_each(rule, &bus, tell, first, read)
     }
 }
 

@@ -232,6 +232,7 @@ fn given_pull_requests_without_a_network_when_coming_back_then_they_are_said_to_
 
     // When
     front(&mut desk);
+    desk.pass(70_000);
 
     // Then
     let shell = desk.shell();
@@ -264,6 +265,49 @@ fn given_one_repository_that_github_refuses_when_others_are_answered_then_that_o
         .daemon
         .count(|request| matches!(request, Request::Look { look: Look::PullRequest, .. }) && !is_about_pull(request));
     assert!(others > 0);
+}
+
+#[test]
+fn given_two_pull_requests_when_github_has_refused_only_one_so_far_then_the_other_is_not_said_to_be_refused() {
+    // Given
+    let mut value = with_pull();
+    value["news"] = json!({"open_pulls": ["ws_1", "ws_3"]});
+    let mut desk = desk_with(left(42), value, |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, "no access")))
+    });
+
+    // When
+    front(&mut desk);
+    desk.pass(70_000);
+
+    // Then
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the line", |cx| shell.read_with(cx, |shell, cx| shell.news_words(cx).is_some()));
+    let mut texts: Vec<_> = listed(&desk).into_iter().map(|(text, _)| text).collect();
+    texts.sort();
+    let other = "Pull request not known: not asked yet, because another question failed: no access";
+    assert_eq!(texts, ["Pull request not known: no access", other]);
+}
+
+#[test]
+fn given_answer_from_right_before_when_the_user_goes_and_comes_back_then_github_is_asked_again_at_once() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+    });
+    front(&mut desk);
+    desk.pass(30_000);
+    let before = desk.daemon.count(is_about_pull);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+    desk.pass(10_000);
+
+    // Then
+    assert_eq!((before, desk.daemon.count(is_about_pull)), (1, 2));
 }
 
 #[test]
