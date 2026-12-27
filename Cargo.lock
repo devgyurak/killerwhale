@@ -3619,7 +3619,7 @@ dependencies = [
 
 [[package]]
 name = "kw"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "kw-agents",
@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "kw-agents"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "indexmap",
  "kw-app",
@@ -3658,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "kw-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-core",
  "rstest",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "kw-classes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-core",
  "rstest",
@@ -3688,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "kw-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "emojis",
  "html5ever",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "kw-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2 0.6.2",
  "image",
@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "kw-git"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-app",
  "kw-core",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "kw-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "base64",
@@ -3783,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "kw-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "grep-matcher",
@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "kw-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-app",
  "kw-core",
@@ -3814,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "kw-lsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "lsp-types",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "kw-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-app",
  "rstest",
@@ -3837,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "kw-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kw-app",
  "kw-core",

@@ -498,7 +498,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let logo = if palette.is_dark { LOGO_REVERSED } else { LOGO };
         let title = div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to killerwhale");
-        let about = "Run many coding agents side by side, each in a worktree of its own, and see which one needs you.";
+        let about =
+            "Give several agents their work and step away. Back again, see what changed and what needs you first.";
         let about = div().max_w(dp(420.0)).text_center().text_color(palette.dim).child(about);
         let greeting = div().flex().flex_col().items_center().pt(dp(36.0)).pb(dp(28.0));
         let greeting = greeting.child(icon(logo, dp(132.0), palette.text)).child(title.pt(dp(20.0)).pb(dp(10.0)));

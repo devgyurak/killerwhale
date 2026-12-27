@@ -12,7 +12,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
 use kw_core::source_control::{Comparison, Content, Distance, Exchange, Versions};
 use rstest::rstest;
-use support::{World, isolated};
+use support::{World, isolated, write_program};
 
 fn git(world: &World, dir: &str, args: &[&str]) -> String {
     let mut git = Command::new("git");
@@ -133,9 +133,7 @@ fn given_commit_that_still_runs_when_removing_its_worktree_then_it_is_refused_an
     let home = world.path("");
     let script =
         format!("#!/bin/sh\ntouch '{0}/started'\nuntil [ -e '{0}/go' ]; do sleep 0.05; done\n", home.display());
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, script).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &script);
 
     // When
     let (committed, refusal) = std::thread::scope(|scope| {

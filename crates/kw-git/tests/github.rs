@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kw_app::ports::{NewPull, PullError, PullRequests};
 use kw_core::forge::Forge;
@@ -23,15 +23,22 @@ struct Place {
 fn place(script: &str) -> Place {
     let place = Place { dir: tempfile::tempdir().unwrap() };
     let program = place.path("tools/gh");
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     let home = place.path("");
     let start = format!(
         "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" >> args\necho \"${{GH_PROMPT_DISABLED-}} ${{GIT_DIR-}}\" > env\n",
         home.display()
     );
-    std::fs::write(&program, start + script).unwrap();
-    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&program, &(start + script));
     place
+}
+
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf %s \"$1\" > \"$0\" && exec /bin/chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
 }
 
 impl Place {

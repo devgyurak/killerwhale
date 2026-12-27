@@ -28,6 +28,15 @@ const ISOLATED: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
 ];
 
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+pub fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf %s \"$1\" > \"$0\" && exec /bin/chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
+
 pub fn isolated() -> Vec<(String, OsString)> {
     ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect()
 }
@@ -167,8 +176,7 @@ impl World {
 
     /// The script takes the place of git.
     fn git_from(&self, bin: &Path, script: &str) -> SystemGit {
-        write(&bin.join("git"), script);
-        std::fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&bin.join("git"), script);
         let mut env = isolated();
         env.push(("PATH".to_owned(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into()));
         SystemGit::with_env(env)
