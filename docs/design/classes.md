@@ -16,7 +16,7 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 - In JavaScript and Ruby no type can be written for a field. There `new Line()` and `Line.new` say what it holds, in the constructor, too. In other languages a field without a written type says nothing.
 - A function of JavaScript is a class when the same file gives it a prototype. `require` and `module.exports` are followed like imports.
 - `SHOP.Order = class {}` is a class with the name of its object, for the file that it is in. `window` and `globalThis` are left out of names.
-- Where `order.js` stands beside `order.ts` or `order.d.ts`, an import means the one with types, and `order.js` for what that does not have. `export =` is read like `module.exports`. A class without a name that a file exports is called `default`.
+- Where `order.js` stands beside `order.ts` or `order.d.ts`, an import means the one with types, and `order.js` for what that does not have. That holds also for what they give on with `export { Order } from`, a name that such a file has not itself. `export =` is read like `module.exports`. A class without a name that a file exports is called `default`.
 - Swift: what is `private`, or internal to another target, is not taken for what another file names. Targets come from `Package.swift`, with the folder, the `sources`, and the `exclude` that it names, also beside its own. Those that the manifest makes up, as with a constant, are not read, and of one manifest only the first 2,000 targets and paths. <!-- sync: crates/kw-classes/src/source.rs::Reach --> <!-- sync: crates/kw-classes/src/projects.rs::MOST_PATHS=2_000 -->
 
 ### What is not read

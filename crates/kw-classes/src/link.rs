@@ -596,19 +596,35 @@ impl<'f> Linker<'f> {
     /// What a module gives with `export { Real as Order } from './real'`. It can have an `Order` of its own, which nobody
     /// else sees then.
     fn given_instead(&self, space: &str, name: &str, near: usize, steps: usize) -> Option<Found> {
+        if name == "default" {
+            return None;
+        }
         let is_from_here = |file: usize| file == near || self.is_typed(near) && self.has_typed_twin(file);
         let files = self.in_space.get(&(Family::Script, space)).into_iter().flatten().copied();
-        let mut all = files.filter(|file| !is_from_here(*file)).filter_map(|file| {
-            let imports = &self.files[file].imports;
+        let mut files: Vec<_> = files.filter(|file| !is_from_here(*file)).collect();
+        // What the one with types says counts first, for those without types as well.
+        files.sort_by_key(|file| !self.is_typed(*file));
+        for file in files {
             let is_it = |import: &&Import| {
                 let is_named = matches!(&import.bound, Bound::Name(bound) if bound[..] == [name]);
                 import.is_passed_on && import.space == space && import.module.is_some() && is_named
             };
-            imports.iter().find(is_it).map(|import| (file, import))
-        });
-        let (file, import) = all.next().filter(|_| name != "default")?;
-        // Without it, what the module has itself tells more than nothing.
-        Some(self.target(file, import, steps + 1)).filter(Result::is_ok)
+            if let Some(import) = self.files[file].imports.iter().find(is_it) {
+                // Also when that is not here: its own one is certainly not meant.
+                return Some(self.target(file, import, steps + 1));
+            }
+            if self.is_typed(file) && self.has_own(file, &joined(space, name)) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn has_own(&self, file: usize, id: &str) -> bool {
+        let key = (Family::Script, id.to_owned());
+        let mut types = self.types.get(&key).into_iter().flatten();
+        let mut aliases = self.aliases.get(&key).into_iter().flatten();
+        types.any(|node| self.nodes[*node].parts[0].0 == file) || aliases.any(|alias| alias.file == file)
     }
 
     /// `name` in the types above one, the first of them first.
@@ -1234,11 +1250,20 @@ impl<'f> Linker<'f> {
         let key = (Family::Swift, name.to_owned());
         let types = self.types.get(&key).into_iter().flatten().copied();
         let (there, elsewhere): (Vec<_>, Vec<_>) = types.partition(|node| is_there(self.nodes[*node].parts[0].0));
-        let aliases = self.aliases.get(&key).into_iter().flatten().filter(|alias| is_there(alias.file));
-        let mut all = there.into_iter().map(Entity::Type).chain(aliases.copied().map(Entity::Alias));
+        let aliases = self.aliases.get(&key).into_iter().flatten().filter(|alias| is_there(alias.file)).copied();
+        let aliases: Vec<_> = aliases.collect();
+        let is_hidden = !there.is_empty() || !aliases.is_empty();
+        let types = there.into_iter().filter(|node| {
+            let (file, at) = self.nodes[*node].parts[0];
+            self.reaches(near, file, Item::Type(at))
+        });
+        let aliases = aliases.into_iter().filter(|alias| self.reaches(near, alias.file, Item::Alias(alias.at)));
+        let mut all = types.map(Entity::Type).chain(aliases.map(Entity::Alias));
         match (all.next(), all.next()) {
             (Some(one), None) => Some(Ok(one)),
             (Some(_), Some(_)) => Some(Err(Miss::Ambiguous)),
+            // The target keeps it to itself.
+            _ if is_hidden => Some(Err(Miss::Unknown)),
             // The one in the target of the file is certainly not meant.
             _ if elsewhere.iter().any(|node| self.homes[self.nodes[*node].parts[0].0].as_deref() == home) => {
                 Some(Err(Miss::Outside))
@@ -1338,11 +1363,7 @@ impl<'f> Linker<'f> {
     ) -> Result<Option<(Entity, usize)>, Miss> {
         let file = self.files[scope.file];
         let mut best: Option<(usize, &Import)> = None;
-        // `export { Real as Order } from './real'` gives the file itself no `Order`.
-        let is_only_given = |import: &Import| {
-            file.language.family() == Family::Script && import.is_passed_on && import.module.is_some()
-        };
-        for import in file.imports.iter().filter(|import| import.space == space && !is_only_given(import)) {
+        for import in file.imports.iter().filter(|import| import.space == space && !import.is_for_others) {
             let used = match &import.bound {
                 Bound::Name(bound) if path.starts_with(bound) => bound.len(),
                 Bound::Package

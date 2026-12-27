@@ -301,6 +301,22 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"lib/index.js\"}"), ("shop/lib/index.js", "export class Order {}"), ("shop/src/index.ts", "export class Order {}"), ("cart.ts", "import { Order } from 'shop';\nclass Cart { order: Order }")],
     &["cart/Cart Holds shop/src/Order"]
 )]
+#[case::imported_and_used_and_exported_again(
+    &[("order.ts", ORDER_TS), ("cart.ts", "import { Order } from './order';\nexport { Order };\nexport class Cart { order: Order }\nexport class Sub extends Order {}")],
+    &["cart/Cart Holds order/Order", "cart/Sub Extends order/Order"]
+)]
+#[case::module_that_is_imported_and_exported_again(
+    &[("order.ts", ORDER_TS), ("cart.ts", "import * as all from './order';\nexport { all };\nexport class Cart { order: all.Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::types_before_what_the_file_beside_them_gives_on(
+    &[("order.js", "export { Order } from './impl.js';"), ("order.d.ts", "export declare class Order {}"), ("impl.js", "export class Order {}"), ("cart.js", "import { Order } from './order.js';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends order/Order"]
+)]
+#[case::own_class_beside_one_of_a_package_that_is_given_on(
+    &[("order.ts", "class Order {}\nexport { Order } from 'orm';"), ("cart.ts", "import { Order } from './order';\nclass Cart extends Order {}")],
+    &[]
+)]
 #[case::outermost_folder(
     &[("index.js", "module.exports = class Order {};"), ("test/cart.js", "const Order = require('../');\nclass Cart extends Order {}")],
     &["test/cart/Cart Extends Order"]
@@ -583,6 +599,14 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::name_that_the_own_target_has_too(
     &[SWIFT, ("Sources/Core/Order.swift", "public class Order {}"), ("Sources/App/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order\n  let own: App.Order }")],
     &["Cart Holds Order@Sources/App/Order.swift", "Cart Holds Order@Sources/Core/Order.swift"]
+)]
+#[case::name_of_a_target_with_one_that_it_keeps(
+    &[SWIFT, ("Sources/Core/Order.swift", "class Order {}"), ("Sources/App/Bag.swift", "private class Line {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order\n  let line: App.Line }")],
+    &[]
+)]
+#[case::name_of_a_target_with_one_that_a_file_keeps_beside_it(
+    &[SWIFT, ("Sources/Core/Order.swift", "public class Order {}"), ("Sources/Core/Other.swift", "private class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order }")],
+    &["Cart Holds Order@Sources/Core/Order.swift"]
 )]
 #[case::name_that_only_the_own_target_has(
     &[SWIFT, ("Sources/Core/Line.swift", "public class Line {}"), ("Sources/App/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order }")],

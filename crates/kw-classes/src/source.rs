@@ -35,6 +35,8 @@ pub(crate) struct Import {
     pub path: Path,
     /// Others can take the name from this file.
     pub is_passed_on: bool,
+    /// Only others know the name: `export { Real as Order } from './real'` gives the file itself no `Order`.
+    pub is_for_others: bool,
     /// Holds in all files of the project.
     pub is_global: bool,
 }
@@ -480,7 +482,15 @@ impl<'s> Reader<'s> {
 
     pub fn import(&mut self, at: &At, bound: Bound, module: Option<String>, path: Path) {
         let space = at.space.clone();
-        self.source.imports.push(Import { space, bound, module, path, is_passed_on: true, is_global: false });
+        self.source.imports.push(Import {
+            space,
+            bound,
+            module,
+            path,
+            is_passed_on: true,
+            is_for_others: false,
+            is_global: false,
+        });
     }
 
     pub fn finish(mut self) -> Source {
