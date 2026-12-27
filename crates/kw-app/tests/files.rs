@@ -46,6 +46,9 @@ impl FileTree for Disk {
     fn copy(&self, _: &CanonicalPath, _: &Path) -> Done<PathBuf> {
         nothing()
     }
+    fn bring(&self, _: &CanonicalPath, _: &Path, _: &Path) -> Done<(PathBuf, usize)> {
+        nothing()
+    }
     fn rename(&self, _: &CanonicalPath, _: &Path, _: &Path, _: &[CanonicalPath]) -> Done<()> {
         nothing()
     }

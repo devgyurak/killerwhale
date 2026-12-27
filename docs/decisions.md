@@ -111,7 +111,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
-| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
+| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. One that is brought back starts anew, with the conversation of its agent, because a program that goes on unseen would surprise people |
+| Tabs that were closed | One list for the whole window, in memory only. The shortcut on Linux is Ctrl+Alt+Shift+T, because Ctrl+Shift+T opens a terminal there |
+| Files dropped into the explorer | Copied without a question, under another name where theirs is taken. Asking whether to replace would be one more way to lose work of an agent |
 | Closing the dialog of a new worktree while it is made | Goes on: the worktree is made and its agent starts there with the prompt, and the dialog says so. Stopping halfway would leave a worktree nobody knows of |
 | Look of terminals | One for the window, over the settings of Ghostty. Nothing is written into the files of Ghostty, because its own terminals would change, too |
 | Cursor of terminals | Blinks when the program or the settings of the user want that, only in the terminal with the keyboard, and stays while somebody types |

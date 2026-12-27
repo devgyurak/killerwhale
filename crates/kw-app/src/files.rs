@@ -106,6 +106,13 @@ impl WorkFiles {
                 check(&path)?;
                 FileAnswer::Copied(FileName(self.disk.copy(root, &path)?))
             }
+            FileAsk::Bring { from, into } => {
+                if !into.as_os_str().is_empty() {
+                    check(&into)?;
+                }
+                let (name, left_out) = self.disk.bring(root, &from, &into)?;
+                FileAnswer::Brought { name: FileName(name), left_out }
+            }
             FileAsk::Move { from, to } => {
                 check(&to)?;
                 check(&from)?;

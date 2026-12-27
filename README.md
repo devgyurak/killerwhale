@@ -251,6 +251,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | New worktree | <kbd>⌘ N</kbd> | <kbd>Ctrl Shift N</kbd> |
 | Start an agent | <kbd>⌘ ⌥ T</kbd> | <kbd>Ctrl Alt T</kbd> |
 | New terminal | <kbd>⌘ T</kbd> | <kbd>Ctrl Shift T</kbd> |
+| Open the closed tab again | <kbd>⌘ ⇧ T</kbd> | <kbd>Ctrl Alt Shift T</kbd> |
 | Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |

@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use crate::bring::copy_whole;
 use kw_app::ports::{FileError, FileRead, FileTree, Written};
 use kw_core::files::{Entry, EntryKind, Found, HIDDEN, Search, copy_name, is_inside};
 use kw_core::path::CanonicalPath;
@@ -294,6 +295,36 @@ impl FileTree for DiskTree {
         Err(FileError::Exists(copy_name(file, MOST_COPIES)))
     }
 
+    fn bring(&self, root: &CanonicalPath, from: &Path, into: &Path) -> Result<(PathBuf, usize)> {
+        let own = Path::new(from.file_name().ok_or_else(|| FileError::Unfit(from.into(), "it has no name"))?);
+        if !from.is_absolute() {
+            return Err(FileError::Unfit(from.into(), "it is not a whole path"));
+        }
+        // Finds out that the folder is in the workspace, and that nobody else may write there.
+        let target = place(root, &into.join(own))?;
+        let folder = target.parent().unwrap_or(root.as_path());
+        let meta = from.symlink_metadata().map_err(failed(from))?;
+        if !meta.is_dir() && !meta.is_file() {
+            return Err(FileError::Unfit(from.into(), "only files and folders can be copied, and no links"));
+        }
+        if meta.is_dir() && folder.starts_with(from.canonicalize().map_err(failed(from))?) {
+            return Err(FileError::Unfit(from.into(), "a folder cannot be copied into itself"));
+        }
+        let (part, left_out) = copy_whole(from, folder).map_err(|(path, e)| failed(&path)(e))?;
+        for number in 0..=MOST_COPIES {
+            let name = if number == 0 { own.to_path_buf() } else { copy_name(own, number) };
+            match rename_new(part.path(), &folder.join(&name)) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(failed(&into.join(name))(e)),
+                Ok(()) => {
+                    part.keep();
+                    return Ok((into.join(name), left_out));
+                }
+            }
+        }
+        Err(FileError::Exists(into.join(own)))
+    }
+
     fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<()> {
         let source = place(root, from)?;
         check_free(&source, from, keep)?;
@@ -535,6 +566,7 @@ mod tests {
             tree.rename(root, theirs, Path::new("mine"), &[]),
             tree.rename(root, Path::new("src/main.rs"), Path::new("out/main.rs"), &[]),
             tree.copy(root, theirs).map(drop),
+            tree.bring(root, &desk.path("src/main.rs"), Path::new("out")).map(drop),
             tree.trash(root, theirs, &[]),
             tree.delete(root, theirs, &[]),
         ];
@@ -630,6 +662,87 @@ mod tests {
     }
 
     #[test]
+    fn given_file_with_a_taken_name_when_bringing_it_then_both_are_there() {
+        // Given
+        let desk = desk();
+        let theirs = desk.outside.join("main.rs");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::set_permissions(&theirs, PermissionsExt::from_mode(0o750)).unwrap();
+
+        // When
+        let brought = [(); 2].map(|()| desk.tree.bring(&desk.root, &theirs, Path::new("src")).unwrap());
+
+        // Then
+        assert_eq!(brought, ["src/main copy.rs", "src/main copy 2.rs"].map(|name| (PathBuf::from(name), 0)));
+        assert_eq!(
+            (desk.text("src/main.rs"), desk.text("src/main copy.rs")),
+            ("fn main() {}\n".into(), "theirs".into())
+        );
+        assert_eq!(desk.path("src/main copy.rs").metadata().unwrap().mode() & 0o777, 0o750);
+        assert!(theirs.exists());
+        assert_eq!(desk.names("src").len(), 3);
+    }
+
+    #[test]
+    fn given_folder_with_links_when_bringing_it_then_all_but_the_links_is_there() {
+        // Given
+        let desk = desk();
+        let theirs = desk.outside.join("pictures");
+        std::fs::create_dir_all(theirs.join("deep/deeper")).unwrap();
+        std::fs::write(theirs.join("deep/deeper/one.png"), "1").unwrap();
+        symlink("/etc", theirs.join("deep/etc")).unwrap();
+        std::fs::set_permissions(theirs.join("deep"), PermissionsExt::from_mode(0o555)).unwrap();
+
+        // When
+        let brought = desk.tree.bring(&desk.root, &theirs, Path::new(""));
+
+        // Then
+        assert_eq!(brought, Ok((PathBuf::from("pictures"), 1)));
+        assert_eq!(desk.text("pictures/deep/deeper/one.png"), "1");
+        assert!(!desk.path("pictures/deep/etc").is_symlink());
+        assert_eq!(desk.path("pictures/deep").metadata().unwrap().mode() & 0o777, 0o555);
+        // Otherwise the temporary folder could not be removed.
+        std::fs::set_permissions(desk.path("pictures/deep"), PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(theirs.join("deep"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn given_folder_with_a_file_nobody_can_read_when_bringing_it_then_nothing_of_it_stays() {
+        // Given
+        let desk = desk();
+        let theirs = desk.outside.join("pictures");
+        std::fs::create_dir_all(theirs.join("deep")).unwrap();
+        std::fs::write(theirs.join("one.png"), "1").unwrap();
+        std::fs::write(theirs.join("deep/two.png"), "2").unwrap();
+        std::fs::set_permissions(theirs.join("deep/two.png"), PermissionsExt::from_mode(0o000)).unwrap();
+
+        // When
+        let brought = desk.tree.bring(&desk.root, &theirs, Path::new("src"));
+
+        // Then
+        assert_eq!(brought, Err(FileError::Failed(theirs.join("deep/two.png"), "permission denied".into())));
+        assert_eq!(std::fs::read_dir(desk.path("src")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn given_what_cannot_be_copied_when_bringing_it_then_it_is_refused_and_nothing_stays() {
+        // Given
+        let desk = desk();
+        let link = desk.outside.join("link");
+        symlink("theirs.txt", &link).unwrap();
+        let above = desk.root.as_path().parent().unwrap().to_path_buf();
+
+        // When
+        let bring = |from: &Path| desk.tree.bring(&desk.root, from, Path::new("src"));
+        let refused =
+            [link.as_path(), &above, desk.root.as_path(), Path::new("/"), Path::new("src/main.rs")].map(bring);
+
+        // Then
+        assert!(refused.iter().all(|result| matches!(result, Err(FileError::Unfit(..)))), "{refused:?}");
+        assert_eq!(std::fs::read_dir(desk.path("src")).unwrap().count(), 1);
+    }
+
+    #[test]
     fn given_no_trash_when_putting_a_file_there_then_it_stays() {
         // Given
         let desk = desk();
@@ -660,6 +773,8 @@ mod tests {
             tree.create(root, Path::new("git/hooks/post-commit"), false),
             tree.create(root, Path::new("git/hooks/deep/one"), false),
             tree.copy(root, config).map(drop),
+            tree.bring(root, &desk.path("src/main.rs"), Path::new("git/hooks")).map(drop),
+            tree.bring(root, &desk.path("vendor/.git"), Path::new("src")).map(drop),
             tree.rename(root, config, Path::new("mine"), &[]),
             tree.rename(root, Path::new("src/main.rs"), Path::new("git/hooks/post-commit"), &[]),
             tree.trash(root, config, &[]),

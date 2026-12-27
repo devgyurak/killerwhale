@@ -745,7 +745,7 @@ impl Shell {
             Some(Modal::Stop(session)) => {
                 let session = session.clone();
                 self.dismiss(window, cx);
-                self.ask(Request::CloseSession { session, force: true }, cx);
+                self.end_session(&session, Request::CloseSession { session: session.clone(), force: true }, cx);
             }
             Some(Modal::Paste { session, text }) => {
                 let (session, text) = (session.clone(), text.clone());

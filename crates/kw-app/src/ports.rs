@@ -434,6 +434,10 @@ pub trait FileTree: Send + Sync {
     fn create(&self, root: &CanonicalPath, path: &Path, is_folder: bool) -> Result<(), FileError>;
     /// Copies a file next to itself, under a new name.
     fn copy(&self, root: &CanonicalPath, file: &Path) -> Result<PathBuf, FileError>;
+    /// Copies a file or folder from outside into `into`, under a new name where its own is taken. What is there is whole:
+    /// nothing of it can be seen before that, and nothing stays when it fails. Links are left out and counted, because
+    /// they would lead somewhere else, or out of the workspace.
+    fn bring(&self, root: &CanonicalPath, from: &Path, into: &Path) -> Result<(PathBuf, usize), FileError>;
     /// Never replaces anything.
     fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
     /// `Failed` when there is no trash for it.

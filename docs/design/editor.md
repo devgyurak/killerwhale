@@ -47,6 +47,12 @@ In short:
 - Files stand in a panel on the right, which also has the search and the changes.
 - The window looks at the folders that are open and at the files in tabs, about every two seconds and only in the selected workspace. <!-- sync: crates/kw-gui/src/files.rs::Files -->
 - Folders with nothing but one folder in them share a row. <!-- sync: crates/kw-core/src/explorer.rs::rows -->
+- Files and folders of other applications are dropped into the explorer, up to 256 at once. <!-- sync: crates/kw-gui/src/bring.rs::MOST=256 --> They are copied, never moved.
+  - The folder that gets them is marked, and a closed one opens after half a second. Below all rows it is the workspace itself.
+  - Where a name is taken, the copy gets another one, such as `notes copy.md`. Nothing is replaced.
+  - A copy gets its name only once it is whole. When it fails, nothing of it stays, and the window says which one and why. The others are still copied. <!-- sync: crates/kw-host/src/bring.rs::copy_whole -->
+  - Links are left out, and the window says how many: they would lead out of the workspace.
+  - When the daemon is killed halfway, a folder or file `.killerwhale-copy-…` stays, which can be deleted.
 - Deleting puts something in the trash without a question; when there is none, it is deleted for good only after one.
 - Files below it that are not saved are saved before, and nothing is deleted when that fails.
 

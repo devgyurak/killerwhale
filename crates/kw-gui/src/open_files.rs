@@ -65,6 +65,11 @@ impl Shell {
         view.workspace == *workspace && view.path == path
     }
 
+    /// The view of a file, when it is in memory.
+    pub(crate) fn view_ready(&self, workspace: &WorkspaceId, path: &Path, cx: &App) -> Option<&Entity<FileView>> {
+        self.files_open.iter().find(|open| Self::is_view_of(open, workspace, path, cx)).map(|open| &open.view)
+    }
+
     /// The view of a file. Reads it when nobody has looked at it for a while.
     pub(crate) fn file_view(
         &mut self,
@@ -366,7 +371,7 @@ impl Shell {
             self.ask_plain(modal, window, cx);
             return;
         }
-        self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
+        self.end_page(&workspace, tab, cx);
         self.focus_tab(window, cx);
     }
 
@@ -410,12 +415,7 @@ impl Shell {
     }
 
     fn close_tab_of(&mut self, workspace: &WorkspaceId, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            if let Some(layout) = store.ui.layouts.get_mut(workspace) {
-                layout.close(tab);
-                store.save(cx);
-            }
-        });
+        self.end_page(workspace, tab, cx);
         self.dismiss(window, cx);
     }
 

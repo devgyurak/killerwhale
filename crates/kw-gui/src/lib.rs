@@ -5,10 +5,12 @@
 pub mod app;
 pub mod assets;
 pub mod boxes;
+mod bring;
 pub mod changes;
 pub mod checks;
 mod clash;
 pub mod classes;
+mod closed;
 pub mod commands;
 mod costs;
 pub mod dialogs;

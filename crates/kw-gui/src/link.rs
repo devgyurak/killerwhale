@@ -247,7 +247,8 @@ mod tests {
     #[case::moving(FileAsk::Move { from: "a".into(), to: "b".into() }, Some(60))]
     #[case::to_the_trash(FileAsk::Trash { path: "a".into() }, Some(60))]
     #[case::deleting(FileAsk::Delete { path: "a".into() }, Some(60))]
-    #[case::copying_a_large_folder(FileAsk::Copy { path: "a".into() }, None)]
+    #[case::copying_a_large_file(FileAsk::Copy { path: "a".into() }, None)]
+    #[case::bringing_a_large_folder(FileAsk::Bring { from: "/a".into(), into: "b".into() }, None)]
     fn given_request_for_a_file_when_the_daemon_does_not_answer_then_an_open_file_is_not_held_forever(
         #[case] ask: FileAsk,
         #[case] seconds: Option<u64>,

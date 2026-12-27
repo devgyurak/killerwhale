@@ -249,6 +249,13 @@ pub enum FileAsk {
         #[serde(with = "any_path")]
         path: PathBuf,
     },
+    /// Copies a file or folder from anywhere into a folder of the workspace.
+    Bring {
+        #[serde(with = "any_path")]
+        from: PathBuf,
+        #[serde(with = "any_path")]
+        into: PathBuf,
+    },
     Move {
         #[serde(with = "any_path")]
         from: PathBuf,
@@ -308,6 +315,11 @@ pub enum FileAnswer {
     /// Nothing was written: the file was deleted.
     GoneMeanwhile,
     Copied(FileName),
+    Brought {
+        name: FileName,
+        /// Links, and what is neither a file nor a folder.
+        left_out: usize,
+    },
     /// Nothing was deleted.
     NoTrash {
         why: String,

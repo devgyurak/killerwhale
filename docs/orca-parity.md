@@ -109,7 +109,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
 | Creating, moving, and deleting in the explorer cannot be undone there, and one thing is selected at a time | Deleted files are in the trash. Undoing beside working agents needs checks of its own |
-| Files cannot be dropped into the explorer from other applications | Not yet done |
+| Folders dropped into the explorer are copied under a name of their own first, and links in them are counted for the user | Nobody, an agent included, reads half a copy, and nothing is missing without a word |
+| Closed tabs come back from one list for the whole window, 30 at most | The last one closed is the one meant, whichever worktree it was in |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |

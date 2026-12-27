@@ -80,6 +80,7 @@ actions!(
         StartAgent,
         StartWithNotes,
         CloseTab,
+        ReopenTab,
         SplitRight,
         SplitDown,
         NextPane,
@@ -1648,6 +1649,7 @@ impl Render for Shell {
                     shell.close_tab(tab, window, cx);
                 }
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ReopenTab, window, cx| shell.reopen_tab(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SplitRight, window, cx| {
                 shell.new_terminal(Some(Edge::Right), window, cx);
             }))

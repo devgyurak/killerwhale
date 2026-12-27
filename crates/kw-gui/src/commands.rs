@@ -115,6 +115,7 @@ pub const COMMANDS: &[Command] = commands! {
     File archived_worktrees: "Archived worktrees", Everywhere [] [] => shell::ShowArchives;
     File computer_use_permissions: "Permissions for computer use", Everywhere [] [] => shell::ShowPermissions;
     File close_tab: "Close tab", Everywhere ["cmd+w"] ["ctrl+shift+w"] => shell::CloseTab;
+    File reopen_tab: "Open the closed tab again", Everywhere ["cmd+shift+t"] ["ctrl+alt+shift+t"] => shell::ReopenTab;
     View sidebar: "Sidebar", Everywhere ["cmd+b"] ["ctrl+shift+b"] => shell::ToggleSidebar;
     View side_panel: "Side panel: files, search, changes", Everywhere ["cmd+l"] ["ctrl+shift+l"] => shell::TogglePanel;
     View files: "Files", Everywhere ["cmd+shift+e"] ["ctrl+shift+e"] => shell::ShowFiles;

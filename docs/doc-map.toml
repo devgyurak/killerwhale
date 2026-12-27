@@ -251,6 +251,8 @@ code = [
     "crates/kw-gui/src/keys.rs",
     "crates/kw-gui/src/pane.rs",
     "crates/kw-gui/src/panes.rs",
+    "crates/kw-gui/src/closed.rs",
+    "crates/kw-core/src/closed.rs",
 ]
 docs = ["docs/design/window-terminals.md"]
 
@@ -268,10 +270,12 @@ code = [
     "crates/kw-core/src/notes.rs",
     "crates/kw-app/src/files.rs",
     "crates/kw-host/src/tree.rs",
+    "crates/kw-host/src/bring.rs",
     "crates/kw-host/src/search.rs",
     "crates/kw-host/src/trash.rs",
     "crates/kw-gui/src/files.rs",
     "crates/kw-gui/src/explorer.rs",
+    "crates/kw-gui/src/bring.rs",
     "crates/kw-gui/src/finder.rs",
     "crates/kw-gui/src/open_files.rs",
     "crates/kw-gui/src/editor.rs",

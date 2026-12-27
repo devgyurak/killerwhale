@@ -18,6 +18,7 @@ use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler
 use gpui_component::{Rope, RopeExt};
 use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
+use kw_core::closed::Cursor;
 use kw_core::diff::{Row, Text, Whitespace, compare, rows};
 use kw_core::id::WorkspaceId;
 use kw_core::markdown::{FileLink, Link, is_markdown, link};
@@ -505,6 +506,15 @@ impl FileView {
         let editor = open.editor.clone();
         self.select(goal, cx);
         editor.update(cx, |editor, cx| editor.focus(window, cx));
+    }
+
+    /// Where the user is. None at the beginning, and while there is no text.
+    pub fn cursor(&self, cx: &App) -> Option<Cursor> {
+        let editor = self.editor()?.read(cx);
+        let (text, at) = (editor.text(), editor.selected_range().start);
+        let line = text.offset_to_position(at).line;
+        let letters = text.slice(text.line_start_offset(line as usize)..at).chars().count();
+        (at > 0).then(|| Cursor { line: line + 1, letters: u32::try_from(letters).unwrap_or(u32::MAX) })
     }
 
     /// Leaves the keyboard where it is. The user may do something else by the time a file is read.

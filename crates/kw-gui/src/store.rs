@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
@@ -79,6 +80,7 @@ pub struct Store {
     /// Since when a change waits to be sent.
     waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
+    pub(crate) closed: ClosedTabs,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -190,6 +192,7 @@ impl Store {
             kept,
             waits_since: None,
             saver,
+            closed: ClosedTabs::default(),
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),

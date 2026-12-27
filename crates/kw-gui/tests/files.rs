@@ -22,7 +22,7 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal, Reading};
-use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
+use kw_gui::shell::{OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
@@ -141,6 +141,14 @@ impl Disk {
                 let (copy, text) = (path.with_file_name("copy.rs"), self.files[path].clone());
                 self.files.insert(copy.clone(), text);
                 FileAnswer::Copied(FileName(copy))
+            }
+            FileAsk::Bring { from, .. } if from.ends_with("bad.png") => {
+                return Err(Failure::new(FailureKind::Unavailable, "no space left on the disk"));
+            }
+            FileAsk::Bring { from, into } => {
+                let name = into.join(from.file_name().unwrap());
+                self.put(name.to_str().unwrap(), "brought");
+                FileAnswer::Brought { name: FileName(name), left_out: usize::from(from.ends_with("links")) }
             }
             FileAsk::Move { from, to } => {
                 let there = |path: PathBuf| kw_core::files::moved(&path, from, to).unwrap_or(path);
@@ -762,6 +770,102 @@ fn given_part_of_a_name_with_a_line_when_opening_by_name_then_the_cursor_is_ther
     // Then
     let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
     assert_eq!((cursor.line, cursor.character), (3, 7));
+}
+
+#[test]
+fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_it_was() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    peek(&mut desk, "crates/web/src/login.rs", Some(Goal { line: 4, part: Some((7, 7)) }));
+    desk.press("cmd-w", "ctrl-shift-w");
+    open_many(&mut desk, &disk, 20);
+    let before = desk.tabs();
+
+    // When
+    desk.does(ReopenTab);
+    let after = desk.tabs();
+    let view = open(&mut desk, "crates/web/src/login.rs");
+
+    // Then
+    let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
+    assert_eq!((cursor.line, cursor.character), (3, 7));
+    let own = "file crates/web/src/login.rs".to_owned();
+    assert_eq!((before.contains(&own), after.contains(&own)), (false, true));
+}
+
+/// The first row below the title of the file list, and a place below all rows.
+const FIRST_ROW: (f32, f32) = (1000.0, 82.0);
+const NO_ROW: (f32, f32) = (1000.0, 600.0);
+
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
+}
+
+fn brought(desk: &Desk) -> Vec<(String, String)> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let bring = |request: &Request| match request {
+        Request::Files { ask: FileAsk::Bring { from, into }, .. } => {
+            Some((from.display().to_string(), into.display().to_string()))
+        }
+        _ => None,
+    };
+    requests.iter().filter_map(bring).collect()
+}
+
+#[test]
+fn given_files_from_elsewhere_when_dropping_them_on_a_folder_then_they_are_copied_there_and_the_first_is_shown() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+
+    // When
+    desk.drops(&[Path::new("/tmp/a.png"), Path::new("/tmp/b.png")], FIRST_ROW, "drop-on-folder");
+    wait_for_row(&mut desk, "a.png");
+
+    // Then
+    let expected = [("/tmp/a.png", "crates"), ("/tmp/b.png", "crates")];
+    assert_eq!(brought(&desk), expected.map(|(from, into)| (from.to_owned(), into.to_owned())));
+    assert_eq!(on_disk(&disk, "crates/b.png").as_deref(), Some("brought"));
+    let shown =
+        desk.shell().read_with(&desk.cx, |shell, cx| shell.explorer().read(cx).selected().map(Path::to_path_buf));
+    assert_eq!((shown, trouble(&desk)), (Some("crates/a.png".into()), None));
+}
+
+#[test]
+fn given_file_that_cannot_be_copied_when_dropping_it_with_others_below_all_rows_then_they_are_and_it_is_named() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+
+    // When
+    desk.drops(&[Path::new("/tmp/bad.png"), Path::new("/tmp/links")], NO_ROW, "drop-on-ground");
+    wait_for_row(&mut desk, "links");
+    desk.settle();
+
+    // Then
+    assert_eq!(on_disk(&disk, "links").as_deref(), Some("brought"));
+    let expected =
+        "bad.png was not copied: no space left on the disk\nCopied, but one link or other special file was left out";
+    assert_eq!(trouble(&desk).as_deref(), Some(expected));
+}
+
+#[test]
+fn given_closed_folder_when_staying_above_it_with_a_file_then_it_opens() {
+    // Given
+    let (mut desk, _) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    let before = rows(&desk);
+
+    // When
+    desk.hovers(&[Path::new("/tmp/a.png")], FIRST_ROW);
+    desk.pass(300);
+    let early = rows(&desk);
+    desk.pass(300);
+    wait_for_row(&mut desk, "login.rs");
+
+    // Then
+    assert_eq!(early, before);
+    assert!(brought(&desk).is_empty());
 }
 
 #[test]
