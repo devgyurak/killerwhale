@@ -305,6 +305,10 @@ why = "What users get"
 code = [
     "scripts/package.py",
     "scripts/release_macos.sh",
+    "scripts/repositories.py",
+    "scripts/try_packages.sh",
+    "scripts/try_everywhere.sh",
+    "site/public/_redirects",
     ".github/workflows/release.yml",
     "assets/**",
 ]

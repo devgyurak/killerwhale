@@ -58,13 +58,37 @@ You have to agree to a check for each project, because it runs the code of the r
 | System | At least | Packages |
 | --- | --- | --- |
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
-| Linux | glibc 2.35: Ubuntu 22.04, Debian 12, or later | `x86_64` and `aarch64` |
+| Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
 - **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple.
-- **Linux**: unpack the archive over `~/.local`. The window needs Vulkan and two libraries, on Debian and Ubuntu:
+- **Linux**: let the package manager of your system install it. It gets new versions together with everything else.
+
+  Debian and Ubuntu:
 
   ```bash
-  sudo apt-get install libxkbcommon-x11-0 libfontconfig1 mesa-vulkan-drivers
+  sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources https://killerwhale.devgyurak.com/apt/killerwhale.sources
+  sudo apt update && sudo apt install killerwhale
+  ```
+
+  Fedora:
+
+  ```bash
+  sudo curl -fsSLo /etc/yum.repos.d/killerwhale.repo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
+  sudo dnf install killerwhale
+  ```
+
+  openSUSE:
+
+  ```bash
+  sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
+  sudo zypper install killerwhale
+  ```
+
+  Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
+
+  On other systems, or without being an administrator, unpack the archive over `~/.local`. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
+
+  ```bash
   mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
@@ -72,7 +96,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
   Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
-You also need git and at least one coding agent.
+You also need git 2.34 or later (2.38 to see conflicts before the merge) and at least one coding agent.
 
 ### Build it yourself
 
@@ -94,7 +118,7 @@ python3 scripts/package.py    # prints where the package is
 ```
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
-- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. What the window needs is the same as for a [download](#download).
+- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. It needs Vulkan, `libxkbcommon-x11`, and `fontconfig`.
 
 ### First start
 
@@ -223,7 +247,7 @@ Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `~/.local/bin`.
+`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
 
 ```bash
 kw project add .                          # the repository that contains this folder

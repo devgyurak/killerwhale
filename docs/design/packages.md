@@ -2,7 +2,8 @@
 
 In short:
 
-- `scripts/package.py` makes a disk image for macOS and an archive for Linux.
+- `scripts/package.py` makes a disk image for macOS, and for Linux an archive and packages for apt, dnf, and zypper.
+- `scripts/repositories.py` makes the signed lists with which these find new versions.
 - A tag on `main` makes a release. The steps are in [releasing](../releasing.md).
 
 `scripts/package.py` builds the release and puts what a user needs in one place. It installs nothing and never replaces a package that is there. The compilers of Rust and C are told to shorten the folders of whoever builds, because messages of programs name the file they come from. Programs that would still name the home folder are refused.
@@ -16,6 +17,20 @@ In short:
 ## Linux
 
 An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop. It holds only files, which belong to whoever unpacks them.
+
+### Packages for apt, dnf, and zypper
+
+- `--formats deb rpm` makes them from the same programs and files as the archive. They go into `/usr`, belong to root, and name what they need: glibc 2.35, Vulkan, `libxkbcommon-x11`, fontconfig, and git. A system that is too old refuses them. <!-- sync: scripts/package.py -->
+- A version to try, such as `1.0.0-rc.1`, is `1.0.0~rc.1` there, which comes before `1.0.0`.
+- An update and a removal end nothing: the daemon goes on with its terminals, and `~/.killerwhale` stays.
+- Whoever has unpacked the archive before still starts that one, because `~/.local/bin` and `/usr/local/bin` are looked at first. The package says so while it is installed, and touches nothing there. <!-- sync: assets/linux/installed.sh -->
+
+The repository:
+
+- The lists are on the site, below `/apt` and `/rpm`. The packages stay with the release on GitHub, where `site/public/_redirects` leads to. So the lists of a version go online at once, after its packages. <!-- sync: scripts/repositories.py -->
+- It holds one version, the newest. Older ones are on GitHub.
+- One key signs the lists and every `.rpm`. The key is in `killerwhale.sources` itself and counts only for this repository. dnf and zypper fetch it from the site and ask whether to trust it.
+- `scripts/try_everywhere.sh` starts a container for each system. There an older version is installed next to one that was unpacked by hand, a terminal is started, the new version comes from the repository, and then it is removed. The terminal has to go on through all of it. Two systems that are too old have to refuse it. The window is not opened there. <!-- sync: scripts/try_packages.sh -->
 
 ## In both
 
@@ -31,8 +46,9 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 - The app for macOS is signed with a Developer ID certificate, approved by Apple, and comes in a disk image that is signed and approved, too.
 - The approval is attached to both, so that they open without a network.
 - `scripts/release_macos.sh` puts the certificate into a keychain of its own.
-- The secrets for that are given only to a job that builds nothing, on a computer of its own, because building runs code of others.
-- What one job takes from another is named by the number of the artifact, which only the job that made it can tell. Under a name, any job of the run could have put something else. Each package is taken into a folder of its own and has to have the name of its system, so that a job which builds for Linux cannot replace the app for macOS.
+- The secrets for that, and the key of the repository for Linux, are given only to jobs that build nothing, each on a computer of its own, because building runs code of others.
+- The packages for Linux are tried on x86_64 and arm64 before anything is published.
+- What one job takes from another is named by the number of the artifact, which only the job that made it can tell. Under a name, any job of the run could have put something else. Each system has a folder of its own, and what is taken from it has to have the name of that system, so that a job which builds for Linux cannot replace the app for macOS.
 - The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
 - After the release its site goes online, unless it is a version to try. It counts as online when the domain names the commit of the release. When that fails, the release stays, and the job can be run again for 30 days, or until there is a newer release.
 - Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04.

@@ -39,7 +39,7 @@ class PackageTest(unittest.TestCase):
 
         # When
         with patch.object(package, "licenses", return_value="texts"), patch.object(package, "host", return_value="x"):
-            made = package.archive(self.folder, work)
+            made = package.archive(package.placed(self.folder, work), work)
 
         # Then
         with tarfile.open(made) as tar:

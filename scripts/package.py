@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Builds killerwhale and puts what a user needs in one place.
 
-macOS: killerwhale.app with the window, `kw`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local.
-Nothing is installed.
+macOS: killerwhale.app with the window, `kw`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local, and
+with --formats also packages for apt, dnf, and zypper. Nothing is installed.
 
 For others the app needs a certificate of Apple and its approval (.github/workflows/release.yml):
 package.py --identity "Developer ID Application: ..." --notarize, with NOTARY_KEY_FILE, NOTARY_KEY_ID, and NOTARY_ISSUER
@@ -57,6 +57,26 @@ ASKED = {
     "SpeechRecognition": "speech recognition",
 }
 LICENSE_FILE = re.compile(r"(licen[sc]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
+HOMEPAGE = "https://killerwhale.devgyurak.com"
+SUMMARY = "Work with coding agents in worktrees and terminals"
+FORMATS = ("tar.gz", "deb", "rpm")
+# How Debian calls what others call x86_64 and aarch64.
+DEBIAN_COMPUTERS = {"x86_64": "amd64", "aarch64": "arm64"}
+# The system library of Ubuntu 22.04, where releases are built. For .rpm it is found out from the programs. Vulkan is opened
+# only when the window starts, and fontconfig says where fonts are.
+DEBIAN_NEEDS = (
+    "libc6 (>= 2.35)",
+    "libgcc-s1",
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libfontconfig1",
+    "libvulkan1",
+    "mesa-vulkan-drivers | vulkan-icd",
+    "git",
+)
+# Runs after installing or updating.
+INSTALLED = ROOT / "assets/linux/installed.sh"
 DESKTOP = """[Desktop Entry]
 Type=Application
 Name=killerwhale
@@ -160,9 +180,9 @@ def licenses(platform: str) -> str:
     return "Libraries of others in killerwhale\n\n" + "\n".join(lines) + line + line.join(parts) + "\n"
 
 
-def made_name(identity: str) -> str:
+def made_name(identity: str, format: str = "tar.gz", named: str | None = None) -> str:
     if sys.platform != "darwin":
-        return f"killerwhale-{version()}-linux-{platform.machine()}.tar.gz"
+        return f"killerwhale-{named or version()}-linux-{platform.machine()}.{format}"
     return "killerwhale.app" if identity == NOBODY else f"killerwhale-{version()}-macos-{platform.machine()}.dmg"
 
 
@@ -262,9 +282,8 @@ def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
     return made
 
 
-def archive(built: Path, work: Path) -> Path:
-    """It is unpacked right over ~/.local or /usr/local. So it has no folders, whose rights would replace those of the ones
-    that are there, and the files belong to whoever unpacks them."""
+def placed(built: Path, work: Path) -> dict[str, Path]:
+    """What every package for Linux has, by its place below ~/.local, /usr/local, or /usr."""
     files = {
         **{f"bin/{program}": built / program for program in PROGRAMS},
         "share/icons/hicolor/scalable/apps/killerwhale.svg": ICONS / "app-icon.svg",
@@ -276,11 +295,21 @@ def archive(built: Path, work: Path) -> Path:
     }.items():
         files[place] = work / Path(place).name
         files[place].write_text(text)
+    return files
+
+
+def rights(place: str) -> int:
+    return 0o755 if place.startswith("bin/") else 0o644
+
+
+def archive(files: dict[str, Path], work: Path) -> Path:
+    """It is unpacked right over ~/.local or /usr/local. So it has no folders, whose rights would replace those of the ones
+    that are there, and the files belong to whoever unpacks them."""
 
     def of_nobody(member: tarfile.TarInfo) -> tarfile.TarInfo:
         member.uid = member.gid = 0
         member.uname = member.gname = ""
-        member.mode = 0o755 if member.name.startswith("bin/") else 0o644
+        member.mode = rights(member.name)
         return member
 
     made = work / made_name(NOBODY)
@@ -288,6 +317,93 @@ def archive(built: Path, work: Path) -> Path:
         for place, source in files.items():
             tar.add(source.resolve(), arcname=place, filter=of_nobody)
     return made
+
+
+def ordered(named: str) -> str:
+    """For apt and rpm, 1.0.0~rc.1 comes before 1.0.0."""
+    return named.replace("-", "~", 1)
+
+
+def as_installed(files: dict[str, Path], root: Path) -> None:
+    for place, source in files.items():
+        path = root / "usr" / place
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+    for path in (root, *root.rglob("*")):
+        path.chmod(0o755 if path.is_dir() else rights(str(path.relative_to(root / "usr"))))
+
+
+def deb(files: dict[str, Path], work: Path, named: str) -> Path:
+    """For apt."""
+    root = work / "deb"
+    as_installed(files, root)
+    size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+    fields = {
+        "Package": "killerwhale",
+        "Version": ordered(named),
+        "Architecture": DEBIAN_COMPUTERS[platform.machine()],
+        "Maintainer": "devgyurak <devgyurak@users.noreply.github.com>",
+        "Installed-Size": str(size // 1024),
+        "Depends": ", ".join(DEBIAN_NEEDS),
+        "Section": "devel",
+        "Priority": "optional",
+        "Homepage": HOMEPAGE,
+        "Description": SUMMARY,
+    }
+    about = root / "DEBIAN"
+    about.mkdir(mode=0o755)
+    (about / "control").write_text("".join(f"{name}: {value}\n" for name, value in fields.items()))
+    shutil.copyfile(INSTALLED, about / "postinst")
+    (about / "postinst").chmod(0o755)
+    made = work / made_name(NOBODY, "deb", named)
+    run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, made)
+    return made
+
+
+def rpm(files: dict[str, Path], work: Path, named: str) -> Path:
+    """For dnf and zypper. Which libraries it needs is found out from the programs, with names that all of them know."""
+    root = work / "rpm"
+    as_installed(files, root / "files")
+    owned = "\n".join(f'"/usr/{place}"' for place in files)
+    # Programs stay as they were built, without the links that rpm adds for debuggers.
+    spec = f"""%global debug_package %{{nil}}
+%global __os_install_post %{{nil}}
+%global _build_id_links none
+%global _binary_payload w9.xzdio
+Name: killerwhale
+Version: {ordered(named)}
+Release: 1
+Summary: {SUMMARY}
+License: MIT
+URL: {HOMEPAGE}
+Requires: libvulkan.so.1()(64bit)
+Requires: fontconfig
+Requires: git-core
+Recommends: mesa-vulkan-drivers
+
+%description
+{SUMMARY}.
+
+%install
+cp -a "{root / 'files'}/." "%{{buildroot}}/"
+
+%post
+{INSTALLED.read_text().split(chr(10), 1)[1]}
+%files
+%defattr(-,root,root,-)
+{owned}
+"""
+    (root / "killerwhale.spec").write_text(spec)
+    run("rpmbuild", "-bb", "--define", f"_topdir {root / 'made'}", root / "killerwhale.spec")
+    [built] = (root / "made/RPMS").rglob("*.rpm")
+    return built.rename(work / made_name(NOBODY, "rpm", named))
+
+
+def for_linux(built: Path, work: Path, formats: list[str], named: str) -> list[Path]:
+    files = placed(built, work)
+    make = {"tar.gz": lambda: archive(files, work), "deb": lambda: deb(files, work, named)}
+    make["rpm"] = lambda: rpm(files, work, named)
+    return [make[format]() for format in formats]
 
 
 def main() -> int:
@@ -298,18 +414,25 @@ def main() -> int:
     steps.add_argument("--only-build", action="store_true", help="package nothing yet")
     parser.add_argument("--identity", default=NOBODY, help="the certificate to sign with (macOS)")
     parser.add_argument("--notarize", action="store_true", help="ask Apple to approve it (macOS)")
+    parser.add_argument("--formats", nargs="+", choices=FORMATS, default=["tar.gz"], help="what to make (Linux)")
+    parser.add_argument("--named", metavar="VERSION", help="to try an update: a .deb or .rpm that says it is this version")
     options = parser.parse_args()
     if options.notarize and options.identity == NOBODY:
         parser.error("Apple approves only what is signed with a certificate: --identity is missing")
+    if options.named and "tar.gz" in options.formats:
+        parser.error("--named is only for --formats deb rpm")
     if options.only_build:
         build()
         return 0
     out = options.out.resolve()
-    target = out / made_name(options.identity)
-    if target.exists():
-        # It may be running or not be ours.
-        print(f"{target} exists. Move it away first.", file=sys.stderr)
-        return 1
+    formats = options.formats if sys.platform != "darwin" else ["app"]
+    named = options.named or version()
+    targets = [out / made_name(options.identity, format, named) for format in formats]
+    for target in targets:
+        if target.exists():
+            # It may be running or not be ours.
+            print(f"{target} exists. Move it away first.", file=sys.stderr)
+            return 1
     if not options.no_build:
         build()
     built = Path(metadata("--no-deps")["target_directory"]) / "release"
@@ -320,13 +443,14 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as work:
         if sys.platform != "darwin":
-            made = archive(built, Path(work))
+            made = for_linux(built, Path(work), formats, named)
         else:
-            made = app(built, Path(work), options.identity)
+            made = [app(built, Path(work), options.identity)]
             if options.identity != NOBODY:
-                made = image(made, Path(work), options.identity, options.notarize)
-        made.rename(target)
-    print(target)
+                made = [image(made[0], Path(work), options.identity, options.notarize)]
+        for one, target in zip(made, targets, strict=True):
+            one.rename(target)
+    print(*targets, sep="\n")
     return 0
 
 
