@@ -24,8 +24,52 @@ pub struct Ink {
     color: Hsla,
 }
 
-/// Other names that languages go by in Markdown, which the library does not know.
-const MORE_NAMES: &[(&str, &str)] = &[("gql", "graphql"), ("patch", "diff")];
+/// Other names that languages go by in Markdown, which the library does not know. It tells `Rust` from `rust`, unlike Orca.
+const MORE_NAMES: &[(&str, &str)] = &[
+    ("gql", "graphql"),
+    ("GQL", "graphql"),
+    ("GraphQL", "graphql"),
+    ("patch", "diff"),
+    ("Patch", "diff"),
+    ("PATCH", "diff"),
+    ("Diff", "diff"),
+    ("DIFF", "diff"),
+    ("Svelte", "svelte"),
+    ("Astro", "astro"),
+    ("Proto", "proto"),
+    ("Protobuf", "proto"),
+    ("CMake", "cmake"),
+    ("CMAKE", "cmake"),
+    ("Lua", "lua"),
+    ("LUA", "lua"),
+    ("Bash", "bash"),
+    ("Shell", "bash"),
+    ("C", "c"),
+    ("C++", "cpp"),
+    ("CPP", "cpp"),
+    ("C#", "csharp"),
+    ("CSharp", "csharp"),
+    ("CSS", "css"),
+    ("Go", "go"),
+    ("HTML", "html"),
+    ("Java", "java"),
+    ("JavaScript", "javascript"),
+    ("JS", "javascript"),
+    ("JSON", "json"),
+    ("Kotlin", "kotlin"),
+    ("Markdown", "markdown"),
+    ("PHP", "php"),
+    ("Python", "python"),
+    ("Ruby", "ruby"),
+    ("Rust", "rust"),
+    ("SQL", "sql"),
+    ("Swift", "swift"),
+    ("TOML", "toml"),
+    ("TSX", "tsx"),
+    ("TypeScript", "typescript"),
+    ("TS", "typescript"),
+    ("YAML", "yaml"),
+];
 
 /// Words of Protocol Buffers without a color.
 const MORE_OF_PROTO: &str = r#"
@@ -37,7 +81,7 @@ const MORE_OF_CMAKE: &str = r#"
 ([(if_command (argument_list (argument (unquoted_argument)) @constant))
   (elseif_command (argument_list (argument (unquoted_argument)) @constant))
   (while_command (argument_list (argument (unquoted_argument)) @constant))]
-  (#match? @constant "^[A-Z][A-Z0-9_]+$"))"#;
+  (#match? @constant "^[A-Z@][A-Z0-9_]+@?$"))"#;
 
 /// Colors that the library leaves out or gets wrong. Of two rules for the same part, the last one counts.
 fn corrected(language: &str, colors: &str) -> String {
@@ -253,6 +297,7 @@ mod tests {
     #[case::svelte("App.svelte", "<script lang=\"ts\">\n  const total = \"one\";\n</script>\n{#if total}<p>{total}</p>{/if}\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "if", "p>", "color"])]
     #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "p class", "class", "color"])]
     #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &["# one", "type", "User", "id", "@key", "\"x\"", "query", "Find", "$id", "user("])]
+    #[case::arguments_of_graphql("a.graphql", "type A @key(name: \"x\") { b(first: Int): B }\nquery { user(id: 1) { c } }\n", &["name", "first", "id"])]
     #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  optional string name = 1;\n  map<string, int32> all = 2;\n}\nservice Users { rpc All(stream User) returns (User); }\n", &["syntax", "\"proto3\"", "message", "User", "optional", "string", "1", "map", "stream"])]
     #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "WIN32", "set", "\"x\"", "endif"])]
     #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &["-- one", "local", "run", "\"x\"", "end"])]
@@ -370,6 +415,10 @@ mod tests {
     #[case::diff("patch")]
     #[case::protocol_buffers("protobuf")]
     #[case::svelte("svelte")]
+    #[case::with_capitals("GraphQL")]
+    #[case::only_capitals("PATCH")]
+    #[case::language_from_before("Rust")]
+    #[case::with_signs("C++")]
     fn given_name_in_markdown_when_looking_for_its_language_then_it_has_colors(#[case] name: &str) {
         // Given
         prepare();

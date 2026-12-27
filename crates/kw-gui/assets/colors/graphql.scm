@@ -32,9 +32,9 @@
 (fragment_name (name) @function)
 (field_definition (name) @property)
 (field (name) @property)
-(input_value_definition (name) @variable)
-(argument (name) @variable)
-(object_field (name) @variable)
+(input_value_definition (name) @property)
+(argument (name) @property)
+(object_field (name) @property)
 (variable) @variable.special
 (enum_value) @constant
 
