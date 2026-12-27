@@ -139,9 +139,9 @@ fn corrected(language: &str, colors: &str) -> String {
 
 /// Where the library finds a language inside another. It reads all expressions of a file as one text, in which `total` before
 /// `() => …` in the next braces would look like a function. By itself, `items.map((item) => (` before some HTML is no whole
-/// expression, so `map` looks like a property there.
+/// expression, so `map` looks like a property there. A script of a page goes on with nothing that is above it, either.
 fn apart(injections: &str) -> String {
-    ["(svelte_raw_text)", "(attribute_js_expr)", "(permissible_text)"].iter().fold(
+    ["(script_element\n  (raw_text)", "(svelte_raw_text)", "(attribute_js_expr)", "(permissible_text)"].iter().fold(
         injections.into(),
         |all: String, part| {
             let Some(at) = all.find(part) else { return all };
@@ -229,7 +229,9 @@ pub fn usual_indent(language: &str) -> Indent {
     Indent { width: if is_wide { 4 } else { 2 }, has_tabs }
 }
 
-/// How long the parts in other languages are looked for. In a text of brackets inside of brackets each piece takes long.
+/// Until when more parts in other languages are looked for, from the beginning. In a text of brackets inside of brackets each piece takes long.
+/// The first reading of a text has no end: with one, the library gives each part so little time that a long script inside of
+/// a page loses its colors.
 const LONGEST: Duration = Duration::from_secs(3);
 
 /// Colors of a whole text, in order. Takes long for long texts.
@@ -238,12 +240,12 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
         return Vec::new();
     };
     prepare();
+    let began = Instant::now();
     let mut highlighter = SyntaxHighlighter::new(language);
     highlighter.update(None, &Rope::from(text), None);
     let theme = if is_dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
     // Of many parts in other languages, such as expressions in Astro, it reads only some each time that it is asked. All of
     // the text would be colored again each time, and a piece that was read is remembered.
-    let began = Instant::now();
     let mut start = 0;
     while start < text.len() && began.elapsed() < LONGEST {
         let end = text.ceil_char_boundary(start + PIECE);
@@ -498,7 +500,7 @@ mod tests {
     #[case::svelte("a.svelte", "", 10_000)]
     #[case::after_many_without_a_color("a.astro", "<p>{ }</p>\n", 50)]
     #[case::close_together("a.astro", "{f(\"x\")}{g()}", 50)]
-    fn given_many_expressions_when_coloring_then_the_last_ones_have_colors_too(
+    fn given_many_expressions_when_coloring_then_all_of_them_have_colors(
         #[case] path: &str,
         #[case] before: &str,
         #[case] count: usize,
@@ -510,8 +512,30 @@ mod tests {
         let inks = inks(&text, Path::new(path), true);
 
         // Then
-        let last = u32::try_from(text.rfind("\"x\"").unwrap()).unwrap();
-        assert!(inks.iter().any(|ink| (ink.start..ink.end).contains(&last)));
+        let mut plain = text.match_indices("\"x\"").filter(|(at, _)| {
+            let next = inks.partition_point(|ink| ink.end as usize <= *at);
+            inks.get(next).is_none_or(|ink| ink.start as usize > *at)
+        });
+        assert_eq!(plain.next(), None);
+    }
+
+    #[rstest]
+    #[case::astro("a.astro", "---\nconst label = build\n---\n<p></p>\n")]
+    #[case::svelte("a.svelte", "<script module>\nconst label = build\n</script>\n")]
+    fn given_script_that_begins_with_a_bracket_when_coloring_then_the_one_above_it_ends_before(
+        #[case] path: &str,
+        #[case] above: &str,
+    ) {
+        // Given
+        let text = format!("{above}<script>\n(() => 1)()\n</script>\n");
+
+        // When
+        let both = inks(&text, Path::new(path), false);
+
+        // Then
+        let at = text.find("build").unwrap();
+        let color = |inks: &[Ink]| inks.iter().find(|ink| ink.end as usize > at).map(|ink| ink.color);
+        assert_eq!(color(&both), color(&inks(above, Path::new(path), false)));
     }
 
     #[test]
