@@ -32,7 +32,14 @@ const MORE_OF_PROTO: &str = r#"
 ["optional" "required" "map" "stream" "extend" "extensions" "weak" "public" "max"] @keyword
 ["\"proto2\"" "\"proto3\""] @string"#;
 
-/// Colors that the library leaves out or gets wrong. Of two rules for the same part, the first one counts.
+/// The library colors them only as arguments of commands, not in conditions.
+const MORE_OF_CMAKE: &str = r#"
+([(if_command (argument_list (argument (unquoted_argument)) @constant))
+  (elseif_command (argument_list (argument (unquoted_argument)) @constant))
+  (while_command (argument_list (argument (unquoted_argument)) @constant))]
+  (#match? @constant "^[A-Z][A-Z0-9_]+$"))"#;
+
+/// Colors that the library leaves out or gets wrong. Of two rules for the same part, the last one counts.
 fn corrected(language: &str, colors: &str) -> String {
     match language {
         // It has none at all.
@@ -40,13 +47,30 @@ fn corrected(language: &str, colors: &str) -> String {
         "proto" => format!("{colors}\n{MORE_OF_PROTO}\n"),
         // Conditions only other editors know, so that they always hold: every argument would look like a constant, and a
         // remark at the beginning like a word of the language.
-        "cmake" => colors
-            .replace(r#"#lua-match? @constant "^[%u@][%u%d_]+$""#, r#"#match? @constant "^[A-Z@][A-Z0-9_]+$""#)
-            .replace(r##"#lua-match? @keyword.directive "^#!/""##, r##"#match? @keyword.directive "^#!/""##),
+        "cmake" => {
+            let colors = colors
+                .replace(r#"#lua-match? @constant "^[%u@][%u%d_]+$""#, r#"#match? @constant "^[A-Z@][A-Z0-9_]+$""#)
+                .replace(r##"#lua-match? @keyword.directive "^#!/""##, r##"#match? @keyword.directive "^#!/""##);
+            // Before the others, so that `AND` stays a word of the language.
+            format!("{MORE_OF_CMAKE}\n{colors}")
+        }
         // Nearer to red than the color of keywords.
         "diff" => colors.replace("[(deletion) (old_file)] @keyword", "[(deletion) (old_file)] @constant"),
         _ => colors.into(),
     }
+}
+
+/// Where the library finds a language inside another. It reads all expressions of a file as one text, in which `total` before
+/// `() => …` in the next braces would look like a function.
+fn apart(injections: &str) -> String {
+    ["(svelte_raw_text)", "(attribute_js_expr)", "(permissible_text)"].iter().fold(
+        injections.into(),
+        |all: String, part| {
+            let Some(at) = all.find(part) else { return all };
+            let (before, rule) = all.split_at(at);
+            format!("{before}{}", rule.replacen("(#set! injection.combined)", "", 1))
+        },
+    )
 }
 
 /// Makes the library ready. Before that, GraphQL has no colors.
@@ -54,17 +78,12 @@ pub fn prepare() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let known = LanguageRegistry::singleton();
-        for name in ["graphql", "lua", "proto", "cmake", "diff", "svelte"] {
+        for name in ["graphql", "lua", "proto", "cmake", "diff", "svelte", "astro"] {
             if let Some(mut language) = known.language(name) {
                 language.highlights = corrected(name, &language.highlights).into();
                 // In Lua they take the color of every function away. The others have none.
                 language.locals = "".into();
-                // Read as one text, `total` before `() => …` in the next braces would look like a function.
-                let (apart, joined) = (
-                    "((svelte_raw_text) @injection.content\n (#set! injection.language \"typescript\")",
-                    "\n (#set! injection.combined)",
-                );
-                language.injections = language.injections.replace(&format!("{apart}{joined}"), apart).into();
+                language.injections = apart(&language.injections).into();
                 known.register(name, &language);
             }
         }
@@ -78,11 +97,13 @@ pub fn prepare() {
 
 /// Name of the language of a file, if there are colors for it.
 pub fn language(path: &Path) -> Option<&'static str> {
-    let name = path.file_name()?.to_str()?;
-    Some(match (name, path.extension().and_then(|extension| extension.to_str()).unwrap_or(name)) {
-        ("Cargo.lock" | "uv.lock" | "poetry.lock", _) => "toml",
-        ("CMakeLists.txt", _) | (_, "cmake") => "cmake",
-        ("Makefile" | "makefile" | "GNUmakefile", _) | (_, "mk") => "make",
+    // As in Orca, `README.MD` is the same kind as `readme.md`.
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let name = name.as_str();
+    Some(match (name, Path::new(name).extension().and_then(|extension| extension.to_str()).unwrap_or(name)) {
+        ("cargo.lock" | "uv.lock" | "poetry.lock", _) => "toml",
+        ("cmakelists.txt", _) | (_, "cmake") => "cmake",
+        ("makefile" | "gnumakefile", _) | (_, "mk") => "make",
         (".bashrc" | ".zshrc" | ".profile" | ".envrc", _) | (_, "sh" | "bash" | "zsh") => "bash",
         (_, "rs") => "rust",
         (_, "ts" | "mts" | "cts") => "typescript",
@@ -233,7 +254,7 @@ mod tests {
     #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "p class", "class", "color"])]
     #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &["# one", "type", "User", "id", "@key", "\"x\"", "query", "Find", "$id", "user("])]
     #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  optional string name = 1;\n  map<string, int32> all = 2;\n}\nservice Users { rpc All(stream User) returns (User); }\n", &["syntax", "\"proto3\"", "message", "User", "optional", "string", "1", "map", "stream"])]
-    #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "set", "\"x\"", "endif"])]
+    #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "WIN32", "set", "\"x\"", "endif"])]
     #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &["-- one", "local", "run", "\"x\"", "end"])]
     #[case::diff("a.patch", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n", &["--- a", "+++ b", "@@", "-old", "+new"])]
     fn given_file_of_a_language_when_coloring_then_its_parts_have_colors(
@@ -258,6 +279,7 @@ mod tests {
 
     #[rstest]
     #[case::cmake("CMakeLists.txt", "add_executable(app main.cpp)\n", "main.cpp")]
+    #[case::astro("a.astro", "<p>{total}</p><button onclick={() => f(2)}>x</button>\n", "total")]
     #[case::svelte("a.svelte", "<p>{total}</p><button on:click={() => f(2)}>x</button>\n", "total")]
     fn given_ordinary_word_when_coloring_then_it_stays_quiet(
         #[case] path: &str,
@@ -292,6 +314,43 @@ mod tests {
         assert_eq!(of_line.len(), 1);
         assert!(others.into_iter().all(|color| color != of_line[0]));
         assert_ne!(of_line[0], super::inks("fn", Path::new("a.rs"), true)[0].color);
+    }
+
+    /// In light colors, where every one of them has a color.
+    #[test]
+    fn given_condition_of_cmake_when_coloring_then_its_words_differ_from_its_constants() {
+        // Given
+        let text = "if(NOT WIN32)\n";
+
+        // When
+        let inks = inks(text, Path::new("CMakeLists.txt"), false);
+
+        // Then
+        let theme = HighlightTheme::default_light();
+        let color = |name: &str| theme.style(name).and_then(|style| style.color);
+        let parts: Vec<_> =
+            inks.iter().map(|ink| (&text[ink.start as usize..ink.end as usize], Some(ink.color))).collect();
+        assert_eq!(parts, [("if", color("keyword")), ("NOT", color("keyword")), ("WIN32", color("constant"))]);
+    }
+
+    #[rstest]
+    #[case::by_name("web/CMAKELISTS.TXT", "cmake")]
+    #[case::by_ending("web/App.Svelte", "svelte")]
+    #[case::short_ending("schema.GQL", "graphql")]
+    #[case::name_with_capitals("web/Makefile", "make")]
+    #[case::lock_file("Cargo.lock", "toml")]
+    fn given_name_with_other_capitals_when_looking_for_the_language_then_it_is_found(
+        #[case] path: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let path = Path::new(path);
+
+        // When
+        let language = language(path);
+
+        // Then
+        assert_eq!(language, Some(expected));
     }
 
     #[test]
