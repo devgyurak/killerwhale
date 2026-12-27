@@ -38,7 +38,7 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
-- The workflow can also be started by hand. Then the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
+- The workflow can also be started by hand. Then everything is done up to the checksums, the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
 
 ## The branch of the next version
 
@@ -52,7 +52,15 @@ This is the only push such a branch ever gets, and it brings no commit that is n
 
 ## When a job fails
 
-"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
+"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, or when a job says that the number of an artifact is missing, run all jobs again if nothing was published yet.
+
+When `site` says that, the release is out, and running all jobs again would stop at it. Then put the site online from a checkout of the tag, with a login of wrangler:
+
+```bash
+cd site && npm ci --ignore-scripts && npm run build && git rev-parse HEAD > dist/commit.txt && npx --no-install wrangler deploy
+```
+
+The job `site` of an older release does nothing once there is a newer one.
 
 ## Secrets
 

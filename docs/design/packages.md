@@ -32,6 +32,7 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 - The approval is attached to both, so that they open without a network.
 - `scripts/release_macos.sh` puts the certificate into a keychain of its own.
 - The secrets for that are given only to a job that builds nothing, on a computer of its own, because building runs code of others.
+- What one job takes from another is named by the number of the artifact, which only the job that made it can tell. Under a name, any job of the run could have put something else. Each package is taken into a folder of its own and has to have the name of its system, so that a job which builds for Linux cannot replace the app for macOS.
 - The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
 - After the release its site goes online, unless it is a version to try. It counts as online when the domain names the commit of the release. When that fails, the release stays, and the job can be run again for 30 days, or until there is a newer release.
 - Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04.

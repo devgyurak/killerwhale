@@ -72,7 +72,7 @@ These are accepted and not findings of a review. Reopen one when there is a new 
 
 The settings of the repository enforce these. They are not in a file, so change this list together with them.
 
-- `release/*`, `develop`, and `main` take only pull requests, with a merge commit. Nobody can push to them, force a push, or delete them, and there is no exception for the maintainer.
+- `release/*`, `develop`, and `main` take only pull requests, with a merge commit. Nobody can push to them, force a push, or delete them, and there is no exception for the maintainer. Only the push that makes the branch of the next version is another matter ([releasing](releasing.md)).
 - Only collaborators can open pull requests, which is the maintainer alone. Everybody can open issues, with the forms in `.github/ISSUE_TEMPLATE/`.
 - No approval is asked for, because nobody can approve their own pull request.
 - CI runs on every pull request, and again on `release/*`, `develop`, and `main` after a merge: the gates, the Rust tests on macOS and Linux, computer use on a real desktop, and the build of the site. The Macs with Apple silicon are from [Namespace](https://namespace.so) (its profile `killerwhale`), because GitHub often has none free. When such a job waits for long, look there first; the name of the profile is in `ci.yml`. What is released is built and signed only on computers of GitHub, which are new for each job, while those of Namespace keep caches.
