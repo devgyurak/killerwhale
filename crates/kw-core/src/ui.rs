@@ -181,6 +181,10 @@ pub struct Ui {
     /// Groups, and the projects of no group between them. Versions before 0.1.1 have only the two lists above.
     #[serde(deserialize_with = "readable_ones")]
     pub order: Vec<Place>,
+    /// Projects that have such a place already and are in a group still, because the daemon has not told yet that they
+    /// have left it.
+    #[serde(skip)]
+    pub leaving: BTreeSet<ProjectId>,
     #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]

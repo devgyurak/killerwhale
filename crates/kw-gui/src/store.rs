@@ -317,6 +317,8 @@ impl Store {
         if self.ui.follow_projects(projects_before, &self.state.projects) {
             self.save(cx);
         }
+        let projects = &self.state.projects;
+        self.ui.leaving.retain(|id| projects.iter().any(|project| project.id == *id && project.group.is_some()));
     }
 
     /// A worktree whose folder was deleted is out of the way, unless something is left in it. The daemon still knows it,
@@ -628,15 +630,15 @@ impl Store {
             Some(to) => self.ui.rename_group(from, to),
             None => self.ui.groups.retain(|own| own != from),
         }
-        if self.ui.collapsed_groups.remove(from)
-            && let Some(to) = to.filter(|_| !is_taken)
-        {
-            self.ui.collapsed_groups.insert(to.to_owned());
-        }
+        self.ui.collapsed_groups.remove(from);
         // The next state of the daemon says the same. Until then the old name would come back.
         let before = self.state.projects.clone();
         for project in self.state.projects.iter_mut().filter(|project| project.group.as_deref() == Some(from)) {
             project.group = to.map(str::to_owned);
+            // The daemon may have made one before, which is still on its way.
+            if to.is_none() {
+                self.ui.leaving.insert(project.id.clone());
+            }
         }
         self.ui.follow_projects(&before, &self.state.projects);
         self.save(cx);
@@ -688,12 +690,30 @@ impl Store {
     /// Puts a project above a group or a project of no group, or at the bottom. It is in no group then.
     pub fn stand(&mut self, id: &ProjectId, above: Option<&Place>, cx: &mut Context<Self>) {
         let Some(group) = self.group_of(id) else { return };
-        self.ui.stand(id, above);
-        self.settle_order();
         if group.is_some() {
-            self.ask(Request::GroupProject { project: id.clone(), group: None }, cx);
+            self.ui.leave(id, above);
+            self.take_out(id.clone(), cx);
+        } else {
+            self.ui.stand(id, above);
         }
+        self.settle_order();
         self.save(cx);
+    }
+
+    /// Out of its group, where it has a place of its own already. It loses that when the daemon refuses.
+    fn take_out(&self, id: ProjectId, cx: &mut Context<Self>) {
+        let reply = self.request(Request::GroupProject { project: id.clone(), group: None }, cx);
+        cx.spawn(async move |store, cx| {
+            let Err(failure) = reply.await else { return };
+            // The window is gone.
+            let _ = store.update(cx, |store, cx| {
+                cx.emit(Trouble(failure));
+                store.ui.leaving.remove(&id);
+                store.ui.follow_projects(&store.state.projects, &store.state.projects);
+                store.save(cx);
+            });
+        })
+        .detach();
     }
 
     /// Puts a project at the end of a group, or right below the one it is in.

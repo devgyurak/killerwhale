@@ -20,7 +20,7 @@ use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::describe;
-use kw_core::project::Millis;
+use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
@@ -292,8 +292,8 @@ pub struct Shell {
     pub(crate) limits_held_until: Option<Millis>,
     /// A project that was just added, and is opened when its folder is known here.
     pub(crate) awaited: Option<ProjectId>,
-    /// Was added and is not in the list yet.
-    added: Option<ProjectId>,
+    /// Was added, to a group or none, and is not there in the list yet.
+    added: Option<(ProjectId, Option<String>)>,
     pub(crate) projects_scroll: ScrollHandle,
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
@@ -1106,7 +1106,7 @@ impl Shell {
                 let done = shell.update(cx, |shell, cx| match reply {
                     Ok(Reply::Project(project)) => {
                         shell.store.update(cx, |store, cx| store.added(&project, group.as_deref(), cx));
-                        shell.added = Some(project.id);
+                        shell.added = Some((project.id, group.clone()));
                         shell.reveal_added(cx);
                     }
                     Ok(_) => {}
@@ -1130,7 +1130,13 @@ impl Shell {
 
     /// Scrolls to a project that was just added, as soon as it is in the list.
     fn reveal_added(&mut self, cx: &mut Context<Self>) {
-        let Some(added) = &self.added else { return };
+        let Some((added, group)) = &self.added else { return };
+        // A daemon before 0.1.1 puts it there only afterwards.
+        let is_group = |project: &Project| group.is_none() || project.group == *group;
+        let projects = &self.store.read(cx).state.projects;
+        if !projects.iter().any(|project| project.id == *added && is_group(project)) {
+            return;
+        }
         if let Some(row) = self.row_of(added, cx) {
             self.projects_scroll.scroll_to_item(row);
             self.added = None;

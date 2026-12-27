@@ -603,3 +603,20 @@ fn given_new_commit_in_the_base_when_merging_it_then_the_worktree_has_it_and_the
     let head = git(&world, &dir, &["rev-parse", "HEAD"]);
     assert!(world.kw("", &["--json", "worktree", "list"]).contains(&head));
 }
+
+#[test]
+fn given_group_when_adding_a_project_to_it_then_nobody_is_told_of_the_project_without_the_group() {
+    // Given
+    let world = World::new();
+    world.kw("", &["status"]);
+    let mut states = world.client().subscribe().unwrap();
+    let before = states.recv().unwrap().projects.len();
+
+    // When
+    let request = Request::AddProject { path: world.path("app"), as_folder: false, group: Some("Work".into()) };
+    world.client().request(&request).unwrap();
+    let told = std::iter::from_fn(|| states.recv().ok()).find_map(|state| state.projects.into_iter().next());
+
+    // Then
+    assert_eq!((before, told.unwrap().group.as_deref()), (0, Some("Work")));
+}

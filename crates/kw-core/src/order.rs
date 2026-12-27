@@ -51,11 +51,10 @@ impl Ui {
         self.order.retain(|place| {
             let is_there = match place {
                 Place::Group(name) => used.contains(name.as_str()) || groups.contains(name),
-                // One that is on its way out of a group has its place before the daemon knows.
                 Place::Project(id) => now
                     .iter()
                     .find(|project| project.id == *id)
-                    .is_some_and(|project| project.group.is_none() || group_of(before, id).is_some()),
+                    .is_some_and(|project| project.group.is_none() || self.leaving.contains(id)),
             };
             is_there && seen.insert(place.clone())
         });
@@ -64,7 +63,7 @@ impl Ui {
         let loose = self.sorted(now).into_iter().filter(|project| project.group.is_none());
         let loose = loose.map(|project| Place::Project(project.id.clone()));
         let groups = self.groups.iter().map(String::as_str).chain(others).map(|name| Place::Group(name.to_owned()));
-        let new: Vec<_> = loose.chain(groups).filter(|place| !seen.contains(place)).collect();
+        let new: Vec<_> = loose.chain(groups).filter(|place| seen.insert(place.clone())).collect();
         self.order.extend(new);
         self.order != old
     }
@@ -89,6 +88,9 @@ impl Ui {
             Place::Project(_) => None,
         });
         places.chain(&mut self.groups).filter(|name| *name == from).for_each(|name| to.clone_into(name));
+        if self.collapsed_groups.remove(from) {
+            self.collapsed_groups.insert(to.to_owned());
+        }
     }
 
     /// What has left its group stands right below it, unless the user has given it another place.
@@ -119,6 +121,12 @@ impl Ui {
         self.order.retain(|place| *place != own);
         let at = self.order.iter().position(|place| Some(place) == above).unwrap_or(self.order.len());
         self.order.insert(at, own);
+    }
+
+    /// The same for one that is in a group still.
+    pub fn leave(&mut self, id: &ProjectId, above: Option<&Place>) {
+        self.stand(id, above);
+        self.leaving.insert(id.clone());
     }
 }
 
@@ -239,7 +247,7 @@ mod tests {
         let (grouped, loose) = ([project("pr_1", Some("Play"))], [project("pr_1", None)]);
 
         // When
-        ui.stand(&ProjectId::new("pr_1"), Some(&Place::Group("Work".to_owned())));
+        ui.leave(&ProjectId::new("pr_1"), Some(&Place::Group("Work".to_owned())));
         ui.follow_projects(&grouped, &grouped);
         ui.follow_projects(&grouped, &loose);
 
@@ -248,9 +256,22 @@ mod tests {
     }
 
     #[test]
-    fn given_group_between_others_when_another_client_renames_it_then_it_keeps_its_place() {
+    fn given_name_that_is_stored_twice_when_reading_the_look_then_the_group_is_there_once() {
+        // Given
+        let mut ui = Ui::read(r#"{"groups":["Work","Work","Play"]}"#);
+
+        // When
+        ui.follow_projects(&[], &[project("pr_1", Some("Work"))]);
+
+        // Then
+        assert_eq!(shown(&ui), ["Work", "Play"]);
+    }
+
+    #[test]
+    fn given_closed_group_between_others_when_another_client_renames_it_then_it_keeps_its_place_and_stays_closed() {
         // Given
         let mut ui = ordered(&["Work", "pr_2", "Play"], &["Work", "Play"]);
+        ui.collapsed_groups = ["Work".to_owned()].into();
         let before = [project("pr_1", Some("Work")), project("pr_2", None)];
         let now = [project("pr_1", Some("Paid")), project("pr_2", None)];
 
@@ -262,5 +283,6 @@ mod tests {
             (shown(&ui), ui.groups),
             (["Paid", "pr_2", "Play"].map(str::to_owned).to_vec(), vec!["Paid".to_owned(), "Play".to_owned()])
         );
+        assert_eq!(ui.collapsed_groups, ["Paid".to_owned()].into());
     }
 }
