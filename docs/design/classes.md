@@ -22,7 +22,7 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 ### What is not read
 
 - **JavaScript.** Which of `order.mjs` and `order.cjs` beside each other is meant, types in comments (JSDoc), files that stand in a function as a whole, an object such as `SHOP` in another file, mixins such as `extends Loud(Base)` and `Object.assign(Order.prototype, Loud)`, and files that end with `.min.js`.
-- **Swift.** What a macro writes. Without a `Package.swift` all files count as one module, and what is `package` counts as public.
+- **Swift.** What a macro writes. Files outside of every target count as one module.
 - **PHP.** Types in comments such as `@var Line[]`, classes without a name, and classes declared inside of an `if` or a function. A class written with other capitals than its declaration is not found. The parser does not know a parameter that is `readonly` without `public` or the like, and names the file.
 - **Ruby.** Whatever only exists while the program runs: `define_method`, `class_eval`, `Order.include(Loud)` from outside, and what Rails makes of `has_many`. What stands inside of an `if` in a class is not read either. Full names of more than 500 letters are cut, and the file is named. <!-- sync: crates/kw-classes/src/languages/ruby.rs::LONGEST=500 -->
 - Parts of one class of Ruby count as one within the folder of a `Gemfile` or a gemspec. The same folder, or that of a `composer.json`, says which of several classes of one name is meant. <!-- sync: crates/kw-classes/src/projects.rs::Projects -->

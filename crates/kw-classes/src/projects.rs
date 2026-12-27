@@ -149,39 +149,66 @@ enum Token {
     Sign(char),
 }
 
+/// What is behind a remark that began with `/*`. They can be inside of each other.
+fn behind_remark(mut rest: &str) -> &str {
+    let mut depth = 1;
+    while depth > 0 {
+        let Some(at) = rest.find(['/', '*']) else { return "" };
+        rest = &rest[at..];
+        let step = match rest.get(..2) {
+            Some("/*") => 1,
+            Some("*/") => -1,
+            _ => 0,
+        };
+        depth += step;
+        rest = &rest[if step == 0 { 1 } else { 2 }..];
+    }
+    rest
+}
+
+/// A text in Swift and what is behind it: `"Core"`, `#"Core"#`, or on lines of its own between three quotation marks.
+fn text_of(start: &str) -> Option<(String, &str)> {
+    let signs = start.len() - start.trim_start_matches('#').len();
+    let marks = if start[signs..].starts_with("\"\"\"") { 3 } else { 1 };
+    let mut rest = start[signs..].strip_prefix(&"\"".repeat(marks))?;
+    let end = format!("{}{}", "\"".repeat(marks), "#".repeat(signs));
+    let mut written = String::new();
+    while !rest.is_empty() && !rest.starts_with(&end) {
+        // Between number signs a backslash is an ordinary letter.
+        let is_escape = signs == 0 && rest.starts_with('\\');
+        let mut letters = rest[usize::from(is_escape)..].chars();
+        written.extend(letters.next());
+        rest = letters.as_str();
+    }
+    if marks == 3 {
+        written = written.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    }
+    Some((written, rest.strip_prefix(&end).unwrap_or_default()))
+}
+
 /// The words, texts, and signs of a program in Swift, without its remarks.
-fn tokens(text: &str) -> Vec<Token> {
+fn tokens(mut rest: &str) -> Vec<Token> {
+    let is_word = |letter: char| letter.is_alphanumeric() || letter == '_';
     let mut found = Vec::new();
-    let mut letters = text.chars().peekable();
-    while let Some(letter) = letters.next() {
-        match letter {
-            '/' if letters.peek() == Some(&'/') => {
-                letters.by_ref().find(|next| *next == '\n');
-            }
-            '/' if letters.peek() == Some(&'*') => {
-                let mut last = ' ';
-                letters.by_ref().skip(1).find(|next| std::mem::replace(&mut last, *next) == '*' && *next == '/');
-            }
-            '"' => {
-                let mut written = String::new();
-                while let Some(next) = letters.next().filter(|next| *next != '"') {
-                    if next == '\\' {
-                        written.extend(letters.next());
-                    } else {
-                        written.push(next);
-                    }
-                }
-                found.push(Token::Text(written));
-            }
-            _ if letter.is_alphanumeric() || letter == '_' => {
-                let mut word = String::from(letter);
-                while let Some(next) = letters.next_if(|next| next.is_alphanumeric() || *next == '_') {
-                    word.push(next);
-                }
-                found.push(Token::Word(word));
-            }
-            _ if !letter.is_whitespace() => found.push(Token::Sign(letter)),
-            _ => {}
+    while let Some(letter) = rest.chars().next() {
+        if let Some(remark) = rest.strip_prefix("//") {
+            rest = remark.find('\n').map_or("", |end| &remark[end..]);
+        } else if let Some(remark) = rest.strip_prefix("/*") {
+            rest = behind_remark(remark);
+        } else if let Some((written, behind)) = text_of(rest) {
+            found.push(Token::Text(written));
+            rest = behind;
+        } else if letter == '#' {
+            // As in `#if`. All at once, because each would look for the end of the row again.
+            found.push(Token::Sign('#'));
+            rest = rest.trim_start_matches('#');
+        } else if is_word(letter) {
+            let end = rest.find(|letter| !is_word(letter)).unwrap_or(rest.len());
+            found.push(Token::Word(rest[..end].to_owned()));
+            rest = &rest[end..];
+        } else {
+            found.extend((!letter.is_whitespace()).then_some(Token::Sign(letter)));
+            rest = &rest[letter.len_utf8()..];
         }
     }
     found

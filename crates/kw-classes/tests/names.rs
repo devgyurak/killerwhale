@@ -136,6 +136,10 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("order.js", "module.exports = { Order: class Order {} };"), ("index.js", "class Line {}\nObject.assign(module.exports, require('./order'), { Line });"), ("cart.js", "const { Order, Line } = require('./index');\nclass Cart extends Order { line = new Line(); }")],
     &["cart/Cart Extends order/Order", "cart/Cart Holds Line"]
 )]
+#[case::folder_with_the_name_of_the_package(
+    &[("package.json", "{\"name\": \"app\"}"), ("app/order.js", "module.exports = class Order {};"), ("cart.js", "const Order = require('app/order');\nclass Cart extends Order {}")],
+    &["cart/Cart Extends app/order/Order"]
+)]
 #[case::outermost_folder(
     &[("index.js", "module.exports = class Order {};"), ("test/cart.js", "const Order = require('../');\nclass Cart extends Order {}")],
     &["test/cart/Cart Extends Order"]
@@ -450,6 +454,34 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::folder_of_a_target_beside_the_package(
     &[("pkg/Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"../lib\"), .target(name: \"App\", path: \"App\")])"), ("lib/Order.swift", "class Order {}\npublic class Line {}"), ("pkg/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let line: Line }")],
     &["Cart Holds Line"]
+)]
+#[case::file_outside_of_every_target(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\")])"), ("Sources/Core/Order.swift", "class Order {}"), ("Cart.swift", "class Cart { let order: Order }"), ("Other.swift", "class Other { let cart: Cart }")],
+    &["Other Holds Cart"]
+)]
+#[case::file_outside_of_every_target_that_imports_one(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Demo/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::for_the_package_only(
+    &[SWIFT, ("Sources/Core/Order.swift", "package class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("other/Package.swift", SWIFT.1), ("other/Sources/Web/Bag.swift", "import Core\nclass Bag { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::target_of_the_own_package_first(
+    &[("a/Package.swift", SWIFT.1), ("a/Sources/Core/Order.swift", ORDER_SWIFT), ("b/Package.swift", SWIFT.1), ("b/Sources/Core/Order.swift", ORDER_SWIFT), ("b/Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order@b/Sources/Core/Order.swift"]
+)]
+#[case::target_written_with_number_signs(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: #\"Core\"#, path: #\"Lib\"#), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("App/Bag.swift", "class Bag { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::target_written_on_several_lines(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"\"\"\n  Core\n  \"\"\", path: \"\"\"\n  Lib\n  \"\"\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::remark_in_a_remark(
+    &[("Package.swift", "/* a /* b */ .target(name: \"Ghost\", path: \"App\") */\nlet package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Lib\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("Lib/Line.swift", "import Ghost\npublic class Line { let cart: Cart }")],
+    &["Cart Holds Order"]
 )]
 #[case::target_with_a_name_from_elsewhere(
     &[("Package.swift", "let core = \"Core\"\nlet package = Package(name: \"Shop\", targets: [.target(name: core), .target(name: \"App\", dependencies: [])])"), ("Sources/Core/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],

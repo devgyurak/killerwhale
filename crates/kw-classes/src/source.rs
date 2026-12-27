@@ -54,6 +54,8 @@ pub(crate) struct Alias {
 pub(crate) enum Reach {
     /// In its target, and where that is imported with `@testable`.
     Target,
+    /// Also in the other targets of its package.
+    Package,
     File,
 }
 

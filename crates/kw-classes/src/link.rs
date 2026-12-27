@@ -117,6 +117,8 @@ struct Linker<'f> {
     projects: &'f Projects,
     /// See [`Projects::home`].
     homes: Vec<Option<String>>,
+    /// All of them.
+    targets: HashSet<String>,
     nodes: Vec<Node<'f>>,
     /// Which node a type of a file is.
     of: HashMap<(usize, usize), usize>,
@@ -210,11 +212,13 @@ fn settled<'f>(files: &[&'f File]) -> Vec<Cow<'f, Source>> {
 
 impl<'f> Linker<'f> {
     fn new(files: Vec<&'f Source>, projects: &'f Projects) -> Self {
-        let homes = files.iter().map(|file| projects.home(file.language.family(), &file.path)).collect();
+        let homes: Vec<_> = files.iter().map(|file| projects.home(file.language.family(), &file.path)).collect();
+        let targets = homes.iter().flatten().cloned().collect();
         let mut linker = Self {
             files,
             projects,
             homes,
+            targets,
             nodes: Vec::new(),
             of: HashMap::new(),
             types: HashMap::new(),
@@ -386,13 +390,24 @@ impl<'f> Linker<'f> {
         match self.files[file].reach.get(&item) {
             None => true,
             Some(Reach::File) => near == file,
-            Some(Reach::Target) => match (&self.homes[near], &self.homes[file]) {
-                (Some(own), Some(other)) if own != other => {
-                    other.rsplit('/').next().is_some_and(|name| self.files[near].testable.contains(name))
-                }
-                _ => true,
-            },
+            Some(Reach::Target) => {
+                let is_testable = |name: &str| self.files[near].testable.contains(name);
+                self.homes[near] == self.homes[file] || self.is_named(near, file, is_testable)
+            }
+            Some(Reach::Package) => {
+                let package = |of: usize| self.homes[of].as_deref().map(|home| outer(home).unwrap_or_default());
+                package(near) == package(file)
+            }
         }
+    }
+
+    /// Is the target of Swift that a file is in one of those that another file names? With two packages that have a target
+    /// of this name, the own one is meant.
+    fn is_named(&self, near: usize, file: usize, is_name: impl Fn(&str) -> bool) -> bool {
+        let Some(other) = self.homes[file].as_deref() else { return false };
+        let name = other.rsplit('/').next().unwrap_or(other);
+        let own = self.homes[near].as_deref().map(|home| joined(outer(home).unwrap_or_default(), name));
+        is_name(name) && own.filter(|own| self.targets.contains(own)).is_none_or(|own| own == other)
     }
 
     /// A target of Swift sees another one only when it imports it.
@@ -401,13 +416,9 @@ impl<'f> Linker<'f> {
         if file.language != Language::Swift {
             return true;
         }
-        match (&self.homes[near], &self.homes[self.nodes[node].parts[0].0]) {
-            (Some(own), Some(other)) if own != other => {
-                let name = other.rsplit('/').next();
-                file.imports.iter().any(|import| import.module.as_deref() == name)
-            }
-            _ => true,
-        }
+        let other = self.nodes[node].parts[0].0;
+        let is_imported = |name: &str| file.imports.iter().any(|import| import.module.as_deref() == Some(name));
+        self.homes[near] == self.homes[other] || self.is_named(near, other, is_imported)
     }
 
     /// The one that is meant when several programs of the repository have a class of this name.
@@ -653,7 +664,12 @@ impl<'f> Linker<'f> {
                         return entry;
                     }
                     if let Some(rest) = rest.strip_prefix('/') {
-                        return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
+                        let own = module(joined(folder, rest));
+                        let own = own.or_else(|_| module(joined(&joined(folder, "src"), rest)));
+                        // The package can have a folder with its name.
+                        return own.or_else(|miss| {
+                            if plain.starts_with('@') { Err(miss) } else { self.ending_with(index, plain) }
+                        });
                     }
                 }
                 // `@/order` and `~/order` are names for a folder of the project.

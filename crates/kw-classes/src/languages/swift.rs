@@ -49,8 +49,8 @@ fn seen(words: &[String], usual: Visibility) -> Visibility {
 /// Everything can name what has no reach.
 fn reach(words: &[String], usual: Visibility) -> Option<Reach> {
     match seen(words, usual) {
-        // Of other packages nothing else says that they are others.
-        Visibility::Internal if !has(words, "package") => Some(Reach::Target),
+        Visibility::Internal if has(words, "package") => Some(Reach::Package),
+        Visibility::Internal => Some(Reach::Target),
         Visibility::Private => Some(Reach::File),
         _ => None,
     }
