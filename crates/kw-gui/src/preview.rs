@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BoxShadow, ClipboardItem, Div, ElementId, Entity, FontWeight, HighlightStyle, KeyDownEvent,
+    AnyElement, App, BoxShadow, ClipboardItem, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla, KeyDownEvent,
     ListOffset, Overflow, Pixels, SharedString, StyleRefinement, WeakEntity, Window, canvas, div, img, px, relative,
 };
 use gpui_base::{TextView, TextViewStyle};
@@ -71,15 +71,23 @@ struct Parts {
     tell: Box<Tell>,
     /// Of the last frame.
     look: Mutex<(WeakEntity<Pictures>, SharedString)>,
+    /// What somebody looks for. The library marks nothing in these parts.
+    words: Mutex<String>,
 }
 
 impl Parts {
+    /// Does a part have the words that somebody looks for?
+    fn has_words(&self, text: &str) -> bool {
+        let words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
+        !words.is_empty() && !seek(text, &words, 1).0.is_empty()
+    }
+
     /// A piece of HTML in such a part, which looks like the rest.
     fn dressed(self: &Arc<Self>, view: TextView, cx: &App) -> TextView {
         let (pictures, mono) = self.look.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = self.clone();
         view.style(style(mono, cx))
-            .image_source(move |address| pictures::source(pictures.clone(), address))
+            .image_source(move |address| pictures::named(pictures.clone(), address))
             .on_link_click(move |address, _, _, cx| (own.tell)(ReaderSignal::Follow(address.clone()), cx))
             .link_tooltip(|address, window, cx| Tooltip::new(shown(address)).build(window, cx))
     }
@@ -128,8 +136,14 @@ fn draw_fold(head: &FoldHead, parts: &Arc<Parts>, cx: &App) -> impl IntoElement 
     row.cursor_pointer()
         .hover(|row| row.bg(palette.hover))
         .on_click(move |_, _, cx| (own.tell)(ReaderSignal::Turn(index), cx))
+        .when(parts.has_words(&head.text), |row| row.bg(marked(cx)))
         .child(div().flex_none().pt(dp(5.0)).child(arrow(head.is_open, dp(12.0), palette.dim)))
         .child(div().flex_1().min_w_0().child(title))
+}
+
+/// Behind words that somebody looks for.
+fn marked(cx: &App) -> Hsla {
+    cx.theme().selection.opacity(0.45)
 }
 
 /// The picture of a diagram, or its source and why there is none.
@@ -178,6 +192,7 @@ fn draw_table(id: &ElementId, table: &Table, parts: &Arc<Parts>, cx: &App) -> im
         own.when(cell.is_head, |own| own.bg(palette.panel).font_weight(FontWeight::SEMIBOLD))
             .col_start(edge(cell.column))
             .col_end(edge(cell.column + cell.columns))
+            .when(parts.has_words(&cell.text), |own| own.bg(marked(cx)))
             .row_start(line(row))
             .row_end(line(row + cell.rows))
             .child(text)
@@ -217,8 +232,9 @@ fn extensions(parts: &Arc<Parts>) -> MarkdownExtensions {
     let extensions = extensions.block_parser(move |node, cx| {
         let markdown_ast::Node::Code(code) = node else { return None };
         is_diagram(code.lang.as_deref()).then(|| {
+            // What it was written as is nothing that a reader sees, or finds.
             MarkdownNode::new("diagram", SharedString::from(code.value.clone()))
-                .text(code.value.clone())
+                .text("")
                 .markdown(cx.node_source(node).unwrap_or_default().to_owned())
         })
     });
@@ -286,6 +302,8 @@ struct Seeking {
     /// The text they were looked for in.
     text: Option<RenderedText>,
     places: Vec<Range<usize>>,
+    /// There are more.
+    is_cut: bool,
     chosen: usize,
 }
 
@@ -314,7 +332,7 @@ impl Preview {
     /// `tell` hears what the reader does.
     pub fn new(checked: Checked, tell: impl Fn(ReaderSignal, &mut App) + Send + Sync + 'static, cx: &mut App) -> Self {
         let look = Mutex::new((WeakEntity::new_invalid(), SharedString::default()));
-        let parts = Arc::new(Parts { tell: Box::new(tell), look });
+        let parts = Arc::new(Parts { tell: Box::new(tell), look, words: Mutex::default() });
         Self {
             state: cx.new(|cx| TextViewState::markdown(&checked.shown.text, cx)),
             shown: checked.shown,
@@ -361,6 +379,9 @@ impl Preview {
         if old == *text {
             return;
         }
+        let pictures = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
+        // Without them none were shown yet.
+        let _ = pictures.update(cx, |pictures, _| pictures.begin_anew());
         self.state.update(cx, |state, cx| {
             if self.kept.get().is_none() {
                 self.kept.set(Some(state.list_state().logical_scroll_top()));
@@ -414,12 +435,17 @@ impl Preview {
             return;
         }
         self.seeking = Seeking { words: words.to_owned(), ..Seeking::default() };
+        words.clone_into(&mut self.parts.words.lock().unwrap_or_else(PoisonError::into_inner));
+        if words.is_empty() {
+            return self.mark(cx);
+        }
         self.look_again(cx);
         self.reveal(cx);
     }
 
     /// Goes to the next place with the words, or the one before, and round at the ends.
     pub fn step(&mut self, is_next: bool, cx: &mut App) {
+        self.look_at_new_text(cx);
         let count = self.seeking.places.len();
         if count == 0 {
             return;
@@ -434,18 +460,32 @@ impl Preview {
         (self.seeking.chosen, self.seeking.places.len())
     }
 
+    /// Are there more places than are marked?
+    pub fn is_cut(&self) -> bool {
+        self.seeking.is_cut
+    }
+
+    /// The places are those of an old text for a moment.
+    fn look_at_new_text(&mut self, cx: &mut App) {
+        let state = self.state.read(cx);
+        let is_old = self.seeking.text.as_ref().is_some_and(|text| *text != state.rendered_text());
+        if is_old && !state.is_parsing() {
+            self.look_again(cx);
+        }
+    }
+
     /// Finds the words in the text as it is now. The reader stays where they are.
     fn look_again(&mut self, cx: &mut App) {
         let text = self.state.read(cx).rendered_text();
-        self.seeking.places = seek(text.as_str(), &self.seeking.words, MOST_FOUND).0;
+        (self.seeking.places, self.seeking.is_cut) = seek(text.as_str(), &self.seeking.words, MOST_FOUND);
         self.seeking.chosen = self.seeking.chosen.min(self.seeking.places.len().saturating_sub(1));
         self.seeking.text = Some(text);
         self.mark(cx);
     }
 
     fn mark(&self, cx: &mut App) {
-        let (theme, chosen) = (cx.theme(), self.seeking.chosen);
-        let (usual, own) = (theme.selection.opacity(0.45), theme.selection);
+        let chosen = self.seeking.chosen;
+        let (usual, own) = (marked(cx), cx.theme().selection);
         let marks = self.seeking.places.iter().enumerate();
         let marks = marks.map(|(at, place)| RangeHighlight::new(place.clone(), if at == chosen { own } else { usual }));
         let marks: Vec<_> = marks.collect();
@@ -565,12 +605,7 @@ impl Preview {
         cx: &mut App,
     ) -> AnyElement {
         self.reach_goal(window, cx);
-        let is_old = |state: &TextViewState| {
-            !state.is_parsing() && self.seeking.text.as_ref().is_some_and(|text| *text != state.rendered_text())
-        };
-        if !self.seeking.words.is_empty() && is_old(self.state.read(cx)) {
-            self.look_again(cx);
-        }
+        self.look_at_new_text(cx);
         let palette = Palette::get(cx);
         let web = if has_web { Wanted::All } else { Wanted::These(self.wanted.clone()) };
         let scope = Scope { folder: folder.to_path_buf(), root: root.to_path_buf(), web };

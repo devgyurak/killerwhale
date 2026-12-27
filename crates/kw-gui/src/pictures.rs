@@ -3,6 +3,7 @@
 //! They are read here and not by gpui, which loads what a drawing names, keeps every frame of an animation, and has no
 //! limit for the size of one in the text itself.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Cursor, Read as _};
@@ -32,12 +33,13 @@ const MOST_KEPT: u64 = 64_000_000;
 const WIDEST: u32 = 3000;
 /// Graphics cards take no more than twice of this.
 const HIGHEST: u32 = 8192;
-/// For all files of a text that turn out to be no picture. A text could name many drawings that need too much.
+/// For all files of a text that turn out to be no picture, and for all of its diagrams, until the text changes. It could
+/// name many that need too much.
 const MOST_WASTED: Duration = Duration::from_secs(20);
 /// Requests at the same time.
 const MOST_FETCHING: usize = 4;
-/// Diagrams without a picture that are remembered.
-const MOST_REASONS: usize = 100;
+/// Why a diagram was not tried.
+const NO_TIME: &str = "others in this text needed too much time";
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -51,12 +53,14 @@ struct Stamp {
 
 #[derive(Default)]
 struct Picture {
-    /// The last frame that wanted it.
-    wanted: u64,
+    /// The last frame that wanted it, or why there is none.
+    wanted: Cell<u64>,
     /// Nobody has read it yet.
     is_new: bool,
     stamp: Option<Stamp>,
     image: Option<Arc<RenderImage>>,
+    /// Why a diagram has no picture.
+    why: Option<SharedString>,
 }
 
 /// Where a text is, and what may be shown in it.
@@ -88,8 +92,6 @@ pub struct Pictures {
     fetching: usize,
     frame: u64,
     wasted: Duration,
-    /// Why a diagram has no picture.
-    reasons: HashMap<SharedUri, SharedString>,
     views: HashSet<EntityId>,
     is_waiting: bool,
     reading: Option<Task<()>>,
@@ -115,7 +117,6 @@ impl Pictures {
             fetching: 0,
             frame: 0,
             wasted: Duration::ZERO,
-            reasons: HashMap::new(),
             views: HashSet::new(),
             is_waiting: true,
             reading: None,
@@ -160,7 +161,7 @@ impl Pictures {
                                     let pixels = draw_diagram(&source, is_dark, &painter)?;
                                     dense(pixels).ok_or_else(|| "it has no picture".to_owned())
                                 }
-                                None => Err("others in this text needed too much time".to_owned()),
+                                None => Err(NO_TIME.to_owned()),
                             };
                             let drawn =
                                 on_deep_stack(draw).await.unwrap_or_else(|| Err("it has no picture".to_owned()));
@@ -181,15 +182,16 @@ impl Pictures {
                 let Ok(work) = work else { return };
                 let start = Instant::now();
                 let Some((stamp, image, why)) = work.await else { continue };
-                let wasted = if image.is_none() { start.elapsed() } else { Duration::ZERO };
+                let wasted = match image {
+                    None => start.elapsed(),
+                    // Many slow ones would keep the computer busy, too, but some are drawn again when they come back.
+                    Some(_) if diagram_in(&address).is_some() => start.elapsed() / 4,
+                    Some(_) => Duration::ZERO,
+                };
                 let keep = |pictures: &mut Self, cx: &mut Context<Self>| {
                     pictures.wasted += wasted;
-                    if let Some(why) = why {
-                        if pictures.reasons.len() >= MOST_REASONS {
-                            // Those of texts from before somebody went on writing.
-                            pictures.reasons.clear();
-                        }
-                        pictures.reasons.insert(address.clone(), why);
+                    if let Some(picture) = pictures.items.get_mut(&address) {
+                        picture.why = why;
                     }
                     pictures.keep(&address, stamp, image, cx);
                 };
@@ -220,6 +222,19 @@ impl Pictures {
             self.items.remove(address);
         });
         self.scope = scope;
+    }
+
+    /// The text is another one. It gets all of its time, and what only the old one had is not read any more.
+    pub fn begin_anew(&mut self) {
+        self.wasted = Duration::ZERO;
+        for address in self.fresh.drain(..) {
+            self.items.remove(&address);
+        }
+        let frame = self.frame;
+        self.items.retain(|_, picture| {
+            let is_seen = picture.wanted.get() == frame;
+            picture.why.as_ref().is_none_or(|why| is_seen && why != NO_TIME)
+        });
     }
 
     /// Fetches some at the same time, each only once.
@@ -253,11 +268,14 @@ impl Pictures {
         }
     }
 
-    /// New ones first, then what is looked at again, with the stamp it had.
+    /// New ones first, and of these what somebody sees. Then what is looked at again, with the stamp it had.
     #[allow(clippy::option_option, reason = "nobody has looked, or there was no file")]
     fn next(&mut self) -> Option<(SharedUri, Option<Option<Stamp>>)> {
         loop {
-            let address = self.fresh.pop_front().or_else(|| self.again.pop_front())?;
+            let is_seen =
+                |address: &SharedUri| self.items.get(address).is_some_and(|own| own.wanted.get() == self.frame);
+            let first = self.fresh.iter().position(is_seen).unwrap_or(0);
+            let address = self.fresh.remove(first).or_else(|| self.again.pop_front())?;
             if let Some(picture) = self.items.get(&address) {
                 let stamp = (!picture.is_new).then(|| picture.stamp.clone());
                 return Some((address, stamp));
@@ -268,8 +286,10 @@ impl Pictures {
     /// Whatever the last frame wanted may have changed. The others are looked at when somebody sees them again.
     fn look_again(&mut self) {
         let frame = self.frame;
-        self.items.retain(|_, picture| picture.wanted == frame || picture.image.is_some());
-        let seen = self.items.iter().filter(|(address, picture)| picture.wanted == frame && !self.is_far(address));
+        self.items
+            .retain(|_, picture| picture.wanted.get() == frame || picture.image.is_some() || picture.why.is_some());
+        let seen =
+            self.items.iter().filter(|(address, picture)| picture.wanted.get() == frame && !self.is_far(address));
         self.again = seen.map(|(address, _)| address.clone()).collect();
     }
 
@@ -286,7 +306,11 @@ impl Pictures {
         }
         let new = image.as_deref().map_or(0, pixels);
         let kept = self.items.iter().filter_map(|(address, picture)| {
-            Some(Kept { address: address.clone(), wanted: picture.wanted, pixels: pixels(picture.image.as_deref()?) })
+            Some(Kept {
+                address: address.clone(),
+                wanted: picture.wanted.get(),
+                pixels: pixels(picture.image.as_deref()?),
+            })
         });
         let room = make_room(kept.collect(), new, self.frame);
         let image = image.filter(|_| room.is_some());
@@ -308,7 +332,10 @@ impl Pictures {
 impl Pictures {
     /// Why there is no picture of this diagram.
     pub fn reason(&self, address: &SharedUri) -> Option<SharedString> {
-        self.reasons.get(address).cloned()
+        let picture = self.items.get(address)?;
+        let why = picture.why.clone()?;
+        picture.wanted.set(self.frame);
+        Some(why)
     }
 }
 
@@ -349,14 +376,15 @@ impl Pictures {
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         self.views.insert(window.current_view());
         if let Some(picture) = self.items.get_mut(address) {
-            picture.wanted = self.frame;
+            picture.wanted.set(self.frame);
             return match &picture.image {
                 Some(image) => Some(Ok(image.clone())),
                 None if picture.is_new => None,
                 None => missing(),
             };
         }
-        self.items.insert(address.clone(), Picture { wanted: self.frame, is_new: true, ..Picture::default() });
+        self.items
+            .insert(address.clone(), Picture { wanted: Cell::new(self.frame), is_new: true, ..Picture::default() });
         if self.is_far(address) {
             self.far.push_back(address.clone());
             self.fetch(cx);
@@ -397,6 +425,14 @@ pub fn diagram(source: &str, is_dark: bool) -> SharedUri {
 fn diagram_in(address: &str) -> Option<(&str, bool)> {
     let own = |at: usize| Some((address.strip_prefix(DIAGRAM[at])?, at == 1));
     own(0).or_else(|| own(1))
+}
+
+/// What a text calls a picture. A diagram has an address only here, and nobody can write it.
+pub fn named(pictures: WeakEntity<Pictures>, address: &SharedUri) -> ImageSource {
+    if diagram_in(address).is_some() {
+        return ImageSource::Custom(Arc::new(|_, _| missing()));
+    }
+    source(pictures, address)
 }
 
 /// An address as something that can be drawn. gpui itself would ask the disk or the web for it.

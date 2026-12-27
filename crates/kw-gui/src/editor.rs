@@ -968,6 +968,7 @@ impl FileView {
                             let _ = view.update(cx, |view, cx| view.hear_reader(signal, cx));
                         };
                         self.preview = Some(Preview::new(checked, tell, cx));
+                        self.find_again(cx);
                     }
                 }
             }
@@ -1100,6 +1101,10 @@ impl FileView {
         if (self.is_outdated || is_for_others || !is_ready) && self.checking.is_none() {
             self.refresh_preview(cx);
         }
+        if self.obstacle.is_some() {
+            // There is nothing to look in, and nobody sees where they type.
+            self.stop_finding(window, cx);
+        }
         if let Some(obstacle) = &self.obstacle {
             return Self::remark("There is no preview of this file", obstacle.clone(), cx);
         }
@@ -1115,6 +1120,9 @@ impl FileView {
             if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "f" {
                 cx.stop_propagation();
                 view.find_in_preview(window, cx);
+            } else if event.keystroke.key == "escape" && view.has_finding() {
+                cx.stop_propagation();
+                view.stop_finding(window, cx);
             }
         }));
         div().size_full().flex().child(text).children(self.contents(cx)).into_any_element()

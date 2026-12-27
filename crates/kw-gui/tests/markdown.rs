@@ -8,12 +8,13 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui::{Entity, MouseButton};
+use gpui::{Context, Entity, MouseButton, Window};
 use kw_app::api::{FileAnswer, FileAsk, FileState, Reply, Request, Seen};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use kw_gui::drawings::Painter;
 use kw_gui::editor::{FileView, Goal, Reading};
+use kw_gui::shell::Shell;
 use kw_gui::theme::{Palette, paint as paint_window};
 use kw_gui::web::Web;
 use rstest::rstest;
@@ -53,6 +54,10 @@ fn answer(root: &Path, ask: &FileAsk) -> Option<FileAnswer> {
         FileAsk::Save { path, text, .. } => {
             std::fs::write(root.join(path), text).unwrap();
             Some(FileAnswer::Saved { stamp: number(text), mark: number(text) })
+        }
+        FileAsk::Move { from, to } => {
+            std::fs::rename(root.join(from), root.join(to)).unwrap();
+            Some(FileAnswer::Done)
         }
         _ => None,
     }
@@ -652,6 +657,66 @@ fn given_words_that_were_found_when_pressing_escape_then_nothing_is_marked_and_t
     assert_eq!((again, found(&shop, &view)), ((0, 0), (0, 2)));
 }
 
+#[test]
+fn given_search_beside_the_source_when_pressing_escape_then_the_next_keys_are_not_typed_into_the_file() {
+    // Given
+    let mut shop = Shop::new(&[("README.md", &long("# Shop"))]);
+    let view = shop.open("README.md", None);
+    shop.read_as(&view, Reading::Both);
+    shop.desk.click(MouseButton::Left, 900.0, 300.0);
+    shop.desk.press("cmd-f", "ctrl-f");
+    shop.desk.write("part 5");
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-find-beside");
+    let during = found(&shop, &view);
+
+    // When
+    shop.desk.press("escape", "escape");
+    shop.desk.write("x");
+    shop.desk.settle();
+
+    // Then
+    let is_typed = view.read_with(&shop.desk.cx, |view, _| view.is_dirty());
+    assert_eq!((during, found(&shop, &view), is_typed), ((0, 22), (0, 0), false));
+}
+
+#[test]
+fn given_words_that_were_found_when_the_file_gets_another_name_then_they_are_still_found() {
+    // Given
+    let (mut shop, view) = looking_for("part 5");
+
+    // When
+    let (shell, window) = (shop.desk.shell(), shop.desk.window.into());
+    let rename = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+        shell.rename_file("README.md".into(), "ABOUT.md".into(), window, cx);
+    };
+    shop.desk
+        .cx
+        .update_window(window, |_, window, cx| shell.update(cx, |shell, cx| rename(shell, window, cx)))
+        .unwrap();
+    shop.desk.settle();
+    shop.wait_until_seen(&view, "Text of part 5");
+
+    // Then
+    assert_eq!(found(&shop, &view), (0, 22));
+}
+
+#[test]
+fn given_words_in_a_table_of_html_and_in_a_diagram_when_looking_for_them_then_only_what_is_seen_counts() {
+    // Given
+    let text = "# Way\n\n<table><tr><td>parcel</td><td>other</td></tr></table>\n\n```mermaid\nflowchart LR\n  parcel --> b\n```\n";
+    let mut shop = Shop::new(&[("README.md", text)]);
+    let view = shop.open("README.md", None);
+
+    // When
+    shop.desk.press("cmd-f", "ctrl-f");
+    shop.desk.write("parcel");
+    shop.desk.settle();
+    shot(&mut shop.desk.cx, shop.desk.window.into(), "markdown-find-table");
+
+    // Then
+    assert_eq!(found(&shop, &view), (0, 1));
+}
+
 /// The bar above the text.
 const CONTENTS: (f32, f32) = (1130.0, 82.0);
 /// The row of a part beside it, after that of the title.
@@ -695,6 +760,28 @@ fn given_diagram_with_a_mistake_when_an_agent_repairs_it_then_it_is_drawn() {
     // Then
     shop.wait_for_color(GREEN, LIGHT);
     shot(&mut shop.desk.cx, window, "markdown-diagram");
+}
+
+/// Without the program that draws, each of them fails at once.
+#[test]
+fn given_text_with_many_diagrams_that_cannot_be_drawn_when_opening_it_then_each_of_them_says_why() {
+    // Given
+    let block = |at: usize| format!("```mermaid\nflowchart LR\n  a{at} --> b\n```\n\n");
+    let mut shop = Shop::new(&[("README.md", &(0..130).map(block).collect::<String>())]);
+    shop.desk.cx.update(|cx| cx.set_global(Painter("/nowhere/killerwhale".into())));
+
+    // When
+    let view = shop.open("README.md", None);
+
+    // Then
+    let window = shop.desk.window.into();
+    let source = |at: usize| format!("flowchart LR\n  a{at} --> b");
+    wait_for(&mut shop.desk.cx, "all reasons", |cx| {
+        shot(cx, window, "markdown-many-diagrams");
+        view.read_with(cx, |view, cx| {
+            view.preview().is_some_and(|preview| (0..130).all(|at| preview.diagram_trouble(&source(at), cx).is_some()))
+        })
+    });
 }
 
 #[test]

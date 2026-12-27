@@ -90,7 +90,8 @@ pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<Rg
 
 /// The pixels of a diagram that is written as text, or why there are none.
 pub fn draw_diagram(source: &str, is_dark: bool, painter: &Path) -> Result<RgbaImage, String> {
-    if source.len() > LONGEST_DIAGRAM {
+    // Counted as Orca does it.
+    if source.encode_utf16().nth(LONGEST_DIAGRAM).is_some() {
         return Err(format!("it is longer than {LONGEST_DIAGRAM} letters"));
     }
     let kind = DIAGRAMS[usize::from(is_dark)];

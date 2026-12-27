@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative, uniform_list,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
+    uniform_list,
 };
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -13,7 +14,7 @@ use kw_core::markdown::Heading;
 
 use crate::assets::{CLOSE, DOWN, UP};
 use crate::editor::FileView;
-use crate::preview::{MOST_FOUND, Preview};
+use crate::preview::Preview;
 use crate::terminal::{FINDING, Find, FindNewer, FindOlder};
 use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
@@ -24,12 +25,17 @@ const WIDTH: f32 = 220.0;
 /// The bar that looks for words.
 pub(crate) struct Finding {
     input: Entity<InputState>,
+    /// Who had the keyboard before.
+    before: Option<FocusHandle>,
     _events: Subscription,
 }
 
 impl FileView {
     /// Opens the bar that looks for words in the preview, or goes back to it.
     pub(crate) fn find_in_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview().is_none() {
+            return;
+        }
         let input = match &self.finding {
             Some(finding) => finding.input.clone(),
             None => {
@@ -42,7 +48,7 @@ impl FileView {
                     InputEvent::PressEnter { shift, .. } => view.in_preview(|preview, cx| preview.step(!shift, cx), cx),
                     InputEvent::Focus | InputEvent::Blur => {}
                 });
-                self.finding = Some(Finding { input: input.clone(), _events: events });
+                self.finding = Some(Finding { input: input.clone(), before: window.focused(cx), _events: events });
                 input
             }
         };
@@ -63,20 +69,35 @@ impl FileView {
     }
 
     pub(crate) fn stop_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finding.take().is_some() {
+        if let Some(finding) = self.finding.take() {
             self.in_preview(|preview, cx| preview.seek("", cx), cx);
-            window.focus(&self.focus_handle(cx), cx);
+            window.focus(&finding.before.unwrap_or_else(|| self.focus_handle(cx)), cx);
         }
+    }
+
+    /// The preview is a new one, which knows nothing of the words yet.
+    pub(crate) fn find_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(finding) = &mut self.finding {
+            // It may have been the old preview.
+            finding.before = None;
+            let words = finding.input.read(cx).value();
+            self.in_preview(|preview, cx| preview.seek(&words, cx), cx);
+        }
+    }
+
+    pub(crate) fn has_finding(&self) -> bool {
+        self.finding.is_some()
     }
 
     pub(crate) fn finding_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let finding = self.finding.as_ref()?;
         let palette = Palette::get(cx);
         let (chosen, count) = self.preview().map(Preview::found).unwrap_or_default();
+        let is_cut = self.preview().is_some_and(Preview::is_cut);
         let count = match count {
             _ if finding.input.read(cx).value().is_empty() => String::new(),
             0 => "None".to_owned(),
-            MOST_FOUND.. => "Too many".to_owned(),
+            _ if is_cut => "Too many".to_owned(),
             count => format!("{} of {count}", chosen + 1),
         };
         let step = |is_next| {

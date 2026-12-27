@@ -128,12 +128,13 @@ fn given_diagram_when_the_window_is_dark_then_it_has_other_colors() {
 }
 
 #[rstest]
-#[case::not_a_diagram("this is no diagram".to_owned(), None)]
-#[case::nothing(String::new(), None)]
-#[case::endless(format!("flowchart LR\n{}", "  A --> B\n".repeat(20_000)), Some("it is longer than 100000 letters"))]
+#[case::not_a_diagram("this is no diagram".to_owned(), "unexpected token 'this is no diagram' at 1:1; expected unknown or missing Mermaid diagram header")]
+#[case::nothing(String::new(), "unexpected token '<empty>' at 1:1; expected unknown or missing Mermaid diagram header")]
+#[case::endless(format!("flowchart LR\n{}", "  A --> B\n".repeat(20_000)), "it is longer than 100000 letters")]
+#[case::too_much(format!("flowchart LR\n{}", (0..6_000).map(|at| format!("a{at}-->a{}\n", at + 1)).collect::<String>()), "it needs too much time or memory")]
 fn given_text_that_is_no_diagram_when_drawing_it_then_there_is_a_reason(
     #[case] source: String,
-    #[case] expected: Option<&str>,
+    #[case] expected: &str,
 ) {
     // Given
     let text = source;
@@ -142,8 +143,20 @@ fn given_text_that_is_no_diagram_when_drawing_it_then_there_is_a_reason(
     let why = diagram(&text, false).unwrap_err();
 
     // Then
-    assert!(!why.is_empty() && !why.contains('\n') && why.chars().count() <= 200, "{why}");
-    assert!(expected.is_none_or(|expected| expected == why), "{why}");
+    assert_eq!(why, expected);
+}
+
+/// Each takes three bytes, and Orca counts letters.
+#[test]
+fn given_long_diagram_in_korean_when_drawing_it_then_its_letters_count_and_not_its_bytes() {
+    // Given
+    let source = format!("flowchart LR\n  A --> B\n%% {}", "\u{ac00}".repeat(50_000));
+
+    // When
+    let image = diagram(&source, false);
+
+    // Then
+    assert!(image.is_ok(), "{:?}", image.err());
 }
 
 /// Copies of copies in markers, one after the other. A few hundred bytes for gigabytes.
