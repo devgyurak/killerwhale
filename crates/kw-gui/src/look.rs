@@ -51,11 +51,14 @@ impl LookForm {
         [true, false].into_iter().any(|is_theme| self.input(is_theme).focus_handle(cx).is_focused(window))
     }
 
-    /// Those that fit what is typed.
+    /// Those that fit what is typed. Enter takes the first, so the one that is called exactly like this comes before others,
+    /// and then those that begin so.
     fn found(&self, cx: &App) -> impl Iterator<Item = &String> {
         let wanted = self.theme.input.read(cx).value().trim().to_lowercase();
-        let all = self.themes.as_deref().unwrap_or_default();
-        all.iter().filter(move |name| !wanted.is_empty() && name.to_lowercase().contains(&wanted))
+        let all = self.themes.iter().flatten().map(|name| (name.to_lowercase(), name));
+        let mut found: Vec<_> = all.filter(|(own, _)| !wanted.is_empty() && own.contains(&wanted)).collect();
+        found.sort_by_key(|(own, _)| (*own != wanted, !own.starts_with(&wanted)));
+        found.into_iter().map(|(_, name)| name)
     }
 }
 
@@ -64,6 +67,11 @@ const PLAIN: &str = "as in ghostty";
 
 fn is_plain(typed: &str) -> bool {
     typed.trim().eq_ignore_ascii_case(PLAIN)
+}
+
+/// Could it become that?
+fn is_begun(typed: &str) -> bool {
+    PLAIN.starts_with(&typed.trim().to_lowercase())
 }
 
 /// The next of several in this direction. Before the first one is none of them, which is as in Ghostty. An own one that is
@@ -239,8 +247,7 @@ impl Shell {
                 .children(is_chosen.then(|| icon(CHECK, dp(16.0), ink)))
         });
         let typed = form.color.input.read(cx).value();
-        let is_begun = PLAIN.starts_with(&typed.trim().to_lowercase());
-        let is_wrong = !is_begun && Color::read(&typed).is_none();
+        let is_wrong = !is_begun(&typed) && Color::read(&typed).is_none();
         let remark = is_wrong.then(|| {
             div().text_size(theme::SMALL).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
         });
@@ -367,7 +374,7 @@ impl Shell {
             Some(0) => Some("Themes come with Ghostty, and none were found on this computer.".to_owned()),
             Some(1) if wanted.is_empty() => Some("One theme of Ghostty is there.".to_owned()),
             Some(count) if wanted.is_empty() => Some(format!("{count} themes of Ghostty are there.")),
-            Some(_) if chips.is_empty() => Some("No theme is called like this.".to_owned()),
+            Some(_) if chips.is_empty() && !is_begun(wanted) => Some("No theme is called like this.".to_owned()),
             None => Some("Looking for the themes of Ghostty\u{2026}".to_owned()),
             _ => None,
         };

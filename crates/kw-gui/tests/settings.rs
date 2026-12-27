@@ -14,6 +14,7 @@ use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, TerminalLook};
+use kw_gui::ghostty::Places;
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::{ReviewChanges, ShowKeys, ShowSettings};
 use rstest::rstest;
@@ -86,6 +87,9 @@ fn given_search_for_a_setting_when_using_only_the_keyboard_then_it_changes(
 
 #[rstest]
 #[case::nothing_looked_for("", &["enter", "right", "left"])]
+#[case::only_a_space(" ", &["enter"])]
+#[case::up_from_nothing("", &["up", "enter"])]
+#[case::first_agent_that_counts_already("start_with", &["down", "up", "left"])]
 #[case::no_color("terminal.background", &["enter", "enter"])]
 #[case::no_theme("terminal.theme", &["enter", "enter"])]
 fn given_chosen_look_when_pressing_enter_without_a_choice_then_it_stays(
@@ -103,6 +107,35 @@ fn given_chosen_look_when_pressing_enter_without_a_choice_then_it_stays(
 
     // Then
     assert_eq!((settings(&desk), is_open(&desk)), (before, true));
+}
+
+#[rstest]
+#[case::whole_name("material", "Material")]
+#[case::beginning("mat", "Material")]
+#[case::anywhere("ruv", "Gruvbox Material")]
+fn given_themes_with_similar_names_when_pressing_enter_then_the_one_that_fits_best_is_taken(
+    #[case] typed: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    let write = |name: &str| std::fs::write(themes.path().join(name), "background = 102030\n").unwrap();
+    ["Gruvbox Material", "Material", "Material Dark"].iter().for_each(|name| write(name));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.theme");
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write(typed);
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.theme.as_deref(), Some(expected));
 }
 
 #[test]
@@ -339,6 +372,20 @@ fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no
 }
 
 #[test]
+fn given_chosen_command_that_is_not_found_any_more_when_going_down_then_the_first_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // When
+    keys(&mut desk, &["down", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_down = []|split_right = []");
+}
+
+#[test]
 fn given_screen_when_using_the_mouse_then_a_part_and_its_switches_can_be_reached() {
     // Given
     let mut desk = with_screen(chosen(Settings::default(), busy()));
@@ -490,4 +537,22 @@ fn given_kind_that_is_off_when_it_happens_then_it_is_not_sent_and_with_the_other
 
     // Then
     assert_eq!(heard.map(|heard| heard.borrow().len()), [0, 1]);
+}
+
+#[test]
+fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_it_is_not_sent() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(only("done", false), before));
+    let heard = listen(&mut desk);
+    desk.learns(chosen(only("done", false), later));
+
+    // When
+    desk.chooses(|settings| settings.notifications = only("none", false).notifications);
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(heard.borrow().len(), 0);
 }

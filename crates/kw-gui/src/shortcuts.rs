@@ -211,7 +211,7 @@ fn found(text: &str, keys: &Keys) -> Vec<&'static Command> {
         let all = format!("{} {} {} {own}", command.name, command.id, command.place.name()).to_lowercase();
         words.iter().all(|word| all.contains(word))
     };
-    let mut found: Vec<_> = all().filter(is_found).collect();
+    let mut found: Vec<_> = all().filter(|command| command.is_here()).filter(is_found).collect();
     in_order(&mut found);
     found
 }

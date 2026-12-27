@@ -244,7 +244,7 @@ impl SettingsForm {
 
     /// On the screen as it opens nothing is chosen, so that Enter changes nothing by accident.
     fn has_choice(&self, cx: &App) -> bool {
-        self.is_on_row || !self.query.input.read(cx).value().is_empty()
+        self.is_on_row || !self.query.input.read(cx).value().trim().is_empty()
     }
 
     fn go_to(&mut self, at: usize) {
@@ -346,9 +346,12 @@ impl Shell {
 
     pub(crate) fn step_settings(&mut self, step: isize, cx: &mut Context<Self>) {
         let count = self.setting_rows(cx).len();
-        let has_choice = self.settings_form().is_some_and(|form| form.has_choice(cx));
-        if let Some(form) = self.settings_form_mut() {
-            if has_choice || step < 0 { form.step(step, count) } else { form.go_to(0) }
+        let has_choice = self.chosen_setting(cx).is_some();
+        match self.settings_form_mut() {
+            Some(form) if has_choice => form.step(step, count),
+            Some(form) if step > 0 => form.go_to(0),
+            // Above the first one is nothing.
+            _ => return,
         }
         self.reveal_setting(cx);
         cx.notify();
@@ -470,12 +473,16 @@ impl Shell {
             Control::Switch(_, set) => self.set(|settings| set(settings, step > 0), cx),
             Control::Choice(names, now, set) => {
                 let next = now(settings).map_or(0, |now| beside(now, step, names.len()));
-                self.set(|settings| set(settings, next), cx);
+                if now(settings) != Some(next) {
+                    self.set(|settings| set(settings, next), cx);
+                }
             }
             Control::FirstAgent => {
                 let (choices, now) = form.first(settings);
-                let next = choices.get(beside(now, step, choices.len())).copied();
-                self.set(|settings| settings.starts_with = next, cx);
+                let at = beside(now, step, choices.len());
+                if at != now {
+                    self.set(|settings| settings.starts_with = choices.get(at).copied(), cx);
+                }
             }
             Control::TextSize => self.set(|settings| settings.text = Some(settings.next_text_size(step > 0)), cx),
             Control::Letters => self.enlarge(if step > 0 { 1 } else { -1 }, cx),

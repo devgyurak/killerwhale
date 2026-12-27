@@ -117,7 +117,8 @@ impl Store {
         let Some(before) = self.told.waiting.replace(now.clone()) else { return };
         let is_new = |(tag, news): &(String, News)| before.get(tag).is_none_or(|old| old.since != news.since);
         for (tag, news) in now.into_iter().filter(is_new) {
-            if is_watched {
+            // One that is turned on in the meantime counts only for what comes then.
+            if is_watched || !self.settings.notifications.has(news.kind) {
                 continue;
             }
             cx.spawn(async move |store, cx| {
