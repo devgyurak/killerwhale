@@ -157,7 +157,7 @@ fn line(kept: &Kept) -> String {
 }
 
 fn listed(shelf: &Shelf) -> String {
-    let closed = (shelf.closed > 0).then(|| format!("{} more do not open with this password", shelf.closed));
+    let closed = (shelf.closed > 0).then(|| format!("{} more were not opened with this password", shelf.closed));
     shelf.kept.iter().map(line).chain(closed).collect::<Vec<_>>().join("\n")
 }
 
@@ -230,8 +230,7 @@ impl App {
             && match self.ask(&ask) {
                 Ok(_) => false,
                 Err(error) if is_kind(error.as_ref(), FailureKind::NotFound) => true,
-                // Said once more, with the reason, when it is backed up.
-                Err(_) => false,
+                Err(error) => return Err(error),
             };
         if is_new || is_first {
             eprintln!("Nobody can tell you this password again, and without it the backups cannot be opened.");

@@ -77,7 +77,17 @@ impl SettingsFile for TextFile {
         Ok(Some(text))
     }
 
-    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String> {
-        self.replace(before, new)
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
+        // A link was made by the user, who wants the file behind it to stay.
+        let is_link = self.path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+        match new {
+            None if !is_link => {
+                if self.read()?.as_deref() != before {
+                    return Err("somebody else has just changed it".into());
+                }
+                before.map_or(Ok(()), |_| std::fs::remove_file(&self.path).map_err(|e| e.to_string()))
+            }
+            new => self.replace(before, new.unwrap_or_default()),
+        }
     }
 }

@@ -706,8 +706,8 @@ pub trait SettingsFile: Send + Sync {
     fn path(&self) -> &Path;
     /// None when there is none.
     fn read(&self) -> Result<Option<String>, String>;
-    /// Replaces it in one step, unless it is no longer what it was before.
-    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String>;
+    /// Replaces it in one step, unless it is no longer what it was before. With None there is no file afterwards.
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String>;
 }
 
 /// Why a sealed file is not read.
@@ -715,6 +715,8 @@ pub trait SettingsFile: Send + Sync {
 pub enum Unsealed {
     /// With another password, or changed since. Nobody can tell which.
     Closed,
+    /// It would take too long to try the password on it.
+    Costly,
     Newer,
     Foreign,
 }

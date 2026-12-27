@@ -126,6 +126,11 @@ mod system {
 
     pub fn keep(which: &Which, account: &str, bytes: &[u8]) -> Result<(), String> {
         let keychain = keychain(which)?;
+        // In its place, so that there is always one.
+        let Err(why) = quietly(|| keychain.set_generic_password(SERVICE, account, bytes)) else { return Ok(()) };
+        if key(which, account).is_ok() {
+            return Err(why);
+        }
         // One of an older version may not be readable any more. A new entry takes its place.
         forget(which, account)?;
         quietly(|| keychain.add_generic_password(SERVICE, account, bytes)).map(drop)

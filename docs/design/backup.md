@@ -13,7 +13,7 @@ In short:
 - It also says that a branch in a shared repository is seen by everybody there, and may start their CI.
 - Restoring begins with a list: date, computer, and what would change here. Nothing changes before one of them is chosen.
 - What was in `settings.toml` before is kept, the last ten times, so restoring can be undone. <!-- sync: crates/kw-app/src/backup.rs::MOST_COPIES=10 -->
-- Agents can ask for none of it through `kw`: whoever restores settings can turn anything on. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
+- Agents can neither back up, list, restore, nor stop it through `kw`: whoever restores settings can turn anything on. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
 
 ## Backups by themselves
 
@@ -30,16 +30,16 @@ In short:
 - It has two files: `settings.sealed`, and a `README.md` that says what this is. Each backup is a commit.
 - The commit names neither the user nor the computer, and its message is always the same. It ends with `[skip ci]`. <!-- sync: crates/kw-git/src/backup.rs::MESSAGE -->
 - Commits are made in a repository in the data folder, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
-- Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
-- The newest 100 backups are listed. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
-- When the branch has something that is not from killerwhale, nothing is added.
-- A password or a name in an `https://` address is left out, because other programs could see it. git gets it from where the user keeps it. <!-- sync: crates/kw-core/src/backup.rs::address -->
+- Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. Then its password has to be the same, unless ours is meant to replace it. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
+- The newest 100 backups are listed, as far as they are not larger than 64 MB together. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
+- When the newest thing in the branch is not from killerwhale, nothing is added. What is below it can still be restored.
+- A password or a name in an `https://` address is left out, because other programs could see it. In the other kinds it is refused, except that `ssh://` keeps the name. git gets it from where the user keeps it. <!-- sync: crates/kw-core/src/backup.rs::address -->
 
 ## Encryption
 
 - AES-256-GCM with a new random nonce for each backup. The first line of the file says how it was made, and is authenticated with the rest. <!-- sync: crates/kw-vault/src/lib.rs::Header -->
 - The key comes from the password with Argon2id, 64 MiB and three passes, a random salt, and a fixed text of killerwhale. <!-- sync: crates/kw-vault/src/lib.rs::PASSES=3 -->
-- Whoever can write to the repository can also write these numbers, so there are limits to what is tried. <!-- sync: crates/kw-vault/src/lib.rs::MOST_PASSES=16 -->
+- Whoever can write to the repository can also write these numbers, so there are limits to each, and to the time for all backups together. <!-- sync: crates/kw-vault/src/lib.rs::MOST_PASSES=16 --> <!-- sync: crates/kw-app/src/backup.rs::MOST_WORK -->
 - A password that is easy to guess is refused, because everybody who can read the repository can try as often as they like. <!-- sync: crates/kw-vault/src/lib.rs::STRONG=3 -->
 - Date, computer, and system are encrypted, too, and the length is rounded up. <!-- sync: crates/kw-core/src/backup.rs::BLOCK=4096 -->
 - A wrong password and a changed file look the same. The window says that it can be either.
@@ -48,7 +48,8 @@ In short:
 ## Another password
 
 - It counts from the next backup on. Older ones in the branch can still be opened with the old one, and the dialog says so.
-- The list says how many backups the given password does not open.
+- The list says how many backups were not opened.
+- Letters with accents and Hangul count the same however a system writes them.
 
 ## Between systems
 

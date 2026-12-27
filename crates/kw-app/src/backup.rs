@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::backup::{Backup, BackupView, Kept, Key, Readers, Recipe, Secret, Shelf, address};
 use kw_core::project::Millis;
-use kw_core::settings::{Settings, differences};
+use kw_core::settings::{Settings, differences, edited};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Failure, FailureKind};
@@ -24,8 +24,9 @@ const TRIES: usize = 3;
 const SETTLES: Millis = 10_000;
 const RETRY: Millis = 60_000;
 const LONGEST_RETRY: Millis = 60 * RETRY;
-/// Each salt takes a while to try, and whoever can write to the repository can make up as many as they like.
-const MOST_RECIPES: usize = 4;
+/// A key takes a while to make, and whoever can write to the repository can make up as many salts as they like, and make each
+/// take long. This is enough for a hundred of ours, about ten seconds.
+const MOST_WORK: u64 = 100 * 64 * 1024 * 3;
 const CLOSED: &str = "the password does not open the backups there, or they were changed since";
 
 /// What the user has set up here.
@@ -113,9 +114,11 @@ fn mark(text: &str) -> u64 {
 impl From<PlaceError> for Failure {
     fn from(e: PlaceError) -> Self {
         let kind = match e {
-            PlaceError::Missing => FailureKind::NotFound,
             PlaceError::Foreign | PlaceError::Faster => FailureKind::Conflict,
-            PlaceError::Offline | PlaceError::Denied(_) | PlaceError::Failed(_) => FailureKind::Unavailable,
+            // Only a repository without backups is `NotFound`: there a first password is chosen.
+            PlaceError::Missing | PlaceError::Offline | PlaceError::Denied(_) | PlaceError::Failed(_) => {
+                FailureKind::Unavailable
+            }
         };
         Self::new(kind, e.to_string())
     }
@@ -127,7 +130,10 @@ fn unopened(why: Unsealed) -> Failure {
         Unsealed::Newer => {
             Failure::new(FailureKind::Conflict, "a newer killerwhale has made this backup; update first")
         }
-        Unsealed::Foreign => Failure::new(FailureKind::Conflict, "this is no backup of killerwhale"),
+        Unsealed::Foreign => PlaceError::Foreign.into(),
+        Unsealed::Costly => {
+            Failure::new(FailureKind::Conflict, "it would take too long to try the password on this backup")
+        }
     }
 }
 
@@ -200,10 +206,12 @@ impl Backups {
         let was_automatic = before.as_ref().is_some_and(|plan| plan.is_automatic);
         let is_automatic = ask.is_automatic.unwrap_or(was_automatic);
 
-        let mut versions = self.ports.place.fetch(&repository)?;
+        let versions = self.ports.place.fetch(&repository)?;
         let key = self.key_for(ask, versions.first())?;
         let old_key = if is_automatic { self.keep_key(&key)? } else { None };
-        let pushed = self.push(&repository, &key, &text, &mut versions);
+        let pushed = self.push(&repository, ask, key.clone(), &text, versions);
+        let pushed =
+            pushed.and_then(|used| if is_automatic && used != key { self.keep_key(&used).map(drop) } else { Ok(()) });
         if let Err(why) = pushed {
             if is_automatic {
                 self.take_key_back(old_key.filter(|_| was_automatic));
@@ -253,7 +261,11 @@ impl Backups {
         };
         match (&ask.password, newest) {
             (Some(password), None) => new(password),
-            (Some(password), Some(_)) if ask.replaces_password => new(password),
+            (Some(password), Some(newest)) if ask.replaces_password => {
+                // Nothing is added to what is not ours, or what this version does not know.
+                vault.recipe(&newest.sealed).map_err(unopened)?;
+                new(password)
+            }
             (Some(password), Some(newest)) => {
                 let recipe = vault.recipe(&newest.sealed).map_err(unopened)?;
                 let key = vault.key(password, &recipe).map_err(unavailable)?;
@@ -278,7 +290,15 @@ impl Backups {
         }
     }
 
-    fn push(&self, repository: &str, key: &Key, text: &str, versions: &mut Vec<SealedVersion>) -> Result<(), Failure> {
+    /// Returns the key that the newest backup has now.
+    fn push(
+        &self,
+        repository: &str,
+        ask: &BackUp,
+        mut key: Key,
+        text: &str,
+        mut versions: Vec<SealedVersion>,
+    ) -> Result<Key, Failure> {
         let vault = &self.ports.vault;
         let backup = Backup {
             made_at: self.ports.clock.now(),
@@ -288,14 +308,18 @@ impl Backups {
         };
         for _ in 0..TRIES {
             let newest = versions.first();
-            let known = newest.and_then(|newest| vault.open(key, &newest.sealed).ok());
+            let known = newest.and_then(|newest| vault.open(&key, &newest.sealed).ok());
             if known.and_then(|known| Backup::read(&known)).is_some_and(|known| known.settings == text) {
-                return Ok(());
+                return Ok(key);
             }
-            let sealed = vault.seal(key, &backup.to_text()).map_err(unavailable)?;
+            let sealed = vault.seal(&key, &backup.to_text()).map_err(unavailable)?;
             match self.ports.place.add(repository, newest.map(|newest| newest.id.as_str()), &sealed) {
-                Err(PlaceError::Faster) => *versions = self.ports.place.fetch(repository)?,
-                added => return Ok(added?),
+                Err(PlaceError::Faster) => {
+                    versions = self.ports.place.fetch(repository)?;
+                    // The other computer may have another password or another salt now.
+                    key = self.key_for(ask, versions.first())?;
+                }
+                added => return added.map(|()| key).map_err(Failure::from),
             }
         }
         Err(PlaceError::Faster.into())
@@ -317,7 +341,8 @@ impl Backups {
 
     /// Backs changed settings up when the user wants that. Returns whether there is something new to show.
     pub fn follow(&self, preferences: &Preferences) -> bool {
-        let Some(plan) = self.plan().filter(|plan| plan.is_automatic) else { return false };
+        let automatic = || self.plan().filter(|plan| plan.is_automatic);
+        let Some(plan) = automatic() else { return false };
         // Without a file, or with one that is broken right now, the last backup is better than another one.
         let Some(text) = preferences.text().ok().flatten().filter(|text| !text.trim().is_empty()) else { return false };
         let (now, text) = (self.ports.clock.now(), mark(&text));
@@ -336,7 +361,12 @@ impl Backups {
                 return false;
             }
         }
-        let Err(why) = self.back_up(&BackUp::default(), preferences) else { return true };
+        let _busy = lock(&self.busy);
+        // Turned off while something else went to the repository.
+        if automatic().is_none() {
+            return false;
+        }
+        let Err(why) = self.back_up_now(&BackUp::default(), preferences) else { return true };
         let mut inner = lock(&self.inner);
         let wait = RETRY.saturating_mul(1 << inner.failed.min(10)).min(LONGEST_RETRY);
         (inner.failed, inner.rests_until) = (inner.failed.saturating_add(1), now.saturating_add(wait));
@@ -345,28 +375,35 @@ impl Backups {
         is_new
     }
 
-    /// Each version with what the password makes of it.
-    fn opened(&self, repository: &str, password: &Secret) -> Result<Vec<Opened>, Failure> {
+    fn fetched(&self, repository: &str) -> Result<Vec<SealedVersion>, Failure> {
         let versions = self.ports.place.fetch(repository)?;
         if versions.is_empty() {
             return Err(Failure::new(FailureKind::NotFound, "this repository has no backups of killerwhale"));
         }
+        Ok(versions)
+    }
+
+    /// Each version with what the password makes of it.
+    fn opened(&self, versions: Vec<SealedVersion>, password: &Secret) -> Vec<Opened> {
         let vault = &self.ports.vault;
+        let work = |recipe: &Recipe| u64::from(recipe.memory_kib) * u64::from(recipe.passes);
+        let mut recipes: Vec<_> = versions.iter().filter_map(|version| vault.recipe(&version.sealed).ok()).collect();
+        // One that somebody has made to take long comes last.
+        recipes.sort_by_key(|recipe| (work(recipe), recipe.salt));
+        recipes.dedup();
+        let mut left = MOST_WORK;
         let mut keys: HashMap<Recipe, Option<Key>> = HashMap::new();
-        let mut open = |sealed: &str| {
-            let recipe = vault.recipe(sealed)?;
-            if !keys.contains_key(&recipe) && keys.len() < MOST_RECIPES {
-                keys.insert(recipe, vault.key(password, &recipe).ok());
-            }
-            let key = keys.get(&recipe).and_then(Option::as_ref).ok_or(Unsealed::Closed)?;
+        for recipe in recipes {
+            let Some(rest) = left.checked_sub(work(&recipe)) else { break };
+            left = rest;
+            keys.insert(recipe, vault.key(password, &recipe).ok());
+        }
+        let open = |sealed: &str| {
+            let key = keys.get(&vault.recipe(sealed)?).ok_or(Unsealed::Costly)?;
+            let key = key.as_ref().ok_or(Unsealed::Closed)?;
             Backup::read(&vault.open(key, sealed)?).ok_or(Unsealed::Newer)
         };
-        let all: Vec<_> = versions.into_iter().map(|version| (version.id, open(&version.sealed))).collect();
-        // The newest one tells best what is wrong.
-        match all.first() {
-            Some((_, Err(why))) if all.iter().all(|(_, one)| one.is_err()) => Err(unopened(*why)),
-            _ => Ok(all),
-        }
+        versions.into_iter().map(|version| (version.id, open(&version.sealed))).collect()
     }
 
     /// What can be restored. Nothing changes.
@@ -377,20 +414,28 @@ impl Backups {
         preferences: &Preferences,
     ) -> Result<Shelf, Failure> {
         let _busy = lock(&self.busy);
-        let all = self.opened(&self.address(repository)?, password)?;
+        let all = self.opened(self.fetched(&self.address(repository)?)?, password);
+        if all.iter().all(|(_, one)| one.is_err()) {
+            // The newest one tells best what is wrong, unless somebody has put something else there.
+            let mut all = all.iter().filter_map(|(_, one)| one.as_ref().err());
+            let why = all.find(|why| **why != Unsealed::Foreign).unwrap_or(&Unsealed::Foreign);
+            return Err(unopened(*why));
+        }
         let own = preferences.text().ok().flatten().unwrap_or_default();
         let settings = preferences.view().settings;
-        let closed = all.iter().filter(|(_, one)| one.is_err()).count();
+        let closed = all.iter().filter(|(_, one)| one.as_ref().is_err_and(|why| *why != Unsealed::Foreign)).count();
         let kept = all.into_iter().filter_map(|(id, one)| {
             let one = one.ok()?;
             let theirs = Settings::read(&one.settings);
             let changes = theirs.as_ref().map(|(theirs, _)| differences(&settings, theirs)).unwrap_or_default();
+            // The own file with only these changes.
+            let like = theirs.as_ref().ok().and_then(|(theirs, _)| edited(&own, &settings, theirs).ok());
             Some(Kept {
                 id,
                 made_at: one.made_at,
                 computer: one.computer,
                 system: one.system,
-                differs_elsewhere: changes.is_empty() && one.settings != own,
+                differs_elsewhere: like.is_none_or(|like| like != one.settings),
                 is_readable: theirs.is_ok(),
                 changes,
             })
@@ -408,12 +453,13 @@ impl Backups {
     ) -> Result<(), Failure> {
         let _busy = lock(&self.busy);
         let repository = self.address(repository)?;
-        let all = self.opened(&repository, password)?;
-        let newest = all.first().is_some_and(|(newest, _)| newest == id);
-        let found = all.into_iter().find(|(one, _)| one == id);
+        let mut versions = self.fetched(&repository)?;
+        let newest = versions.first().is_some_and(|newest| newest.id == id);
+        versions.retain(|version| version.id == id);
+        let found = self.opened(versions, password).pop();
         let (_, found) = found.ok_or_else(|| Failure::new(FailureKind::NotFound, "there is no such backup"))?;
         let found = found.map_err(unopened)?;
-        self.put_in_place(&found.settings, preferences)?;
+        self.put_in_place(Some(&found.settings), preferences)?;
         // Not automatic: that needs the key in the keychain, which nobody has asked for.
         let plan = self.plan().filter(|plan| plan.repository == repository);
         if self.plan().is_none() || plan.is_some() {
@@ -426,7 +472,7 @@ impl Backups {
         Ok(())
     }
 
-    fn put_in_place(&self, text: &str, preferences: &Preferences) -> Result<(), Failure> {
+    fn put_in_place(&self, text: Option<&str>, preferences: &Preferences) -> Result<(), Failure> {
         let store = &self.ports.store;
         preferences.replace(text, |before| {
             let mut ids: Vec<_> =
@@ -455,7 +501,7 @@ impl Backups {
         let nothing = || Failure::new(FailureKind::NotFound, "nothing was restored here");
         let (id, json) = all.pop().ok_or_else(nothing)?;
         let copy: Copy = serde_json::from_str(&json).map_err(|e| unavailable(format!("the copy is broken: {e}")))?;
-        self.put_in_place(&copy.text.unwrap_or_default(), preferences)?;
+        self.put_in_place(copy.text.as_deref(), preferences)?;
         // It is in the file now. When it stays, undoing once more only finds one copy too many.
         let _ = store.commit(&[Change::Delete { kind: COPIES, id }]);
         Ok(())

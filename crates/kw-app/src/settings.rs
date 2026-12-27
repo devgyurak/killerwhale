@@ -147,21 +147,22 @@ impl Preferences {
 
     /// Puts another text in the place of the whole file. `keep` gets what was there right before that, and when it fails
     /// nothing is written.
-    pub fn replace(&self, new: &str, keep: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), Failure> {
+    pub fn replace(&self, new: Option<&str>, keep: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), Failure> {
         let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot replace {FILE}: {why}"));
-        Settings::read(new).map_err(|why| failed(format!("the other one cannot be read: {why}")))?;
+        Settings::read(new.unwrap_or_default())
+            .map_err(|why| failed(format!("the other one cannot be read: {why}")))?;
         let mut known = self.known();
         let mut last = String::new();
         for _ in 0..TRIES {
             self.look_in(&mut known);
             let before = known.text.clone().map_err(failed)?;
-            if before.as_deref() == Some(new) {
+            if before.as_deref() == new {
                 return Ok(());
             }
             keep(before.as_deref()).map_err(failed)?;
             match self.file.write(before.as_deref(), new) {
                 Ok(()) => {
-                    known.take(Ok(Some(new.to_owned())));
+                    known.take(Ok(new.map(str::to_owned)));
                     return Ok(());
                 }
                 Err(why) => last = why,
@@ -183,7 +184,7 @@ impl Preferences {
             if before.as_deref() == Some(&new) {
                 return Ok(());
             }
-            match self.file.write(before.as_deref(), &new) {
+            match self.file.write(before.as_deref(), Some(&new)) {
                 Ok(()) => {
                     known.take(Ok(Some(new)));
                     return Ok(());

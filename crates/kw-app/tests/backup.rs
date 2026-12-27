@@ -6,17 +6,18 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kw_app::api::{Failure, FailureKind};
 use kw_app::backup::{BackUp, BackupPorts, Backups};
-use kw_app::ports::{Audience, BackupPlace, Keychain, PlaceError, SealedVersion, SettingsFile, Store};
+use kw_app::ports::{Audience, BackupPlace, Keychain, PlaceError, SealedVersion, SettingsFile, Store, Unsealed, Vault};
 use kw_app::settings::Preferences;
-use kw_core::backup::{BackupView, Key, Readers, Secret};
+use kw_core::backup::{BackupView, Key, Readers, Recipe, Secret};
 use kw_vault::PasswordVault;
 use rstest::rstest;
 use support::{MemoryStore, SetClock};
+use zeroize::Zeroizing;
 
 const REPOSITORY: &str = "/srv/settings.git";
 const PASSWORD: &str = "blue otter plays chess";
@@ -34,12 +35,12 @@ impl SettingsFile for File {
         Ok(self.0.lock().unwrap().clone())
     }
 
-    fn write(&self, before: Option<&str>, new: &str) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
         let mut text = self.0.lock().unwrap();
         if text.as_deref() != before {
             return Err("changed".into());
         }
-        *text = Some(new.to_owned());
+        *text = new.map(str::to_owned);
         Ok(())
     }
 }
@@ -126,13 +127,23 @@ struct Computer {
 }
 
 fn computer_with(name: &str, repository: &Arc<Repository>, text: Option<&str>, keys: Keys) -> Computer {
+    computer_with_vault(name, repository, text, keys, Arc::new(PasswordVault::cheap()))
+}
+
+fn computer_with_vault(
+    name: &str,
+    repository: &Arc<Repository>,
+    text: Option<&str>,
+    keys: Keys,
+    vault: Arc<dyn Vault>,
+) -> Computer {
     let file = Arc::new(File(Mutex::new(text.map(str::to_owned))));
     let (store, clock, keys) = (Arc::new(MemoryStore::default()), Arc::new(SetClock::default()), Arc::new(keys));
     clock.0.store(1_000_000, Ordering::Relaxed);
     let ports = BackupPorts {
         store: store.clone(),
         clock: clock.clone(),
-        vault: Arc::new(PasswordVault::cheap()),
+        vault,
         keychain: keys.clone(),
         place: repository.clone(),
         audience: Arc::new(Nobody),
@@ -491,4 +502,188 @@ fn given_backup_that_is_not_there_when_restoring_then_the_settings_stay() {
     // Then
     assert_eq!(missing.unwrap_err().kind, FailureKind::NotFound);
     assert_eq!((other.text().as_str(), other.view().can_undo), ("text_size = 150\n", false));
+}
+
+/// Counts the keys, and makes none that takes long.
+#[derive(Default)]
+struct Counting {
+    made: AtomicUsize,
+}
+
+impl Vault for Counting {
+    fn weakness(&self, password: &Secret) -> Option<String> {
+        PasswordVault::cheap().weakness(password)
+    }
+
+    fn new_recipe(&self) -> Result<Recipe, String> {
+        PasswordVault::cheap().new_recipe()
+    }
+
+    fn key(&self, password: &Secret, recipe: &Recipe) -> Result<Key, String> {
+        self.made.fetch_add(1, Ordering::Relaxed);
+        if recipe.memory_kib > 8 { Err("costly".into()) } else { PasswordVault::cheap().key(password, recipe) }
+    }
+
+    fn recipe(&self, sealed: &str) -> Result<Recipe, Unsealed> {
+        PasswordVault::cheap().recipe(sealed)
+    }
+
+    fn seal(&self, key: &Key, text: &str) -> Result<String, String> {
+        PasswordVault::cheap().seal(key, text)
+    }
+
+    fn open(&self, key: &Key, sealed: &str) -> Result<Zeroizing<String>, Unsealed> {
+        PasswordVault::cheap().open(key, sealed)
+    }
+}
+
+/// What another computer has pushed with this password, without the repository.
+fn pushed_by_another(password: &str) -> String {
+    let repository = Arc::new(Repository::default());
+    computer("laptop", &repository, "text_size = 130\n").back_up(&with(password)).unwrap();
+    repository.versions.lock().unwrap().pop().unwrap()
+}
+
+#[rstest]
+#[case::first_backup_of_both(false, with(PASSWORD))]
+#[case::replaced_there(true, with(PASSWORD))]
+#[case::replaced_there_while_it_runs_by_itself(true, BackUp::default())]
+fn given_other_computer_that_adds_one_with_another_password_meanwhile_when_backing_up_then_that_one_stays_the_newest(
+    #[case] has_backup: bool,
+    #[case] ask: BackUp,
+) {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    let before = has_backup.then(|| desk.back_up(&automatic(PASSWORD)).unwrap());
+    desk.edit("text_size = 150\n");
+    repository.meanwhile.lock().unwrap().push(pushed_by_another(OTHER));
+
+    // When
+    let refused = desk.back_up(&ask).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(repository.count(), usize::from(before.is_some()) + 1);
+    assert_eq!(desk.keys.key.lock().unwrap().is_some(), before.is_some());
+    assert_eq!(desk.ids(OTHER).len(), 1);
+}
+
+#[test]
+fn given_other_computer_that_makes_the_first_backup_with_the_same_password_when_backing_up_then_one_key_opens_both() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    repository.meanwhile.lock().unwrap().push(pushed_by_another(PASSWORD));
+
+    // When
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+
+    // Then
+    let salts = repository.versions.lock().unwrap().clone();
+    let salts: Vec<_> = salts.iter().map(|sealed| PasswordVault::cheap().recipe(sealed).unwrap().salt).collect();
+    assert_eq!((salts.len(), salts[0]), (2, salts[1]));
+    assert_eq!(desk.keys.key.lock().unwrap().as_ref().unwrap().recipe.salt, salts[0]);
+}
+
+#[test]
+fn given_password_that_was_replaced_many_times_when_listing_with_the_first_one_then_it_still_opens_its_own() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    desk.back_up(&with(PASSWORD)).unwrap();
+    (0..9).for_each(|at| {
+        desk.edit(&format!("text_size = {}\n", 100 + at));
+        desk.back_up(&BackUp { replaces_password: true, ..with(OTHER) }).unwrap();
+    });
+
+    // When
+    let shelf = desk.backups.shelf(None, &secret(PASSWORD), &desk.preferences).unwrap();
+
+    // Then
+    assert_eq!((shelf.kept.len(), shelf.closed), (1, 9));
+    assert_eq!(shelf.kept[0].id, "v0");
+}
+
+#[test]
+fn given_backups_that_somebody_made_to_take_long_when_listing_then_ours_come_first_and_few_of_theirs_are_tried() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let vault = Arc::new(Counting::default());
+    let desk = computer_with_vault("desk", &repository, Some(MINE), Keys::default(), vault.clone());
+    desk.back_up(&with(PASSWORD)).unwrap();
+    let hostile = |at: u32| {
+        let recipe = Recipe { memory_kib: 1024 * 1024, passes: 16, lanes: 1, salt: [at as u8; 16] };
+        PasswordVault::cheap().seal(&Key { recipe, bytes: [0; 32] }, "x").unwrap()
+    };
+    repository.versions.lock().unwrap().extend((0..50).map(hostile));
+    vault.made.store(0, Ordering::Relaxed);
+
+    // When
+    let shelf = desk.backups.shelf(None, &secret(PASSWORD), &desk.preferences).unwrap();
+
+    // Then
+    assert_eq!((shelf.kept.len(), shelf.closed), (1, 50));
+    assert_eq!(vault.made.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn given_something_else_on_top_of_the_backups_when_using_them_then_the_old_ones_come_back_and_none_is_added() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    desk.back_up(&with(PASSWORD)).unwrap();
+    repository.versions.lock().unwrap().push(String::new());
+    desk.edit("text_size = 150\n");
+
+    // When
+    let added = [with(PASSWORD), BackUp { replaces_password: true, ..with(OTHER) }].map(|ask| desk.back_up(&ask));
+    let shelf = desk.backups.shelf(None, &secret(PASSWORD), &desk.preferences).unwrap();
+    let wrong = desk.backups.shelf(None, &secret(OTHER), &desk.preferences).unwrap_err();
+    desk.restore("v0").unwrap();
+
+    // Then
+    assert!(added.iter().all(|added| added.as_ref().unwrap_err().message.contains("something else in it")));
+    assert_eq!((shelf.kept.len(), shelf.closed, repository.count()), (1, 0, 2));
+    assert!(wrong.message.contains("does not open"), "{}", wrong.message);
+    assert_eq!(desk.text(), MINE);
+}
+
+#[test]
+fn given_no_settings_yet_when_undoing_what_was_restored_then_there_is_no_file_again() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    computer("desk", &repository, MINE).back_up(&with(PASSWORD)).unwrap();
+    let laptop = computer_with("laptop", &repository, None, Keys::default());
+    laptop.restore("v0").unwrap();
+
+    // When
+    laptop.backups.undo(&laptop.preferences).unwrap();
+    let after_undo = laptop.file.0.lock().unwrap().clone();
+    laptop.backups.undo(&laptop.preferences).unwrap();
+
+    // Then
+    assert_eq!((after_undo, laptop.text().as_str()), (None, MINE));
+}
+
+#[rstest]
+#[case::only_the_setting("text_size = 115\n", "text_size = 150\n", (1, false))]
+#[case::a_remark_as_well("# mine\ntext_size = 115\n", "text_size = 150\n", (1, true))]
+#[case::own_remark_that_would_go("text_size = 115\n", "# here\ntext_size = 150\n", (1, true))]
+#[case::only_an_unknown_entry("text_size = 115\nnew = 1\n", "text_size = 115\n", (0, true))]
+fn given_backup_with_differences_when_listing_then_all_of_them_are_said(
+    #[case] theirs: &str,
+    #[case] own: &str,
+    #[case] expected: (usize, bool),
+) {
+    // Given
+    let repository = Arc::new(Repository::default());
+    computer("desk", &repository, theirs).back_up(&with(PASSWORD)).unwrap();
+    let laptop = computer("laptop", &repository, own);
+
+    // When
+    let shelf = laptop.backups.shelf(Some(REPOSITORY), &secret(PASSWORD), &laptop.preferences).unwrap();
+
+    // Then
+    assert_eq!((shelf.kept[0].changes.len(), shelf.kept[0].differs_elsewhere), expected);
 }

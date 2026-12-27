@@ -42,6 +42,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 const MOST: &str = "--max-count=100";
 /// Settings are never this large, also when they are encrypted.
 const LARGEST: usize = 4 << 20;
+/// Of all versions together. Those that are older than what fits are left out.
+const LARGEST_OF_ALL: usize = 64 << 20;
 
 pub struct BackupRepository {
     git: SystemGit,
@@ -57,11 +59,15 @@ fn reason(message: &str) -> PlaceError {
         let line = message.lines().find(|line| line.contains("fatal:") || line.contains("rejected"));
         let line = line.or_else(|| message.lines().next_back()).unwrap_or("git failed").trim();
         // An address can have a password that some configuration of the user has put there.
-        let words =
-            line.split(' ').map(|word| if word.contains("://") && word.contains('@') { "\u{2026}" } else { word });
+        let is_secret = |word: &str| word.split_once('@').is_some_and(|(before, _)| before.contains(':'));
+        let words = line.split(' ').map(|word| if is_secret(word) { "\u{2026}" } else { word });
         words.collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>()
     };
     match () {
+        () if has(&["exists; cannot create", "directory file conflict", "refname conflict"]) => {
+            let first = BRANCH.split('/').next().unwrap_or(BRANCH);
+            PlaceError::Failed(format!("a branch called `{first}` or one inside of `{BRANCH}` is in the way there"))
+        }
         () if has(&[
             "fetch first",
             "non-fast-forward",
@@ -139,20 +145,25 @@ impl BackupRepository {
         Self { git: git.with_write_limit(LIMIT), folder, one_at_a_time: Mutex::default() }
     }
 
-    fn write(&self, args: &[&str]) -> Invocation<'_> {
-        let call =
-            AUTHOR.iter().fold(Invocation::write(&self.folder, &PLAIN), |call, (key, value)| call.env(key, value));
-        // It would open a window, and nobody may be there.
-        call.env("GCM_INTERACTIVE", "never").args(args)
+    /// Names the repository: git must not look for another one around it, and may not be allowed to find this one.
+    fn read(&self, args: &[&str]) -> Invocation<'_> {
+        Invocation::read(&self.folder, &["--git-dir=."]).args(args)
     }
 
+    fn write(&self, args: &[&str]) -> Invocation<'_> {
+        let call = Invocation { writes: true, ..self.read(&PLAIN) };
+        let call = AUTHOR.iter().fold(call, |call, (key, value)| call.env(key, value));
+        // They would open a window, and nobody may be there.
+        let call = call.env("GCM_INTERACTIVE", "never").env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
+        call.args(args)
+    }
+
+    /// Also completes one that was only half made.
     fn prepare(&self) -> Result<(), PlaceError> {
-        if self.folder.join("HEAD").is_file() {
-            return Ok(());
-        }
         std::fs::create_dir_all(&self.folder).map_err(|e| PlaceError::Failed(e.to_string()))?;
-        let call = self.write(&["init", "--quiet", "--bare", "--template=", "."]);
-        self.git.ok(call).map(drop).map_err(failed)
+        let call = Invocation::write(&self.folder, &["init", "--quiet", "--bare", "--template=", "."]);
+        // What the user prefers for new repositories does not fit to those that there are.
+        self.git.ok(call.env("GIT_DEFAULT_HASH", "sha1")).map(drop).map_err(failed)
     }
 
     /// Where the branch of this repository is kept here.
@@ -163,31 +174,35 @@ impl BackupRepository {
     }
 
     fn versions(&self, place: &str) -> Result<Vec<SealedVersion>, PlaceError> {
-        let call = Invocation::read(&self.folder, &["log", "--first-parent", "--format=%H", MOST, "--end-of-options"]);
+        let call = self.read(&["log", "--first-parent", "--format=%H", MOST, "--end-of-options"]);
         let ids = text(&self.git.ok(call.arg(place)).map_err(failed)?);
         let names: String = ids.lines().map(|id| format!("{id}:{FILE}\n")).collect();
-        let mut sizes = Invocation::read(&self.folder, &["cat-file", "--batch-check"]);
+        let mut sizes = self.read(&["cat-file", "--batch-check"]);
         sizes.input = Some(names.into_bytes());
         let sizes = text(&self.git.ok(sizes).map_err(failed)?);
-        let is_fit = |line: &str| {
+        let mut left = LARGEST_OF_ALL;
+        let mut is_fit = |line: &str| {
             let size = line.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok());
-            line.contains(" blob ") && size.is_some_and(|size| size <= LARGEST)
+            let size = size.filter(|size| line.contains(" blob ") && *size <= LARGEST);
+            let rest = size.and_then(|size| left.checked_sub(size));
+            left = rest.unwrap_or(left);
+            rest.is_some()
         };
-        let fit: Vec<_> = ids.lines().zip(sizes.lines()).map(|(id, line)| (id, line, is_fit(line))).collect();
+        let fit: Vec<_> = ids.lines().zip(sizes.lines()).filter(|(_, line)| is_fit(line)).collect();
         // Whatever is there was not written by us.
-        if !fit.first().is_some_and(|(_, _, is_fit)| *is_fit) {
-            return Err(PlaceError::Foreign);
-        }
-        let fit: Vec<_> = fit.into_iter().filter(|(_, _, is_fit)| *is_fit).collect();
-        let mut contents = Invocation::read(&self.folder, &["cat-file", "--batch"]);
-        let wanted = fit.iter().filter_map(|(_, line, _)| line.split(' ').next());
+        let Some((newest, _)) = fit.first() else { return Err(PlaceError::Foreign) };
+        let foreign = ids.lines().next().filter(|id| id != newest);
+        let mut contents = self.read(&["cat-file", "--batch"]);
+        let wanted = fit.iter().filter_map(|(_, line)| line.split(' ').next());
         contents.input = Some(wanted.map(|id| format!("{id}\n")).collect::<String>().into_bytes());
         let contents = self.git.ok(contents).map_err(failed)?;
-        let all = fit.iter().zip(blobs(&contents)).filter_map(|((id, ..), blob)| {
+        let all = fit.iter().zip(blobs(&contents)).filter_map(|((id, _), blob)| {
             let sealed = String::from_utf8_lossy(blob?).into_owned();
             Some(SealedVersion { id: (*id).to_owned(), sealed })
         });
-        Ok(all.collect())
+        // Nothing is added to it, but what is below can still be restored.
+        let foreign = foreign.map(|id| SealedVersion { id: id.to_owned(), sealed: String::new() });
+        Ok(foreign.into_iter().chain(all).collect())
     }
 
     fn put(&self, call: Invocation<'_>, input: String) -> Result<String, PlaceError> {

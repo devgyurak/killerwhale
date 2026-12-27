@@ -113,12 +113,13 @@ impl Kept {
     }
 
     pub fn summary(&self) -> String {
+        let more = if self.differs_elsewhere { ", and remarks or entries that are not known here" } else { "" };
         match self.changes.len() {
             _ if !self.is_readable => "from a newer killerwhale".to_owned(),
             0 if self.differs_elsewhere => "differs only in remarks or entries that are not known here".to_owned(),
             0 => "as it is now".to_owned(),
-            1 => "1 setting is different".to_owned(),
-            count => format!("{count} settings are different"),
+            1 => format!("1 setting is different{more}"),
+            count => format!("{count} settings are different{more}"),
         }
     }
 
@@ -205,6 +206,8 @@ impl Readers {
     }
 }
 
+const SECRET: &str = "leave the password out of the address: git takes it from where you keep it";
+
 /// Where the backups go, as git gets it. Never with a password: it would be seen among the running programs.
 pub fn address(text: &str) -> Result<String, String> {
     let text = text.trim();
@@ -217,6 +220,11 @@ pub fn address(text: &str) -> Result<String, String> {
     }
     if let Some((scheme, rest)) = text.split_once("://") {
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        // A slash in a password, or a token behind the path.
+        let has_secret = if scheme == "file" { host.contains('@') } else { path.contains(['@', '?', '#']) };
+        if has_secret {
+            return wrong(SECRET);
+        }
         let (user, host) = host.rsplit_once('@').map_or((None, host), |(user, host)| (Some(user), host));
         return match scheme {
             // A name can be a token as well. Whoever keeps it for git gives it again.
@@ -226,10 +234,15 @@ pub fn address(text: &str) -> Result<String, String> {
                 Ok(format!("{scheme}://{}{host}/{path}", user.map(|user| format!("{user}@")).unwrap_or_default()))
             }
             "file" => Ok(text.to_owned()),
-            _ => wrong("the address must begin with https://, ssh://, or file://"),
+            _ => wrong("the address must begin with https://, http://, ssh://, git://, or file://"),
         };
     }
     let is_folder = text.starts_with('/');
+    // `you:password@host:path`
+    let has_secret = |(_, path): (&str, &str)| path.split('/').next().is_some_and(|first| first.contains('@'));
+    if !is_folder && text.split_once(':').is_some_and(has_secret) {
+        return wrong(SECRET);
+    }
     // `ext::` and the like run programs.
     let is_short = !text.contains("::")
         && text
@@ -254,6 +267,7 @@ mod tests {
     #[case::own_name_for_ssh("work:settings.git", "work:settings.git")]
     #[case::folder("/srv/git/settings.git", "/srv/git/settings.git")]
     #[case::folder_as_address("file:///srv/git/settings.git", "file:///srv/git/settings.git")]
+    #[case::folder_with_a_sign("file:///srv/@git/settings.git", "file:///srv/@git/settings.git")]
     fn given_address_when_reading_it_then_git_gets_it_without_a_password(#[case] typed: &str, #[case] expected: &str) {
         // Given
         let typed = typed.to_owned();
@@ -274,6 +288,10 @@ mod tests {
     #[case::other_scheme("ftp://host/a")]
     #[case::without_a_host("https:///a")]
     #[case::two_lines("https://host/a\nb")]
+    #[case::short_with_a_password("git:secret@github.com:you/settings.git")]
+    #[case::folder_with_a_password("file://you:secret@host/settings.git")]
+    #[case::password_with_a_slash("https://you:pa/ss@host/settings.git")]
+    #[case::token_behind_it("https://host/settings.git?token=abc")]
     fn given_something_else_when_reading_it_as_an_address_then_it_is_refused(#[case] typed: &str) {
         // Given
         let typed = typed.to_owned();
@@ -283,6 +301,29 @@ mod tests {
 
         // Then
         assert!(address.is_err(), "{address:?}");
+    }
+
+    #[rstest]
+    #[case::nothing(0, false, "as it is now")]
+    #[case::only_remarks(0, true, "differs only in remarks or entries that are not known here")]
+    #[case::one(1, false, "1 setting is different")]
+    #[case::both(2, true, "2 settings are different, and remarks or entries that are not known here")]
+    fn given_differences_when_summing_them_up_then_none_is_left_out(
+        #[case] count: usize,
+        #[case] differs_elsewhere: bool,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let change = Difference { name: "text_size".into(), from: None, to: None };
+        let (id, computer, system) = ("a".into(), "desk".into(), "linux".into());
+        let changes = vec![change; count];
+        let kept = Kept { id, made_at: 1, computer, system, changes, differs_elsewhere, is_readable: true };
+
+        // When
+        let summary = kept.summary();
+
+        // Then
+        assert_eq!(summary, expected);
     }
 
     #[rstest]

@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use kw_app::ports::{Unsealed, Vault};
 use kw_core::backup::{Key, Recipe, Secret};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub use keychain::SystemKeychain;
@@ -127,7 +128,9 @@ impl Vault for PasswordVault {
         params.data(AssociatedData::new(PURPOSE).map_err(failed)?);
         let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.build().map_err(failed)?);
         let mut key = Key { recipe: *recipe, bytes: [0; 32] };
-        argon.hash_password_into(password.expose().as_bytes(), &recipe.salt, &mut key.bytes).map_err(failed)?;
+        // Systems write the same letters with an accent, or in Hangul, in different ways.
+        let password: Zeroizing<String> = Zeroizing::new(password.expose().nfc().collect());
+        argon.hash_password_into(password.as_bytes(), &recipe.salt, &mut key.bytes).map_err(failed)?;
         Ok(key)
     }
 

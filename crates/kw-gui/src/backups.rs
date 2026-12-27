@@ -616,7 +616,7 @@ impl Shell {
             .track_scroll(&open.scroll)
             .children(rows);
         let closed =
-            (shelf.closed > 0).then(|| small(format!("{} more do not open with this password.", shelf.closed)));
+            (shelf.closed > 0).then(|| small(format!("{} more were not opened with this password.", shelf.closed)));
         let changes = open.chosen().map(told).unwrap_or_default().into_iter().map(|line| small(line).truncate());
         let changes = div().flex().flex_col().children(changes);
         let about = "All settings become those of the backup. The ones from now are kept, so you can undo it.";

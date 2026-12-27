@@ -219,3 +219,67 @@ fn given_file_that_is_far_too_large_when_fetching_then_the_others_are_still_ther
     // Then
     assert_eq!(sealed(found), ["sealed"]);
 }
+
+#[test]
+fn given_something_else_on_top_when_fetching_then_the_backup_below_is_still_there() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "sealed").unwrap();
+    git(&place.path(""), &["clone", "-q", "-b", "killerwhale/settings", "server.git", "other"]);
+    let other = place.path("other");
+    git(&other, &["rm", "-q", "settings.sealed"]);
+    git(&other, &["commit", "-qm", "other"]);
+    git(&other, &["push", "-q"]);
+
+    // When
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["", "sealed"]);
+}
+
+#[test]
+fn given_git_that_uses_bare_repositories_only_by_name_when_backing_up_then_it_works() {
+    // Given
+    let place = place();
+    let config = place.path("config");
+    std::fs::write(&config, "[safe]\n\tbareRepository = explicit\n[init]\n\tdefaultObjectFormat = sha256\n").unwrap();
+    let one = place.computer_with("one", vec![("GIT_CONFIG_GLOBAL".into(), config.into())]);
+
+    // When
+    one.add(&place.server(), None, "sealed").unwrap();
+
+    // Then
+    assert_eq!(sealed(one.fetch(&place.server())), ["sealed"]);
+}
+
+#[test]
+fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_only_our_own_is_used() {
+    // Given
+    let place = place();
+    std::fs::create_dir(place.path("code/data")).unwrap();
+    std::fs::write(place.path("code/data/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let one = place.computer("code/data");
+
+    // When
+    one.add(&place.server(), None, "sealed").unwrap();
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["sealed"]);
+    assert_eq!(git(&place.path("code"), &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+}
+
+#[test]
+fn given_branch_in_the_way_of_ours_when_backing_up_then_it_is_named() {
+    // Given
+    let place = place();
+    place.on_server(&["branch", "killerwhale", "main"]);
+
+    // When
+    let refused = place.computer("one").add(&place.server(), None, "sealed").unwrap_err();
+
+    // Then
+    assert!(refused.to_string().contains("a branch called `killerwhale`"), "{refused}");
+}

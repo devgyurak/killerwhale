@@ -197,3 +197,16 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     assert_eq!(kept, (Ok(Some(some_key(2))), Ok(Some(some_key(3)))));
     assert_eq!((one.key(), other.key()), (Ok(None), Ok(Some(some_key(3)))));
 }
+
+#[test]
+fn given_password_with_an_accent_when_another_system_writes_it_in_two_signs_then_the_key_is_the_same() {
+    // Given
+    let vault = PasswordVault::cheap();
+    let recipe = vault.new_recipe().unwrap();
+
+    // When
+    let keys = ["caf\u{e9} \u{ac00}", "cafe\u{301} \u{1100}\u{1161}"].map(|text| vault.key(&secret(text), &recipe));
+
+    // Then
+    assert_eq!(keys[0], keys[1]);
+}
