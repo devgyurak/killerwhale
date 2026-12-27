@@ -1,4 +1,4 @@
-//! The language of the user, for programs in terminals.
+//! The language of the user, for programs in terminals and for the window.
 
 use std::path::Path;
 
@@ -13,6 +13,17 @@ fn region() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn region() -> Option<String> {
     None
+}
+
+/// The languages that the user wants to read, the best one first.
+#[cfg(target_os = "macos")]
+pub fn wanted_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages().iter().map(|tag| tag.to_string()).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn wanted_languages() -> Vec<String> {
+    environment::wanted_languages(|name| std::env::var(name).ok())
 }
 
 /// `LANG` for our children when this process has got no language.

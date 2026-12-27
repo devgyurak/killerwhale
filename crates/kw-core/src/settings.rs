@@ -11,6 +11,7 @@ use crate::agent::AgentKind;
 use crate::awake::AwakeMode;
 use crate::radar::RadarMode;
 use crate::ui::{EditStyle, ReviewStyle, StartsWith, TerminalLook, or_none};
+use crate::words::Language;
 
 pub const FILE: &str = "settings.toml";
 const HEAD: &str = "# Settings of killerwhale. A change counts as soon as the file is saved.\n";
@@ -106,6 +107,9 @@ pub struct Settings {
     /// Of the text in the window, in percent, as far as the user has chosen it.
     #[serde(deserialize_with = "or_none")]
     pub text: Option<u16>,
+    /// Of the window. None: that of the system.
+    #[serde(deserialize_with = "or_none")]
+    pub language: Option<Language>,
     /// None: the user has not chosen, and gets a terminal.
     #[serde(deserialize_with = "or_none")]
     pub starts_with: Option<StartsWith>,
@@ -202,7 +206,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 25] = [
+const ENTRIES: [Entry; 26] = [
     Entry {
         table: None,
         name: "text_size",
@@ -210,6 +214,18 @@ const ENTRIES: [Entry; 25] = [
         get: |settings| Some(i64::from(settings.text?).into()),
         set: |settings, value| {
             settings.text = read(value, |value| u16::try_from(value.as_integer()?).ok())?;
+            Some(())
+        },
+    },
+    Entry {
+        table: None,
+        name: "language",
+        wanted: "\"system\", \"en\", or \"ko\"",
+        get: |settings| Some(settings.language?.code().into()),
+        set: |settings, value| {
+            let value = value.filter(|value| value.as_str() != Some("system"));
+            let find = |value: &Value| Language::ALL.into_iter().find(|own| value.as_str() == Some(own.code()));
+            settings.language = read(value, find)?;
             Some(())
         },
     },
@@ -719,6 +735,27 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
         let expected = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\nadd_hooks = false\n";
         assert!(text.ends_with(expected), "{text}");
         assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
+    }
+
+    #[rstest]
+    #[case::one("language = \"ko\"\n", Some(Language::Korean), 0)]
+    #[case::of_the_system("language = \"system\"\n", None, 0)]
+    #[case::one_we_do_not_have("language = \"tlh\"\n", None, 1)]
+    #[case::not_chosen("", None, 0)]
+    fn given_language_in_the_file_when_reading_then_it_counts_or_is_that_of_the_system(
+        #[case] text: &str,
+        #[case] expected: Option<Language>,
+        #[case] problems: usize,
+    ) {
+        // Given
+        let told = "language must be \"system\", \"en\", or \"ko\"";
+
+        // When
+        let (settings, wrong) = Settings::read(text).unwrap();
+
+        // Then
+        assert_eq!((settings.language, wrong.len()), (expected, problems));
+        assert!(wrong.iter().all(|problem| problem.why == told), "{wrong:?}");
     }
 
     #[test]

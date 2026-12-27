@@ -45,3 +45,4 @@ pub mod text;
 pub mod toolchain;
 pub mod transcript;
 pub mod ui;
+pub mod words;

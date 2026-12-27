@@ -31,6 +31,7 @@ image.workspace = true
 kw-agents.workspace = true
 kw-app.workspace = true
 kw-core.workspace = true
+kw-host.workspace = true
 kw-ipc.workspace = true
 kw-lsp.workspace = true
 kw-term.workspace = true

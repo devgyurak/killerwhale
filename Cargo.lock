@@ -3771,6 +3771,7 @@ dependencies = [
  "kw-agents",
  "kw-app",
  "kw-core",
+ "kw-host",
  "kw-ipc",
  "kw-lsp",
  "kw-term",

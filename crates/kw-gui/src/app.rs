@@ -65,6 +65,8 @@ fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
 
 fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
+    // Tests start without a screen, whatever the language of their computer is.
+    crate::words::of_system(&if is_shown { kw_host::wanted_languages() } else { Vec::new() }, cx);
     crate::syntax::prepare();
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     shortcuts::install(cx);

@@ -74,3 +74,4 @@ mod turns;
 pub mod versions;
 pub mod web;
 mod welcome;
+pub mod words;

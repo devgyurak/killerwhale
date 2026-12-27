@@ -12,6 +12,7 @@ use kw_core::graph::NodeState;
 use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
 use kw_core::ui::StartsWith;
+use kw_core::words::Language;
 
 use crate::assets::{CHECK, icon};
 use crate::commands::{Command, PLACES};
@@ -96,6 +97,7 @@ pub(crate) struct Line {
 
 const AWAKE: [AwakeMode; 3] = [AwakeMode::Off, AwakeMode::Agents, AwakeMode::Always];
 const COMEBACKS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+const LANGUAGES: [Option<Language>; 3] = [None, Some(Language::English), Some(Language::Korean)];
 const WATCHES: [RadarMode; 3] = [RadarMode::Off, RadarMode::Show, RadarMode::Tell];
 
 macro_rules! lines {
@@ -112,6 +114,12 @@ macro_rules! switch {
 
 /// All of the file but the shortcuts, which have a line for each command. A test fails when one is missing.
 const LINES: &[Line] = lines! {
+    Look "language": "Language", "Of the window. The terminals and kw have their own." => Control::Choice(
+        // Each by its own name, so that whoever cannot read the others finds it.
+        &["As the system", "English", "\u{d55c}\u{ad6d}\u{c5b4}"],
+        |settings| LANGUAGES.iter().position(|language| *language == settings.language),
+        |settings, nth| settings.language = LANGUAGES.get(nth).copied().flatten(),
+    );
     Look "text_size": "Text size of the window", "Of everything but the terminals." => Control::TextSize;
     Look "window.menu_bar": "Agents in the menu bar", "An icon tells how many work and wait, also while the window is closed." => switch!(window.menu_bar);
     Terminals "terminal.background": "Terminal background", "Another one than in your Ghostty." => Control::Ground;

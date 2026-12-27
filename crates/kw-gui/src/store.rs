@@ -230,6 +230,7 @@ impl Store {
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view);
+                crate::words::follow(self.settings.language, cx);
                 self.remember();
                 self.tell_news(cx);
                 if self.is_ready {
@@ -490,6 +491,7 @@ impl Store {
             return;
         }
         change(&mut self.settings);
+        crate::words::follow(self.settings.language, cx);
         cx.notify();
         self.send_settings(cx);
     }
@@ -526,6 +528,7 @@ impl Store {
                         store.send_settings(cx);
                     }
                 }
+                crate::words::follow(store.settings.language, cx);
                 cx.notify();
             });
         })
