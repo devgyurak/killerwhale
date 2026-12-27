@@ -18,7 +18,7 @@ export default defineConfig({
         dark: "../assets/logo/svg/horizontal-reversed.svg",
         replacesTitle: true,
       },
-      description: "Run coding agents side by side, each in its own git worktree.",
+      description: "Step away. Catch up fast. A development environment for several coding agents at once.",
       head: [
         // Dark until the reader chooses. Starlight would follow the system; "Auto" in its menu still does, and is saved as "".
         { tag: "script", content: 'if (localStorage.getItem("starlight-theme") === null) localStorage.setItem("starlight-theme", "dark");' },
@@ -26,7 +26,7 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image", content: new URL("/share.png", site).href } },
         { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
-        { tag: "meta", attrs: { property: "og:image:alt", content: "Agents keep working below the surface." } },
+        { tag: "meta", attrs: { property: "og:image:alt", content: "Step away. Catch up fast." } },
       ],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/devgyurak/killerwhale" }],
       sidebar: [

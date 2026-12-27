@@ -75,9 +75,11 @@ const folders = paths.map((path) => {
   .agent small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; font: 11px var(--mono); color: var(--faint); }
   @media (max-width: 860px) { .find { grid-template-columns: minmax(0, 1fr); } .result { border-left: 0; border-top: 1px solid var(--line); } }
   @media (max-width: 560px) {
-    .folders { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px 8px; } button { min-height: 42px; }
+    .folders { grid-template-columns: minmax(0, 1fr); padding: 12px 8px; } button { min-height: 42px; }
     /* What comes of it stays in sight above the folders, of which some will do. */
     .result { order: -1; position: sticky; top: 0; z-index: 1; padding: 14px 16px; gap: 8px; border-top: 0; border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0; }
     .prompt { font-size: 12px; } .project { display: none; } li:is(:nth-child(5), :nth-child(8)) { display: none; }
+    /* One folder of the first worktree is enough to see the difference. */
+    ul:first-child li + li { display: none; }
   }
 </style>
