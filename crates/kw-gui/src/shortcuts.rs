@@ -20,6 +20,9 @@ use crate::{commands, editor, review, terminal};
 /// Worktrees and tabs have the numbers from 1 to this one.
 const NUMBERS: usize = 9;
 
+/// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
+const LATE: &[&str] = &["settings"];
+
 fn all() -> impl Iterator<Item = &'static Command> {
     NUMBERED.iter().chain(COMMANDS).chain(LOCAL)
 }
@@ -32,6 +35,7 @@ pub fn table(is_mac: bool) -> Vec<Keyed> {
         // A test reads them all.
         usual: command.keys[usize::from(!is_mac)].iter().filter_map(|text| text.parse().ok()).collect(),
         is_numbered: matches!(command.does, Does::Numbered(_)),
+        yields: LATE.contains(&command.id),
     };
     all().map(keyed).collect()
 }
@@ -197,7 +201,7 @@ pub(crate) enum Piece {
 }
 
 pub(crate) struct Recording {
-    id: &'static str,
+    pub(crate) id: &'static str,
     slot: Slot,
     _keys: Subscription,
 }
@@ -211,7 +215,7 @@ fn found(text: &str, keys: &Keys) -> Vec<&'static Command> {
         let all = format!("{} {} {} {own}", command.name, command.id, command.place.name()).to_lowercase();
         words.iter().all(|word| all.contains(word))
     };
-    let mut found: Vec<_> = all().filter(is_found).collect();
+    let mut found: Vec<_> = all().filter(|command| command.is_here()).filter(is_found).collect();
     in_order(&mut found);
     found
 }
@@ -224,7 +228,17 @@ impl Shell {
             return;
         }
         let switches = commands::Switches::of(store);
-        self.keys = Keys::of(store.settings.keys.clone());
+        let keys = Keys::of(store.settings.keys.clone());
+        let row_at = |shell: &Self, cx: &App| shell.setting_rows(cx).get(shell.settings_form()?.at).map(|row| row.id());
+        let chosen = row_at(self, cx);
+        self.keys = keys;
+        if row_at(self, cx) != chosen {
+            let at = self.setting_rows(cx).iter().position(|row| Some(row.id()) == chosen);
+            if let Some(form) = self.settings_form_mut() {
+                // When the search does not find it any more, another one is at its place, and nobody has chosen that.
+                form.at = at.unwrap_or(usize::MAX);
+            }
+        }
         bind(&self.keys.now, cx);
         self.keys.are_bound = true;
         // macOS shows the keys in the menus, as they were when these were made.
@@ -317,7 +331,7 @@ impl Shell {
         }
         self.set_keys(id, own, cx);
         if let Some(form) = self.settings_form_mut() {
-            form.piece = Piece::Row;
+            (form.piece, form.recording) = (Piece::Row, None);
         }
     }
 

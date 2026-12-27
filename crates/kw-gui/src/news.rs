@@ -62,6 +62,8 @@ pub(crate) struct Told {
     /// None before the first state: what has happened before is no news.
     waiting: Option<Waiting>,
     shown: HashMap<String, Millis>,
+    /// What the user is told unless it is over in a moment.
+    pending: Waiting,
 }
 
 pub(crate) fn place(state: &State, workspace: Option<&WorkspaceId>) -> String {
@@ -117,9 +119,11 @@ impl Store {
         let Some(before) = self.told.waiting.replace(now.clone()) else { return };
         let is_new = |(tag, news): &(String, News)| before.get(tag).is_none_or(|old| old.since != news.since);
         for (tag, news) in now.into_iter().filter(is_new) {
-            if is_watched {
+            // One that is turned on in the meantime counts only for what comes then.
+            if is_watched || !self.settings.notifications.has(news.kind) {
                 continue;
             }
+            self.told.pending.insert(tag.clone(), news.clone());
             cx.spawn(async move |store, cx| {
                 cx.background_executor().timer(SETTLES).await;
                 // The application may have ended.
@@ -130,13 +134,24 @@ impl Store {
     }
 
     fn tell(&mut self, tag: String, news: News, cx: &mut Context<Self>) {
+        // It is gone when its kind was turned off meanwhile, or another one when something new has happened.
+        if self.told.pending.get(&tag) != Some(&news) {
+            return;
+        }
+        self.told.pending.remove(&tag);
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&tag)) == Some(&news);
-        if self.told.is_watched || !still_waits || !self.settings.notifications.has(news.kind) {
+        if self.told.is_watched || !still_waits {
             return;
         }
         self.told.shown.insert(tag.clone(), news.since);
         let (title, body) = (news.title.into(), news.body.into());
         announce(Notice::Show(SystemNotification { tag: tag.into(), title, body, actions: Vec::new() }), cx);
+    }
+
+    /// A kind that is turned off and on again counts only for what comes then.
+    pub(crate) fn drop_unwanted_news(&mut self) {
+        let wanted = &self.settings.notifications;
+        self.told.pending.retain(|_, news| wanted.has(news.kind));
     }
 
     /// The window is in front now, or no longer. Whoever comes back to it sees there what they were told.

@@ -22,6 +22,10 @@ impl Engine {
         let shown = || (self.comebacks.all(), self.comebacks.unasked());
         let before = shown();
         for id in self.comebacks.follow(&agents.all(), &agents.limits(), agents.now()) {
+            // The user may have said no while another one was told.
+            if !self.comebacks.is_on() {
+                break;
+            }
             match self.go_on(&id) {
                 Ok(()) => self.comebacks.told(&id),
                 Err(failure) => self.comebacks.not_told(&id, failure.message),
@@ -40,7 +44,7 @@ impl Engine {
         if last.iter().any(|line| shows_choice(line)) {
             return Err(Failure::new(FailureKind::Conflict, "it asks something in its terminal"));
         }
-        match self.prompts.send(&self.sessions, id, GO_ON, Manner::Resting) {
+        match self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, || self.comebacks.is_on()) {
             Err(unsent) if !unsent.typed => Err(unsent.failure),
             // The text is on its line, where the user sees it.
             _ => Ok(()),
