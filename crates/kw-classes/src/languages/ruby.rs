@@ -9,11 +9,16 @@ use crate::source::{At, DEEPEST, ReadMember, Reader, Relative, Super, child, chi
 use crate::written::Mention;
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
-    let around = Around { at: reader.top(), nesting: vec![], is_certain: true, own: None };
+    let around = Around { at: reader.top(), nesting: vec![], is_certain: true, relative: None, own: None };
     for node in children(root) {
         around.outside(reader, node);
     }
 }
+
+/// Full names that are longer, and more names that only the other files explain, are left out. Each is kept with all the
+/// places where it can be.
+const LONGEST: usize = 500;
+const MOST_RELATIVES: usize = 5_000;
 
 /// Where something is written.
 #[derive(Clone)]
@@ -23,6 +28,8 @@ struct Around {
     nesting: Vec<String>,
     /// Is the full name of it known without the other files?
     is_certain: bool,
+    /// The number of the name that says so when it is not.
+    relative: Option<usize>,
     /// A module that is no more than a space for what is in it, and still a type because of what else it has.
     own: Option<usize>,
 }
@@ -137,7 +144,8 @@ impl Around {
     fn inside(&self, reader: &mut Reader<'_>, name: Node<'_>) -> (Self, String) {
         let mut path = reader.mention(name).map(|named| named.path).unwrap_or_default();
         let last = path.pop().unwrap_or_default();
-        if path.len() > DEEPEST {
+        let length = self.path(reader).len() + path.iter().map(String::len).sum::<usize>();
+        if path.len() > DEEPEST || length > LONGEST || reader.source.relatives.len() == MOST_RELATIVES {
             reader.source.has_errors = true;
             path.clear();
         }
@@ -165,9 +173,14 @@ impl Around {
         if !start.is_empty() {
             let choices = inner.nesting.iter().map(String::as_str).chain([""]);
             let choices = choices.map(|space| joined(space, &path[0])).collect();
-            reader.source.relatives.push(Relative { taken: joined(&start, &path[0]), choices });
+            let new = Relative { taken: joined(&start, &path[0]), choices, outer: self.relative };
+            // The next class is often written the same way.
+            if reader.source.relatives.last() != Some(&new) {
+                reader.source.relatives.push(new);
+            }
+            inner.relative = Some(reader.source.relatives.len() - 1);
         } else {
-            inner.is_certain = true;
+            (inner.is_certain, inner.relative) = (true, None);
         }
         inner.at = At { space: joined(&start, &path.join("/")).trim_end_matches('/').to_owned(), outer: None };
         if inner.is_certain {
@@ -207,6 +220,9 @@ impl Around {
         if !usual.eq(self.nesting.iter().map(String::as_str)) {
             reader.source.nesting.insert(own, self.nesting.clone());
         }
+        if let Some(relative) = self.relative {
+            reader.source.relative_of.insert(own, relative);
+        }
         own
     }
 
@@ -227,7 +243,7 @@ impl Around {
             let at = At { space: joined(&around.at.space, &name), outer: None };
             let mut nesting = around.nesting;
             nesting.insert(0, at.space.clone());
-            Self { at, nesting, own: own.or(around.own), is_certain: around.is_certain }
+            Self { at, nesting, own: own.or(around.own), is_certain: around.is_certain, relative: around.relative }
         };
         match own {
             Some(own) => inner.members(reader, own, &parts),

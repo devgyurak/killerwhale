@@ -98,10 +98,13 @@ fn specifiers(reader: &mut Reader<'_>, at: &At, list: Node<'_>, module: &str) {
     }
 }
 
-/// `export { A as B }`
+/// `export { A, B as C }`
 pub(super) fn exported(reader: &mut Reader<'_>, at: &At, list: Node<'_>) {
     for part in children(list) {
-        let (Some(name), Some(alias)) = (part.child_by_field_name("name"), reader.field(part, "alias")) else {
+        let Some(name) = part.child_by_field_name("name") else { continue };
+        let Some(alias) = reader.field(part, "alias") else {
+            let name = reader.owned(name);
+            reader.source.exported.insert(name);
             continue;
         };
         if alias == "default" {

@@ -88,6 +88,14 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("src/order.ts", ORDER_TS), ("src/index.ts", "export { Order } from './order';"), ("src/cart.ts", "import { Order } from './index';\nclass Cart { order: Order }")],
     &["src/cart/Cart Holds src/order/Order"]
 )]
+#[case::imported_and_passed_on(
+    &[("src/order.ts", ORDER_TS), ("src/index.ts", "export { Order };\nimport { Order } from './order';"), ("src/cart.ts", "import { Order } from './index';\nclass Cart { order: Order }")],
+    &["src/cart/Cart Holds src/order/Order"]
+)]
+#[case::imported_under_another_name_and_passed_on(
+    &[("src/order.ts", ORDER_TS), ("src/index.ts", "import type { Order as Sale } from './order';\nexport type { Sale };"), ("src/cart.ts", "import { Sale } from './index';\nclass Cart { order: Sale }")],
+    &["src/cart/Cart Holds src/order/Order"]
+)]
 #[case::only_imported_there(
     &[("src/order.ts", ORDER_TS), ("src/index.ts", "import { Order } from './order';"), ("src/cart.ts", "import { Order } from './index';\nclass Cart { order: Order }")],
     &[]
@@ -123,6 +131,10 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
 #[case::javascript_with_types_beside_it(
     &[("order.js", "class Order {}\nmodule.exports = Order;"), ("order.d.ts", "declare class Order {}\nexport = Order;"), ("cart.js", "const Order = require('./order');\nclass Cart extends Order {}")],
     &["cart/Cart Extends order/Order@order.js"]
+)]
+#[case::exports_of_another_module(
+    &[("order.js", "module.exports = { Order: class Order {} };"), ("index.js", "class Line {}\nObject.assign(module.exports, require('./order'), { Line });"), ("cart.js", "const { Order, Line } = require('./index');\nclass Cart extends Order { line = new Line(); }")],
+    &["cart/Cart Extends order/Order", "cart/Cart Holds Line"]
 )]
 #[case::outermost_folder(
     &[("index.js", "module.exports = class Order {};"), ("test/cart.js", "const Order = require('../');\nclass Cart extends Order {}")],
@@ -427,6 +439,22 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("Cart.swift", "class Order {}\nprotocol Shelf { associatedtype Order }\nstruct Cart: Shelf { func all(_ order: Order) {} }")],
     &["Cart Implements Shelf"]
 )]
+#[case::associated_type_of_a_protocol_of_an_extension(
+    &[("Cart.swift", "class Order {}\nprotocol Shelf { associatedtype Order }\nstruct Cart {}\nextension Cart: Shelf { func all(_ order: Order) {} }")],
+    &["Cart Implements Shelf"]
+)]
+#[case::associated_type_of_a_protocol_of_another_extension(
+    &[("Cart.swift", "class Order {}\nprotocol Shelf { associatedtype Order }\nstruct Cart {}\nextension Cart: Shelf {}"), ("More.swift", "extension Cart { func one(_ order: Order) {} }")],
+    &["Cart Implements Shelf"]
+)]
+#[case::folder_of_a_target_beside_the_package(
+    &[("pkg/Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"../lib\"), .target(name: \"App\", path: \"App\")])"), ("lib/Order.swift", "class Order {}\npublic class Line {}"), ("pkg/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let line: Line }")],
+    &["Cart Holds Line"]
+)]
+#[case::target_with_a_name_from_elsewhere(
+    &[("Package.swift", "let core = \"Core\"\nlet package = Package(name: \"Shop\", targets: [.target(name: core), .target(name: \"App\", dependencies: [])])"), ("Sources/Core/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &[]
+)]
 #[case::what_another_target_keeps(
     &[SWIFT, ("Sources/Core/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
     &[]
@@ -513,6 +541,14 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
 
 #[rstest]
 #[case::around_it(&[("a.rb", LINES_RB), ("b.rb", "module Shop\n  class Cart < Line; end\nend")], &["Shop/Cart Extends Shop/Line"])]
+#[case::two_modules_that_mean_two_things(
+    &[("a.rb", "module A\n  class Shop; end\nend\nclass Shop; end"), ("b.rb", "module A\n  module B\n    class Shop::Cart < Shop; end\n  end\nend\nmodule C::D\n  class Shop::Bag < Shop; end\nend")],
+    &["A/Shop/Cart Extends A/Shop", "Shop/Bag Extends Shop"]
+)]
+#[case::from_elsewhere(
+    &[("a.rb", "module Shop\n  class Line; end\n  class Active::Base\n    ONE = Line.new\n  end\n  class Order < Active::Base; end\nend")],
+    &["Active/Base Holds Shop/Line", "Shop/Order Extends Active/Base"]
+)]
 #[case::written_in_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart < Line; end")], &["Shop/Cart Extends Line"])]
 #[case::inside_of_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart\n  ONE = Line.new\nend")], &["Shop/Cart Holds Line"])]
 #[case::from_the_outermost(&[("a.rb", LINES_RB), ("b.rb", "module Shop\n  class Cart < ::Line; end\nend")], &["Shop/Cart Extends Line"])]

@@ -14,7 +14,9 @@ use kw_core::classes::{
 };
 
 use crate::projects::Projects;
-use crate::source::{Bound, Import, Item, Path, Reach, ReadMember, Source, Super, joined, number};
+use crate::source::{
+    Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Source, Super, joined, number, relative,
+};
 use crate::written::Mention;
 use crate::{Family, File, Language};
 
@@ -55,6 +57,8 @@ struct Node<'f> {
     name: String,
     language: Language,
     parts: Vec<(usize, usize)>,
+    /// The part and the number there of each supertype that is looked through for names.
+    supers: Vec<((usize, usize), usize)>,
     kind: ClassKind,
     file: &'f Source,
 }
@@ -70,6 +74,13 @@ struct Scope<'a> {
     is_in_body: bool,
     /// See [`Source::nesting`].
     nesting: Option<&'a [String]>,
+}
+
+impl<'a> Scope<'a> {
+    /// Where the name of an extended type is written.
+    fn around_extension(file: usize, space: &'a str) -> Self {
+        Self { file, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None }
+    }
 }
 
 /// What was asked on the way to one answer. Many ways can lead to the same place, and some lead back, so without this
@@ -115,6 +126,8 @@ struct Linker<'f> {
     in_space: HashMap<(Family, &'f str), Vec<usize>>,
     /// Last names of types.
     known: HashSet<(Family, &'f str)>,
+    /// Extensions of Swift that add supertypes, by the type: the file, and the number there.
+    extended: HashMap<usize, Vec<(usize, usize)>>,
     asked_supers: Asked<usize, Vec<usize>>,
     asked_aliases: Asked<AliasId, Vec<(usize, Amount)>>,
     asked_spaces: Asked<(Family, String, String), Option<Found>>,
@@ -154,30 +167,41 @@ fn crate_of(space: &str) -> String {
     }
 }
 
+/// A full name after what is known about its beginnings.
+fn moved(moves: &[(String, String)], name: &str) -> String {
+    moves.iter().fold(name.to_owned(), |name, (taken, meant)| match name.strip_prefix(taken.as_str()) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{meant}{rest}").trim_start_matches('/').to_owned()
+        }
+        _ => name,
+    })
+}
+
 /// The files with the full names that only all of them together say: which `Shop` a `class Shop::Order` of Ruby is in.
 fn settled<'f>(files: &[&'f File]) -> Vec<Cow<'f, Source>> {
     let certain: HashSet<&str> = files.iter().flat_map(|file| &file.0.certain).map(String::as_str).collect();
     let settle = |file: &'f Source| {
-        let mut moves: Vec<_> = file
-            .relatives
-            .iter()
-            .filter_map(|it| {
-                let meant = it.choices.iter().find(|choice| certain.contains(choice.as_str()))?;
-                (*meant != it.taken).then_some((it.taken.as_str(), meant.as_str()))
-            })
-            .collect();
-        if moves.is_empty() {
+        let mut moves: Vec<Vec<(String, String)>> = Vec::with_capacity(file.relatives.len());
+        for it in &file.relatives {
+            let mut all = it.outer.and_then(|outer| moves.get(outer)).cloned().unwrap_or_default();
+            let mut choices = it.choices.iter().map(|choice| moved(&all, choice));
+            // The last one is outside of every module: something from elsewhere, such as `ActiveRecord::Base`.
+            let known = choices.find(|choice| certain.contains(choice.as_str()));
+            let meant = known.or_else(|| it.choices.last().cloned());
+            let taken = moved(&all, &it.taken);
+            all.extend(meant.filter(|meant| *meant != taken).map(|meant| (taken, meant)));
+            moves.push(all);
+        }
+        if moves.iter().all(Vec::is_empty) {
             return Cow::Borrowed(file);
         }
-        moves.sort_by_key(|(taken, _)| std::cmp::Reverse(taken.len()));
         let mut file = file.clone();
-        let spaces = file.types.iter_mut().map(|class| &mut class.space);
-        for space in spaces.chain(file.nesting.values_mut().flatten()) {
-            let moved = moves.iter().find_map(|(taken, meant)| {
-                let rest = space.strip_prefix(taken).filter(|rest| rest.is_empty() || rest.starts_with('/'))?;
-                Some(format!("{meant}{rest}"))
-            });
-            *space = moved.unwrap_or_else(|| std::mem::take(space));
+        for (own, relative) in std::mem::take(&mut file.relative_of) {
+            let moves = &moves[relative];
+            file.types[own].space = moved(moves, &file.types[own].space);
+            for space in file.nesting.get_mut(&own).into_iter().flatten() {
+                *space = moved(moves, space);
+            }
         }
         Cow::Owned(file)
     };
@@ -198,6 +222,7 @@ impl<'f> Linker<'f> {
             spaces: HashSet::new(),
             in_space: HashMap::new(),
             known: HashSet::new(),
+            extended: HashMap::new(),
             asked_supers: Asked::default(),
             asked_aliases: Asked::default(),
             asked_spaces: Asked::default(),
@@ -205,7 +230,43 @@ impl<'f> Linker<'f> {
         for index in 0..linker.files.len() {
             linker.declare(index);
         }
+        linker.extended = linker.extensions();
         linker
+    }
+
+    fn extensions(&self) -> HashMap<usize, Vec<(usize, usize)>> {
+        let mut found: HashMap<_, Vec<_>> = HashMap::new();
+        for (index, file) in self.files.iter().enumerate().filter(|(_, file)| file.language == Language::Swift) {
+            for (at, part) in file.detached.iter().enumerate().filter(|(_, part)| !part.supers.is_empty()) {
+                let owner = self.types_of(&Scope::around_extension(index, &part.space), &part.owner, 0);
+                if let Ok([(node, _)]) = owner.as_deref() {
+                    let all = found.entry(*node).or_default();
+                    if all.len() < MOST_SUPERS {
+                        all.push((index, at));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The same supertype in many parts counts once.
+    fn add_supers(&mut self, node: usize, part: (usize, usize), class: &ReadType) {
+        let place = |(index, at): (usize, usize)| {
+            let class = &self.files[index].types[at];
+            (index, class.outer, class.space.as_str(), self.nesting(index, at))
+        };
+        let mut new = Vec::new();
+        for (nth, named) in class.supers.iter().enumerate() {
+            let known = &self.nodes[node].supers;
+            let is_same = |((index, at), nth): &((usize, usize), usize)| {
+                self.files[*index].types[*at].supers[*nth] == *named && place((*index, *at)) == place(part)
+            };
+            if known.len() + new.len() < MOST_SUPERS && !known.iter().any(is_same) {
+                new.push((part, nth));
+            }
+        }
+        self.nodes[node].supers.extend(new);
     }
 
     fn declare(&mut self, index: usize) {
@@ -237,6 +298,7 @@ impl<'f> Linker<'f> {
                     name: names.join("."),
                     language: file.language,
                     parts: Vec::new(),
+                    supers: Vec::new(),
                     kind: class.kind,
                     file,
                 });
@@ -248,6 +310,7 @@ impl<'f> Linker<'f> {
                 *node_kind = class.kind;
             }
             self.nodes[node].parts.push((index, at));
+            self.add_supers(node, (index, at), class);
             self.of.insert((index, at), node);
         }
         for (at, alias) in file.aliases.iter().enumerate() {
@@ -576,8 +639,8 @@ impl<'f> Linker<'f> {
                     [".js", ".mjs", ".cjs", ".jsx", ".tsx", ".ts"].iter().find_map(|end| module.strip_suffix(end));
                 let plain = plain.unwrap_or(module);
                 let module = |path: String| {
-                    let path = path.strip_suffix("/index").map_or(path.clone(), str::to_owned);
-                    known(path)
+                    let folder = if path == "index" { Some("") } else { path.strip_suffix("/index") };
+                    known(folder.map_or(path.clone(), str::to_owned))
                 };
                 if plain.starts_with('.') {
                     return module(relative(folder, plain).ok_or(Miss::Outside)?);
@@ -683,7 +746,7 @@ impl<'f> Linker<'f> {
             return Vec::new();
         }
         let mut found = Vec::new();
-        for (index, at) in &self.nodes[node].parts {
+        for ((index, at), nth) in &self.nodes[node].supers {
             let class = &self.files[*index].types[*at];
             // The types in the type itself are not seen where its supertypes are named.
             let scope = Scope {
@@ -694,13 +757,21 @@ impl<'f> Linker<'f> {
                 is_in_body: false,
                 nesting: self.nesting(*index, *at),
             };
-            for (how, mention) in &class.supers {
-                let types = if *how == Super::Within {
-                    let within = Scope { around: self.around(*index, Some(*at)), hidden: vec![], ..scope };
-                    self.types_of(&within, mention, steps + 1)
-                } else {
-                    self.types_of(&scope, mention, steps + 1)
-                };
+            let (how, mention) = &class.supers[*nth];
+            let types = if *how == Super::Within {
+                let within = Scope { around: self.around(*index, Some(*at)), hidden: vec![], ..scope };
+                self.types_of(&within, mention, steps + 1)
+            } else {
+                self.types_of(&scope, mention, steps + 1)
+            };
+            found.extend(types.unwrap_or_default().into_iter().map(|(node, _)| node));
+        }
+        for (index, at) in self.extended.get(&node).into_iter().flatten() {
+            let part = &self.files[*index].detached[*at];
+            let mut scope = Scope::around_extension(*index, &part.space);
+            scope.hidden.push(&part.hidden);
+            for (_, mention) in &part.supers {
+                let types = self.types_of(&scope, mention, steps + 1);
                 found.extend(types.unwrap_or_default().into_iter().map(|(node, _)| node));
             }
         }
@@ -1071,21 +1142,6 @@ fn is_in(space: &str, block: &str, family: Family) -> bool {
             && (block.is_empty() || space.strip_prefix(block).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// `../pay` from a folder.
-fn relative(folder: &str, path: &str) -> Option<String> {
-    let mut parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
-    for part in path.split('/') {
-        match part {
-            "." | "" => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// How a language separates the names of a space.
 fn shown(language: Language, space: &str) -> String {
     match language.family() {
@@ -1214,14 +1270,7 @@ impl Builder<'_, '_> {
         let file = linker.files[index];
         let (mut left, mut rest) = (Vec::new(), Vec::new());
         for part in &file.detached {
-            let mut scope = Scope {
-                file: index,
-                space: &part.space,
-                around: vec![],
-                hidden: vec![],
-                is_in_body: false,
-                nesting: None,
-            };
+            let mut scope = Scope::around_extension(index, &part.space);
             let owner = linker.types_of(&scope, &part.owner, 0);
             scope.hidden.push(&part.hidden);
             let node = match owner.as_deref() {

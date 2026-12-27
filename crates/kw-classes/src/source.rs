@@ -65,12 +65,14 @@ pub(crate) enum Item {
 }
 
 /// `class Shop::Order` in a module of Ruby. Only all files together say which `Shop` is meant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Relative {
     /// The full name of `Shop` when it is in the module around.
     pub taken: String,
     /// What it can be, the first that there is.
     pub choices: Vec<String>,
+    /// The one around, by its number. Until that is known, so are the names here.
+    pub outer: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +140,8 @@ pub(crate) struct Source {
     /// Full names of the modules and classes of Ruby that are certain.
     pub certain: HashSet<String>,
     pub relatives: Vec<Relative>,
+    /// The one that a type of this number is in.
+    pub relative_of: HashMap<usize, usize>,
     /// What cannot be named from everywhere.
     pub reach: HashMap<Item, Reach>,
     /// Modules of Swift that are imported with `@testable`.
@@ -148,6 +152,8 @@ pub(crate) struct Source {
     pub lines: u32,
     /// The name of what `import x from` takes.
     pub default: Option<String>,
+    /// `export { Order }`: also what the file itself has from an import.
+    pub exported: HashSet<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
     pub is_given_up: bool,
@@ -203,6 +209,21 @@ pub(crate) fn has_token(node: Node<'_>, token: &str) -> bool {
     node.children(&mut node.walk()).any(|child| !child.is_named() && child.kind() == token)
 }
 
+/// `../pay` from a folder. None when it leads out of the repository.
+pub(crate) fn relative(folder: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 fn row(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)
 }
@@ -210,7 +231,7 @@ fn row(at: usize) -> u32 {
 /// Declarations inside of more others are left out. Only text made by a program, or to do harm, has them.
 pub(crate) const DEEPEST: usize = 60;
 /// More supertypes of one type are left out. Each is looked through for every name.
-const MOST_SUPERS: usize = 200;
+pub(crate) const MOST_SUPERS: usize = 200;
 
 pub(crate) struct Reader<'s> {
     pub text: &'s str,
@@ -232,12 +253,14 @@ impl<'s> Reader<'s> {
             nesting: HashMap::new(),
             certain: HashSet::new(),
             relatives: Vec::new(),
+            relative_of: HashMap::new(),
             reach: HashMap::new(),
             testable: HashSet::new(),
             loose: Vec::new(),
             outline: 0,
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
             default: None,
+            exported: HashSet::new(),
             has_errors: false,
             is_given_up: false,
             covered: Vec::new(),
@@ -467,6 +490,14 @@ impl<'s> Reader<'s> {
                 }
             }
             class.supers = supers;
+        }
+        let exported = &self.source.exported;
+        for import in &mut self.source.imports {
+            if let Bound::Name(bound) = &import.bound
+                && bound.first().is_some_and(|name| exported.contains(name))
+            {
+                import.is_passed_on = true;
+            }
         }
         self.source.outline = self.rest(0..self.text.len(), &self.source.covered);
         self.source

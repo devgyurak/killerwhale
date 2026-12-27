@@ -45,6 +45,8 @@ enum Given<'t> {
     Above(Path, Path),
     /// `Object.assign(Order.prototype, { pay() {} }, Other.prototype)`
     Mixed(Path, Vec<Node<'t>>),
+    /// `Object.assign(exports, require('./order'), { pay })`
+    Whole(Vec<Node<'t>>),
     /// `Object.defineProperty(Order.prototype, 'total', {})`
     Property(Path, String),
 }
@@ -59,6 +61,7 @@ impl Given<'_> {
         match self {
             Self::Value(targets, _) => targets.iter().filter_map(of).collect(),
             Self::Above(own, _) => vec![of(own).unwrap_or_else(|| own.clone())],
+            Self::Whole(_) => vec![],
             Self::Mixed(own, _) | Self::Property(own, _) => of(own).into_iter().collect(),
         }
     }
@@ -137,7 +140,14 @@ fn given<'t>(reader: &Reader<'_>, statement: Node<'t>) -> Option<Given<'t>> {
             let (own, above) = (named(0).filter(is_prototype)?, named(1).filter(is_prototype)?);
             Some(Given::Above(own, above[..above.len() - 1].to_vec()))
         }
-        ["Object", "assign"] => Some(Given::Mixed(named(0).filter(is_prototype)?, arguments[1..].to_vec())),
+        ["Object", "assign"] => {
+            let path = names(reader, *arguments.first()?)?;
+            let is_whole = matches!(own_name(&path), ([], true));
+            if is_whole {
+                return Some(Given::Whole(arguments[1..].to_vec()));
+            }
+            Some(Given::Mixed(named(0).filter(is_prototype)?, arguments[1..].to_vec()))
+        }
         ["Object", "defineProperty"] => {
             let name = arguments.get(1).filter(|name| name.kind() == "string")?;
             Some(Given::Property(named(0).filter(is_prototype)?, module(reader, *name)))
@@ -524,6 +534,17 @@ impl File {
                 let parts = objects.flat_map(|object| parts(reader, object));
                 let members = parts.map(|it| (it.0, part(reader, it))).collect();
                 self.give(reader, span, own, supers, members);
+            }
+            Given::Whole(from) => {
+                for from in from {
+                    if let Some((module, None)) = required(reader, from) {
+                        reader.import(&self.at, Bound::Wildcard, Some(module), vec![]);
+                    } else if from.kind() == "object" {
+                        for (node, name, value) in parts(reader, from) {
+                            self.exported_part(reader, node, name, value);
+                        }
+                    }
+                }
             }
             Given::Property(own, name) => {
                 let Some(own) = before_prototype(own) else { return };

@@ -1,13 +1,13 @@
 //! What the files that name packages say about where a class of another package is.
 
 use crate::Family;
-use crate::source::joined;
+use crate::source::{joined, relative};
 
 /// A target of a `Package.swift`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     name: String,
-    /// Where the manifest says so. Otherwise the name of the folder is that of the target.
+    /// From the repository, where the manifest says it. Otherwise the name of the folder is that of the target.
     folder: Option<String>,
     is_test: bool,
 }
@@ -18,6 +18,8 @@ pub(crate) struct Package {
     pub name: String,
     pub folder: String,
     targets: Vec<Target>,
+    /// The name of every target is written there.
+    is_complete: bool,
 }
 
 /// Names that packages of the project have for each other.
@@ -72,19 +74,35 @@ impl Projects {
             _ => Some((Family::Ruby, name.to_owned())),
         };
         if let Some((family, name)) = found.filter(|(_, name)| !name.is_empty()) {
-            let targets = if family == Family::Swift { targets(text) } else { vec![] };
-            self.packages.push(Package { family, name, folder: folder.to_owned(), targets });
+            let (targets, is_complete) = if family == Family::Swift { targets(folder, text) } else { (vec![], true) };
+            self.packages.push(Package { family, name, folder: folder.to_owned(), targets, is_complete });
         }
     }
 
     /// What a file is part of, in languages that name other files of it without an import: a target of Swift, or
     /// everything below one `composer.json`, Gemfile, or gemspec. None when nothing says it.
     pub(crate) fn home(&self, family: Family, path: &str) -> Option<String> {
+        // A manifest can take a folder that is not below its own.
+        let named = self.of(family).flat_map(|package| package.targets.iter().map(move |target| (package, target)));
+        let named = named.filter_map(|(package, target)| Some((package, target, target.folder.as_deref()?)));
+        let named = named.filter(|(_, _, folder)| below(folder, path).is_some());
+        let named = named.max_by_key(|(package, _, folder)| (folder.len(), package.folder.len()));
         let own = self.of(family).filter_map(|it| Some((it, below(&it.folder, path)?)));
-        let (package, rest) = own.max_by_key(|(it, _)| it.folder.len())?;
+        let Some((package, rest)) = own.max_by_key(|(it, _)| it.folder.len()) else {
+            return named.map(|(package, target, _)| joined(&package.folder, &target.name));
+        };
         match family {
             Family::Php | Family::Ruby => Some(package.folder.clone()),
-            Family::Swift => package.target(rest).map(|target| joined(&package.folder, target)),
+            Family::Swift => {
+                let usual = package.target(rest);
+                match named {
+                    // One with its usual folder can be inside of one that takes everything.
+                    Some((of, target, folder)) if usual.is_none_or(|(_, inside)| folder.len() >= inside) => {
+                        Some(joined(&of.folder, &target.name))
+                    }
+                    _ => usual.map(|(name, _)| joined(&package.folder, name)),
+                }
+            }
             _ => None,
         }
     }
@@ -100,29 +118,27 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 }
 
 impl Package {
-    /// The target that has this file.
-    fn target<'a>(&'a self, path: &'a str) -> Option<&'a str> {
-        let depth = |target: &Target| match &target.folder {
-            Some(folder) => below(folder, path).map(|_| folder.len()),
-            None => {
-                let (kind, rest) = path.split_once('/')?;
-                let is_usual = matches!(kind, "Sources" | "Source" | "src" | "srcs" | "Tests");
-                below(&target.name, rest).filter(|_| is_usual).map(|_| kind.len() + 1 + target.name.len())
-            }
+    /// The target that has this file in its usual folder, and how long the path of that is. Zero when it is only likely.
+    fn target<'a>(&'a self, path: &'a str) -> Option<(&'a str, usize)> {
+        let depth = |target: &Target| {
+            let (kind, rest) = path.split_once('/').filter(|_| target.folder.is_none())?;
+            let is_usual = matches!(kind, "Sources" | "Source" | "src" | "srcs" | "Tests");
+            let inside = below(&target.name, rest).filter(|_| is_usual).map(|_| kind.len() + 1 + target.name.len());
+            inside.map(|inside| inside + if self.folder.is_empty() { 0 } else { self.folder.len() + 1 })
         };
         let named = self.targets.iter().filter_map(|target| Some((depth(target)?, target)));
-        if let Some((_, target)) = named.max_by_key(|(depth, _)| *depth) {
-            return Some(&target.name);
+        if let Some((depth, target)) = named.max_by_key(|(depth, _)| *depth) {
+            return Some((&target.name, depth));
         }
         let mut parts = path.split('/');
         let (kind, folder, file) = (parts.next()?, parts.next()?, parts.next());
         // One that is alone needs no folder of its own.
-        let mut others = self.targets.iter().filter(|target| !target.is_test && target.folder.is_none());
+        let mut others = self.targets.iter().filter(|it| self.is_complete && !it.is_test && it.folder.is_none());
         if let (Some(only), None, "Sources") = (others.next(), others.next(), kind) {
-            return Some(&only.name);
+            return Some((&only.name, 0));
         }
         // The manifest is a program, and can make up the names of targets.
-        (matches!(kind, "Sources" | "Tests") && file.is_some()).then_some(folder)
+        (matches!(kind, "Sources" | "Tests") && file.is_some()).then_some((folder, 0))
     }
 }
 
@@ -171,11 +187,12 @@ fn tokens(text: &str) -> Vec<Token> {
     found
 }
 
-/// `.target(name: "Core", path: "Core")` and the like. One inside of another names what that needs.
-fn targets(text: &str) -> Vec<Target> {
+/// `.target(name: "Core", path: "Core")` and the like, and whether all names could be read. One inside of another names what
+/// that needs.
+fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
     let tokens = tokens(text);
     let mut found = Vec::new();
-    let mut at = 0;
+    let (mut at, mut is_complete) = (0, true);
     while let Some(rest) = tokens.get(at..).filter(|rest| !rest.is_empty()) {
         let [Token::Sign('.'), Token::Word(kind), Token::Sign('('), inside @ ..] = rest else {
             at += 1;
@@ -194,7 +211,8 @@ fn targets(text: &str) -> Vec<Target> {
                     if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
                         match key.as_str() {
                             "name" => name = Some(value.clone()),
-                            "path" => folder = Some(value.trim_start_matches("./").trim_matches(['/', '.']).to_owned()),
+                            // Outside of the repository there is no file of it.
+                            "path" => folder = Some(relative(package, value).unwrap_or_else(|| "..".to_owned())),
                             _ => {}
                         }
                     }
@@ -206,8 +224,9 @@ fn targets(text: &str) -> Vec<Target> {
                 break;
             }
         }
+        is_complete &= name.is_some();
         found.extend(name.map(|name| Target { name, folder, is_test: kind == "testTarget" }));
         at += 3 + end;
     }
-    found
+    (found, is_complete)
 }
