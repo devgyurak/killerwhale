@@ -1125,6 +1125,8 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-project");
@@ -1201,6 +1203,8 @@ fn given_groups_and_a_project_of_none_when_dragging_one_of_them_then_it_can_stan
     let ui = Ui { collapsed: [ProjectId::new("pr_1")].into(), ..ui };
     let mut desk = desk(ui, grouped());
     desk.opened("se_4");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-between");
