@@ -40,6 +40,22 @@ impl Default for AgentCare {
     }
 }
 
+/// How the application is there apart from its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Presence {
+    /// An icon in the menu bar of macOS tells about the agents, also while the window is closed.
+    pub menu_bar: bool,
+    /// The window asks GitHub once a day whether there is a newer version.
+    pub new_versions: bool,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self { menu_bar: true, new_versions: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -57,6 +73,8 @@ pub struct Settings {
     pub review: ReviewStyle,
     #[serde(deserialize_with = "or_none")]
     pub agents: AgentCare,
+    #[serde(deserialize_with = "or_none")]
+    pub window: Presence,
     /// Shortcuts by command, for those the user has changed. Without one the command has none.
     #[serde(deserialize_with = "or_none")]
     pub keys: BTreeMap<String, Vec<String>>,
@@ -138,7 +156,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 18] = [
+const ENTRIES: [Entry; 20] = [
     Entry {
         table: None,
         name: "text_size",
@@ -239,6 +257,8 @@ const ENTRIES: [Entry; 18] = [
         },
     },
     switch!("agents", "add_hooks", agents.adds_hooks),
+    switch!("window", "menu_bar", window.menu_bar),
+    switch!("window", "new_versions", window.new_versions),
 ];
 
 /// One shortcut, or a list of them. An empty list takes them all away.

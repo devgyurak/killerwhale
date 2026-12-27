@@ -20,6 +20,7 @@ use kw_core::settings::Settings;
 use kw_core::ui::Ui;
 
 use crate::link::{Shared, off_thread};
+use crate::news::Told;
 
 /// Agents show what they did in this time.
 pub const HISTORY: Millis = 30 * 60 * 1000;
@@ -79,6 +80,9 @@ pub struct Store {
     /// Since when a change waits to be sent.
     waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
+    pub(crate) told: Told,
+    /// The user wants to start a daemon of this version later.
+    pub(crate) put_off: Option<String>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -190,6 +194,8 @@ impl Store {
             kept,
             waits_since: None,
             saver,
+            told: Told::default(),
+            put_off: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -222,6 +228,7 @@ impl Store {
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view);
                 self.remember();
+                self.tell_news(cx);
                 if self.is_ready {
                     self.arrange(&projects, cx);
                 } else {
@@ -266,6 +273,7 @@ impl Store {
             Ok(Reply::Ui(ui)) => {
                 self.ui = *ui;
                 self.is_ready = true;
+                self.follow_versions(cx);
                 self.arrange(&[], cx);
                 cx.notify();
             }
@@ -402,7 +410,7 @@ impl Store {
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(wait).await;
             let mut on_its_way: Option<mpsc::Receiver<()>> = None;
-            // An error means that the window is gone, which has stored it itself.
+            // An error means that the application ends, which has stored it itself.
             while let Ok(true) = store.update(cx, |store, _| {
                 let is_waiting =
                     on_its_way.as_ref().is_some_and(|sent| sent.try_recv() == Err(mpsc::TryRecvError::Empty));
@@ -427,6 +435,12 @@ impl Store {
     /// Stores what has not been stored yet, before the application ends.
     pub fn save_now(&mut self) {
         self.save_within(LAST_SAVE);
+    }
+
+    /// Would something the user has typed be gone with the application?
+    pub(crate) fn would_lose(&mut self) -> bool {
+        let has_drafts = self.ui.files.values().any(|files| !files.drafts.is_empty());
+        (has_drafts || self.has_unkept_remarks()) && !(self.connection == Connection::Live && self.has_kept_all())
     }
 
     /// Does the daemon have everything? Waits for it a little, before the user is asked whether the window may go.
@@ -479,6 +493,10 @@ impl Store {
                 store.sent_settings = None;
                 match reply {
                     Ok(Reply::Settings(view)) => {
+                        if view.settings.with_changes(&from, &to) != view.settings {
+                            let why = "the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals";
+                            cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
+                        }
                         store.settled = store.settled.with_changes(&from, &to);
                         store.settle(*view);
                         store.send_settings(cx);
@@ -748,6 +766,12 @@ impl Store {
     pub fn given_name(&self, session: Option<&SessionId>) -> Option<String> {
         let session = self.state.sessions.iter().find(|known| Some(&known.id) == session)?;
         session.name.clone().filter(|name| !name.is_empty())
+    }
+
+    /// What an agent is called: by the user, by its task, or only by what it is.
+    pub fn label(&self, agent: &Agent) -> String {
+        let given = self.given_name(agent.session.as_ref());
+        given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
     /// Living agents of a workspace, oldest first.

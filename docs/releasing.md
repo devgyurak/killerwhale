@@ -57,12 +57,14 @@ This is the only push such a branch ever gets, and it brings no commit that is n
 When `site` says that, the release is out, and running all jobs again would stop at it. Then put the site online from a checkout of the tag, with a login of wrangler:
 
 ```bash
-cd site && npm ci --ignore-scripts && npm run build && git rev-parse HEAD > dist/commit.txt
-gh release download --pattern package-lists.tar.gz --output - | tar -xz -C dist
-npx --no-install wrangler deploy
+cd site && npm ci --ignore-scripts && npm run build && git rev-parse HEAD > dist/commit.txt &&
+  gh release download --pattern package-lists.tar.gz --output /tmp/package-lists.tar.gz --clobber &&
+  tar -xzf /tmp/package-lists.tar.gz -C dist &&
+  test -s dist/apt/dists/stable/InRelease && test -s dist/rpm/repodata/repomd.xml &&
+  npx --no-install wrangler deploy
 ```
 
-Never leave out the second line, also when only a word of the site changes: a site without the lists breaks `apt update` for everybody who has added the repository.
+Never leave out the lists, also when only a word of the site changes: a site without them breaks `apt update` for everybody who has added the repository.
 
 The jobs `site` and `listings` of an older release do nothing once there is a newer one.
 
@@ -91,10 +93,15 @@ The packages for Linux are signed with a key of our own. Without it there is no 
 Make it once, in a folder of its own, then move the file to where only the maintainer gets to, such as a password manager:
 
 ```bash
-export GNUPGHOME=$(mktemp -d)
-gpg --batch --passphrase '' --quick-generate-key "killerwhale packages" rsa4096 sign never
-gpg --armor --export-secret-keys > ~/killerwhale-packages.asc
-gh secret set PACKAGES_KEY < ~/killerwhale-packages.asc
+(
+  umask 077
+  export GNUPGHOME=$(mktemp -d)
+  gpg --batch --passphrase '' --quick-generate-key "killerwhale packages" rsa4096 sign never
+  gpg --armor --export-secret-keys > ~/killerwhale-packages.asc
+  gh secret set PACKAGES_KEY < ~/killerwhale-packages.asc
+  gpgconf --kill gpg-agent
+  rm -r "$GNUPGHOME"
+)
 ```
 
 When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `killerwhale.sources` again or trusts the new key, so say so in the release.

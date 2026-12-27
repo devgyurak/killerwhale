@@ -321,7 +321,7 @@ def archive(files: dict[str, Path], work: Path) -> Path:
 
 def ordered(named: str) -> str:
     """For apt and rpm, 1.0.0~rc.1 comes before 1.0.0."""
-    return named.replace("-", "~", 1)
+    return named.replace("-", "~", 1).replace("-", ".")
 
 
 def as_installed(files: dict[str, Path], root: Path) -> None:
@@ -380,6 +380,7 @@ Requires: libvulkan.so.1()(64bit)
 Requires: fontconfig
 Requires: git-core
 Recommends: mesa-vulkan-drivers
+Recommends: libvulkan_lvp
 
 %description
 {SUMMARY}.
