@@ -497,6 +497,7 @@ mod tests {
     #[case::astro("a.astro", "", 10_000)]
     #[case::svelte("a.svelte", "", 10_000)]
     #[case::after_many_without_a_color("a.astro", "<p>{ }</p>\n", 50)]
+    #[case::close_together("a.astro", "{f(\"x\")}{g()}", 50)]
     fn given_many_expressions_when_coloring_then_the_last_ones_have_colors_too(
         #[case] path: &str,
         #[case] before: &str,
