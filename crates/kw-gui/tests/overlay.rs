@@ -14,12 +14,13 @@ use kw_core::id::WorkspaceId;
 use kw_core::notes::Note;
 use kw_core::overlay::{Fit, SharedFile};
 use kw_core::radar::Findings;
+use kw_core::settings::Settings;
 use kw_core::source_control::{ChangeSet, Comparison, Content, Scope, Versions};
 use kw_gui::diagram::{By, Card};
 use kw_gui::shell::ShowAllWorktrees;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::desk::{Desk, busy, desk_with, selected};
+use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
 const BASE: &str = "refs/remotes/origin/main";
@@ -28,6 +29,9 @@ const CLASSES: (f32, f32) = (1125.0, 92.0);
 const SECOND_CHIP: (f32, f32) = (400.0, 124.0);
 const THIRD_CHIP: (f32, f32) = (480.0, 124.0);
 const SECOND_SHARE: (f32, f32) = (350.0, 225.0);
+
+/// How high the line is in which the window says that something is wrong. Everything stands lower then.
+const STRIP: f32 = 41.0;
 
 /// Five worktrees with work of their own, and one that cannot be read.
 fn crowd() -> Value {
@@ -277,6 +281,25 @@ fn given_classes_of_all_when_one_worktree_changes_then_only_that_one_is_read_aga
 }
 
 #[test]
+fn given_settings_that_cannot_be_read_when_clicking_a_worktree_of_the_list_then_its_lines_are_shown_all_the_same() {
+    // Given
+    let mut settings = Settings::default();
+    settings.review.shows_classes = true;
+    let mut value = chosen(settings, crowd());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let (mut desk, _) = with_tab(value);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_SHARE.0, SECOND_SHARE.1 + STRIP);
+    settle(&mut desk);
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "overlay-opened-unreadable");
+    desk.asked("the lines", is_order_of_checkout);
+}
+
+#[test]
 fn given_a_worktree_of_the_list_when_clicking_it_then_its_lines_are_shown_there() {
     // Given
     let (mut desk, _) = with_tab(crowd());
@@ -447,7 +470,7 @@ fn given_hidden_worktree_that_could_not_be_read_when_it_is_shown_again_then_it_i
     // When
     is_blind.store(false, Ordering::SeqCst);
     desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
-    (0..6).for_each(|_| desk.pass(130_000));
+    (0..12).for_each(|_| desk.pass(130_000));
     settle(&mut desk);
 
     // Then
