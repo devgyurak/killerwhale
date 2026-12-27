@@ -12,16 +12,10 @@ impl Engine {
     /// Notes what has happened since the last time.
     pub(super) fn follow_news(&self) {
         let view = self.view();
-        let (agents, sessions, teams) = (self.sessions.agents().all(), self.sessions.all(), self.teams.overview());
+        let (agents, teams) = (self.sessions.agents().all(), self.teams.overview());
         let (cards, findings) = (self.checks.cards(), self.radar.findings());
-        let now = Now {
-            workspaces: &view.workspaces,
-            sessions: &sessions,
-            agents: &agents,
-            teams: &teams,
-            cards: &cards,
-            findings: &findings,
-        };
+        let now =
+            Now { workspaces: &view.workspaces, agents: &agents, teams: &teams, cards: &cards, findings: &findings };
         if self.chronicler.follow(&now).is_new {
             self.changes.announce();
         }

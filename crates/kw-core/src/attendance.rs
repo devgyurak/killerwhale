@@ -3,10 +3,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use crate::absence::{Event, Group, Presence, Sign, Subject};
-use crate::agent::Agent;
+use crate::absence::{Event, Presence, Sign, Subject};
 use crate::id::WorkspaceId;
-use crate::orchestration::Decision;
 use crate::project::Millis;
 
 /// The user was away, and is there again.
@@ -30,9 +28,11 @@ impl Homecoming {
 pub struct Attendance {
     presence: Presence,
     home: Option<Homecoming>,
-    /// Of the worktree that was in the window when the user came back. They have it before them, so the daemon hears that
-    /// they have looked at it. Here it stays until they open it by themselves.
+    /// Of the worktree that was in the window when the user came back. It stays until they open it by themselves. The daemon
+    /// hears of it only then, so that it is still told when the window ends before.
     kept: Vec<Event>,
+    /// What they have looked at in another worktree than the one it belongs to.
+    known: Vec<Event>,
     /// What the daemon has been told of what they have looked at.
     seen: BTreeMap<WorkspaceId, Millis>,
     all_seen: Millis,
@@ -76,17 +76,23 @@ impl Attendance {
 
     /// The user does something with a worktree before them. Says whether the daemon has to hear of it.
     pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
+        // An answered question, and a check that has passed since then, are no news any more.
+        let had = self.kept.len();
+        self.kept.retain(|event| events.contains(event));
+        self.known.retain(|event| events.contains(event));
+        let has_changed = self.keep(workspace, events, until) || self.kept.len() != had;
+        has_changed && !self.kept.iter().any(|event| event.workspace == *workspace)
+    }
+
+    /// Says whether there is something new.
+    fn keep(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
         let is_own = |event: &&Event| event.workspace == *workspace && event.at <= until && self.is_unseen(event);
         let new: Vec<_> = events.iter().filter(is_own).cloned().collect();
         if new.is_empty() {
             return false;
         }
-        for event in new {
-            if self.home.as_ref().is_some_and(|home| home.is_about(&event)) {
-                self.kept.retain(|old| !old.is_like(&event));
-                self.kept.push(event);
-            }
-        }
+        let home = self.home.as_ref();
+        self.kept.extend(new.into_iter().filter(|event| home.is_some_and(|home| home.is_about(event))));
         self.seen.insert(workspace.clone(), until);
         true
     }
@@ -95,6 +101,12 @@ impl Attendance {
     pub fn open(&mut self, workspace: &WorkspaceId, now: Millis) {
         self.kept.retain(|event| event.workspace != *workspace);
         self.seen.insert(workspace.clone(), now);
+    }
+
+    /// The user has gone to this one, wherever it is shown.
+    pub fn look_at(&mut self, subject: &Subject, events: &[Event]) {
+        self.known.retain(|event| events.contains(event) && event.subject != *subject);
+        self.known.extend(events.iter().filter(|event| event.subject == *subject).cloned());
     }
 
     /// The user does not want to look at any of it.
@@ -131,13 +143,11 @@ impl Attendance {
     }
 
     /// What the user has not looked at, and without a return all of that. What needs them comes first, and then the newest.
-    pub fn news(&self, events: &[Event], agents: &[Agent], decisions: &[Decision]) -> Vec<Event> {
-        let is_told = |event: &&Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
-        let mut news: Vec<_> = events.iter().filter(|event| self.is_unseen(event)).filter(is_told).cloned().collect();
-        let is_over = |event: &Event| event.what.group() == Group::Waits && !event.still_waits(agents, decisions);
-        let kept = self.kept.iter().filter(|event| !is_over(event) && !news.iter().any(|new| new.is_like(event)));
-        let kept: Vec<_> = kept.cloned().collect();
-        news.extend(kept);
+    pub fn news(&self, events: &[Event]) -> Vec<Event> {
+        let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
+        let is_new = |event: &Event| (self.is_unseen(event) && is_told(event)) || self.kept.contains(event);
+        let mut news: Vec<_> =
+            events.iter().filter(|event| is_new(event) && !self.known.contains(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
     }
@@ -187,7 +197,7 @@ mod tests {
         let events = [check("ws_1", 10), check("ws_2", 31)];
 
         // When
-        let news = user.news(&events, &[], &[]);
+        let news = user.news(&events);
 
         // Then
         assert_eq!((user.time_away(), places(&news)), (Some(30 * MINUTE), vec!["ws_1"]));
@@ -201,29 +211,29 @@ mod tests {
 
         // When
         let is_told = user.look(&own, &events, 30 * MINUTE);
-        let before = user.news(&events[1..], &[], &[]);
+        let before = user.news(&events);
         user.open(&own, 31 * MINUTE);
-        let after = user.news(&events[1..], &[], &[]);
+        let after = user.news(&events);
 
         // Then
-        assert!(is_told);
+        assert!(!is_told);
         assert_eq!((places(&before), places(&after)), (vec!["ws_2", "ws_1"], vec!["ws_2"]));
     }
 
     #[test]
-    fn given_news_that_the_daemon_has_heard_of_when_going_on_then_it_is_not_told_again() {
+    fn given_news_from_before_their_eyes_when_going_on_then_the_daemon_hears_of_it_once() {
         // Given
         let mut user = back();
-        let (own, events) = (WorkspaceId::new("ws_1"), [check("ws_1", 10)]);
-        user.look(&own, &events, 30 * MINUTE);
+        let (own, events) = (WorkspaceId::new("ws_1"), [check("ws_1", 31)]);
 
         // When
-        let again = user.look(&own, &events, 31 * MINUTE);
+        let first = user.look(&own, &events, 32 * MINUTE);
+        let again = user.look(&own, &events, 33 * MINUTE);
         user.doubt();
-        let after_a_new_daemon = user.look(&own, &events, 32 * MINUTE);
+        let after_a_new_daemon = user.look(&own, &events, 34 * MINUTE);
 
         // Then
-        assert_eq!((again, after_a_new_daemon), (false, true));
+        assert_eq!((first, again, after_a_new_daemon), (true, false, true));
     }
 
     #[test]
@@ -237,7 +247,7 @@ mod tests {
         let is_back = user.note(Sign::Input, 45 * MINUTE);
 
         // Then
-        let news = user.news(&events[1..], &[], &[]);
+        let news = user.news(&events);
         assert_eq!((is_back, user.time_away(), news.len()), (true, Some(15 * MINUTE), 2));
     }
 
@@ -255,7 +265,7 @@ mod tests {
         user.hear(&WorkspaceId::new("ws_1"), 50 * MINUTE);
 
         // When
-        let news = user.news(&[pull("ws_1", at)], &[], &[]);
+        let news = user.news(&[pull("ws_1", at)]);
 
         // Then
         assert_eq!(news.len(), expected);
@@ -277,18 +287,40 @@ mod tests {
     }
 
     #[test]
-    fn given_question_in_the_open_worktree_when_it_was_answered_then_it_is_no_news_any_more() {
+    fn given_news_of_the_open_worktree_when_it_is_over_then_it_is_told_no_more_and_the_daemon_hears_of_the_rest() {
         // Given
         let mut user = back();
+        let own = WorkspaceId::new("ws_1");
         let question = event("ws_1", Subject::Decision(DecisionId::new("de_1")), What::Decision, 10);
         let done = event("ws_1", Subject::Agent(AgentId::new("ag_1")), DONE, 11);
-        user.look(&WorkspaceId::new("ws_1"), &[question, done.clone()], 30 * MINUTE);
+        let is_told = user.look(&own, &[question, check("ws_1", 12), done.clone()], 30 * MINUTE);
 
         // When
-        let news = user.news(&[], &[], &[]);
+        let passed = event("ws_1", Subject::Check, What::CheckPassed, 35);
+        let events = [passed.clone(), done.clone()];
+        let while_one_is_kept = (user.look(&own, &events, 36 * MINUTE), user.news(&events));
+        let events = [passed];
+        let without_it = (user.look(&own, &events, 37 * MINUTE), user.news(&events));
 
         // Then
-        assert_eq!(news, [done]);
+        assert!(!is_told);
+        assert_eq!(while_one_is_kept, (false, vec![done]));
+        assert_eq!(without_it, (true, vec![]));
+    }
+
+    #[test]
+    fn given_agent_of_another_worktree_when_going_to_it_then_only_its_own_news_is_known() {
+        // Given
+        let mut user = back();
+        let own = Subject::Agent(AgentId::new("ag_1"));
+        let events = [event("ws_1", own.clone(), DONE, 10), check("ws_1", 12)];
+
+        // When
+        user.look_at(&own, &events);
+
+        // Then
+        assert_eq!(user.news(&events), events[1..]);
+        assert_eq!(user.news(&[event("ws_1", own, DONE, 20)]).len(), 1);
     }
 
     #[rstest]
@@ -308,6 +340,6 @@ mod tests {
         user.note(Sign::Unlocked, 41 * MINUTE);
 
         // Then
-        assert_eq!((is_told, user.news(&events, &[], &[]).len()), (false, expected));
+        assert_eq!((is_told, user.news(&events).len()), (false, expected));
     }
 }

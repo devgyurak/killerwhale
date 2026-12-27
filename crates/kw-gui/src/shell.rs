@@ -13,7 +13,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
-use kw_core::absence::Sign;
+use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
@@ -978,6 +978,8 @@ impl Shell {
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);
+        // Its terminal can be in another worktree than the one it works in.
+        self.store.update(cx, |store, _| store.look_at_news(&Subject::Agent(id.clone())));
         if let Some(session) = &agent.session {
             self.show_session(session, window, cx);
         }

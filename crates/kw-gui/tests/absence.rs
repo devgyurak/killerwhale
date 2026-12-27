@@ -156,7 +156,9 @@ fn given_news_when_using_the_worktree_that_was_open_then_it_stays_in_the_line_un
 
     // Then
     let all = ["shop / checkout", "shop / fix-login", "notes / main"].map(str::to_owned).to_vec();
-    assert_eq!(while_typing, (vec![Some("ws_2".to_owned())], all));
+    // The daemon still has it for the next window, should this one end now.
+    assert_eq!(while_typing, (vec![], all));
+    assert_eq!(seen(&desk), [Some("ws_2".to_owned())]);
     assert_eq!(places(&desk), ["shop / checkout", "notes / main"]);
 }
 
@@ -231,6 +233,75 @@ fn given_pull_requests_without_a_network_when_coming_back_then_they_are_said_to_
     wait_for(&mut desk.cx, "the line", |cx| shell.read_with(cx, |shell, cx| shell.news_words(cx).is_some()));
     assert_eq!(words(&desk).as_deref(), Some("Away for 42 minutes \u{b7} 1 pull request not known"));
     assert_eq!(listed(&desk), [("Pull request not known: no network".to_owned(), "shop / checkout".to_owned())]);
+}
+
+/// GitHub says nothing about one of them, and there is no pull request for the others.
+fn refuses_checkout(request: &Request) -> Option<Result<Reply, Failure>> {
+    let refusal = || Err(Failure::new(FailureKind::Unavailable, "no access"));
+    let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+    is_about_any.then(|| if is_about_pull(request) { refusal() } else { Ok(Reply::PullRequest(PullAnswer::None)) })
+}
+
+#[test]
+fn given_one_repository_that_github_refuses_when_others_are_answered_then_that_one_stays_unknown() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), refuses_checkout);
+    front(&mut desk);
+    desk.pass(60_000);
+
+    // When
+    let told: Vec<_> = (0..10).map(|_| (desk.pass(20_000), words(&desk)).1).collect();
+
+    // Then
+    let line = "Away for 42 minutes \u{b7} 1 pull request not known";
+    assert_eq!(told, vec![Some(line.to_owned()); 10]);
+    let others = desk
+        .daemon
+        .count(|request| matches!(request, Request::Look { look: Look::PullRequest, .. }) && !is_about_pull(request));
+    assert!(others > 0);
+}
+
+#[test]
+fn given_daemon_that_does_not_hear_of_news_when_opening_a_worktree_then_that_is_no_trouble() {
+    // Given
+    let mut desk = desk_with(left(42), eventful(), |request| {
+        let is_seen = matches!(request, Request::SeeNews { .. });
+        is_seen.then(|| Err(Failure::new(FailureKind::Unavailable, "started by another version")))
+    });
+    front(&mut desk);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(seen(&desk), [Some("ws_2".to_owned())]);
+    assert_eq!(desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned()), None);
+}
+
+#[test]
+fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it_then_its_news_is_known() {
+    // Given
+    let mut value = eventful();
+    value["news"]["events"][0]["workspace"] = json!("ws_4");
+    value["agents"][1]["workspace"] = json!("ws_4");
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+
+    // When
+    let shell = desk.shell();
+    desk.window
+        .update(&mut desk.cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.answer_news("ag_2", window, cx));
+        })
+        .unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!(
+        (desk.selected(), places(&desk)),
+        ("ws_3".to_owned(), vec!["shop / fix-login".into(), "notes / main".into()])
+    );
 }
 
 #[test]

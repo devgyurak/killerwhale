@@ -25,6 +25,13 @@ echo again
 read -r line
 "#;
 
+/// Is gone as soon as it has done something.
+const HASTY: &str = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell UserPromptSubmit
+tell Stop
+"#;
+
 fn news(world: &World) -> Vec<Value> {
     let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     state["news"]["events"].as_array().unwrap().clone()
@@ -64,6 +71,26 @@ fn given_agent_in_a_subfolder_that_is_done_when_the_daemon_starts_again_then_it_
     assert_eq!(after[0]["workspace"], state["workspaces"][0]["id"]);
     assert_eq!(after[0]["what"], serde_json::json!({"done": "claude"}));
     assert!(!after[0].to_string().contains("secret"), "{after:?}");
+}
+
+#[test]
+fn given_agent_in_a_folder_of_a_linked_worktree_when_it_ends_with_its_work_then_that_worktree_has_the_news() {
+    // Given
+    let world = World::new();
+    world.tool("claude", HASTY);
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+
+    // When
+    world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+
+    // Then
+    world.until("it is told", || news(&world).len() == 1);
+    let state: Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let is_there = |workspace: &&Value| workspace["path"].as_str().unwrap().ends_with("/trees/fix");
+    let linked = state["workspaces"].as_array().unwrap().iter().find(is_there).unwrap();
+    assert_eq!(news(&world)[0]["workspace"], linked["id"]);
 }
 
 #[test]

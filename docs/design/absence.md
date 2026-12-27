@@ -17,16 +17,19 @@ In short:
 ## What is noted
 
 - An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. <!-- sync: crates/kw-core/src/absence.rs::What -->
+- An agent that is done or has failed is told also when it has ended since then. One in a folder of no worktree is only in the sidebar and in notifications, because the list could not say where it is.
 - More output is no news, and neither is a worker that is done, because its coordinator hears of it.
-- Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->
+- Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. The line and the list show only what the daemon has now. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->
 - The daemon keeps names, times, and what kind of news it is.
+- When what it keeps cannot be read, it begins anew, and what happened before is told no more. The sidebar still shows the state of every agent. <!-- sync: crates/kw-app/src/chronicle.rs::open -->
 
 ## What was looked at
 
 - It is decided for each worktree. One that the user opens is left out from then on, and the others are in the next summary as well. <!-- sync: crates/kw-core/src/attendance.rs::Attendance -->
 - What happens in the worktree on the screen counts as looked at with the next touch.
-- What happened there during the absence stays in the line until that worktree is opened again, because it was on the screen before anybody came back.
+- What happened there during the absence stays in the line until that worktree is opened again, because it was on the screen before anybody came back. The daemon hears of it only then, so it is also told when the window ends before. <!-- sync: crates/kw-core/src/attendance.rs::look -->
 - An agent that is done counts as seen only while somebody is there, and not in front of a locked screen. <!-- sync: crates/kw-gui/src/shell.rs::notice -->
+- An agent that the user goes to is left out as well when its terminal is in another worktree. The others stay.
 - "Mark all as seen" empties the list. Only the user can do that, and no agent. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
 
 ## The line and the list
@@ -40,4 +43,5 @@ In short:
 
 - Only the window asks GitHub, so nobody asks while it is closed. The first answer after the return belongs to the summary, and later ones to the next. <!-- sync: crates/kw-core/src/attendance.rs::Homecoming -->
 - Worktrees with an open pull request are asked about once after the return, also when their project is folded. <!-- sync: crates/kw-gui/src/outcomes.rs::unheard -->
-- When GitHub cannot be asked, the line and the list say that the pull request is not known, and why.
+- When GitHub does not answer about a pull request, the line and the list say that it is not known, and why, until it does. An answer about another one changes nothing. <!-- sync: crates/kw-gui/src/outcomes.rs::trouble_with -->
+- When the branch of an open pull request is not on GitHub any more, that is what is told: GitHub is asked by the name of the branch, so nobody knows whether it was merged. <!-- sync: crates/kw-core/src/absence.rs::PullNews -->

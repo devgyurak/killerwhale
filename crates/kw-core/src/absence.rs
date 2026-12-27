@@ -12,7 +12,6 @@ use crate::orchestration::{Decision, Overview, Worker};
 use crate::project::{Millis, Workspace};
 use crate::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
 use crate::radar::Findings;
-use crate::session::Session;
 
 /// Without a key, a click, or scrolling for so long, nobody is there.
 pub const AWAY: Millis = 10 * 60_000;
@@ -106,6 +105,8 @@ pub enum PullNews {
     ChangesRequested,
     ChecksFailed,
     ChecksPassed,
+    /// So GitHub cannot be asked what has become of it.
+    BranchGone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +168,7 @@ impl What {
                 PullNews::ChangesRequested => "Changes requested in the pull request",
                 PullNews::ChecksFailed => "Checks of the pull request have failed",
                 PullNews::ChecksPassed => "Checks of the pull request have passed",
+                PullNews::BranchGone => "Branch of the pull request is no longer on GitHub",
             }
             .into(),
         }
@@ -209,17 +211,19 @@ impl Event {
         (&self.workspace, &self.subject) == (&other.workspace, &other.subject)
     }
 
-    /// Does something that has waited still do so? Of an agent that the end of the daemon has cut off, nobody has taken it.
-    pub fn still_waits(&self, agents: &[Agent], decisions: &[Decision]) -> bool {
+    /// Does something that has waited still do so?
+    fn still_waits(&self, agents: &[Agent], decisions: &[Decision]) -> bool {
         match &self.subject {
-            Subject::Agent(id) => agents.iter().any(|agent| {
-                let waits = matches!(agent.status.activity, Activity::NeedsYou(_)) && agent.is_alive();
-                agent.id == *id && (waits || agent.cut_off)
-            }),
+            Subject::Agent(id) => agents.iter().any(|agent| agent.id == *id && still_asks(agent)),
             Subject::Decision(id) => decisions.iter().any(|decision| decision.id == *id),
             _ => true,
         }
     }
+}
+
+/// Of an agent that the end of the daemon has cut off, nobody has taken the question.
+fn still_asks(agent: &Agent) -> bool {
+    (matches!(agent.status.activity, Activity::NeedsYou(_)) && agent.is_alive()) || agent.cut_off
 }
 
 /// What counts of a pull request. Checks that run now are no result.
@@ -229,6 +233,9 @@ struct PullMark {
     state: PullState,
     review: Option<Review>,
     checks: Option<bool>,
+    /// Its branch is not on GitHub any more.
+    #[serde(default)]
+    is_gone: bool,
 }
 
 impl PullMark {
@@ -238,7 +245,11 @@ impl PullMark {
             Checks::Passed => Some(true),
             Checks::None | Checks::Cancelled | Checks::Pending | Checks::Neutral => None,
         };
-        Self { number: pull.number, state: pull.state, review: pull.review, checks }
+        Self { number: pull.number, state: pull.state, review: pull.review, checks, is_gone: false }
+    }
+
+    fn is_open(self) -> bool {
+        matches!(self.state, PullState::Open | PullState::Draft)
     }
 
     fn news(self, before: Option<Self>) -> Option<PullNews> {
@@ -274,7 +285,6 @@ impl PullMark {
 #[derive(Debug, Clone, Copy)]
 pub struct Now<'a> {
     pub workspaces: &'a [Workspace],
-    pub sessions: &'a [Session],
     pub agents: &'a [Agent],
     pub teams: &'a Overview,
     pub cards: &'a [Card],
@@ -287,19 +297,21 @@ impl Now<'_> {
     }
 
     fn agents(&self) -> impl Iterator<Item = Event> {
-        self.agents.iter().filter(|agent| agent.is_alive()).filter_map(|agent| {
+        self.agents.iter().filter_map(|agent| {
             // Nobody can go to one in another application from here.
-            let session = agent.session.as_ref()?;
-            let around = || self.sessions.iter().find(|one| one.id == *session)?.workspace.clone();
+            agent.session.as_ref()?;
             let what = match agent.status.activity {
+                Activity::NeedsYou(_) if !still_asks(agent) => return None,
                 Activity::NeedsYou(Need::Permission) => What::Permission(agent.kind),
                 Activity::NeedsYou(_) => What::Question(agent.kind),
                 Activity::Done(Outcome::Failed) => What::Failed(agent.kind),
+                // Also when it has ended since then: nobody may have been there to see it.
                 // Workers report to their coordinator, which tells the user when all of it is done.
                 Activity::Done(Outcome::Completed) if self.worker_of(agent).is_none() => What::Done(agent.kind),
                 _ => return None,
             };
-            let workspace = agent.workspace.clone().or_else(around)?;
+            // Not that of its terminal, which can be the worktree around the folder the agent works in.
+            let workspace = agent.workspace.clone()?;
             Some(Event { workspace, subject: Subject::Agent(agent.id.clone()), what, at: agent.status.since })
         })
     }
@@ -375,13 +387,12 @@ impl Chronicle {
 
     /// Worktrees whose pull request can still change.
     pub fn open_pulls(&self) -> Vec<WorkspaceId> {
-        let is_open =
-            |mark: &Option<PullMark>| mark.is_some_and(|m| matches!(m.state, PullState::Open | PullState::Draft));
+        let is_open = |mark: &Option<PullMark>| mark.is_some_and(|m| m.is_open() && !m.is_gone);
         self.pulls.iter().filter(|(_, mark)| is_open(mark)).map(|(id, _)| id.clone()).collect()
     }
 
     fn put(&mut self, event: Event) {
-        if event.at <= *self.seen.get(&event.workspace).unwrap_or(&self.began) {
+        if event.at <= self.seen.get(&event.workspace).map_or(self.began, |seen| *seen.max(&self.began)) {
             return;
         }
         match self.events.iter_mut().find(|old| old.is_like(&event)) {
@@ -394,8 +405,17 @@ impl Chronicle {
         let is_known = |id: &WorkspaceId| now.workspaces.iter().any(|workspace| workspace.id == *id);
         self.seen.retain(|id, _| is_known(id));
         self.pulls.retain(|id, _| is_known(id));
+        // An agent can go to another worktree. Nothing is done twice because of that.
+        let is_elsewhere =
+            |event: &Event| match &event.subject {
+                Subject::Agent(id) => now.agents.iter().find(|agent| agent.id == *id).is_some_and(|agent| {
+                    agent.workspace.as_ref().is_some_and(|workspace| *workspace != event.workspace)
+                }),
+                _ => false,
+            };
         self.events.retain(|event| {
             is_known(&event.workspace)
+                && !is_elsewhere(event)
                 && (event.what.group() != Group::Waits || event.still_waits(now.agents, &now.teams.decisions))
         });
         let events: Vec<_> = now.agents().chain(now.decisions()).chain(now.checks()).collect();
@@ -439,7 +459,20 @@ impl Chronicle {
     pub fn hear(&mut self, workspace: &WorkspaceId, answer: &PullAnswer, now: Millis) {
         let mark = match answer {
             PullAnswer::Found(pull) => Some(PullMark::of(pull)),
-            PullAnswer::None | PullAnswer::Unpublished => None,
+            PullAnswer::None => None,
+            PullAnswer::Unpublished => match self.pulls.get_mut(workspace) {
+                // GitHub was not asked, so it may be merged, and its branch deleted with that.
+                Some(Some(known)) => {
+                    let is_new = known.is_open() && !known.is_gone;
+                    known.is_gone = true;
+                    let (subject, what) = (Subject::Pull(known.number), What::Pull(PullNews::BranchGone));
+                    if is_new {
+                        self.put(Event { workspace: workspace.clone(), subject, what, at: now });
+                    }
+                    return;
+                }
+                _ => None,
+            },
             PullAnswer::Elsewhere => return,
         };
         // While checks run, the last result stays what the next one is compared with.
@@ -584,7 +617,6 @@ mod tests {
     #[derive(Default)]
     struct Scene {
         workspaces: Vec<Workspace>,
-        sessions: Vec<Session>,
         agents: Vec<Agent>,
         teams: Overview,
         cards: Vec<Card>,
@@ -655,7 +687,6 @@ mod tests {
         fn now(&self) -> Now<'_> {
             Now {
                 workspaces: &self.workspaces,
-                sessions: &self.sessions,
                 agents: &self.agents,
                 teams: &self.teams,
                 cards: &self.cards,
@@ -742,6 +773,34 @@ mod tests {
     }
 
     #[test]
+    fn given_agent_that_goes_to_another_worktree_when_following_then_it_is_told_once_and_there() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        chronicle.follow(&Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() }.now());
+
+        // When
+        chronicle.follow(&Scene { agents: vec![agent("a", "ws_2", DONE, 20)], ..scene() }.now());
+
+        // Then
+        assert_eq!(told(&chronicle), [("ws_2".to_owned(), "Claude Code is done".to_owned())]);
+    }
+
+    #[test]
+    fn given_everything_marked_as_seen_when_an_older_look_comes_later_then_nothing_comes_back() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
+        chronicle.see(None, 30);
+
+        // When
+        chronicle.see(Some(&WorkspaceId::new("ws_1")), 15);
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[test]
     fn given_everything_marked_as_seen_when_following_again_then_nothing_comes_back() {
         // Given
         let mut chronicle = Chronicle::begin(10);
@@ -755,6 +814,29 @@ mod tests {
 
         // Then
         assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[rstest]
+    #[case::done(DONE, |agent: &mut Agent| agent.ended_at = Some(21), 1)]
+    #[case::failed(Activity::Done(Outcome::Failed), |agent: &mut Agent| agent.ended_at = Some(21), 1)]
+    #[case::asked(ASKS, |agent: &mut Agent| agent.ended_at = Some(21), 0)]
+    #[case::asked_until_the_daemon_ended(ASKS, |agent: &mut Agent| (agent.ended_at, agent.cut_off) = (Some(21), true), 1)]
+    #[case::in_a_folder_of_no_worktree(DONE, |agent: &mut Agent| agent.workspace = None, 0)]
+    fn given_agent_that_nobody_has_followed_before_it_ended_when_following_then_its_result_is_told(
+        #[case] activity: Activity,
+        #[case] change: fn(&mut Agent),
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", activity, 20)], ..scene() };
+        change(&mut scene.agents[0]);
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events().len(), expected);
     }
 
     #[rstest]
@@ -848,6 +930,18 @@ mod tests {
     )]
     #[case::review(&[pull(PullState::Open, Some(Review::Approved), Checks::Passed)], &["Pull request approved"])]
     #[case::gone(&[PullAnswer::None], &[])]
+    #[case::branch_was_deleted(
+        &[PullAnswer::Unpublished, PullAnswer::Unpublished],
+        &["Branch of the pull request is no longer on GitHub"]
+    )]
+    #[case::merged_after_its_branch_was_deleted(
+        &[PullAnswer::Unpublished, pull(PullState::Merged, None, Checks::Passed)],
+        &["Pull request merged"]
+    )]
+    #[case::branch_was_deleted_after_it_was_merged(
+        &[pull(PullState::Merged, None, Checks::Passed), PullAnswer::Unpublished],
+        &["Pull request merged"]
+    )]
     #[case::opened_again(&[PullAnswer::None, pull(PullState::Open, None, Checks::None)], &["Pull request opened"])]
     fn given_pull_request_when_github_answers_again_then_only_a_change_is_told(
         #[case] answers: &[PullAnswer],

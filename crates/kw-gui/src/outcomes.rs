@@ -34,6 +34,8 @@ struct Pull {
     /// None when it could not be read yet.
     answer: Option<PullAnswer>,
     asked: Instant,
+    /// Why GitHub did not answer about it the last time.
+    refused: Option<String>,
 }
 
 /// A worktree whose numbers could not be read.
@@ -139,6 +141,11 @@ impl Outcomes {
         self.trouble.as_deref()
     }
 
+    /// Why nobody knows about this one. An answer about another one says nothing about it.
+    pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<&str> {
+        self.pulls.get(workspace).and_then(|pull| pull.refused.as_deref()).or(self.trouble())
+    }
+
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
         if self.is_window_active != is_window_active {
             self.is_window_active = is_window_active;
@@ -208,6 +215,7 @@ impl Outcomes {
             // Nothing that failed before says anything about the daemon that is there now.
             self.unread.clear();
             (self.fails, self.trouble, self.rests_until) = (0, None, None);
+            self.pulls.values_mut().for_each(|pull| pull.refused = None);
         }
         let has_unheard = !self.unheard(&shown, cx).is_empty();
         let is_other = self.selected != selected || (has_unheard && !self.has_unheard);
@@ -388,8 +396,10 @@ impl Outcomes {
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
-        let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked });
+        let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked, refused: None });
         known.asked = asked;
+        let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
+        let has_changed = had != known.refused;
         let rest = match answer {
             Ok(answer) => {
                 self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
@@ -411,7 +421,7 @@ impl Outcomes {
             }
         };
         self.rests_until = Some(asked + rest);
-        if before != (self.pull(&workspace).cloned(), self.trouble.clone()) {
+        if has_changed || before != (self.pull(&workspace).cloned(), self.trouble.clone()) {
             cx.notify();
         }
     }
