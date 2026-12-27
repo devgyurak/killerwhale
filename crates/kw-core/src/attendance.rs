@@ -1,0 +1,313 @@
+//! What the user is told when they come back, and what they have looked at since then.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use crate::absence::{Event, Group, Presence, Sign, Subject};
+use crate::agent::Agent;
+use crate::id::WorkspaceId;
+use crate::orchestration::Decision;
+use crate::project::Millis;
+
+/// The user was away, and is there again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Homecoming {
+    since: Millis,
+    back: Millis,
+    /// GitHub is asked only while the user is there, so what it tells the first time has happened before.
+    heard: BTreeMap<WorkspaceId, Millis>,
+}
+
+impl Homecoming {
+    fn is_about(&self, event: &Event) -> bool {
+        let is_late = || self.heard.get(&event.workspace).is_none_or(|heard| event.at <= *heard);
+        event.at <= self.back || (matches!(event.subject, Subject::Pull(_)) && is_late())
+    }
+}
+
+/// The user at their window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attendance {
+    presence: Presence,
+    home: Option<Homecoming>,
+    /// Of the worktree that was in the window when the user came back. They have it before them, so the daemon hears that
+    /// they have looked at it. Here it stays until they open it by themselves.
+    kept: Vec<Event>,
+    /// What the daemon has been told of what they have looked at.
+    seen: BTreeMap<WorkspaceId, Millis>,
+    all_seen: Millis,
+}
+
+impl Attendance {
+    /// `last_input` is from before the window was started. Says whether the user comes back with that.
+    pub fn resume(&mut self, last_input: Option<Millis>, now: Millis) -> bool {
+        let since = self.presence.resume(last_input, now);
+        self.come_home(since, now)
+    }
+
+    pub fn last_input(&self) -> Option<Millis> {
+        self.presence.last_input()
+    }
+
+    pub fn is_there(&self, now: Millis) -> bool {
+        self.presence.is_there(now)
+    }
+
+    /// Says whether the user comes back with that.
+    pub fn note(&mut self, sign: Sign, now: Millis) -> bool {
+        let since = self.presence.note(sign, now);
+        self.come_home(since, now)
+    }
+
+    fn come_home(&mut self, since: Option<Millis>, now: Millis) -> bool {
+        let Some(since) = since else { return false };
+        self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
+        true
+    }
+
+    /// How long the user was away, as long as they want to be told.
+    pub fn time_away(&self) -> Option<Millis> {
+        self.home.as_ref().map(|home| home.back.saturating_sub(home.since))
+    }
+
+    fn is_unseen(&self, event: &Event) -> bool {
+        event.at > self.all_seen.max(self.seen.get(&event.workspace).copied().unwrap_or(0))
+    }
+
+    /// The user does something with a worktree before them. Says whether the daemon has to hear of it.
+    pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
+        let is_own = |event: &&Event| event.workspace == *workspace && event.at <= until && self.is_unseen(event);
+        let new: Vec<_> = events.iter().filter(is_own).cloned().collect();
+        if new.is_empty() {
+            return false;
+        }
+        for event in new {
+            if self.home.as_ref().is_some_and(|home| home.is_about(&event)) {
+                self.kept.retain(|old| !old.is_like(&event));
+                self.kept.push(event);
+            }
+        }
+        self.seen.insert(workspace.clone(), until);
+        true
+    }
+
+    /// The user has opened a worktree.
+    pub fn open(&mut self, workspace: &WorkspaceId, now: Millis) {
+        self.kept.retain(|event| event.workspace != *workspace);
+        self.seen.insert(workspace.clone(), now);
+    }
+
+    /// The user does not want to look at any of it.
+    pub fn see_all(&mut self, now: Millis) {
+        self.kept.clear();
+        self.all_seen = now;
+        self.home = None;
+    }
+
+    /// Not now. What was not looked at comes again the next time.
+    pub fn put_off(&mut self) {
+        self.home = None;
+    }
+
+    /// GitHub has answered about a worktree.
+    pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) {
+        if let Some(home) = &mut self.home {
+            home.heard.entry(workspace.clone()).or_insert(now);
+        }
+    }
+
+    /// The daemon may not have heard what was told last.
+    pub fn doubt(&mut self) {
+        self.seen.clear();
+        self.all_seen = 0;
+    }
+
+    /// Those about which GitHub has not told anything since the user is back.
+    pub fn unheard<'a>(&self, pulls: &'a [WorkspaceId]) -> Vec<&'a WorkspaceId> {
+        let Some(home) = &self.home else { return Vec::new() };
+        let is_open = |id: &WorkspaceId| self.seen.get(id).is_some_and(|seen| *seen >= home.back);
+        let is_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
+        pulls.iter().filter(|id| !home.heard.contains_key(*id) && (!is_open(id) || is_kept(id))).collect()
+    }
+
+    /// What the user has not looked at, and without a return all of that. What needs them comes first, and then the newest.
+    pub fn news(&self, events: &[Event], agents: &[Agent], decisions: &[Decision]) -> Vec<Event> {
+        let is_told = |event: &&Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
+        let mut news: Vec<_> = events.iter().filter(|event| self.is_unseen(event)).filter(is_told).cloned().collect();
+        let is_over = |event: &Event| event.what.group() == Group::Waits && !event.still_waits(agents, decisions);
+        let kept = self.kept.iter().filter(|event| !is_over(event) && !news.iter().any(|new| new.is_like(event)));
+        let kept: Vec<_> = kept.cloned().collect();
+        news.extend(kept);
+        news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+        news
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::absence::{PullNews, What};
+    use crate::agent::AgentKind;
+    use crate::id::{AgentId, DecisionId};
+
+    const MINUTE: Millis = 60_000;
+    const DONE: What = What::Done(AgentKind::Claude);
+
+    fn event(workspace: &str, subject: Subject, what: What, minute: Millis) -> Event {
+        Event { workspace: WorkspaceId::new(workspace), subject, what, at: minute * MINUTE }
+    }
+
+    fn check(workspace: &str, minute: Millis) -> Event {
+        event(workspace, Subject::Check, What::CheckFailed, minute)
+    }
+
+    fn pull(workspace: &str, minute: Millis) -> Event {
+        event(workspace, Subject::Pull(7), What::Pull(PullNews::Merged), minute)
+    }
+
+    /// Left in the first minute, and came back in the thirtieth.
+    fn back() -> Attendance {
+        let mut user = Attendance::default();
+        user.note(Sign::Front, 0);
+        user.note(Sign::Input, 0);
+        user.note(Sign::Input, 30 * MINUTE);
+        user
+    }
+
+    fn places(news: &[Event]) -> Vec<&str> {
+        news.iter().map(|event| event.workspace.as_str()).collect()
+    }
+
+    #[test]
+    fn given_news_of_an_absence_when_the_user_comes_back_then_what_came_later_is_not_among_it() {
+        // Given
+        let user = back();
+        let events = [check("ws_1", 10), check("ws_2", 31)];
+
+        // When
+        let news = user.news(&events, &[], &[]);
+
+        // Then
+        assert_eq!((user.time_away(), places(&news)), (Some(30 * MINUTE), vec!["ws_1"]));
+    }
+
+    #[test]
+    fn given_worktree_that_was_open_all_the_time_when_the_user_goes_on_there_then_its_news_stays_until_opened() {
+        // Given
+        let mut user = back();
+        let (own, events) = (WorkspaceId::new("ws_1"), [check("ws_1", 10), check("ws_2", 12)]);
+
+        // When
+        let is_told = user.look(&own, &events, 30 * MINUTE);
+        let before = user.news(&events[1..], &[], &[]);
+        user.open(&own, 31 * MINUTE);
+        let after = user.news(&events[1..], &[], &[]);
+
+        // Then
+        assert!(is_told);
+        assert_eq!((places(&before), places(&after)), (vec!["ws_2", "ws_1"], vec!["ws_2"]));
+    }
+
+    #[test]
+    fn given_news_that_the_daemon_has_heard_of_when_going_on_then_it_is_not_told_again() {
+        // Given
+        let mut user = back();
+        let (own, events) = (WorkspaceId::new("ws_1"), [check("ws_1", 10)]);
+        user.look(&own, &events, 30 * MINUTE);
+
+        // When
+        let again = user.look(&own, &events, 31 * MINUTE);
+        user.doubt();
+        let after_a_new_daemon = user.look(&own, &events, 32 * MINUTE);
+
+        // Then
+        assert_eq!((again, after_a_new_daemon), (false, true));
+    }
+
+    #[test]
+    fn given_news_nobody_has_opened_when_coming_back_twice_then_it_is_still_there() {
+        // Given
+        let mut user = back();
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        user.look(&WorkspaceId::new("ws_1"), &events, 30 * MINUTE);
+
+        // When
+        let is_back = user.note(Sign::Input, 45 * MINUTE);
+
+        // Then
+        let news = user.news(&events[1..], &[], &[]);
+        assert_eq!((is_back, user.time_away(), news.len()), (true, Some(15 * MINUTE), 2));
+    }
+
+    #[rstest]
+    #[case::first_answer(32, 32, 1)]
+    #[case::while_the_user_was_there(32, 40, 0)]
+    fn given_pull_request_when_github_answers_after_the_return_then_only_the_first_answer_belongs_to_it(
+        #[case] heard: Millis,
+        #[case] at: Millis,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut user = back();
+        user.hear(&WorkspaceId::new("ws_1"), heard * MINUTE);
+        user.hear(&WorkspaceId::new("ws_1"), 50 * MINUTE);
+
+        // When
+        let news = user.news(&[pull("ws_1", at)], &[], &[]);
+
+        // Then
+        assert_eq!(news.len(), expected);
+    }
+
+    #[test]
+    fn given_open_pull_requests_when_asking_which_are_not_known_then_those_with_an_answer_or_opened_are_left_out() {
+        // Given
+        let mut user = back();
+        let pulls = ["ws_1", "ws_2", "ws_3"].map(WorkspaceId::new);
+        user.hear(&pulls[0], 31 * MINUTE);
+        user.open(&pulls[1], 31 * MINUTE);
+
+        // When
+        let unheard = user.unheard(&pulls);
+
+        // Then
+        assert_eq!(unheard, [&pulls[2]]);
+    }
+
+    #[test]
+    fn given_question_in_the_open_worktree_when_it_was_answered_then_it_is_no_news_any_more() {
+        // Given
+        let mut user = back();
+        let question = event("ws_1", Subject::Decision(DecisionId::new("de_1")), What::Decision, 10);
+        let done = event("ws_1", Subject::Agent(AgentId::new("ag_1")), DONE, 11);
+        user.look(&WorkspaceId::new("ws_1"), &[question, done.clone()], 30 * MINUTE);
+
+        // When
+        let news = user.news(&[], &[], &[]);
+
+        // Then
+        assert_eq!(news, [done]);
+    }
+
+    #[rstest]
+    #[case::not_now(Attendance::put_off, 1)]
+    #[case::nothing_of_it(|user: &mut Attendance| user.see_all(31 * MINUTE), 0)]
+    fn given_news_when_the_user_does_not_want_it_then_it_comes_again_unless_all_was_seen(
+        #[case] answer: fn(&mut Attendance),
+        #[case] expected: usize,
+    ) {
+        // Given
+        let (mut user, events) = (back(), [check("ws_1", 10)]);
+        answer(&mut user);
+        let is_told = user.time_away().is_some();
+
+        // When
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // Then
+        assert_eq!((is_told, user.news(&events, &[], &[]).len()), (false, expected));
+    }
+}

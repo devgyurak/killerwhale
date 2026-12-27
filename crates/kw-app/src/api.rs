@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use kw_core::absence::Event;
 use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
@@ -680,6 +681,12 @@ pub enum Request {
         decision: DecisionId,
         answer: String,
     },
+    /// The user has looked at a worktree, or without one does not want to look at any of what is new.
+    SeeNews {
+        workspace: Option<WorkspaceId>,
+        /// What came later stays.
+        until: Millis,
+    },
     /// How the window looked the last time.
     Ui,
     SaveUi {
@@ -754,6 +761,18 @@ pub struct State {
     pub task_costs: Vec<TaskCost>,
     #[serde(default)]
     pub settings: SettingsView,
+    #[serde(default)]
+    pub news: News,
+}
+
+/// What the user has not looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    /// What needs the user first.
+    pub events: Vec<Event>,
+    /// Worktrees whose pull request can still change. Only the window asks for it.
+    pub open_pulls: Vec<WorkspaceId>,
 }
 
 /// What the user has chosen, as it counts now.

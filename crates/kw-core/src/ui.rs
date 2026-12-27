@@ -214,6 +214,9 @@ pub struct Ui {
     pub tests_questions: BTreeMap<ProjectId, TestsQuestion>,
     #[serde(deserialize_with = "or_none")]
     pub versions: Versions,
+    /// When the user has used the window the last time, to the minute while they do so.
+    #[serde(deserialize_with = "or_none")]
+    pub last_input: Option<crate::project::Millis>,
     /// The user knows that the system shows no notifications, and leaves it so.
     #[serde(deserialize_with = "or_none")]
     pub knows_silence: bool,

@@ -8,7 +8,7 @@ use gpui::{
 use kw_app::api::{Reply, Request};
 use kw_core::evidence::{Card, CheckPlan, Ending, Stage, Standing, Swap, USUAL_MINUTES};
 use kw_core::graph::NodeState;
-use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Content;
 use kw_core::project::ProjectKind;
 use kw_core::ui::TestsQuestion;
@@ -295,6 +295,12 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The terminal in which the last check of a worktree ran, as long as it is open.
+    pub(crate) fn output_of_check(&self, id: &WorkspaceId, cx: &Context<Self>) -> Option<SessionId> {
+        let session = self.card_of(id, cx)?.evidence.as_ref()?.session.clone()?;
+        self.store.read(cx).state.sessions.iter().any(|one| one.id == session).then_some(session)
+    }
+
     /// The card of a worktree in the list of merges, with what can be done about it.
     pub(crate) fn check_lines(&self, id: &WorkspaceId, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
@@ -307,9 +313,7 @@ impl Shell {
             link.cursor_pointer().hover(|style| style.text_color(palette.text).underline()).child(label)
         };
         let (own, there) = (id.clone(), id.clone());
-        let session = card.as_ref().and_then(|card| card.evidence.as_ref()?.session.clone());
-        let is_there = |session: &_| self.store.read(cx).state.sessions.iter().any(|one| one.id == *session);
-        let output = session.filter(is_there).map(|session| {
+        let output = self.output_of_check(id, cx).map(|session| {
             link("output", "Output").on_click(cx.listener(move |shell, _, window, cx| {
                 shell.store.update(cx, |store, cx| store.select(&there, cx));
                 shell.open_tab(Content::Terminal(session.clone()), window, cx);

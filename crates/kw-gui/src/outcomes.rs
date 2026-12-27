@@ -12,7 +12,7 @@ use kw_core::project::{Project, ProjectKind, Workspace};
 use kw_core::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
 use kw_core::source_control::{Digest, short_ref};
 
-use crate::store::{Connection, Store};
+use crate::store::{Connection, Store, now};
 use crate::theme::Palette;
 use crate::trees::pause;
 
@@ -69,6 +69,8 @@ pub struct Outcomes {
     /// The user waits for this one.
     urgent: Option<WorkspaceId>,
     selected: Option<WorkspaceId>,
+    /// There are some that only a user who was away wants to know of.
+    has_unheard: bool,
     is_window_active: bool,
     is_live: bool,
     looking: Option<Task<()>>,
@@ -113,6 +115,7 @@ impl Outcomes {
             rests_until: None,
             urgent: None,
             selected: None,
+            has_unheard: false,
             is_window_active: true,
             is_live: false,
             looking: None,
@@ -167,6 +170,19 @@ impl Outcomes {
         projects.filter(is_open).flat_map(own).collect()
     }
 
+    /// Those with a pull request about which nobody knows yet what has happened while the user was away.
+    fn unheard(&self, shown: &[(Workspace, Project)], cx: &Context<Self>) -> Vec<(Workspace, Project)> {
+        let store = self.store.read(cx);
+        let unheard = store.attendance.unheard(&store.state.news.open_pulls).into_iter();
+        let hidden = unheard.filter(|id| !shown.iter().any(|(workspace, _)| workspace.id == **id));
+        let whole = |id: &WorkspaceId| {
+            let workspace = store.state.workspaces.iter().find(|workspace| workspace.id == *id && workspace.present)?;
+            let project = store.state.projects.iter().find(|project| project.id == workspace.project)?;
+            Some((workspace.clone(), project.clone()))
+        };
+        hidden.filter_map(whole).collect()
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown(cx);
         let store = self.store.read(cx);
@@ -193,7 +209,9 @@ impl Outcomes {
             self.unread.clear();
             (self.fails, self.trouble, self.rests_until) = (0, None, None);
         }
-        let is_other = self.selected != selected;
+        let has_unheard = !self.unheard(&shown, cx).is_empty();
+        let is_other = self.selected != selected || (has_unheard && !self.has_unheard);
+        self.has_unheard = has_unheard;
         (self.is_live, self.selected) = (is_live, selected);
         if has_changed {
             self.look_on(cx);
@@ -332,8 +350,11 @@ impl Outcomes {
         }
         let now = cx.background_executor().now();
         let shown = self.shown(cx);
+        // Also those that nobody can see, as long as the user is told what has become of them.
+        let hidden = self.unheard(&shown, cx);
         let own: Vec<_> = shown
             .iter()
+            .chain(&hidden)
             .filter(|(workspace, project)| {
                 workspace.branch.is_some() && project.forge.as_ref().is_some_and(Forge::is_github)
             })
@@ -371,6 +392,7 @@ impl Outcomes {
         known.asked = asked;
         let rest = match answer {
             Ok(answer) => {
+                self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
                 let was_asked = matches!(answer, PullAnswer::None | PullAnswer::Found(_));
                 known.answer = Some(answer);
                 if was_asked {

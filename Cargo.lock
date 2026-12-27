@@ -3774,11 +3774,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "rstest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-width",
  "usvg",
+ "zbus 5.19.0",
 ]
 
 [[package]]

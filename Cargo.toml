@@ -78,7 +78,7 @@ objc2-application-services = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSNotification", "NSString", "NSURL"] }
 # Whether macOS shows our notifications. gpui sends them with the same library.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 # The same on Linux, also the library of gpui.
@@ -117,9 +117,10 @@ tree-sitter-python = "0.23"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
 unicode-normalization = "0.1"
-# Computer use on Linux: the accessibility bus, and input and pictures through the X server.
-x11rb = { version = "0.13", features = ["xtest"] }
+# On Linux: the accessibility bus for computer use, and whether the screen is locked. gpui has the library, too.
 zbus = "5"
+# Computer use on Linux: input and pictures through the X server.
+x11rb = { version = "0.13", features = ["xtest"] }
 unicode-width = "0.2"
 
 rstest = "0.26"

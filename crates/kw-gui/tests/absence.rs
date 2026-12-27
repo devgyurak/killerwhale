@@ -1,0 +1,270 @@
+//! What the window tells after the user was away.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use gpui::MouseButton;
+use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
+use kw_core::absence::Sign;
+use kw_core::id::WorkspaceId;
+use kw_core::project::Millis;
+use kw_core::pull_request::PullAnswer;
+use kw_core::ui::Ui;
+use kw_gui::shell::ShowNews;
+use kw_gui::store::now;
+use rstest::rstest;
+use serde_json::{Value, json};
+
+use support::desk::{Desk, busy, desk, desk_with, selected, state};
+use support::{shot, wait_for};
+
+const MINUTE: Millis = 60_000;
+
+fn event(workspace: &str, subject: Value, what: Value, minutes_ago: Millis) -> Value {
+    json!({"workspace": workspace, "subject": subject, "what": what, "at": now() - minutes_ago * MINUTE})
+}
+
+/// An agent waits, another one is done, and a check has failed, all in the last half hour.
+fn eventful() -> Value {
+    let mut value = busy();
+    value["projects"][0]["forge"] = json!({"host": "github.com", "owner": "acme", "repo": "shop"});
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+        event("ws_2", json!("check"), json!("check_failed"), 25),
+        event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10),
+    ]});
+    value
+}
+
+/// The worktree "checkout" has an open pull request.
+fn with_pull() -> Value {
+    let mut value = busy();
+    value["projects"][0]["forge"] = json!({"host": "github.com", "owner": "acme", "repo": "shop"});
+    value["news"] = json!({"open_pulls": ["ws_3"]});
+    value
+}
+
+fn is_about_pull(request: &Request) -> bool {
+    matches!(request, Request::Look { workspace, look: Look::PullRequest } if workspace.as_str() == "ws_3")
+}
+
+/// The user has used the window the last time so many minutes ago, with this worktree in it.
+fn left(minutes_ago: Millis) -> Ui {
+    Ui { last_input: Some(now() - minutes_ago * MINUTE), ..selected("ws_2") }
+}
+
+/// The user comes to the window.
+fn front(desk: &mut Desk) {
+    note(desk, Sign::Front, 0);
+}
+
+/// Something happens so many minutes later.
+fn note(desk: &mut Desk, sign: Sign, minutes: Millis) {
+    desk.store.update(&mut desk.cx, |store, cx| store.note(sign, now() + minutes * MINUTE, cx));
+    desk.settle();
+}
+
+fn words(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, cx| shell.news_words(cx))
+}
+
+fn listed(desk: &Desk) -> Vec<(String, String)> {
+    desk.shell().read_with(&desk.cx, |shell, cx| shell.news_listed(cx))
+}
+
+fn places(desk: &Desk) -> Vec<String> {
+    listed(desk).into_iter().map(|(_, place)| place).collect()
+}
+
+fn seen(desk: &Desk) -> Vec<Option<String>> {
+    let seen = |request: &Request| match request {
+        Request::SeeNews { workspace, .. } => Some(workspace.as_ref().map(ToString::to_string)),
+        _ => None,
+    };
+    desk.daemon.requests.lock().unwrap().iter().filter_map(seen).collect()
+}
+
+#[test]
+fn given_news_when_the_window_is_opened_again_then_one_line_tells_it_and_the_list_begins_with_who_waits() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+
+    // When
+    front(&mut desk);
+
+    // Then
+    let line = "Away for 42 minutes \u{b7} 1 waits for you \u{b7} 1 check failed \u{b7} 1 done";
+    assert_eq!(words(&desk).as_deref(), Some(line));
+    let told = [
+        ("Codex asks for permission", "shop / checkout"),
+        ("The check has failed", "shop / fix-login"),
+        ("Claude Code is done", "notes / main"),
+    ];
+    assert_eq!(listed(&desk), told.map(|(what, place)| (what.to_owned(), place.to_owned())));
+    shot(&mut desk.cx, desk.window.into(), "away-line");
+}
+
+#[rstest]
+#[case::short_break(9, &[], false)]
+#[case::long_break(11, &[], true)]
+#[case::locked_screen(1, &[Sign::Locked, Sign::Unlocked], true)]
+#[case::closed_window(1, &[Sign::Closed, Sign::Front], true)]
+#[case::another_application(1, &[Sign::Back, Sign::Front], false)]
+fn given_user_at_the_window_when_they_leave_then_only_a_real_absence_is_told(
+    #[case] minutes: Millis,
+    #[case] signs: &[Sign],
+    #[case] is_told: bool,
+) {
+    // Given
+    let mut desk = desk(selected("ws_2"), eventful());
+    front(&mut desk);
+    note(&mut desk, Sign::Input, 0);
+    let before = words(&desk);
+
+    // When
+    signs.iter().for_each(|sign| note(&mut desk, *sign, minutes));
+    note(&mut desk, Sign::Input, minutes);
+
+    // Then
+    assert_eq!((before, words(&desk).is_some()), (None, is_told));
+}
+
+#[test]
+fn given_only_output_while_away_when_coming_back_then_there_is_no_line() {
+    // Given
+    let mut desk = desk(left(42), busy());
+
+    // When
+    front(&mut desk);
+
+    // Then
+    assert_eq!((words(&desk), listed(&desk)), (None, vec![]));
+}
+
+#[test]
+fn given_news_when_using_the_worktree_that_was_open_then_it_stays_in_the_line_until_it_is_opened() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+
+    // When
+    note(&mut desk, Sign::Input, 0);
+    let while_typing = (seen(&desk), places(&desk));
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+
+    // Then
+    let all = ["shop / checkout", "shop / fix-login", "notes / main"].map(str::to_owned).to_vec();
+    assert_eq!(while_typing, (vec![Some("ws_2".to_owned())], all));
+    assert_eq!(places(&desk), ["shop / checkout", "notes / main"]);
+}
+
+#[test]
+fn given_line_when_clicking_on_it_and_on_what_waits_then_that_agent_is_shown_and_the_rest_stays() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    let typed = desk.daemon.typed("se_1");
+
+    // When
+    desk.click(MouseButton::Left, 300.0, 50.0);
+    shot(&mut desk.cx, desk.window.into(), "away-list");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(
+        (desk.selected(), places(&desk)),
+        ("ws_3".to_owned(), vec!["shop / fix-login".to_owned(), "notes / main".into()])
+    );
+    assert_eq!(desk.daemon.typed("se_1"), typed);
+}
+
+#[test]
+fn given_list_when_marking_all_as_seen_then_the_daemon_forgets_all_of_it() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.does(ShowNews);
+
+    // When
+    let store = desk.store.clone();
+    let (all, none) = (words(&desk).is_some(), seen(&desk));
+    store.update(&mut desk.cx, kw_gui::store::Store::see_all_news);
+    desk.settle();
+
+    // Then
+    assert!(all);
+    assert_eq!((none, seen(&desk), words(&desk)), (vec![], vec![None], None));
+}
+
+#[test]
+fn given_keyboard_in_a_terminal_when_the_line_comes_then_what_is_typed_still_goes_there() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    desk.opened("se_1");
+    front(&mut desk);
+
+    // When
+    desk.write("ls");
+
+    // Then
+    assert!(words(&desk).is_some());
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the keys", |_| daemon.typed("se_1") == "ls");
+}
+
+#[test]
+fn given_pull_requests_without_a_network_when_coming_back_then_they_are_said_to_be_unknown() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, "no network")))
+    });
+
+    // When
+    front(&mut desk);
+
+    // Then
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the line", |cx| shell.read_with(cx, |shell, cx| shell.news_words(cx).is_some()));
+    assert_eq!(words(&desk).as_deref(), Some("Away for 42 minutes \u{b7} 1 pull request not known"));
+    assert_eq!(listed(&desk), [("Pull request not known: no network".to_owned(), "shop / checkout".to_owned())]);
+}
+
+#[test]
+fn given_pull_request_in_a_closed_project_when_coming_back_then_github_is_asked_once_for_it() {
+    // Given
+    let ui = Ui { collapsed: [kw_core::id::ProjectId::new("pr_1")].into(), ..left(42) };
+    let mut desk = desk_with(ui, with_pull(), |request| {
+        is_about_pull(request).then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+    });
+
+    // When
+    front(&mut desk);
+    desk.pass(600_000);
+
+    // Then
+    assert_eq!(desk.daemon.count(is_about_pull), 1);
+}
+
+#[test]
+fn given_agent_that_was_done_before_a_locked_screen_when_the_daemon_tells_then_nobody_has_seen_it() {
+    // Given
+    let mut desk = desk(Ui { selected: Some(WorkspaceId::new("ws_4")), ..Ui::default() }, busy());
+    front(&mut desk);
+    let is_seen = |request: &Request| matches!(request, Request::SeeAgent { .. });
+    desk.settle();
+    let before = desk.daemon.count(is_seen);
+    note(&mut desk, Sign::Locked, 0);
+
+    // When
+    let mut value = busy();
+    value["agents"][2]["status"]["since"] = json!(now());
+    desk.states.send(state(value)).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!(desk.daemon.count(is_seen), before);
+}

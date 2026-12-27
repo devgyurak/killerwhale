@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, div,
 };
 use gpui_component::tooltip::Tooltip;
@@ -130,7 +130,7 @@ pub fn conflicts(
 }
 
 impl Shell {
-    pub(crate) fn worktree_name(&self, id: &WorkspaceId, cx: &Context<Self>) -> String {
+    pub(crate) fn worktree_name(&self, id: &WorkspaceId, cx: &App) -> String {
         let workspaces = &self.store.read(cx).state.workspaces;
         workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
     }

@@ -1,0 +1,899 @@
+//! What has happened while the user did not look, and when that was.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{Activity, Agent, AgentKind, Need, Outcome};
+use crate::evidence::{Card, Ending};
+use crate::id::{AgentId, DecisionId, WorkspaceId};
+use crate::orchestration::{Decision, Overview, Worker};
+use crate::project::{Millis, Workspace};
+use crate::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
+use crate::radar::Findings;
+use crate::session::Session;
+
+/// Without a key, a click, or scrolling for so long, nobody is there.
+pub const AWAY: Millis = 10 * 60_000;
+
+/// What the window learns about the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    Input,
+    /// The window is there, and in front.
+    Front,
+    /// Something else is in front.
+    Back,
+    Closed,
+    /// The screen is locked, or shows its saver.
+    Locked,
+    Unlocked,
+}
+
+/// Whether the user is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Presence {
+    last_input: Option<Millis>,
+    is_front: bool,
+    is_locked: bool,
+    /// The window was closed or the screen locked since the last input, however short.
+    has_left: bool,
+}
+
+impl Presence {
+    /// `last_input` is from before the window was started. It was closed since then. Tells the same as `note`.
+    pub fn resume(&mut self, last_input: Option<Millis>, now: Millis) -> Option<Millis> {
+        (self.last_input, self.has_left) = (last_input, true);
+        self.note(if self.is_front { Sign::Front } else { Sign::Back }, now)
+    }
+
+    pub fn last_input(&self) -> Option<Millis> {
+        self.last_input
+    }
+
+    /// Would what happens now be seen?
+    pub fn is_there(&self, now: Millis) -> bool {
+        self.is_front && !self.is_gone(now)
+    }
+
+    fn is_gone(&self, now: Millis) -> bool {
+        self.is_locked || self.has_left || self.last_input.is_some_and(|last| now.saturating_sub(last) >= AWAY)
+    }
+
+    /// Since when the user was away, when this is how they come back.
+    pub fn note(&mut self, sign: Sign, now: Millis) -> Option<Millis> {
+        match sign {
+            Sign::Front => self.is_front = true,
+            Sign::Back => self.is_front = false,
+            Sign::Closed => (self.is_front, self.has_left) = (false, true),
+            Sign::Locked => (self.is_locked, self.has_left) = (true, true),
+            Sign::Unlocked => self.is_locked = false,
+            // A key also unlocks a screen whose end nobody has told about.
+            Sign::Input => (self.is_front, self.is_locked) = (true, false),
+        }
+        let is_back = self.is_front && !self.is_locked && !matches!(sign, Sign::Back | Sign::Closed | Sign::Locked);
+        let since = self.last_input.filter(|_| is_back && self.is_gone(now));
+        if since.is_some() || sign == Sign::Input || (is_back && self.last_input.is_none()) {
+            (self.last_input, self.has_left) = (Some(now), false);
+        }
+        since
+    }
+}
+
+/// What it was that something has happened to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    Agent(AgentId),
+    Decision(DecisionId),
+    Check,
+    /// With another worktree, or with the branch everything is merged into.
+    Conflict(Option<WorkspaceId>),
+    Pull(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullNews {
+    Opened,
+    Merged,
+    Closed,
+    /// It is a draft again, or no longer.
+    Draft,
+    Ready,
+    Approved,
+    ChangesRequested,
+    ChecksFailed,
+    ChecksPassed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Permission(AgentKind),
+    Question(AgentKind),
+    Decision,
+    Done(AgentKind),
+    Failed(AgentKind),
+    CheckPassed,
+    CheckFailed,
+    Conflict,
+    Pull(PullNews),
+}
+
+/// The groups in which it is told, the most urgent one first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    Waits,
+    Failed,
+    CheckFailed,
+    Conflict,
+    Pull,
+    CheckPassed,
+    Done,
+}
+
+impl What {
+    pub fn group(self) -> Group {
+        match self {
+            Self::Permission(_) | Self::Question(_) | Self::Decision => Group::Waits,
+            Self::Failed(_) => Group::Failed,
+            Self::CheckFailed => Group::CheckFailed,
+            Self::Conflict => Group::Conflict,
+            Self::Pull(_) => Group::Pull,
+            Self::CheckPassed => Group::CheckPassed,
+            Self::Done(_) => Group::Done,
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Self::Permission(kind) => format!("{} asks for permission", kind.label()),
+            Self::Question(kind) => format!("{} asks you something", kind.label()),
+            Self::Decision => "Your agents need a decision".into(),
+            Self::Done(kind) => format!("{} is done", kind.label()),
+            Self::Failed(kind) => format!("{} has failed", kind.label()),
+            Self::CheckPassed => "The check has passed".into(),
+            Self::CheckFailed => "The check has failed".into(),
+            Self::Conflict => "New conflict".into(),
+            Self::Pull(news) => match news {
+                PullNews::Opened => "Pull request opened",
+                PullNews::Merged => "Pull request merged",
+                PullNews::Closed => "Pull request closed",
+                PullNews::Draft => "Pull request is a draft again",
+                PullNews::Ready => "Pull request is ready for review",
+                PullNews::Approved => "Pull request approved",
+                PullNews::ChangesRequested => "Changes requested in the pull request",
+                PullNews::ChecksFailed => "Checks of the pull request have failed",
+                PullNews::ChecksPassed => "Checks of the pull request have passed",
+            }
+            .into(),
+        }
+    }
+}
+
+impl Group {
+    pub fn count(self, count: usize) -> String {
+        let one = count == 1;
+        match self {
+            Self::Waits if one => "1 waits for you".into(),
+            Self::Waits => format!("{count} wait for you"),
+            Self::Failed if one => "1 agent failed".into(),
+            Self::Failed => format!("{count} agents failed"),
+            Self::CheckFailed if one => "1 check failed".into(),
+            Self::CheckFailed => format!("{count} checks failed"),
+            Self::Conflict if one => "1 new conflict".into(),
+            Self::Conflict => format!("{count} new conflicts"),
+            Self::Pull if one => "1 pull request changed".into(),
+            Self::Pull => format!("{count} pull requests changed"),
+            Self::CheckPassed if one => "1 check passed".into(),
+            Self::CheckPassed => format!("{count} checks passed"),
+            Self::Done => format!("{count} done"),
+        }
+    }
+}
+
+/// One thing that has happened. Neither a prompt nor anything an agent has written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub workspace: WorkspaceId,
+    pub subject: Subject,
+    pub what: What,
+    pub at: Millis,
+}
+
+impl Event {
+    /// Is it about the same thing? The newer one says how that is now.
+    pub fn is_like(&self, other: &Self) -> bool {
+        (&self.workspace, &self.subject) == (&other.workspace, &other.subject)
+    }
+
+    /// Does something that has waited still do so? Of an agent that the end of the daemon has cut off, nobody has taken it.
+    pub fn still_waits(&self, agents: &[Agent], decisions: &[Decision]) -> bool {
+        match &self.subject {
+            Subject::Agent(id) => agents.iter().any(|agent| {
+                let waits = matches!(agent.status.activity, Activity::NeedsYou(_)) && agent.is_alive();
+                agent.id == *id && (waits || agent.cut_off)
+            }),
+            Subject::Decision(id) => decisions.iter().any(|decision| decision.id == *id),
+            _ => true,
+        }
+    }
+}
+
+/// What counts of a pull request. Checks that run now are no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct PullMark {
+    number: u64,
+    state: PullState,
+    review: Option<Review>,
+    checks: Option<bool>,
+}
+
+impl PullMark {
+    fn of(pull: &PullRequest) -> Self {
+        let checks = match pull.checks {
+            Checks::Failed => Some(false),
+            Checks::Passed => Some(true),
+            Checks::None | Checks::Cancelled | Checks::Pending | Checks::Neutral => None,
+        };
+        Self { number: pull.number, state: pull.state, review: pull.review, checks }
+    }
+
+    fn news(self, before: Option<Self>) -> Option<PullNews> {
+        let Some(before) = before.filter(|before| before.number == self.number) else {
+            return match self.state {
+                PullState::Merged => Some(PullNews::Merged),
+                PullState::Closed => Some(PullNews::Closed),
+                PullState::Open | PullState::Draft => Some(PullNews::Opened),
+            };
+        };
+        if self.state != before.state {
+            return Some(match self.state {
+                PullState::Merged => PullNews::Merged,
+                PullState::Closed => PullNews::Closed,
+                PullState::Draft => PullNews::Draft,
+                PullState::Open if before.state == PullState::Draft => PullNews::Ready,
+                PullState::Open => PullNews::Opened,
+            });
+        }
+        if self.checks != before.checks && self.checks == Some(false) {
+            return Some(PullNews::ChecksFailed);
+        }
+        match self.review {
+            Some(Review::ChangesRequested) if self.review != before.review => Some(PullNews::ChangesRequested),
+            Some(Review::Approved) if self.review != before.review => Some(PullNews::Approved),
+            _ if self.checks != before.checks && self.checks == Some(true) => Some(PullNews::ChecksPassed),
+            _ => None,
+        }
+    }
+}
+
+/// What the daemon knows right now.
+#[derive(Debug, Clone, Copy)]
+pub struct Now<'a> {
+    pub workspaces: &'a [Workspace],
+    pub sessions: &'a [Session],
+    pub agents: &'a [Agent],
+    pub teams: &'a Overview,
+    pub cards: &'a [Card],
+    pub findings: &'a [Findings],
+}
+
+impl Now<'_> {
+    fn worker_of(&self, agent: &Agent) -> Option<&Worker> {
+        self.teams.workers.iter().find(|worker| Some(&worker.session) == agent.session.as_ref())
+    }
+
+    fn agents(&self) -> impl Iterator<Item = Event> {
+        self.agents.iter().filter(|agent| agent.is_alive()).filter_map(|agent| {
+            // Nobody can go to one in another application from here.
+            let session = agent.session.as_ref()?;
+            let around = || self.sessions.iter().find(|one| one.id == *session)?.workspace.clone();
+            let what = match agent.status.activity {
+                Activity::NeedsYou(Need::Permission) => What::Permission(agent.kind),
+                Activity::NeedsYou(_) => What::Question(agent.kind),
+                Activity::Done(Outcome::Failed) => What::Failed(agent.kind),
+                // Workers report to their coordinator, which tells the user when all of it is done.
+                Activity::Done(Outcome::Completed) if self.worker_of(agent).is_none() => What::Done(agent.kind),
+                _ => return None,
+            };
+            let workspace = agent.workspace.clone().or_else(around)?;
+            Some(Event { workspace, subject: Subject::Agent(agent.id.clone()), what, at: agent.status.since })
+        })
+    }
+
+    fn decisions(&self) -> impl Iterator<Item = Event> {
+        self.teams.decisions.iter().filter_map(|decision| {
+            let worker = self.teams.workers.iter().rfind(|worker| worker.task == decision.task);
+            let of_run = || self.teams.runs.iter().find(|run| run.id == decision.run)?.workspace.clone();
+            let workspace = worker.and_then(|worker| worker.workspace.clone()).or_else(of_run)?;
+            let subject = Subject::Decision(decision.id.clone());
+            Some(Event { workspace, subject, what: What::Decision, at: decision.asked_at })
+        })
+    }
+
+    fn checks(&self) -> impl Iterator<Item = Event> {
+        self.cards.iter().filter_map(|card| {
+            let evidence = card.evidence.as_ref()?;
+            let what = match evidence.ending {
+                Ending::Passed => What::CheckPassed,
+                Ending::Failed(_) | Ending::TimedOut => What::CheckFailed,
+                // That is no result.
+                Ending::CutOff => return None,
+            };
+            let at = evidence.began.saturating_add(evidence.took);
+            Some(Event { workspace: card.workspace.clone(), subject: Subject::Check, what, at })
+        })
+    }
+}
+
+type Pair = (WorkspaceId, Option<WorkspaceId>);
+
+/// What the user has not looked at, by worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chronicle {
+    /// What was before is no news.
+    began: Millis,
+    seen: BTreeMap<WorkspaceId, Millis>,
+    events: Vec<Event>,
+    /// Those that are known. When they began is not known any more after a restart of the daemon.
+    #[serde(with = "pairs")]
+    conflicts: BTreeSet<Pair>,
+    /// None when there was no pull request.
+    pulls: BTreeMap<WorkspaceId, Option<PullMark>>,
+}
+
+/// JSON has no keys of several parts.
+mod pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{BTreeSet, Pair};
+
+    pub fn serialize<S: Serializer>(pairs: &BTreeSet<Pair>, to: S) -> Result<S::Ok, S::Error> {
+        pairs.iter().collect::<Vec<_>>().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeSet<Pair>, D::Error> {
+        Ok(Vec::deserialize(from)?.into_iter().collect())
+    }
+}
+
+impl Chronicle {
+    pub fn begin(now: Millis) -> Self {
+        Self { began: now, ..Self::default() }
+    }
+
+    /// What needs the user first, and then the newest.
+    pub fn events(&self) -> Vec<Event> {
+        let mut events = self.events.clone();
+        events.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+        events
+    }
+
+    /// Worktrees whose pull request can still change.
+    pub fn open_pulls(&self) -> Vec<WorkspaceId> {
+        let is_open =
+            |mark: &Option<PullMark>| mark.is_some_and(|m| matches!(m.state, PullState::Open | PullState::Draft));
+        self.pulls.iter().filter(|(_, mark)| is_open(mark)).map(|(id, _)| id.clone()).collect()
+    }
+
+    fn put(&mut self, event: Event) {
+        if event.at <= *self.seen.get(&event.workspace).unwrap_or(&self.began) {
+            return;
+        }
+        match self.events.iter_mut().find(|old| old.is_like(&event)) {
+            Some(old) => *old = event,
+            None => self.events.push(event),
+        }
+    }
+
+    pub fn follow(&mut self, now: &Now<'_>) {
+        let is_known = |id: &WorkspaceId| now.workspaces.iter().any(|workspace| workspace.id == *id);
+        self.seen.retain(|id, _| is_known(id));
+        self.pulls.retain(|id, _| is_known(id));
+        self.events.retain(|event| {
+            is_known(&event.workspace)
+                && (event.what.group() != Group::Waits || event.still_waits(now.agents, &now.teams.decisions))
+        });
+        let events: Vec<_> = now.agents().chain(now.decisions()).chain(now.checks()).collect();
+        events.into_iter().filter(|event| is_known(&event.workspace)).for_each(|event| self.put(event));
+        self.follow_conflicts(now);
+    }
+
+    fn follow_conflicts(&mut self, now: &Now<'_>) {
+        let project =
+            |id: &WorkspaceId| now.workspaces.iter().find(|w| w.id == *id).map(|workspace| &workspace.project);
+        // One that nobody could look at now may still be there, and so may all in a project that nobody has looked at yet.
+        let is_over = |(one, other): &Pair| {
+            let Some(project) = project(one) else { return true };
+            let Some(found) = now.findings.iter().find(|found| found.project == *project) else { return false };
+            let is_blind = found.blind_to(one).or_else(|| found.blind_to(other.as_ref()?)).is_some();
+            !is_blind && found.between(one, other.as_ref()).is_none()
+        };
+        self.conflicts.retain(|pair| !is_over(pair));
+        let conflicts = &self.conflicts;
+        self.events.retain(|event| match &event.subject {
+            Subject::Conflict(None) => conflicts.contains(&(event.workspace.clone(), None)),
+            Subject::Conflict(Some(other)) => {
+                let (one, other) = (event.workspace.clone(), other.clone());
+                conflicts.contains(&(one.clone(), Some(other.clone()))) || conflicts.contains(&(other, Some(one)))
+            }
+            _ => true,
+        });
+        for clash in now.findings.iter().flat_map(|found| &found.clashes) {
+            let turned = clash.other.clone().map(|other| (other, Some(clash.one.clone())));
+            let pair = (clash.one.clone(), clash.other.clone());
+            if turned.is_some_and(|turned| self.conflicts.contains(&turned)) || !self.conflicts.insert(pair) {
+                continue;
+            }
+            // Told once, for the first of the two.
+            let subject = Subject::Conflict(clash.other.clone());
+            self.put(Event { workspace: clash.one.clone(), subject, what: What::Conflict, at: clash.since });
+        }
+    }
+
+    /// GitHub has answered.
+    pub fn hear(&mut self, workspace: &WorkspaceId, answer: &PullAnswer, now: Millis) {
+        let mark = match answer {
+            PullAnswer::Found(pull) => Some(PullMark::of(pull)),
+            PullAnswer::None | PullAnswer::Unpublished => None,
+            PullAnswer::Elsewhere => return,
+        };
+        // While checks run, the last result stays what the next one is compared with.
+        let before = self.pulls.get(workspace).copied();
+        let kept = mark.map(|mark| {
+            let old = before.flatten().filter(|old| old.number == mark.number && mark.checks.is_none());
+            PullMark { checks: mark.checks.or_else(|| old?.checks), ..mark }
+        });
+        self.pulls.insert(workspace.clone(), kept);
+        // The first answer about a worktree tells nothing about what has changed.
+        let (Some(before), Some(mark)) = (before, kept) else { return };
+        if let Some(news) = mark.news(before) {
+            let subject = Subject::Pull(mark.number);
+            self.put(Event { workspace: workspace.clone(), subject, what: What::Pull(news), at: now });
+        }
+    }
+
+    /// The user has looked at a worktree, or does not want to look at any of them.
+    pub fn see(&mut self, workspace: Option<&WorkspaceId>, at: Millis) {
+        match workspace {
+            Some(id) => {
+                let seen = self.seen.entry(id.clone()).or_default();
+                *seen = at.max(*seen);
+            }
+            None => {
+                self.began = at.max(self.began);
+                self.seen.values_mut().for_each(|seen| *seen = at.max(*seen));
+            }
+        }
+        self.events.retain(|event| workspace.is_some_and(|id| event.workspace != *id) || event.at > at);
+    }
+}
+
+/// `42 minutes`, `3 hours`, or `2 days`.
+pub fn time_away(time: Millis) -> String {
+    let some = |count: Millis, one: &str| if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") };
+    match time / 60_000 {
+        0 => "less than a minute".into(),
+        minutes if minutes < 100 => some(minutes, "minute"),
+        minutes if minutes < 48 * 60 => some(minutes / 60, "hour"),
+        minutes => some(minutes / (24 * 60), "day"),
+    }
+}
+
+/// `Away for 42 minutes · 1 waits for you · 1 check failed · 3 done`. None when there is nothing to tell.
+pub fn summary(time: Millis, events: &[Event], unknown_pulls: usize) -> Option<String> {
+    let mut counts: BTreeMap<Group, usize> = BTreeMap::new();
+    events.iter().for_each(|event| *counts.entry(event.what.group()).or_default() += 1);
+    let mut parts: Vec<_> = counts.into_iter().map(|(group, count)| group.count(count)).collect();
+    parts.extend(match unknown_pulls {
+        0 => None,
+        1 => Some("1 pull request not known".to_owned()),
+        count => Some(format!("{count} pull requests not known")),
+    });
+    (!parts.is_empty()).then(|| format!("Away for {} \u{b7} {}", time_away(time), parts.join(" \u{b7} ")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "helpers of tests")]
+mod tests {
+    use rstest::rstest;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const MINUTE: Millis = 60_000;
+
+    /// What the user does, one after the other, and the times away that it ends.
+    fn returns(presence: &mut Presence, signs: &[(Sign, Millis)]) -> Vec<Millis> {
+        signs.iter().filter_map(|(sign, minute)| presence.note(*sign, minute * MINUTE)).map(|at| at / MINUTE).collect()
+    }
+
+    #[rstest]
+    #[case::other_window_for_long(&[(Sign::Back, 101), (Sign::Front, 111)], &[100])]
+    #[case::other_window_for_a_moment(&[(Sign::Back, 101), (Sign::Front, 109), (Sign::Input, 109)], &[])]
+    #[case::short_look_without_a_key(&[(Sign::Back, 101), (Sign::Front, 105), (Sign::Back, 106), (Sign::Front, 111)], &[100])]
+    #[case::nobody_at_the_desk(&[(Sign::Input, 110)], &[100])]
+    #[case::works_all_the_time(&[(Sign::Input, 109), (Sign::Input, 118)], &[])]
+    #[case::closed_for_a_moment(&[(Sign::Closed, 101), (Sign::Front, 102)], &[100])]
+    #[case::locked_for_a_moment(&[(Sign::Locked, 101), (Sign::Unlocked, 102)], &[100])]
+    #[case::unlocked_with_something_else_in_front(
+        &[(Sign::Back, 100), (Sign::Locked, 101), (Sign::Unlocked, 102), (Sign::Front, 103)], &[100]
+    )]
+    #[case::key_without_word_about_the_end(&[(Sign::Locked, 101), (Sign::Input, 102)], &[100])]
+    #[case::front_while_locked(&[(Sign::Locked, 101), (Sign::Front, 102)], &[])]
+    #[case::twice(&[(Sign::Back, 101), (Sign::Front, 111), (Sign::Locked, 112), (Sign::Unlocked, 113)], &[100, 111])]
+    fn given_window_in_use_when_something_happens_then_being_away_ends_only_after_it_has_begun(
+        #[case] signs: &[(Sign, Millis)],
+        #[case] expected: &[Millis],
+    ) {
+        // Given
+        let mut presence = Presence::default();
+        presence.note(Sign::Input, 100 * MINUTE);
+
+        // When
+        let returns = returns(&mut presence, signs);
+
+        // Then
+        assert_eq!(returns, expected);
+    }
+
+    #[rstest]
+    #[case::used_before(Some(5), &[5])]
+    #[case::first_time(None, &[])]
+    fn given_new_window_when_it_opens_then_the_time_before_counts(
+        #[case] last: Option<Millis>,
+        #[case] expected: &[Millis],
+    ) {
+        // Given
+        let mut presence = Presence::default();
+        presence.resume(last.map(|minute| minute * MINUTE), 7 * MINUTE);
+
+        // When
+        let returns = returns(&mut presence, &[(Sign::Front, 7), (Sign::Input, 8)]);
+
+        // Then
+        assert_eq!(returns, expected);
+    }
+
+    #[rstest]
+    #[case::uses_it(&[], 1, true)]
+    #[case::left_the_desk(&[], 10, false)]
+    #[case::locked(&[(Sign::Locked, 0)], 1, false)]
+    #[case::other_window(&[(Sign::Back, 0)], 1, false)]
+    fn given_window_when_asking_whether_somebody_sees_it_then_that_is_known(
+        #[case] signs: &[(Sign, Millis)],
+        #[case] minute: Millis,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let mut presence = Presence::default();
+        presence.note(Sign::Input, 0);
+        returns(&mut presence, signs);
+
+        // When
+        let is_there = presence.is_there(minute * MINUTE);
+
+        // Then
+        assert_eq!(is_there, expected);
+    }
+
+    #[derive(Default)]
+    struct Scene {
+        workspaces: Vec<Workspace>,
+        sessions: Vec<Session>,
+        agents: Vec<Agent>,
+        teams: Overview,
+        cards: Vec<Card>,
+        findings: Vec<Findings>,
+    }
+
+    fn scene() -> Scene {
+        let workspaces = ["ws_1", "ws_2", "ws_3"].map(|id| {
+            let mut one = json!({
+                "id": id, "project": "prj_1", "name": id, "path": format!("/w/{id}"), "branch": id, "head": null,
+                "is_main": false, "locked": false, "present": true, "created_by_us": true, "base_ref": null,
+                "port_base": null, "pinned": false, "note": "", "created_at": 0,
+            });
+            serde_json::from_value(one.take()).unwrap()
+        });
+        Scene { workspaces: workspaces.into(), ..Scene::default() }
+    }
+
+    fn agent(id: &str, workspace: &str, activity: Activity, since: Millis) -> Agent {
+        let mut status = crate::agent::Status::found(since);
+        status.activity = activity;
+        let value = json!({
+            "id": id, "kind": "claude", "session": format!("ses_{id}"), "workspace": workspace, "cwd": "/w",
+            "conversation": null, "pid": null, "status": status, "started_at": 0, "ended_at": null,
+        });
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn card(workspace: &str, ending: &Value, at: Millis) -> Card {
+        let value = json!({
+            "workspace": workspace, "standing": "fresh", "stage": null,
+            "evidence": {
+                "workspace": workspace, "session": null, "command": "cargo test", "mark": {"head": "a", "tree": "b"},
+                "was_disturbed": false, "ending": ending, "began": at - 1, "took": 1, "swap": null, "tests": [],
+            },
+        });
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn findings(pairs: &[(&str, Option<&str>)], blind: &[&str], since: Millis) -> Findings {
+        let clashes: Vec<_> = pairs
+            .iter()
+            .map(|(one, other)| json!({"one": one, "other": other, "conflict": {"files": [], "count": 1}, "since": since}))
+            .collect();
+        let blind: Vec<_> = blind.iter().map(|one| json!({"workspace": one, "why": "git failed"})).collect();
+        let value = json!({
+            "project": "prj_1", "base": "refs/heads/main", "looked_at": [], "clashes": clashes, "blind": blind,
+        });
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn pull(state: PullState, review: Option<Review>, checks: Checks) -> PullAnswer {
+        let (title, url, base, head) = ("t".into(), "https://x".into(), "main".into(), "a".into());
+        PullAnswer::Found(PullRequest {
+            number: 7,
+            title,
+            url,
+            state,
+            base,
+            head,
+            checks,
+            has_conflicts: false,
+            review,
+        })
+    }
+
+    impl Scene {
+        fn now(&self) -> Now<'_> {
+            Now {
+                workspaces: &self.workspaces,
+                sessions: &self.sessions,
+                agents: &self.agents,
+                teams: &self.teams,
+                cards: &self.cards,
+                findings: &self.findings,
+            }
+        }
+    }
+
+    fn told(chronicle: &Chronicle) -> Vec<(String, String)> {
+        chronicle.events().iter().map(|event| (event.workspace.to_string(), event.what.text())).collect()
+    }
+
+    fn texts(chronicle: &Chronicle) -> Vec<String> {
+        told(chronicle).into_iter().map(|(_, text)| text).collect()
+    }
+
+    const DONE: Activity = Activity::Done(Outcome::Completed);
+    const ASKS: Activity = Activity::NeedsYou(Need::Question);
+
+    #[rstest]
+    #[case::works(Activity::Working, &[])]
+    #[case::interrupted_by_the_user(Activity::Done(Outcome::Interrupted), &[])]
+    #[case::done(DONE, &["Claude Code is done"])]
+    #[case::failed(Activity::Done(Outcome::Failed), &["Claude Code has failed"])]
+    #[case::asks(ASKS, &["Claude Code asks you something"])]
+    #[case::needs_permission(Activity::NeedsYou(Need::Permission), &["Claude Code asks for permission"])]
+    fn given_agent_when_following_it_then_only_what_matters_is_told(
+        #[case] activity: Activity,
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let scene = Scene { agents: vec![agent("a", "ws_1", activity, 20)], ..scene() };
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), expected);
+    }
+
+    #[test]
+    fn given_several_things_when_listing_them_then_what_needs_the_user_comes_first() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let agents = vec![agent("a", "ws_1", DONE, 40), agent("b", "ws_2", ASKS, 20), agent("c", "ws_3", DONE, 60)];
+        let cards = vec![card("ws_1", &json!({"failed": 1}), 30), card("ws_2", &json!("cut_off"), 30)];
+
+        // When
+        chronicle.follow(&Scene { agents, cards, ..scene() }.now());
+
+        // Then
+        let expected = [
+            ("ws_2", "Claude Code asks you something"),
+            ("ws_1", "The check has failed"),
+            ("ws_3", "Claude Code is done"),
+            ("ws_1", "Claude Code is done"),
+        ];
+        assert_eq!(told(&chronicle), expected.map(|(one, other)| (one.to_owned(), other.to_owned())));
+        let events = chronicle.events();
+        assert_eq!(
+            summary(42 * MINUTE, &events, 0).unwrap(),
+            "Away for 42 minutes \u{b7} 1 waits for you \u{b7} 1 check failed \u{b7} 2 done"
+        );
+    }
+
+    #[test]
+    fn given_worktree_that_was_looked_at_when_going_on_then_only_the_others_and_what_comes_later_are_told() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20), agent("b", "ws_2", DONE, 20)], ..scene() };
+        chronicle.follow(&scene.now());
+
+        // When
+        chronicle.see(Some(&WorkspaceId::new("ws_1")), 30);
+        chronicle.follow(&scene.now());
+        let after_a_look = told(&chronicle);
+        scene.agents[0] = agent("a", "ws_1", ASKS, 40);
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(after_a_look, [("ws_2".to_owned(), "Claude Code is done".to_owned())]);
+        assert_eq!(texts(&chronicle), ["Claude Code asks you something", "Claude Code is done"]);
+    }
+
+    #[test]
+    fn given_everything_marked_as_seen_when_following_again_then_nothing_comes_back() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let cards = vec![card("ws_3", &json!("passed"), 25)];
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], cards, ..scene() };
+        chronicle.follow(&scene.now());
+
+        // When
+        chronicle.see(None, 30);
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[rstest]
+    #[case::answered_by_somebody_else(|agent: &mut Agent| agent.status.activity = Activity::Working, 0)]
+    #[case::ended(|agent: &mut Agent| agent.ended_at = Some(30), 0)]
+    #[case::cut_off_with_the_daemon(|agent: &mut Agent| (agent.ended_at, agent.cut_off) = (Some(30), true), 1)]
+    fn given_agent_that_has_asked_when_it_goes_on_then_it_waits_only_as_long_as_nobody_has_answered(
+        #[case] change: fn(&mut Agent),
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", ASKS, 20)], ..scene() };
+        chronicle.follow(&scene.now());
+
+        // When
+        change(&mut scene.agents[0]);
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events().len(), expected);
+    }
+
+    #[test]
+    fn given_chronicle_when_the_daemon_starts_again_then_the_same_is_told() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let findings = vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)];
+        let before = Scene { agents: vec![agent("a", "ws_3", DONE, 20)], findings, ..scene() };
+        chronicle.follow(&before.now());
+        chronicle.hear(&WorkspaceId::new("ws_2"), &pull(PullState::Open, None, Checks::None), 30);
+
+        // When
+        let mut again: Chronicle = serde_json::from_str(&serde_json::to_string(&chronicle).unwrap()).unwrap();
+        // Nothing is known yet about agents and conflicts.
+        again.follow(&scene().now());
+
+        // Then
+        assert_eq!(again, chronicle);
+        assert_eq!(texts(&again), ["New conflict", "Claude Code is done"]);
+    }
+
+    #[rstest]
+    #[case::still_there(&[("ws_2", Some("ws_1"))], 0)]
+    #[case::another_one(&[("ws_1", Some("ws_2")), ("ws_3", None)], 1)]
+    fn given_conflict_that_was_seen_when_it_is_found_anew_then_only_another_one_is_news(
+        #[case] found: &[(&str, Option<&str>)],
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { findings: vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)], ..scene() };
+        chronicle.follow(&scene.now());
+        chronicle.see(None, 40);
+
+        // When
+        scene.findings = vec![findings(found, &[], 50)];
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events().len(), expected);
+    }
+
+    #[rstest]
+    #[case::solved(&[], 0)]
+    #[case::not_known(&["ws_2"], 1)]
+    fn given_new_conflict_when_it_is_not_found_any_more_then_it_is_told_until_that_is_certain(
+        #[case] blind: &[&str],
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { findings: vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)], ..scene() };
+        chronicle.follow(&scene.now());
+
+        // When
+        scene.findings = vec![findings(&[], blind, 50)];
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events().len(), expected);
+    }
+
+    #[rstest]
+    #[case::merged(&[pull(PullState::Merged, None, Checks::Passed)], &["Pull request merged"])]
+    #[case::same(&[pull(PullState::Open, None, Checks::Passed)], &[])]
+    #[case::checks_run_again(&[pull(PullState::Open, None, Checks::Pending), pull(PullState::Open, None, Checks::Passed)], &[])]
+    #[case::checks_fail(
+        &[pull(PullState::Open, None, Checks::Pending), pull(PullState::Open, None, Checks::Failed)],
+        &["Checks of the pull request have failed"]
+    )]
+    #[case::review(&[pull(PullState::Open, Some(Review::Approved), Checks::Passed)], &["Pull request approved"])]
+    #[case::gone(&[PullAnswer::None], &[])]
+    #[case::opened_again(&[PullAnswer::None, pull(PullState::Open, None, Checks::None)], &["Pull request opened"])]
+    fn given_pull_request_when_github_answers_again_then_only_a_change_is_told(
+        #[case] answers: &[PullAnswer],
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let own = WorkspaceId::new("ws_1");
+        chronicle.hear(&own, &pull(PullState::Open, None, Checks::Passed), 20);
+
+        // When
+        answers.iter().for_each(|answer| chronicle.hear(&own, answer, 30));
+
+        // Then
+        assert_eq!(texts(&chronicle), expected);
+    }
+
+    #[test]
+    fn given_worktree_that_is_gone_when_following_then_nothing_is_told_about_it() {
+        // Given
+        let mut chronicle = Chronicle::begin(10);
+        let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
+        chronicle.follow(&scene.now());
+
+        // When
+        scene.workspaces.remove(0);
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), [""; 0]);
+    }
+
+    #[rstest]
+    #[case::moment(30_000, "less than a minute")]
+    #[case::one(MINUTE, "1 minute")]
+    #[case::long(99 * MINUTE, "99 minutes")]
+    #[case::hours(150 * MINUTE, "2 hours")]
+    #[case::days(49 * 60 * MINUTE, "2 days")]
+    fn given_time_when_writing_it_then_it_is_short(#[case] time: Millis, #[case] expected: &str) {
+        // Given
+        let events: [Event; 0] = [];
+
+        // When
+        let (written, nothing) = (time_away(time), summary(time, &events, 0));
+
+        // Then
+        assert_eq!((written.as_str(), nothing), (expected, None));
+    }
+}

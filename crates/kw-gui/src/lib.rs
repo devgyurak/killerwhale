@@ -2,6 +2,7 @@
 //!
 //! The daemon owns everything that lasts. The window shows its state, sends requests, and can end at any time.
 
+mod absence;
 pub mod app;
 pub mod assets;
 pub mod boxes;
@@ -54,6 +55,7 @@ pub mod preview;
 mod questions;
 mod reading;
 pub mod review;
+mod screen;
 pub mod settings;
 pub mod sheet;
 pub mod shell;

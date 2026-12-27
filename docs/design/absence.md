@@ -1,0 +1,43 @@
+# While you were away
+
+In short:
+
+- Whoever comes back sees one line that says what has happened meanwhile, and one click away the list.
+- The daemon notes what happens and what was looked at, so nothing is lost with the window or the daemon.
+- Neither a prompt nor output is noted.
+
+## Away and back
+
+- Away is who has closed the window, locked the screen or left it to its saver, or has not touched the window for ten minutes. <!-- sync: crates/kw-core/src/absence.rs::AWAY -->
+- Touching is a key, a click, or scrolling in the window. The time counts from the last one, and is kept to the minute, also over a crash. <!-- sync: crates/kw-gui/src/absence.rs::EXACT -->
+- Back is who opens the window or brings it to the front. When it was in front all the time, it is who unlocks the screen or touches the window. <!-- sync: crates/kw-core/src/absence.rs::Presence -->
+- macOS tells every application when the screen is locked or shows its saver. It does so by names that Apple has not written down. <!-- sync: crates/kw-gui/src/screen.rs::Covers -->
+- On Linux the desktop tells it on the session bus, or `systemd-logind` on that of the system. Where neither does, the ten minutes count. <!-- sync: crates/kw-gui/src/screen.rs::follow -->
+
+## What is noted
+
+- An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. <!-- sync: crates/kw-core/src/absence.rs::What -->
+- More output is no news, and neither is a worker that is done, because its coordinator hears of it.
+- Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->
+- The daemon keeps names, times, and what kind of news it is.
+
+## What was looked at
+
+- It is decided for each worktree. One that the user opens is left out from then on, and the others are in the next summary as well. <!-- sync: crates/kw-core/src/attendance.rs::Attendance -->
+- What happens in the worktree on the screen counts as looked at with the next touch.
+- What happened there during the absence stays in the line until that worktree is opened again, because it was on the screen before anybody came back.
+- An agent that is done counts as seen only while somebody is there, and not in front of a locked screen. <!-- sync: crates/kw-gui/src/shell.rs::notice -->
+- "Mark all as seen" empties the list. Only the user can do that, and no agent. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
+
+## The line and the list
+
+- The line is above the terminals, such as "Away for 42 minutes · 1 waits for you · 1 check failed · 3 done". It covers nothing and never takes the keyboard. <!-- sync: crates/kw-core/src/absence.rs::summary -->
+- Without news there is no line. "Not now" takes it away until the next return, and "What happened while you were away" in the list of commands shows the list again.
+- The list has what needs the user first, and then the newest. A click or Enter opens the place: the agent, the question, the output of the check, or the order of merges. <!-- sync: crates/kw-gui/src/absence.rs::go_to_news -->
+- A click on a notification goes straight to its agent, as before.
+
+## Pull requests
+
+- Only the window asks GitHub, so nobody asks while it is closed. The first answer after the return belongs to the summary, and later ones to the next. <!-- sync: crates/kw-core/src/attendance.rs::Homecoming -->
+- Worktrees with an open pull request are asked about once after the return, also when their project is folded. <!-- sync: crates/kw-gui/src/outcomes.rs::unheard -->
+- When GitHub cannot be asked, the line and the list say that the pull request is not known, and why.
