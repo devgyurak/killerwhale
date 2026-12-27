@@ -95,7 +95,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
   Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
 
-  On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
+  On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The command expects one archive in the folder; with several, write the name of the one you want. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
 
   ```bash
   mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
@@ -139,7 +139,7 @@ python3 scripts/package.py    # prints where the package is
 
 ### First start
 
-The window asks which agent you use most, how terminals should look, and for your first project. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most and whether it may add its hooks to the settings of your agents, how terminals should look, and for your first project. Once there is one, it asks whether tests should run by themselves. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 
