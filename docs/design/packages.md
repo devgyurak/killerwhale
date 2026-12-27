@@ -36,7 +36,7 @@ The repository:
 
 - `scripts/listings.py` writes `killerwhale-bin` for the AUR and a cask for our own tap, `devgyurak/homebrew-tap`. Both take the packages of the release on GitHub and check them against their checksums. Neither builds anything. <!-- sync: scripts/listings.py -->
 - The cask also puts `kw` on the path. The hooks of agents name the one inside of the app, whose place stays the same with every version.
-- Removing leaves `~/.killerwhale` alone. With `--zap` everything in it goes except the worktrees, which may have work that is nowhere else. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out.
+- Removing leaves `~/.killerwhale` alone. With `--zap` everything in it goes except the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out.
 - After a release its workflow brings both files to where they belong, each with a key that can write nowhere else. The keys of the two servers are in `assets/listings/known_hosts`, and nothing is forced. Versions to try are not listed. <!-- sync: scripts/publish_listing.sh -->
 - Before a release is published, the package for Arch is made and installed in a container, and Homebrew installs, updates, and removes the cask on a Mac of each kind while a terminal goes on. `.github/workflows/listings.yml` does the same with the last release when a pull request changes how. <!-- sync: scripts/try_homebrew.sh -->
 

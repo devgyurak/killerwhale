@@ -376,7 +376,7 @@ jobs:
           cd dist
           # A version like 1.0.0-rc.1 is one to try. A fix of an older one is not the latest: the site, the AUR, and Homebrew
           # would go back to it.
-          finished='.[] | select((.draft or .prerelease) | not) | .tag_name'
+          finished='.[] | select((.draft or .prerelease or (.tag_name | contains("-"))) | not) | .tag_name'
           released=$(gh api --paginate "repos/$GH_REPO/releases" --jq "$finished")
           highest=$(printf '%s\n' "$released" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
           case "$GITHUB_REF_NAME" in

@@ -101,11 +101,13 @@ cask "killerwhale" do
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap trash: [
+    "~/.killerwhale/avatars",
     "~/.killerwhale/backups",
     "~/.killerwhale/bench",
     "~/.killerwhale/checkpoints",
     "~/.killerwhale/computer",
-    "~/.killerwhale/daemon.*",
+    "~/.killerwhale/daemon.log",
+    "~/.killerwhale/extensions",
     "~/.killerwhale/screens",
     "~/.killerwhale/settings.toml",
     "~/.killerwhale/state.db*",

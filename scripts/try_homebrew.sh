@@ -70,5 +70,7 @@ brew install --cask "$cask"
 kw daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
 [ -d "$HOME/.killerwhale/worktrees/work" ] || fail "a worktree is gone"
-[ "$(ls -A "$HOME/.killerwhale")" = worktrees ] || fail "there is still more: $(ls -A "$HOME/.killerwhale")"
+# The locks and the socket stay: without them nobody finds a daemon that still runs, nor its agents.
+more=$(find "$HOME/.killerwhale" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
+[ -z "$more" ] || fail "there is still more: $more"
 say "It works"
