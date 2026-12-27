@@ -22,7 +22,7 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
   </div>
 
   <div class="next five-seven">
-    <p data-why>{t.why1}</p>
+    <div class="why"><p data-why>{t.why1}</p><p class="room" aria-hidden="true">{t.why1}</p></div>
     <button class="button quiet" data-go>{t.go1}</button>
   </div>
 </div>
@@ -55,10 +55,9 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
   .card { margin-top: 16px; font: 13px/1.6 var(--mono); color: var(--dim); white-space: pre-line; min-height: 4.8em; }
 
   .next { row-gap: 24px; align-items: start; justify-items: start; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 24px; }
-  /* Room for the longest text, so that what follows stays where it is. */
-  .next p { min-height: 6lh; }
+  /* The first text is the longest, and keeps its room, so that what follows stays where it is. */
+  .why { display: grid; } .why p { grid-area: 1 / 1; } .room { visibility: hidden; }
   .next p { color: var(--dim); max-width: 62ch; text-wrap: pretty; }
-  @media (max-width: 860px) { .next p { min-height: 4lh; } }
   @media (max-width: 560px) {
     /* Every claim and verdict has one line, and the text below room for its longest, so that the button stays where it is. */
     .claim, .verdict { font-size: calc((100vw - 32px) / 10.8); }
@@ -66,6 +65,6 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
     .says { margin-top: 24px; margin-bottom: 14px; } .bench { margin-top: 28px; } .test code { font-size: 12px; }
     .runs { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .run { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0; } .end { flex: none; margin: 0; } .run small { margin-left: auto; min-height: 0; }
-    .card { margin-top: 12px; min-height: 6.4em; } .next { margin-top: 8px; row-gap: 20px; } .next p { min-height: 6lh; }
+    .card { margin-top: 12px; min-height: 6.4em; } .next { margin-top: 8px; row-gap: 20px; }
   }
 </style>

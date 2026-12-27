@@ -144,7 +144,7 @@ const systems = [
           </div>
           <div class="picture either">
             {[["classes", t.classesAlt, 2360, 978], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
-              <div data-shown={name} class:list={{ "is-away": at !== 0 }}>
+              <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}>
                 <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
                 <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
               </div>
@@ -159,8 +159,10 @@ const systems = [
         <figure class="turned seven-five">
           <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
           <div class="picture is-part">
-            <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-            <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+            <div data-pushed={t.mergesAlt}>
+              <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+              <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+            </div>
           </div>
         </figure>
       </section>
@@ -228,6 +230,24 @@ const systems = [
           for (const other of views) other.setAttribute("aria-pressed", String(other === button));
           for (const view of document.querySelectorAll<HTMLElement>("[data-shown]")) view.classList.toggle("is-away", view.dataset.shown !== button.dataset.show);
         });
+      }
+      // On small screens a picture has more on its right. Only then can keys reach it, and its edge fades.
+      for (const picture of document.querySelectorAll<HTMLElement>("[data-pushed]")) {
+        const tell = () => {
+          const rest = getComputedStyle(picture).overflowX === "auto" ? picture.scrollWidth - picture.clientWidth : 0;
+          picture.classList.toggle("has-more", rest - picture.scrollLeft > 1);
+          if (rest > 1) {
+            picture.tabIndex = 0;
+            picture.setAttribute("role", "group");
+            picture.setAttribute("aria-label", picture.dataset.pushed!);
+          } else {
+            picture.removeAttribute("tabindex");
+            picture.removeAttribute("role");
+            picture.removeAttribute("aria-label");
+          }
+        };
+        picture.addEventListener("scroll", tell, { passive: true });
+        new ResizeObserver(tell).observe(picture);
       }
       const root = document.documentElement;
       const theme = document.querySelector("[data-theme-switch]")!;

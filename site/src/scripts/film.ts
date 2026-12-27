@@ -1,53 +1,101 @@
 // The controls of the film.
-interface Phone extends HTMLVideoElement { webkitEnterFullscreen?: () => void }
+interface Phone extends HTMLVideoElement { webkitEnterFullscreen?: () => void; webkitSupportsFullscreen?: boolean }
 
 for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
   const find = <T extends HTMLElement>(name: string) => player.querySelector<T>(`[data-${name}]`)!;
   const video = player.querySelector<Phone>("video")!;
-  const [begin, toggle, full, controls] = [find("begin"), find("toggle"), find("full"), find("controls")];
+  const [begin, toggle, full, controls, failed] = [find("begin"), find("toggle"), find("enlarge"), find("controls"), find("failed")];
   const [seek, now] = [find<HTMLInputElement>("seek"), find("now")];
+  const words = player.dataset as Record<"play" | "pause" | "enter" | "exit" | "failure", string>;
+  let isAsked = false;
+  /** Where to go once the length is known: nothing is loaded before the first use. */
+  let wanted: number | null = null;
   video.controls = false;
+  // Some browsers stop at it with Tab, where no key does anything now.
+  video.tabIndex = -1;
   begin.hidden = controls.hidden = false;
 
-  // Refused, for example to save power: the button stays as it is.
-  const turn = () => (video.paused ? void video.play().catch(() => {}) : video.pause());
-  const show = () => {
-    const isPlaying = !video.paused && !video.ended;
-    player.classList.toggle("is-playing", isPlaying);
-    toggle.setAttribute("aria-label", (isPlaying ? player.dataset.pause : player.dataset.play)!);
-    if (isPlaying && !begin.hidden) {
-      const hadFocus = document.activeElement === begin;
-      begin.hidden = true;
-      if (hadFocus) toggle.focus();
-    }
-  };
-  const tell = () => {
-    const at = video.currentTime;
+  const show = (at: number) => {
     seek.value = String(at);
     seek.style.setProperty("--at", `${(at / Number(seek.max)) * 100}%`);
     now.textContent = `0:${String(Math.floor(at)).padStart(2, "0")}`;
     seek.setAttribute("aria-valuetext", now.textContent);
   };
-  for (const part of [begin, toggle, video]) part.addEventListener("click", turn);
-  for (const name of ["play", "pause", "ended"]) video.addEventListener(name, show);
-  for (const name of ["timeupdate", "seeking", "pause"]) video.addEventListener(name, tell);
-  seek.addEventListener("input", () => {
-    const at = Number(seek.value);
+  const load = () => {
+    if (isAsked) return;
+    isAsked = true;
+    failed.textContent = "";
+    player.classList.remove("is-failed");
+    video.preload = "auto";
+    video.load();
+  };
+  const turn = () => {
+    if (!video.paused) return video.pause();
+    load();
+    // Refused, for example to save power: the button stays as it is.
+    void video.play().catch(() => {});
+  };
+  const go = (at: number) => {
+    show(at);
+    if (video.readyState > 0) return void (video.currentTime = at);
+    wanted = at;
+    load();
+  };
+  const tell = () => {
+    const isPlaying = !video.paused && !video.ended;
+    player.classList.toggle("is-playing", isPlaying);
+    toggle.setAttribute("aria-label", isPlaying ? words.pause : words.play);
+    if (!isPlaying || begin.hidden) return;
+    const hadFocus = document.activeElement === begin;
     begin.hidden = true;
-    // Nothing is loaded before the first use, and there is no place to go to yet.
-    if (video.readyState > 0) video.currentTime = at;
-    else {
-      video.addEventListener("loadedmetadata", () => (video.currentTime = Number(seek.value)), { once: true });
-      video.preload = "auto";
-      video.load();
-    }
-    seek.style.setProperty("--at", `${(at / Number(seek.max)) * 100}%`);
+    if (hadFocus) toggle.focus();
+  };
+  // The next press tries again, from where it was.
+  const fail = () => {
+    wanted = Number(seek.value);
+    isAsked = false;
+    video.pause();
+    player.classList.add("is-failed");
+    failed.textContent = words.failure;
+  };
+
+  for (const part of [begin, toggle, video]) part.addEventListener("click", turn);
+  for (const name of ["play", "pause", "ended"]) video.addEventListener(name, tell);
+  for (const name of ["timeupdate", "seeking", "pause"]) video.addEventListener(name, () => wanted === null && show(video.currentTime));
+  for (const name of ["waiting", "playing", "pause", "error"]) video.addEventListener(name, () => player.classList.toggle("is-waiting", name === "waiting"));
+  // A file that cannot be found is told to its source, and one that breaks off to the film.
+  for (const part of [video, video.querySelector("source")!]) part.addEventListener("error", fail);
+  seek.addEventListener("input", () => {
+    begin.hidden = true;
+    go(Number(seek.value));
+  });
+  // A tenth of a second is right for a pointer, and nothing for a key.
+  seek.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    begin.hidden = true;
+    go(Math.min(Math.max(Math.round(Number(seek.value)) + step, 0), Number(seek.max)));
+  });
+
+  // iPhones only know full screen for the film itself, and only once it is loaded.
+  const offer = () => (full.hidden = !document.fullscreenEnabled && !video.webkitSupportsFullscreen);
+  offer();
+  video.addEventListener("loadedmetadata", () => {
+    offer();
+    if (wanted !== null) video.currentTime = wanted;
+    wanted = null;
   });
   full.addEventListener("click", () => {
     if (document.fullscreenElement) void document.exitFullscreen();
-    // iPhones only know it for the film itself.
-    else if (player.requestFullscreen) void player.requestFullscreen().catch(() => {});
+    else if (document.fullscreenEnabled) void player.requestFullscreen().catch(() => {});
     else video.webkitEnterFullscreen?.();
+  });
+  document.addEventListener("fullscreenchange", () => {
+    const isFull = document.fullscreenElement === player;
+    player.classList.toggle("is-full", isFull);
+    full.title = isFull ? words.exit : words.enter;
+    full.setAttribute("aria-label", full.title);
   });
 }
 
