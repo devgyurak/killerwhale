@@ -152,6 +152,16 @@ fn manner(unsure: bool) -> Manner {
     if unsure { Manner::Unsure } else { Manner::Careful }
 }
 
+/// Of an agent that goes on without its terminal.
+fn still_runs((kind, pid): (AgentKind, u32)) -> Failure {
+    let message = format!(
+        "{} has lost its terminal, since the daemon ended without warning, but still runs without it (pid {pid}). End it \
+         first",
+        kind.label()
+    );
+    Failure::new(FailureKind::Conflict, message)
+}
+
 impl Engine {
     pub fn new(parts: Parts) -> Self {
         let Parts {
@@ -538,6 +548,10 @@ impl Engine {
         let dir = self.real(&dir)?;
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
+        if let Some(given) = given.filter(|given| workspace.as_ref().map(|own| &own.id) != Some(&given.id)) {
+            let message = format!("{} is not in the workspace {}", dir.as_path().display(), given.path);
+            return Err(Failure::new(FailureKind::Conflict, message));
+        }
         let session = self.sessions.create(NewTerminal {
             id,
             workspace: workspace.as_ref(),
@@ -563,6 +577,11 @@ impl Engine {
     }
 
     fn start_agent(&self, caller: &Caller, new: NewAgent, id: Option<SessionId>) -> Result<Session, Failure> {
+        // Two would work on the same files and in the same conversation.
+        let left = new.resume.as_ref().and_then(|talk| self.sessions.agents().outlived_with(new.kind, talk));
+        if let Some(left) = left {
+            return Err(still_runs(left));
+        }
         let options = LaunchOptions {
             prompt: new.prompt,
             model: new.model,
@@ -1062,13 +1081,8 @@ impl Engine {
                 }
                 let last = self.sessions.get(&session)?;
                 // Two would work on the same files and in the same conversation.
-                if let Some((kind, pid)) = self.sessions.agents().outlived_in(&session) {
-                    let message = format!(
-                        "{} of this terminal still runs without it (pid {pid}), since the daemon ended without warning. End \
-                         it first",
-                        kind.label()
-                    );
-                    return Err(Failure::new(FailureKind::Conflict, message));
+                if let Some(left) = self.sessions.agents().outlived_in(&session) {
+                    return Err(still_runs(left));
                 }
                 let cut_off = self.sessions.agents().cut_off_in(&session).filter(|agent| self.files.is_dir(&agent.cwd));
                 let again = cut_off.as_ref().and_then(|agent| Some((agent, self.again(agent)?)));

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui::{Context, DragMoveEvent, ExternalPaths, Task};
 use kw_app::api::{FileAnswer, FileAsk};
+use kw_core::id::WorkspaceId;
 use kw_core::path::one_line;
 
 use crate::explorer::{Explorer, ExplorerSignal};
@@ -24,6 +25,8 @@ pub(crate) struct Bringing {
     opens: Option<Task<()>>,
     /// Which one of how many is copied now.
     progress: Option<(usize, usize)>,
+    /// The workspace it goes to, until the user wants no more of it.
+    into: Option<WorkspaceId>,
 }
 
 fn left_out(count: usize) -> Option<String> {
@@ -45,10 +48,35 @@ impl Explorer {
         self.bringing.over.as_ref().filter(|_| cx.has_active_drag()).map(|(folder, _)| folder.as_path())
     }
 
-    pub(crate) fn progress(&self) -> Option<String> {
-        self.bringing
-            .progress
-            .map(|(at, all)| if all == 1 { "Copying\u{2026}".into() } else { format!("Copying {at} of {all}\u{2026}") })
+    pub fn is_bringing(&self) -> bool {
+        self.bringing.progress.is_some()
+    }
+
+    /// What is said about the copying, and whether it can be stopped.
+    pub(crate) fn progress(&self) -> Option<(String, bool)> {
+        let can_stop = self.bringing.into.is_some();
+        self.bringing.progress.map(|(at, all)| {
+            let text = match (can_stop, all) {
+                (false, _) => "Stopping\u{2026}".to_owned(),
+                (true, 1) => "Copying\u{2026}".to_owned(),
+                (true, _) => format!("Copying {at} of {all}\u{2026}"),
+            };
+            (text, can_stop)
+        })
+    }
+
+    /// Ends the copying. What is whole already stays.
+    pub(crate) fn stop_bringing(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.bringing.into.take() else { return };
+        cx.notify();
+        let stop = self.files().update(cx, |files, cx| files.ask(workspace, FileAsk::StopBringing, cx));
+        cx.spawn(async move |explorer, cx| {
+            if let Err(why) = stop.await {
+                // The window may be gone.
+                let _ = explorer.update(cx, |_, cx| cx.emit(ExplorerSignal::Failed(why)));
+            }
+        })
+        .detach();
     }
 
     fn hover(&mut self, over: Option<(PathBuf, Option<usize>)>, cx: &mut Context<Self>) {
@@ -111,6 +139,7 @@ impl Explorer {
             return cx.emit(ExplorerSignal::Failed(why));
         }
         self.bringing.progress = Some((1, paths.len()));
+        self.bringing.into = Some(workspace.clone());
         cx.notify();
         cx.spawn(async move |explorer, cx| {
             let (mut first, mut failed, mut without) = (None, Vec::new(), 0);
@@ -125,18 +154,24 @@ impl Explorer {
                 });
                 // The window is gone.
                 let Ok(done) = begun else { return };
-                match done.await {
+                let done = done.await;
+                let is_stopped = explorer.read_with(cx, |own, _| own.bringing.into.is_none()).unwrap_or(true);
+                match done {
                     Ok(FileAnswer::Brought { name, left_out }) => {
                         without += left_out;
                         first = first.or(Some(name.0));
                     }
                     Ok(_) => {}
+                    Err(_) if is_stopped => {}
                     Err(why) => failed.push(format!("{name} was not copied: {why}")),
+                }
+                if is_stopped {
+                    break;
                 }
             }
             // The same.
             let _ = explorer.update(cx, |explorer, cx| {
-                explorer.bringing.progress = None;
+                (explorer.bringing.progress, explorer.bringing.into) = (None, None);
                 if let Some(first) = first.filter(|_| explorer.shown() == Some(&workspace)) {
                     explorer.reveal(&first, cx);
                 }

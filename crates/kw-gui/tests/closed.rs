@@ -6,6 +6,7 @@ mod support;
 
 use kw_app::api::{Failure, FailureKind, NewAgent, NewSession, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::id::WorkspaceId;
 use kw_core::layout::{Content, Edge};
 use kw_core::session::Session;
 use kw_gui::shell::{ReopenTab, ShowAgents};
@@ -19,10 +20,21 @@ fn next(workspace: &str) -> Session {
     serde_json::from_value(session("se_9", workspace, "/code/shop-fix-login/packages/web", "zsh")).unwrap()
 }
 
-/// Closing works, and what is new gets the terminal `se_9`.
+/// Closing works, and what is new gets the terminal `se_9`. As the daemon does it, a folder has to be in the worktree.
 fn willing(request: &Request) -> Option<Result<Reply, Failure>> {
-    let is_start = matches!(request, Request::CreateSession(_) | Request::StartAgent(_));
-    is_start.then(|| Ok(Reply::Session(next("ws_2"))))
+    let (dir, workspace) = match request {
+        Request::CreateSession(new) => (&new.dir, &new.workspace),
+        Request::StartAgent(new) => (&new.dir, &new.workspace),
+        _ => return None,
+    };
+    assert_eq!(workspace.as_ref().map(WorkspaceId::as_str), Some("ws_2"), "it could start where nobody sees it");
+    let is_inside = dir.as_ref().is_none_or(|dir| dir.starts_with("/code/shop-fix-login"));
+    let refused = || Failure::new(FailureKind::Conflict, "it is not in the workspace");
+    Some(if is_inside { Ok(Reply::Session(next("ws_2"))) } else { Err(refused()) })
+}
+
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
 }
 
 /// The daemon tells that these are left.
@@ -101,7 +113,8 @@ fn given_closed_shell_when_opening_it_again_then_a_new_one_starts_in_its_folder_
 
     // Then
     let folder = Some("/code/shop-fix-login/packages/web".into());
-    let expected = NewSession { dir: folder, workspace: None, command: vec![], name: None, size: None };
+    let expected =
+        NewSession { dir: folder, workspace: Some(WorkspaceId::new("ws_2")), command: vec![], name: None, size: None };
     assert_eq!(shells(&desk), [expected]);
     assert_eq!(before, [vec!["se_1", "Agents"], vec!["se_2"]]);
     assert_eq!(splits(&desk), [vec!["se_9", "Agents"], vec!["se_2"]]);
@@ -111,6 +124,7 @@ fn given_closed_shell_when_opening_it_again_then_a_new_one_starts_in_its_folder_
 fn talking() -> Value {
     let mut value = busy();
     value["agents"][0]["conversation"] = "c1".into();
+    value["agents"][0]["cwd"] = "/code/shop-fix-login/packages/api".into();
     value
 }
 
@@ -128,8 +142,69 @@ fn given_closed_agent_when_opening_it_again_then_its_conversation_goes_on_where_
     // Then
     let started = agents(&desk).pop().unwrap();
     assert_eq!((started.kind, started.resume.as_deref()), (AgentKind::Claude, Some("c1")));
-    assert_eq!(started.dir, Some("/code/shop/packages/web".into()));
+    assert_eq!(started.dir, Some("/code/shop-fix-login/packages/api".into()));
     assert!(shells(&desk).is_empty());
+    assert_eq!(trouble(&desk), None);
+}
+
+#[test]
+fn given_agent_that_worked_outside_the_worktree_when_opening_it_again_then_a_shell_starts_and_the_user_hears_why() {
+    // Given
+    let mut value = talking();
+    value["agents"][0]["cwd"] = "/tmp".into();
+    let mut desk = desk_with(selected("ws_2"), value.clone(), willing);
+    desk.opened("se_1");
+    close(&mut desk, value, "se_1");
+
+    // When
+    desk.does(ReopenTab);
+    desk.settle();
+
+    // Then
+    assert_eq!((agents(&desk).len(), shells(&desk).len()), (1, 1));
+    assert!(desk.tabs().contains(&"se_9".to_owned()));
+    assert_eq!(trouble(&desk).as_deref(), Some("The conversation does not go on: it is not in the workspace"));
+}
+
+#[test]
+fn given_conversation_that_goes_on_elsewhere_when_opening_its_old_terminal_again_then_only_a_shell_starts() {
+    // Given
+    let mut value = talking();
+    let mut other = value["agents"][0].clone();
+    (other["id"], other["session"]) = ("ag_9".into(), "se_2".into());
+    value["agents"].as_array_mut().unwrap().push(other);
+    let mut desk = desk_with(selected("ws_2"), value.clone(), willing);
+    desk.opened("se_1");
+    close(&mut desk, value, "se_1");
+
+    // When
+    desk.does(ReopenTab);
+    desk.settle();
+
+    // Then
+    assert_eq!((agents(&desk).len(), shells(&desk).len()), (0, 1));
+    let expected = "The conversation does not go on: it is open in another terminal";
+    assert_eq!(trouble(&desk).as_deref(), Some(expected));
+}
+
+#[test]
+fn given_shell_that_went_out_of_the_worktree_when_opening_it_again_then_the_new_one_starts_in_the_worktree() {
+    // Given
+    let mut value = quiet();
+    value["sessions"][0]["cwd"] = "/tmp".into();
+    let mut desk = desk_with(selected("ws_2"), value.clone(), willing);
+    desk.opened("se_1");
+    close(&mut desk, value, "se_1");
+
+    // When
+    desk.does(ReopenTab);
+    desk.settle();
+
+    // Then
+    let folders: Vec<_> = shells(&desk).into_iter().map(|new| new.dir).collect();
+    assert_eq!(folders, [Some("/tmp".into()), None]);
+    assert!(desk.tabs().contains(&"se_9".to_owned()));
+    assert_eq!(trouble(&desk), None);
 }
 
 #[test]

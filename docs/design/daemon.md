@@ -25,7 +25,7 @@ Clients start it when it is not running. It leaves the session of whoever starte
 
 - Screens that changed are saved every 30 seconds.
 - After a crash, sessions that were running are marked `Interrupted` and can be restarted in their last folder, with the old output above.
-- A terminal whose agent ignored the end of the daemon and still runs is not restarted, and the error names the process: two agents would work on the same files. <!-- sync: crates/kw-core/src/session.rs::SessionState -->
+- A terminal whose agent ignored the end of the daemon and still runs is not restarted, and the error names the process: two agents would work on the same files. The same goes for its conversation in a new terminal, also when its own one is closed since. The daemon forgets that when it ends. <!-- sync: crates/kw-core/src/session.rs::SessionState -->
 
 ## Connections
 

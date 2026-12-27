@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::files::{Entry, sort};
 use kw_core::id::WorkspaceId;
@@ -32,6 +32,8 @@ pub struct WorkFiles {
     git: Arc<dyn SourceControl>,
     /// Tells the search that runs in a workspace to stop.
     searches: Mutex<HashMap<WorkspaceId, Arc<AtomicBool>>>,
+    /// The same for what is copied into one.
+    copies: Mutex<Vec<(WorkspaceId, Arc<AtomicBool>)>>,
 }
 
 impl From<FileError> for Failure {
@@ -60,7 +62,7 @@ fn check(path: &Path) -> Result<(), FileError> {
 
 impl WorkFiles {
     pub fn new(disk: Arc<dyn FileTree>, git: Arc<dyn SourceControl>) -> Self {
-        Self { disk, git, searches: Mutex::default() }
+        Self { disk, git, searches: Mutex::default(), copies: Mutex::default() }
     }
 
     pub fn answer(&self, place: &Place, ask: FileAsk) -> Result<FileAnswer, Failure> {
@@ -110,8 +112,18 @@ impl WorkFiles {
                 if !into.as_os_str().is_empty() {
                     check(&into)?;
                 }
-                let (name, left_out) = self.disk.bring(root, &from, &into)?;
+                let stop = Arc::new(AtomicBool::new(false));
+                self.copies().push((place.workspace.clone(), stop.clone()));
+                let brought = self.disk.bring(root, &from, &into, &stop);
+                self.copies().retain(|(_, other)| !Arc::ptr_eq(other, &stop));
+                let (name, left_out) = brought?;
                 FileAnswer::Brought { name: FileName(name), left_out }
+            }
+            FileAsk::StopBringing => {
+                for (_, stop) in self.copies().iter().filter(|(workspace, _)| *workspace == place.workspace) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                FileAnswer::Done
             }
             FileAsk::Move { from, to } => {
                 check(&to)?;
@@ -136,6 +148,10 @@ impl WorkFiles {
                 }
             }
         })
+    }
+
+    fn copies(&self) -> MutexGuard<'_, Vec<(WorkspaceId, Arc<AtomicBool>)>> {
+        self.copies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn folder(&self, root: &CanonicalPath, seen: &Seen) -> FolderState {

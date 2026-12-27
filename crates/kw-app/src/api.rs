@@ -47,7 +47,7 @@ pub struct Caller {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
-    /// Folder to start in. The workspace follows from it.
+    /// Folder to start in. The workspace follows from it, and has to be the one below when that is given, too.
     #[serde(default, with = "any_path::option")]
     pub dir: Option<PathBuf>,
     /// Starts in this workspace's start folder when `dir` is not given.
@@ -256,6 +256,8 @@ pub enum FileAsk {
         #[serde(with = "any_path")]
         into: PathBuf,
     },
+    /// Ends what `Bring` copies into this workspace now.
+    StopBringing,
     Move {
         #[serde(with = "any_path")]
         from: PathBuf,
