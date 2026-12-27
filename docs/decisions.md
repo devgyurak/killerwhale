@@ -82,6 +82,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The window asks about it once for each project that is added there: right after the first one, and later in a line above the terminals, which is in nobody's way (#44). The command the files of the project tell is only a suggestion, and none is made when they tell more than one. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
 | Class diagram | Relations of declarations only, for twelve languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Changes of all worktrees: conflicts | Looked for by the tab itself when the watch is off, because it says at each file whether there is one. Only when several have changed the same file, and once for each state of the changes |
+| Changes of all worktrees: main worktree | Counts like the others, because agents work there, too. It has no changes, and is not shown, while nobody does |
 | Class diagram: JavaScript, Swift, PHP, and Ruby | All four are in, although `kw` grows by 7.9 MB, from 37.6 to 45.5 MB. Swift is about half of that, Ruby and PHP a quarter each, and JavaScript has 0.4 MB. Leaving Swift out would be the way to win most of it back |
 
 ## Files and editor
@@ -109,6 +111,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
+| Changes of all worktrees in the title bar | A fourth view "Worktrees" beside agents, classes, and merges, because it is about the whole project, too. The names of all four give way to their signs in a window below 990 points instead of 900 |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |

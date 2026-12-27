@@ -106,7 +106,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Title bar
 
-- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; four in one frame for the views that open in a tab, agents, classes, merges, and [all worktrees](overlay.md), which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
 

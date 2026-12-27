@@ -1590,7 +1590,7 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
 }
 
 /// Middles of what stands on the right of the title bar.
-const MORE: (f32, f32) = (848.0, 17.0);
+const MORE: (f32, f32) = (758.0, 17.0);
 const PANEL: (f32, f32) = (1156.0, 17.0);
 
 /// Chooses the nth entry of the menu beside the button for agents.
@@ -2361,7 +2361,7 @@ fn given_tour_when_clicking_then_only_its_buttons_do_something(#[case] x: f32, #
 
     // When
     // First on the button for an agent, below the tour.
-    desk.click(MouseButton::Left, 800.0, 17.0);
+    desk.click(MouseButton::Left, 710.0, 17.0);
     desk.click(MouseButton::Left, x, 450.0);
 
     // Then

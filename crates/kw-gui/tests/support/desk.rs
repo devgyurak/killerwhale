@@ -451,6 +451,7 @@ impl Desk {
             Content::Terminal(session) => session.to_string(),
             Content::Agents => "agents".to_owned(),
             Content::Merges => "merges".to_owned(),
+            Content::Overlay => "all worktrees".to_owned(),
             Content::Review(_) => "review".to_owned(),
             Content::File(file) => format!("file {}", file.0.display()),
         };

@@ -245,7 +245,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
     Ok(ClassAnswer::Report(Box::new(report)))
 }
 
-fn sign(change: Change) -> char {
+pub(crate) fn sign(change: Change) -> char {
     match change {
         Change::Added => '+',
         Change::Removed => '-',
@@ -260,7 +260,11 @@ fn member_line(change: &MemberChange) -> String {
 }
 
 fn relation_line(change: &RelationChange) -> String {
-    let Relation { to, kind, amount, .. } = &change.relation;
+    format!("  {} {}", sign(change.change), relation_words(&change.relation))
+}
+
+pub(crate) fn relation_words(relation: &Relation) -> String {
+    let Relation { to, kind, amount, .. } = relation;
     let verb = match kind {
         RelationKind::Extends => "extends",
         RelationKind::Implements => "implements",
@@ -268,7 +272,7 @@ fn relation_line(change: &RelationChange) -> String {
         RelationKind::Uses => "uses",
     };
     let amount = amount.map(|amount| format!(" [{}]", amount.label())).unwrap_or_default();
-    format!("  {} {verb} {to}{amount}", sign(change.change))
+    format!("{verb} {to}{amount}")
 }
 
 fn class_lines(class: &ClassChange, relations: &[RelationChange]) -> String {

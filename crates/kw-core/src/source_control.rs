@@ -240,14 +240,19 @@ pub struct ChangeSet {
     pub comparison: Comparison,
     pub files: Vec<ChangedFile>,
     pub left_out: u32,
+    /// Another number means that one of the files that were left out may have changed.
+    #[serde(default)]
+    pub rest: u64,
 }
 
 impl ChangeSet {
     pub fn new(comparison: Comparison, mut files: Vec<ChangedFile>) -> Self {
         files.sort_by(|a, b| by_number(&a.path, &b.path));
         let left_out = u32::try_from(files.len().saturating_sub(MOST_FILES)).unwrap_or(u32::MAX);
+        let others = files.iter().skip(MOST_FILES).map(|file| (&file.path, file.stamp, file.on_disk));
+        let rest = stamp(others.collect::<Vec<_>>());
         files.truncate(MOST_FILES);
-        Self { comparison, files, left_out }
+        Self { comparison, files, left_out, rest }
     }
 }
 

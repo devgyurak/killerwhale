@@ -1,0 +1,561 @@
+//! The changes of several worktrees laid over each other: who has changed what, and what more than one has changed.
+//! Nothing is merged, because that would hide it, and worktrees that conflict cannot be.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::classes::{
+    Change, ClassChange, ClassChanges, ClassKind, Member, MemberChange, Place, Relation, RelationKind,
+};
+use crate::git::ChangeKind;
+use crate::id::WorkspaceId;
+use crate::path::any_path;
+use crate::radar::Findings;
+use crate::source_control::{ChangedFile, LineCount, by_number};
+
+/// What one worktree did to a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileShare {
+    pub workspace: WorkspaceId,
+    /// Where the file is there now, or was.
+    #[serde(with = "any_path")]
+    pub path: PathBuf,
+    pub kind: ChangeKind,
+    pub lines: Option<LineCount>,
+}
+
+/// Do the changes of several worktrees to a file go together?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Only one has changed it.
+    Alone,
+    Fits,
+    /// These could not be merged with each other.
+    Conflicts(Vec<(WorkspaceId, WorkspaceId)>),
+    /// Nobody has tried to merge all of them yet.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFile {
+    /// As the worktrees call it, or before they gave it different names.
+    #[serde(with = "any_path")]
+    pub path: PathBuf,
+    pub by: Vec<FileShare>,
+    pub fit: Fit,
+}
+
+impl SharedFile {
+    pub fn is_shared(&self) -> bool {
+        self.fit != Fit::Alone
+    }
+}
+
+/// `findings` are those of the last look for conflicts. None when nobody has looked.
+fn fit(name: &Path, by: &[FileShare], findings: Option<&Findings>) -> Fit {
+    let (mut conflicts, mut is_unknown) = (Vec::new(), false);
+    for (at, one) in by.iter().enumerate() {
+        for other in by[at + 1..].iter().filter(|other| other.workspace != one.workspace) {
+            let Some(findings) = findings else { return Fit::Unknown };
+            let is_known = |share: &FileShare| {
+                findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
+            };
+            let names = [name, &one.path, &other.path];
+            match findings.between(&one.workspace, Some(&other.workspace)).map(|clash| &clash.conflict) {
+                Some(conflict) if conflict.files.iter().any(|file| names.contains(&file.0.as_path())) => {
+                    conflicts.push((one.workspace.clone(), other.workspace.clone()));
+                }
+                // Not all of its files are named.
+                Some(conflict) if conflict.count as usize > conflict.files.len() => is_unknown = true,
+                _ => is_unknown |= !is_known(one) || !is_known(other),
+            }
+        }
+    }
+    match () {
+        () if !conflicts.is_empty() => Fit::Conflicts(conflicts),
+        () if is_unknown => Fit::Unknown,
+        () if by.iter().all(|share| share.workspace == by[0].workspace) => Fit::Alone,
+        () => Fit::Fits,
+    }
+}
+
+/// Files that conflict first, then those that several have changed, then the others.
+pub fn lay_files<'a>(
+    layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
+    findings: Option<&Findings>,
+) -> Vec<SharedFile> {
+    let mut places: HashMap<&Path, usize> = HashMap::new();
+    let mut found: Vec<(&Path, Vec<FileShare>)> = Vec::new();
+    for (workspace, files) in layers {
+        for file in files {
+            // One that was renamed here may have its old name elsewhere.
+            let name = file.original.as_deref().unwrap_or(&file.path);
+            let at = *places.entry(name).or_insert_with(|| {
+                found.push((name, Vec::new()));
+                found.len() - 1
+            });
+            let (workspace, path) = (workspace.clone(), file.path.clone());
+            found[at].1.push(FileShare { workspace, path, kind: file.kind, lines: file.lines });
+        }
+    }
+    let shared = |(name, by): (&Path, Vec<FileShare>)| {
+        let is_agreed = by.iter().all(|share| share.path == by[0].path);
+        let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
+        SharedFile { path, fit: fit(name, &by, findings), by }
+    };
+    let mut files: Vec<_> = found.into_iter().map(shared).collect();
+    let rank = |file: &SharedFile| match file.fit {
+        Fit::Conflicts(_) => 0,
+        Fit::Fits | Fit::Unknown => 1,
+        Fit::Alone => 2,
+    };
+    files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| by_number(&a.path, &b.path)));
+    files
+}
+
+/// What one worktree did to a class or to a member of it, and where that is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub workspace: WorkspaceId,
+    pub change: Change,
+    pub place: Option<Place>,
+}
+
+/// The same change of one or more worktrees. Two that changed a member in different ways have a line each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMember {
+    pub member: Member,
+    pub change: Change,
+    /// Only where the signature is another one.
+    pub before: Option<Member>,
+    pub by: Vec<Share>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedClass {
+    /// Unique among these.
+    pub id: String,
+    pub name: String,
+    pub space: String,
+    pub kind: ClassKind,
+    /// `Changed` when worktrees did different things to it.
+    pub change: Change,
+    pub moved_from: Option<String>,
+    /// The worktrees that changed it. Empty for one that is only next to a change.
+    pub by: Vec<Share>,
+    /// Those that changed.
+    pub members: Vec<SharedMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedRelation {
+    pub relation: Relation,
+    pub change: Change,
+    pub by: Vec<WorkspaceId>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedClasses {
+    pub classes: Vec<SharedClass>,
+    pub relations: Vec<SharedRelation>,
+    /// Names for which no relation is drawn although there may be one.
+    pub unresolved: BTreeSet<String>,
+}
+
+/// Several are only the same when all of them did the same.
+fn together(mut changes: impl Iterator<Item = Change>) -> Change {
+    let Some(first) = changes.next() else { return Change::Same };
+    if changes.all(|change| change == first) { first } else { Change::Changed }
+}
+
+fn first_place(places: &[Place]) -> Option<Place> {
+    places.first().cloned()
+}
+
+/// Is it the same class in two worktrees? A name alone is not enough: both may have made one of this name in different
+/// files.
+fn is_same(one: &[&ClassChange], other: &ClassChange) -> bool {
+    one.iter().any(|one| {
+        let is_in_one_file = one.class.places.iter().any(|a| other.class.places.iter().any(|b| a.path == b.path));
+        let is_new = one.change == Change::Added && other.change == Change::Added;
+        is_in_one_file || one.class.id == other.class.id && !is_new
+    })
+}
+
+fn add_member(members: &mut Vec<SharedMember>, workspace: &WorkspaceId, own: &MemberChange) {
+    let share = Share { workspace: workspace.clone(), change: own.change, place: first_place(&own.member.places) };
+    let signature = own.member.signature();
+    let is_it = |known: &&mut SharedMember| {
+        known.change == own.change
+            && known.member.kind == own.member.kind
+            && known.member.from == own.member.from
+            && known.member.signature() == signature
+            // Two of the same name in one worktree are two.
+            && known.by.iter().all(|by| by.workspace != *workspace)
+    };
+    if let Some(known) = members.iter_mut().find(is_it) {
+        known.by.push(share);
+        return;
+    }
+    let (member, before) = (own.member.clone(), own.before.clone());
+    // Below the others of its name, so that it is seen what each has made of it.
+    let near = members.iter().rposition(|known| known.member.name == member.name);
+    let at = near.map_or(members.len(), |near| near + 1);
+    members.insert(at, SharedMember { member, change: own.change, before, by: vec![share] });
+}
+
+/// Classes are put together by name and file.
+pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a ClassChanges)>) -> SharedClasses {
+    let mut named: HashMap<(&str, &str, bool), Vec<usize>> = HashMap::new();
+    let mut found: Vec<Vec<(&WorkspaceId, &ClassChange)>> = Vec::new();
+    let (mut ends, mut unresolved) = (Vec::new(), BTreeSet::new());
+    for (workspace, changes) in layers {
+        let mut own: HashMap<&str, usize> = HashMap::new();
+        for class in &changes.classes {
+            let of = &class.class;
+            let alike = named.entry((&of.name, &of.space, of.kind == ClassKind::File)).or_default();
+            let is_it = |at: &usize| {
+                let known: Vec<_> = found[*at].iter().map(|(_, class)| *class).collect();
+                // Two of one worktree are never the same.
+                found[*at].iter().all(|(by, _)| *by != workspace) && is_same(&known, class)
+            };
+            let at = alike.iter().copied().find(is_it).unwrap_or_else(|| {
+                alike.push(found.len());
+                found.push(Vec::new());
+                found.len() - 1
+            });
+            found[at].push((workspace, class));
+            own.insert(&of.id, at);
+        }
+        let drawn = changes.relations.iter().filter_map(|it| {
+            let (from, to) = (own.get(it.relation.from.as_str())?, own.get(it.relation.to.as_str())?);
+            Some((workspace, *from, *to, it))
+        });
+        ends.extend(drawn);
+        unresolved.extend(changes.unresolved.iter().map(|it| it.name.clone()));
+    }
+
+    let mut taken = HashSet::new();
+    let mut classes = Vec::new();
+    for layers in &found {
+        let changed: Vec<_> = layers.iter().filter(|(_, class)| class.change != Change::Same).collect();
+        // One that is gone here may be there elsewhere, and that one tells more.
+        let best = changed.iter().find(|(_, class)| class.change != Change::Removed).or(changed.first());
+        let (_, best) = best.copied().unwrap_or(&layers[0]);
+        let own = &best.class;
+        let mut id = own.id.clone();
+        while !taken.insert(id.clone()) {
+            let file = own.places.first().map(|place| place.path.display().to_string()).unwrap_or_default();
+            id = format!("{id}@{file}");
+        }
+        let mut members = Vec::new();
+        for (workspace, class) in &changed {
+            let own = class.members.iter().filter(|member| member.change != Change::Same);
+            own.for_each(|member| add_member(&mut members, workspace, member));
+        }
+        let share = |(workspace, class): &&(&WorkspaceId, &ClassChange)| Share {
+            workspace: (*workspace).clone(),
+            change: class.change,
+            place: first_place(&class.class.places),
+        };
+        classes.push(SharedClass {
+            id,
+            name: own.name.clone(),
+            space: own.space.clone(),
+            kind: own.kind,
+            change: together(changed.iter().map(|(_, class)| class.change)),
+            moved_from: changed.iter().find_map(|(_, class)| class.moved_from.clone()),
+            by: changed.iter().map(share).collect(),
+            members,
+        });
+    }
+
+    let mut lines: HashMap<(usize, usize, RelationKind), usize> = HashMap::new();
+    let mut relations: Vec<(SharedRelation, Vec<Change>)> = Vec::new();
+    for (workspace, from, to, it) in ends {
+        let at = *lines.entry((from, to, it.relation.kind)).or_insert_with(|| {
+            let (from, to) = (classes[from].id.clone(), classes[to].id.clone());
+            let relation = Relation { from, to, ..it.relation.clone() };
+            relations.push((SharedRelation { relation, change: Change::Same, by: Vec::new() }, Vec::new()));
+            relations.len() - 1
+        });
+        if it.change != Change::Same {
+            let (relation, changes) = &mut relations[at];
+            if changes.is_empty() {
+                relation.relation.amount = it.relation.amount;
+                relation.relation.members.clone_from(&it.relation.members);
+            }
+            changes.push(it.change);
+            relation.by.push(workspace.clone());
+        }
+    }
+    let relations = relations.into_iter();
+    let relations = relations.map(|(line, changes)| SharedRelation { change: together(changes.into_iter()), ..line });
+    SharedClasses { classes, relations: relations.collect(), unresolved }
+}
+
+impl SharedClasses {
+    /// Drops what is too much, and tells how many classes that were. What several have changed stays longest, and what
+    /// nobody has changed goes first.
+    pub fn limit(&mut self, most: usize) -> usize {
+        let left_out = self.classes.len().saturating_sub(most);
+        if left_out > 0 {
+            self.classes.sort_by_key(|class| Reverse(class.by.len().min(2)));
+            self.classes.truncate(most);
+            let kept: HashSet<_> = self.classes.iter().map(|class| class.id.as_str()).collect();
+            self.relations
+                .retain(|it| kept.contains(it.relation.from.as_str()) && kept.contains(it.relation.to.as_str()));
+        }
+        left_out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::classes::{Class, ClassMap, MemberKind, Visibility, compare};
+    use crate::id::ProjectId;
+    use crate::path::FileName;
+    use crate::radar::{Blind, Clash, Conflict};
+    use crate::source_control::Area;
+
+    fn id(name: &str) -> WorkspaceId {
+        WorkspaceId::new(name)
+    }
+
+    fn file(path: &str, original: Option<&str>) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            original: original.map(Into::into),
+            area: Area::Changes,
+            kind: if original.is_some() { ChangeKind::Renamed } else { ChangeKind::Modified },
+            conflict: None,
+            submodule: None,
+            lines: Some(LineCount { added: 1, removed: 0 }),
+            stamp: 0,
+            on_disk: 0,
+        }
+    }
+
+    /// `login` and `cart` conflict in these files, of which only the first ones are named.
+    fn findings(files: &[&str], count: u32, blind: &[&str]) -> Findings {
+        let conflict = Conflict { files: files.iter().map(|file| FileName(file.into())).collect(), count };
+        Findings {
+            project: ProjectId::new("pr_1"),
+            base: "main".into(),
+            looked_at: ["login", "cart", "docs"].map(id).to_vec(),
+            clashes: vec![Clash { one: id("cart"), other: Some(id("login")), conflict, since: 0 }],
+            blind: blind.iter().map(|name| Blind::new(id(name), "no git")).collect(),
+        }
+    }
+
+    fn told(files: &[SharedFile]) -> Vec<(&str, usize)> {
+        files.iter().map(|file| (file.path.to_str().unwrap(), file.by.len())).collect()
+    }
+
+    #[test]
+    fn given_files_of_several_worktrees_when_laying_them_together_then_conflicts_and_shared_ones_come_first() {
+        // Given
+        let login = [file("a.rs", None), file("m.rs", None), file("z.rs", None)];
+        let cart = [file("b10.rs", None), file("b9.rs", None), file("m.rs", None), file("z.rs", None)];
+
+        // When
+        let files =
+            lay_files([(&id("login"), &login[..]), (&id("cart"), &cart[..])], Some(&findings(&["z.rs"], 1, &[])));
+
+        // Then
+        assert_eq!(told(&files), [("z.rs", 2), ("m.rs", 2), ("a.rs", 1), ("b9.rs", 1), ("b10.rs", 1)]);
+        let conflict = Fit::Conflicts(vec![(id("login"), id("cart"))]);
+        assert_eq!([&files[0].fit, &files[1].fit, &files[2].fit], [&conflict, &Fit::Fits, &Fit::Alone]);
+    }
+
+    #[rstest]
+    #[case::nobody_has_looked("login", "cart", None)]
+    #[case::not_all_files_are_named("login", "cart", Some(findings(&["other.rs"], 2, &[])))]
+    #[case::one_could_not_be_looked_at("login", "docs", Some(findings(&["other.rs"], 1, &["docs"])))]
+    #[case::one_is_new_since("login", "new", Some(findings(&["other.rs"], 1, &[])))]
+    fn given_file_of_two_worktrees_when_not_everything_was_tried_then_it_is_unknown_whether_they_go_together(
+        #[case] one: &str,
+        #[case] other: &str,
+        #[case] findings: Option<Findings>,
+    ) {
+        // Given
+        let own = [file("m.rs", None)];
+
+        // When
+        let files = lay_files([(&id(one), &own[..]), (&id(other), &own[..])], findings.as_ref());
+
+        // Then
+        assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_file_that_one_worktree_renamed_when_another_has_changed_it_then_it_is_one_file() {
+        // Given
+        let login = [file("new.rs", Some("old.rs"))];
+        let cart = [file("old.rs", None)];
+
+        // When
+        let both =
+            lay_files([(&id("login"), &login[..]), (&id("cart"), &cart[..])], Some(&findings(&["new.rs"], 1, &[])));
+        let alone = lay_files([(&id("login"), &login[..])], None);
+
+        // Then
+        assert_eq!((told(&both), told(&alone)), (vec![("old.rs", 2)], vec![("new.rs", 1)]));
+        assert_eq!(both[0].fit, Fit::Conflicts(vec![(id("login"), id("cart"))]));
+    }
+
+    fn member(name: &str, of: &str, text: u64) -> Member {
+        Member {
+            name: name.into(),
+            kind: MemberKind::Method,
+            of: Some(of.into()),
+            parameters: Some(vec![]),
+            from: None,
+            visibility: Visibility::Public,
+            is_static: false,
+            is_abstract: false,
+            places: vec![Place { path: "a.rs".into(), first: 3, last: 4 }],
+            text,
+        }
+    }
+
+    fn class(id: &str, path: &str, members: Vec<Member>) -> Class {
+        Class {
+            id: id.into(),
+            name: id.split('@').next().unwrap().into(),
+            space: "shop".into(),
+            kind: ClassKind::Class,
+            places: vec![Place { path: path.into(), first: 1, last: 9 }],
+            members,
+            outside: vec![],
+            outline: 1,
+        }
+    }
+
+    fn uses(from: &str, to: &str) -> Relation {
+        Relation { from: from.into(), to: to.into(), kind: RelationKind::Uses, amount: None, members: vec![] }
+    }
+
+    fn map(classes: Vec<Class>, relations: Vec<Relation>) -> ClassMap {
+        ClassMap { classes, relations, unresolved: vec![] }
+    }
+
+    /// Each class with its change and the number of worktrees that changed it.
+    fn seen(classes: &SharedClasses) -> Vec<(&str, Change, usize)> {
+        classes.classes.iter().map(|class| (class.id.as_str(), class.change, class.by.len())).collect()
+    }
+
+    /// Each member with its change and the worktrees that did it.
+    fn rows(class: &SharedClass) -> Vec<(String, Change, Vec<&str>)> {
+        let row = |it: &SharedMember| (it.member.signature(), it.change);
+        let by = class.members.iter().map(|it| it.by.iter().map(|share| share.workspace.as_str()).collect::<Vec<_>>());
+        class.members.iter().map(row).zip(by).map(|((text, change), by)| (text, change, by)).collect()
+    }
+
+    #[test]
+    fn given_class_that_two_worktrees_changed_when_laying_them_together_then_one_box_tells_who_did_what() {
+        // Given
+        let order = |members| class("Order", "a.rs", members);
+        let old = map(vec![order(vec![member("pay", "Bill", 1), member("cancel", "int", 1)])], vec![]);
+        let login = compare(
+            &old,
+            &map(
+                vec![order(vec![member("pay", "Note", 2), member("cancel", "int", 1), member("refund", "int", 1)])],
+                vec![],
+            ),
+        );
+        let cart = compare(&old, &map(vec![order(vec![member("pay", "Bill", 3), member("refund", "int", 1)])], vec![]));
+
+        // When
+        let all = lay_classes([(&id("login"), &login), (&id("cart"), &cart)]);
+
+        // Then
+        assert_eq!(seen(&all), [("Order", Change::Changed, 2)]);
+        let expected = [
+            ("pay(): Note".to_owned(), Change::Changed, vec!["login"]),
+            ("pay(): Bill".to_owned(), Change::Changed, vec!["cart"]),
+            ("refund(): int".to_owned(), Change::Added, vec!["login", "cart"]),
+            ("cancel(): int".to_owned(), Change::Removed, vec!["cart"]),
+        ];
+        assert_eq!(rows(&all.classes[0]), expected);
+    }
+
+    #[test]
+    fn given_class_that_one_worktree_removed_and_another_changed_when_laying_them_together_then_both_are_told() {
+        // Given
+        let old = map(vec![class("Order", "a.rs", vec![member("pay", "int", 1)])], vec![]);
+        let gone = compare(&old, &map(vec![], vec![]));
+        let changed = compare(&old, &map(vec![class("Order", "a.rs", vec![member("pay", "int", 2)])], vec![]));
+
+        // When
+        let all = lay_classes([(&id("login"), &gone), (&id("cart"), &changed)]);
+
+        // Then
+        assert_eq!(seen(&all), [("Order", Change::Changed, 2)]);
+        let by: Vec<_> = all.classes[0].by.iter().map(|share| share.change).collect();
+        assert_eq!(by, [Change::Removed, Change::Changed]);
+    }
+
+    #[rstest]
+    #[case::new_in_two_files("Order", "a.rs", "Order", "b.rs", &[("Order", Change::Added, 1), ("Order@b.rs", Change::Added, 1)])]
+    #[case::new_in_one_file("Order", "a.rs", "Order@a.rs", "a.rs", &[("Order", Change::Added, 2)])]
+    fn given_new_classes_of_one_name_when_laying_them_together_then_only_those_of_one_file_are_the_same(
+        #[case] one: &str,
+        #[case] one_file: &str,
+        #[case] other: &str,
+        #[case] other_file: &str,
+        #[case] expected: &[(&str, Change, usize)],
+    ) {
+        // Given
+        let new = |id, path| compare(&ClassMap::default(), &map(vec![class(id, path, vec![])], vec![]));
+
+        // When
+        let all = lay_classes([(&id("login"), &new(one, one_file)), (&id("cart"), &new(other, other_file))]);
+
+        // Then
+        assert_eq!(seen(&all), expected);
+    }
+
+    #[test]
+    fn given_class_next_to_the_change_of_one_worktree_when_another_changed_it_then_it_is_a_change_of_that_one() {
+        // Given
+        let bill = |text| class("Bill", "b.rs", vec![member("sum", "int", text)]);
+        let order = |text| class("Order", "a.rs", vec![member("pay", "int", text)]);
+        let old = map(vec![order(1), bill(1)], vec![]);
+        let login = compare(&old, &map(vec![order(2), bill(1)], vec![uses("Order", "Bill")]));
+        let cart = compare(&old, &map(vec![order(1), bill(2)], vec![]));
+
+        // When
+        let all = lay_classes([(&id("login"), &login), (&id("cart"), &cart)]);
+
+        // Then
+        assert_eq!(seen(&all), [("Order", Change::Changed, 1), ("Bill", Change::Changed, 1)]);
+        let line = &all.relations[0];
+        assert_eq!((line.change, &line.by[..]), (Change::Added, &[id("login")][..]));
+    }
+
+    #[test]
+    fn given_more_classes_than_fit_when_limiting_then_those_of_several_worktrees_stay_longest() {
+        // Given
+        let new = |names: &[&str], uses| {
+            let classes = names.iter().map(|name| class(name, "a.rs", vec![])).collect();
+            compare(&ClassMap::default(), &map(classes, uses))
+        };
+        let login = new(&["A", "B", "C"], vec![uses("A", "C"), uses("B", "C")]);
+        let mut all = lay_classes([(&id("login"), &login), (&id("cart"), &new(&["C"], vec![]))]);
+
+        // When
+        let hidden = all.limit(2);
+
+        // Then
+        assert_eq!((hidden, seen(&all)), (1, vec![("C", Change::Added, 2), ("A", Change::Added, 1)]));
+        assert_eq!(all.relations.len(), 1);
+    }
+}
