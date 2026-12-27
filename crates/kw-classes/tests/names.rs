@@ -1,7 +1,7 @@
 //! Which class a name means, by the rules of each language: the relations that come of it, or none.
 
 use kw_classes::{Projects, link, read};
-use kw_core::classes::ClassMap;
+use kw_core::classes::{Change, ClassKind, ClassMap, compare};
 use rstest::rstest;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
@@ -240,6 +240,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
 #[case::part_of_a_package_by_a_pattern(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": {\"default\": \"./lib/*.js\"}, \"./old/*\": null}}"), ("shop/order.js", "export class Order {}"), ("shop/lib/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order.js';\nclass Cart extends Order {}")],
     &["cart/Cart Extends shop/lib/order/Order"]
+)]
+#[case::own_class_with_the_name_of_what_it_gives(
+    &[("index.js", "class Base {}\nexport { Real as Base } from './real.js';\nclass Own extends Base {}"), ("real.js", "export class Real {}"), ("cart.js", "import { Base } from './index.js';\nclass Cart extends Base {}")],
+    &["Own Extends Base", "cart/Cart Extends real/Real"]
+)]
+#[case::two_parts_that_only_end_differently(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./client.js\", \"./order.js\": \"./server.js\"}}"), ("shop/client.js", "export class Order {}"), ("shop/server.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order.js';\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
+    &["bag/Bag Extends shop/client/Order", "cart/Cart Extends shop/server/Order"]
+)]
+#[case::two_folders_that_only_end_differently(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./client/*.js\", \"./*.js\": \"./server/*.js\"}}"), ("shop/client/order.js", "export class Order {}"), ("shop/server/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order.js';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/server/order/Order"]
+)]
+#[case::package_that_forbids_itself(
+    &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"main.js\", \"exports\": {\".\": null, \"./order\": \"./main.js\"}}"), ("shop/main.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &[]
+)]
+#[case::package_with_the_ending_of_a_file(
+    &[("shop/package.json", "{\"name\": \"shop.js\", \"main\": \"main.js\"}"), ("shop/main.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop.js';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/main/Order"]
 )]
 #[case::part_that_a_package_keeps(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./*.js\", \"./own/*\": null}}"), ("shop/own/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/own/order';\nclass Cart extends Order {}")],
@@ -560,6 +580,18 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("a/Order.swift", ORDER_SWIFT), ("b/Order.swift", ORDER_SWIFT), ("Cart.swift", "class Cart { let order: Order }")],
     &[]
 )]
+#[case::name_that_the_own_target_has_too(
+    &[SWIFT, ("Sources/Core/Order.swift", "public class Order {}"), ("Sources/App/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order\n  let own: App.Order }")],
+    &["Cart Holds Order@Sources/App/Order.swift", "Cart Holds Order@Sources/Core/Order.swift"]
+)]
+#[case::name_that_only_the_own_target_has(
+    &[SWIFT, ("Sources/Core/Line.swift", "public class Line {}"), ("Sources/App/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order }")],
+    &[]
+)]
+#[case::files_of_the_only_target_without_a_folder(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Shop\", sources: [\"Cart.swift\", \"Line.swift\"])])"), ("Sources/Cart.swift", "class Cart { let order: Order\n  let line: Line }"), ("Sources/Line.swift", "class Line {}"), ("Sources/Order.swift", "class Order {}")],
+    &["Cart Holds Line"]
+)]
 #[case::type_and_not_a_value(
     &[("Cart.swift", "class Order {}\nclass Cart { let kind: Order.Type }")],
     &["Cart Uses Order"]
@@ -774,6 +806,14 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
     &[("a.rb", "module Shop\n  module Admin; end\n  class Admin::Report\n    class Row::Cell; end\n    class Table < Row::Cell; end\n  end\nend"), ("b.rb", "module Shop\n  class Admin::Report\n    class Row; end\n  end\nend\nclass Row; end")],
     &["Shop/Admin/Report/Table Extends Shop/Admin/Report/Row/Cell"]
 )]
+#[case::modules_of_another_gem(
+    &[("a/Gemfile", ""), ("b/b.gemspec", ""), ("a/lib/a.rb", "module Features; end\nmodule Outer\n  class Features::Widget; end\nend\nclass Own < Features::Widget; end"), ("b/lib/b.rb", "module Outer\n  module Features; end\nend")],
+    &["Own Extends Features/Widget"]
+)]
+#[case::modules_that_only_another_gem_has(
+    &[("a/Gemfile", ""), ("b/b.gemspec", ""), ("a/lib/a.rb", "module Outer\n  class Features::Widget; end\n  class Own < Features::Widget; end\nend"), ("b/lib/b.rb", "module Outer\n  module Features; end\nend")],
+    &["Outer/Own Extends Outer/Features/Widget"]
+)]
 #[case::written_in_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart < Line; end")], &["Shop/Cart Extends Line"])]
 #[case::inside_of_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart\n  ONE = Line.new\nend")], &["Shop/Cart Holds Line"])]
 #[case::from_the_outermost(&[("a.rb", LINES_RB), ("b.rb", "module Shop\n  class Cart < ::Line; end\nend")], &["Shop/Cart Extends Line"])]
@@ -835,4 +875,20 @@ fn given_ruby_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: F
 
     // Then
     assert_eq!(relations(&map), expected);
+}
+
+#[test]
+fn given_class_of_this_name_in_another_language_when_one_is_deleted_then_only_that_one_is_gone() {
+    // Given
+    let swift = ("swift/Order.swift", "class Order {}");
+    let before = map(&[("ruby/order.rb", "class Order; end"), swift]);
+    let after = map(&[swift]);
+
+    // When
+    let changes = compare(&before, &after);
+
+    // Then
+    let classes = changes.classes.iter().filter(|class| class.class.kind != ClassKind::File);
+    let told: Vec<_> = classes.map(|class| (class.class.places[0].path.to_str(), class.change)).collect();
+    assert_eq!(told, [(Some("ruby/order.rb"), Change::Removed)]);
 }
