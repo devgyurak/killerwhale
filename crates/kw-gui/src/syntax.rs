@@ -4,6 +4,7 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
 use gpui::{HighlightStyle, Hsla};
 use gpui_component::Rope;
@@ -228,6 +229,9 @@ pub fn usual_indent(language: &str) -> Indent {
     Indent { width: if is_wide { 4 } else { 2 }, has_tabs }
 }
 
+/// How long the parts in other languages are looked for. In a text of brackets inside of brackets each piece takes long.
+const LONGEST: Duration = Duration::from_secs(3);
+
 /// Colors of a whole text, in order. Takes long for long texts.
 pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let Some(language) = language(path).filter(|_| !text.is_empty() && text.len() <= MOST_BYTES) else {
@@ -239,8 +243,9 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let theme = if is_dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
     // Of many parts in other languages, such as expressions in Astro, it reads only some each time that it is asked. All of
     // the text would be colored again each time, and a piece that was read is remembered.
+    let began = Instant::now();
     let mut start = 0;
-    while start < text.len() {
+    while start < text.len() && began.elapsed() < LONGEST {
         let end = text.ceil_char_boundary(start + PIECE);
         let (mut last, mut same) = (Vec::new(), 0);
         while same < SETTLED {
