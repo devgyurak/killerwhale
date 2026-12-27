@@ -1,0 +1,18 @@
+Shop/Common/Auditable Uses Shop/Common/BaseEntity changed
+Shop/Common/BaseEntity Implements Shop/Common/Auditable
+Shop/Order/Customer Extends Shop/Common/BaseEntity
+Shop/Order/Customer Uses Shop/Order/Order orders
+Shop/Order/Order Extends Shop/Common/BaseEntity
+Shop/Order/Order Holds 0..1 Shop/Order/Order last
+Shop/Order/Order Holds 0..1 Shop/Pay/Receipt receipt
+Shop/Order/Order Holds 1 Shop/Order/Customer customer
+Shop/Order/Order Holds 1 Shop/Order/Status status
+Shop/Order/Order Implements Shop/Common/Timestamps
+Shop/Order/Order Uses Shop/Order/OrderLine addLine
+Shop/Order/OrderLine Holds 1 Shop/Pay/Money price
+Shop/Pay/PaymentGateway Uses Shop/Order/Order charge
+Shop/Pay/PaymentGateway Uses Shop/Pay/Receipt charge
+Shop/Pay/Receipt Holds 0..1 Shop/Pay/Money amount
+Shop/Pay/StripeGateway Implements Shop/Pay/PaymentGateway
+Shop/Pay/StripeGateway Uses Shop/Order/Order charge
+Shop/Pay/StripeGateway Uses Shop/Pay/Receipt charge

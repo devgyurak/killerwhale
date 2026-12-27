@@ -9,8 +9,25 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 
 ## Languages
 
-- Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
+- Java, Kotlin, C#, TypeScript, JavaScript with JSX, Python, C++, Rust, Go, Swift, PHP, and Ruby. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
 - Code of a file outside of every class stands in a class for the file.
+- Extensions of Swift, parts of a class of Ruby, and what an older file of JavaScript gives to a `prototype` belong to their class, also from another file. <!-- sync: crates/kw-classes/src/source.rs::Detached -->
+- A trait of PHP and a module of Ruby count as supertypes of the classes that take them in. A module of Ruby that only holds classes together is no class.
+- In JavaScript and Ruby no type can be written for a field. There `new Line()` and `Line.new` say what it holds, in the constructor, too. In other languages a field without a written type says nothing.
+- A function of JavaScript is a class when the same file gives it a prototype. `require` and `module.exports` are followed like imports.
+- `SHOP.Order = class {}` is a class with the name of its object, for the file that it is in. `window` and `globalThis` are left out of names.
+- Where `order.js` stands beside `order.ts` or `order.d.ts`, an import means the one with types, and `order.js` for what that does not have. `export =` is read like `module.exports`. A class without a name that a file exports is called `default`.
+- Swift: what is `private`, or internal to another target, is not taken for what another file names. Targets come from `Package.swift`, with the folder, the `sources`, and the `exclude` that it names, also beside its own. Those that the manifest makes up, as with a constant, are not read, and of one manifest only the first 2,000 targets and paths. <!-- sync: crates/kw-classes/src/source.rs::Reach --> <!-- sync: crates/kw-classes/src/projects.rs::MOST_PATHS=2_000 -->
+
+### What is not read
+
+- **JavaScript.** Which of `order.mjs` and `order.cjs` beside each other is meant, types in comments (JSDoc), classes declared inside of an `if`, files that stand in a function as a whole, an object such as `SHOP` in another file, what a file gives to the prototype of a class that it does not import, mixins such as `extends Loud(Base)` and `Object.assign(Order.prototype, Loud)`, and files that end with `.min.js`.
+- **Swift.** What a macro writes. Files outside of every target count as one module, but those that a target leaves out are apart, each folder for itself.
+- **PHP.** Types in comments such as `@var Line[]`, classes without a name, and classes declared inside of an `if` or a function. A class written with other capitals than its declaration is not found. The parser does not know a parameter that is `readonly` without `public` or the like, and names the file.
+- **Ruby.** Whatever only exists while the program runs: `define_method`, `class_eval`, `Order.include(Loud)` from outside, and what Rails makes of `has_many`. What stands inside of an `if` in a class is not read either, and neither is `def Order.make` inside of another class or module. Full names of more than 500 letters are cut, and the file is named. <!-- sync: crates/kw-classes/src/languages/ruby.rs::LONGEST=500 -->
+- A package of JavaScript or TypeScript is found by its longest name that fits, and its file by `exports` or `main` of its `package.json`. When several packages of one name have such a file, no line is drawn.
+- Parts of one class of Ruby count as one within the folder of a `Gemfile` or a gemspec, and without one only where a file is in the folder of the other or further in. The same folder, or that of a `composer.json`, says which of several classes of one name is meant. <!-- sync: crates/kw-classes/src/projects.rs::Projects -->
+- In one place of a type with more than 200 supertypes the others are left out, and the file is named. Of a type in many places 200 different ones are looked through for the names in it. <!-- sync: crates/kw-classes/src/source.rs::MOST_SUPERS=200 -->
 
 ## Only what the source says
 

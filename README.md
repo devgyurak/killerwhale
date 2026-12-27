@@ -185,7 +185,7 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 Start with a class diagram that shows which classes, members, and relations are new or gone. Then read the lines, and leave notes that go back to the agent.
 
-The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
+The diagram reads Java, Kotlin, C#, TypeScript, JavaScript, Python, C++, Rust, Go, Swift, PHP, and Ruby.
 
 </td>
 <td width="55%">

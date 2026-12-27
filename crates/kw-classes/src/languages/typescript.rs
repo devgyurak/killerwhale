@@ -1,7 +1,9 @@
 use kw_core::classes::{ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
+use super::javascript::{alias, names};
 use super::visibility;
+use crate::link::WHOLE;
 use crate::source::{Alias, At, Bound, ReadMember, Reader, Super, child, children, has_token, joined};
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
@@ -24,10 +26,17 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
                         reader.source.default = reader.field(inner, "name");
                     }
                     item(reader, at, node, inner);
+                } else if has_token(node, "=") {
+                    whole(reader, at, node);
                 } else if let Some(value) =
                     node.child_by_field_name("value").filter(|value| value.kind() == "identifier")
                 {
                     reader.source.default = Some(reader.owned(value));
+                } else if let Some(value) = node.child_by_field_name("value").filter(|value| value.kind() == "class") {
+                    reader.source.default = reader.field(value, "name").or_else(|| Some(NAMELESS.to_owned()));
+                    class(reader, at, node, value);
+                } else if let Some(list) = child(node, "export_clause") {
+                    exported(reader, at, list);
                 }
             }
             "ambient_declaration" | "expression_statement" => {
@@ -83,7 +92,24 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
     });
 }
 
-fn module(reader: &Reader<'_>, node: Node<'_>) -> String {
+/// A class that others can only import as a whole.
+pub(super) const NAMELESS: &str = "default";
+
+/// `export = Order`: what `require` gives, as with `module.exports` of JavaScript.
+fn whole(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+    let Some(value) = children(node).into_iter().find(|part| part.kind() != "comment") else { return };
+    let path = if value.kind() == "class" {
+        class(reader, at, node, value);
+        Some(vec![reader.field(value, "name").unwrap_or_else(|| NAMELESS.to_owned())])
+    } else {
+        names(reader, value)
+    };
+    if let Some(path) = path {
+        alias(reader, at, WHOLE.to_owned(), path);
+    }
+}
+
+pub(super) fn module(reader: &Reader<'_>, node: Node<'_>) -> String {
     reader.written(node).trim_matches(['"', '\'', '`']).to_owned()
 }
 
@@ -96,7 +122,35 @@ fn specifiers(reader: &mut Reader<'_>, at: &At, list: Node<'_>, module: &str) {
     }
 }
 
-fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+/// `export { A, B as C }`
+pub(super) fn exported(reader: &mut Reader<'_>, at: &At, list: Node<'_>) {
+    for part in children(list) {
+        let Some(name) = part.child_by_field_name("name") else { continue };
+        let Some(alias) = reader.field(part, "alias") else {
+            let name = reader.owned(name);
+            reader.source.exported.insert(name);
+            continue;
+        };
+        if alias == "default" {
+            reader.source.default = Some(reader.owned(name));
+        } else {
+            let (space, mentions) = (at.space.clone(), reader.mentions(name));
+            reader.source.aliases.push(Alias { space, outer: None, name: alias, hidden: vec![], mentions });
+        }
+    }
+}
+
+pub(super) fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+    // `import Order = require('./order')`
+    if let Some(clause) = child(node, "import_require_clause") {
+        let name = child(clause, "identifier").map(|name| reader.owned(name));
+        if let (Some(name), Some(source)) = (name, clause.child_by_field_name("source")) {
+            let module = self::module(reader, source);
+            reader.import(at, Bound::Name(vec![name]), Some(module), vec![WHOLE.to_owned()]);
+            reader.source.imports.last_mut().into_iter().for_each(|import| import.is_passed_on = false);
+        }
+        return;
+    }
     let Some(module) = node.child_by_field_name("source").map(|source| self::module(reader, source)) else { return };
     let before = reader.source.imports.len();
     for part in child(node, "import_clause").map(children).unwrap_or_default() {
@@ -119,7 +173,7 @@ fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
 }
 
 /// `export { A } from './a'`, `export * from './b'`, `export * as c from './c'`
-fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module: Node<'_>) {
+pub(super) fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module: Node<'_>) {
     let module = self::module(reader, module);
     if let Some(list) = child(node, "export_clause") {
         specifiers(reader, at, list, &module);
@@ -138,7 +192,7 @@ fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
         "enum_declaration" => ClassKind::Enum,
         _ => ClassKind::Class,
     };
-    let Some(name) = reader.field(node, "name") else { return };
+    let name = reader.field(node, "name").unwrap_or_else(|| NAMELESS.to_owned());
     let hidden = reader.type_parameters(node.child_by_field_name("type_parameters"));
     let own = reader.add_type(at, span, name, kind, hidden);
     let clauses = children(node)
