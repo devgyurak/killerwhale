@@ -29,7 +29,8 @@ pub(crate) fn install(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+    use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+    use std::time::Duration;
 
     use block2::{DynBlock, RcBlock};
     use gpui::{SharedString, SystemNotification};
@@ -48,6 +49,8 @@ mod system {
 
     /// Only a service that does not answer lets so many wait.
     const WAITING: usize = 256;
+
+    const LONGEST_SHOW: Duration = Duration::from_secs(5);
 
     enum Word {
         Notice(Notice),
@@ -71,8 +74,8 @@ mod system {
     }
 
     impl Permit {
-        /// `is_settled` looks whether the user has said so in the settings of the system, after they had put the question away.
-        fn follow(&mut self, word: Word, is_settled: impl Fn() -> bool) -> Vec<Deed> {
+        /// The user can put the question away and say so in the settings of the system later, so `look` asks for that.
+        fn follow(&mut self, word: Word, look: impl Fn() -> Permission) -> Vec<Deed> {
             match (word, &mut *self) {
                 (Word::Notice(Notice::Show(notification)), Self::Unasked) => {
                     *self = Self::Asking(vec![notification]);
@@ -81,7 +84,7 @@ mod system {
                 (Word::Notice(Notice::Show(notification)), Self::Asking(held)) => {
                     held.retain(|other| other.tag != notification.tag);
                     held.push(notification);
-                    if is_settled() { self.settle() } else { Vec::new() }
+                    if matches!(look(), Permission::Allowed | Permission::Refused) { self.settle() } else { Vec::new() }
                 }
                 (Word::Notice(Notice::Show(notification)), Self::Settled) => vec![Deed::Show(notification)],
                 (Word::Notice(Notice::TakeBack(tag)), permit) => {
@@ -167,11 +170,6 @@ mod system {
         pub(super) fn new(clicked: async_channel::Sender<String>) -> Option<Self> {
             // The framework ends a process that is not in an application.
             NSBundle::mainBundle().bundleIdentifier()?;
-            let listener = Listener::new(clicked);
-            autoreleasepool(|_| {
-                UNUserNotificationCenter::currentNotificationCenter()
-                    .setDelegate(Some(ProtocolObject::from_ref(&*listener)));
-            });
             let (words, pending) = sync_channel(WAITING);
             let answered = words.clone();
             // One thread for all, so that nothing is taken back before it is shown. It ends with the application.
@@ -181,6 +179,11 @@ mod system {
                 log::error!("cannot start the thread for notifications: {error}");
                 return None;
             }
+            let listener = Listener::new(clicked);
+            autoreleasepool(|_| {
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .setDelegate(Some(ProtocolObject::from_ref(&*listener)));
+            });
             Some(Self { words, _listener: listener })
         }
 
@@ -195,9 +198,8 @@ mod system {
     fn work(pending: &Receiver<Word>, answered: &SyncSender<Word>) {
         let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
         let mut permit = Permit::Unasked;
-        let is_settled = || matches!(look(), Permission::Allowed | Permission::Refused);
         for word in pending {
-            for deed in permit.follow(word, is_settled) {
+            for deed in permit.follow(word, look) {
                 autoreleasepool(|_| match deed {
                     Deed::Ask => ask(&center, answered.clone()),
                     Deed::Show(notification) => show(&center, &notification),
@@ -232,8 +234,15 @@ mod system {
             &content(notification),
             None,
         );
-        let shown = RcBlock::new(|error: *mut NSError| warn("cannot show a notification", error));
+        let (tell, told) = channel();
+        let shown = RcBlock::new(move |error: *mut NSError| {
+            warn("cannot show a notification", error);
+            // Nobody waits for it any more.
+            let _ = tell.send(());
+        });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&shown));
+        // What is taken back before that would be shown after all. A service that does not answer must not stop the rest.
+        let _ = told.recv_timeout(LONGEST_SHOW);
     }
 
     fn content(notification: &SystemNotification) -> Retained<UNMutableNotificationContent> {
@@ -254,6 +263,8 @@ mod system {
 
     #[cfg(test)]
     mod tests {
+        use rstest::rstest;
+
         use super::*;
 
         fn news(tag: &'static str, title: &'static str) -> SystemNotification {
@@ -261,7 +272,7 @@ mod system {
         }
 
         fn told(permit: &mut Permit, words: impl IntoIterator<Item = Word>) -> Vec<Deed> {
-            words.into_iter().flat_map(|word| permit.follow(word, || false)).collect()
+            words.into_iter().flat_map(|word| permit.follow(word, || Permission::NotAsked)).collect()
         }
 
         fn tell(tag: &'static str, title: &'static str) -> Word {
@@ -293,17 +304,36 @@ mod system {
             assert_eq!(deeds, [Deed::Remove("ag_2".into()), Deed::Show(news("ag_1", "is done"))]);
         }
 
-        #[test]
-        fn given_question_that_was_put_away_when_the_user_allows_it_in_the_settings_then_the_next_news_show_all() {
+        #[rstest]
+        #[case::allowed(Permission::Allowed)]
+        #[case::refused(Permission::Refused)]
+        fn given_question_that_was_put_away_when_the_settings_answer_it_then_nothing_is_held_any_more(
+            #[case] permission: Permission,
+        ) {
             // Given
             let mut permit = Permit::Unasked;
             told(&mut permit, [tell("ag_1", "asks")]);
 
             // When
-            let deeds = permit.follow(tell("ag_2", "asks"), || true);
+            let deeds = permit.follow(tell("ag_2", "asks"), || permission);
 
             // Then
             assert_eq!(deeds, [Deed::Show(news("ag_1", "asks")), Deed::Show(news("ag_2", "asks"))]);
+        }
+
+        #[rstest]
+        #[case::still_open(Permission::NotAsked)]
+        #[case::nobody_knows(Permission::Unknown)]
+        fn given_open_question_when_more_news_come_then_they_are_held(#[case] permission: Permission) {
+            // Given
+            let mut permit = Permit::Unasked;
+            told(&mut permit, [tell("ag_1", "asks")]);
+
+            // When
+            let deeds = permit.follow(tell("ag_2", "asks"), || permission);
+
+            // Then
+            assert_eq!(deeds, []);
         }
 
         #[test]
