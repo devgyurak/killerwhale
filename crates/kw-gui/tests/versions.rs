@@ -8,15 +8,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, MouseButton, Window};
+use gpui::{App, Keystroke, MouseButton, Window};
 use kw_app::api::{Failure, FailureKind};
 use kw_core::release::Versions;
 use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::ToggleNewVersions;
-use kw_gui::store::now;
+use kw_gui::store::{Connection, now};
 use kw_gui::versions::{Releases, VERSION};
 use rstest::rstest;
+use serde_json::json;
 
 use support::desk::{Desk, busy, desk_with_globals, selected};
 use support::{shot, wait_for};
@@ -31,7 +32,9 @@ fn desk(ui: Ui, answer: Option<&'static [u8]>) -> (Desk, Arc<AtomicUsize>) {
         count.fetch_add(1, Ordering::SeqCst);
         answer.map(<[u8]>::to_vec)
     }));
-    let desk = desk_with_globals(ui, busy(), move |cx| cx.set_global(releases));
+    let mut value = busy();
+    value["settings"] = json!({"is_readable": true});
+    let desk = desk_with_globals(ui, value, move |cx| cx.set_global(releases));
     (desk, asked)
 }
 
@@ -126,6 +129,28 @@ fn given_user_who_does_not_want_to_hear_about_versions_when_a_day_passes_then_no
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
+/// What makes it unknown whether the user wants to hear about new versions.
+#[rstest]
+#[case::old_daemon(|desk: &mut Desk| *desk.daemon.version.lock().unwrap() = Some("0.0.9".into()))]
+#[case::unreadable_file(|desk: &mut Desk| desk.store.update(&mut desk.cx, |store, _| store.state.settings.is_readable = false))]
+#[case::mistake_in_the_file(|desk: &mut Desk| {
+    desk.store.update(&mut desk.cx, |store, _| store.state.settings.problems.push("window.new_versions".into()));
+})]
+fn given_choice_that_is_not_known_when_a_day_passes_then_nobody_is_asked(#[case] hide: fn(&mut Desk)) {
+    // Given
+    let (mut desk, asked) = desk(known(now()), Some(NEWER));
+    desk.settle();
+
+    // When
+    hide(&mut desk);
+    desk.store.update(&mut desk.cx, |store, _| store.ui.versions.asked_at = 0);
+    desk.cx.advance_clock(Duration::from_secs(3601));
+    desk.settle();
+
+    // Then
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
 /// A window whose daemon says this about itself.
 fn desk_of(version: Option<&str>) -> Desk {
     let version = version.map(str::to_owned);
@@ -201,6 +226,103 @@ fn given_older_daemon_in_which_nothing_runs_when_restarting_it_then_it_may_still
     // Then
     assert_eq!(*desk.daemon.restarts.lock().unwrap(), [false]);
     assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+fn restarts(desk: &Desk) -> Vec<bool> {
+    desk.daemon.restarts.lock().unwrap().clone()
+}
+
+/// The question about an old daemon, with the button to restart it chosen.
+fn has_chosen_to_restart(change: impl FnOnce(&mut Desk)) -> Desk {
+    let mut desk = desk_of(Some("0.0.9"));
+    change(&mut desk);
+    desk.click(MouseButton::Left, RESTART.0, RESTART.1);
+    desk.pass(600);
+    desk.press("tab", "tab");
+    desk
+}
+
+fn ends_nothing(desk: &mut Desk) {
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.state.sessions.clear();
+        cx.notify();
+    });
+}
+
+#[test]
+fn given_restart_that_goes_on_when_pressing_enter_again_then_there_is_no_second_one() {
+    // Given
+    let mut desk = has_chosen_to_restart(|_| ());
+
+    // When
+    let enter = Keystroke::parse("enter").unwrap();
+    let twice = |window: &mut Window, cx: &mut App| {
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_keystroke(enter, cx);
+    };
+    desk.cx.update_window(desk.window.into(), |_, window, cx| twice(window, cx)).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!(restarts(&desk), [true]);
+}
+
+#[test]
+fn given_choice_to_restart_when_something_begins_before_the_enter_then_it_does_not_end_unread() {
+    // Given
+    let mut desk = has_chosen_to_restart(ends_nothing);
+    let sessions = support::desk::state(busy()).sessions;
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.state.sessions = sessions;
+        cx.notify();
+    });
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.pass(600);
+    desk.press("enter", "enter");
+    let unread = restarts(&desk);
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!((unread, restarts(&desk)), (vec![], vec![true]));
+}
+
+#[test]
+fn given_daemon_that_does_not_answer_any_more_when_restarting_it_then_everything_in_it_ends() {
+    // Given
+    let mut desk = has_chosen_to_restart(ends_nothing);
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.connection = Connection::Lost("it is gone".into());
+        cx.notify();
+    });
+    desk.settle();
+
+    // When
+    desk.pass(600);
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(restarts(&desk), [true]);
+}
+
+#[test]
+fn given_daemon_that_is_newer_than_the_window_when_clicking_where_a_restart_is_offered_then_there_is_none() {
+    // Given
+    let mut desk = desk_of(Some("99.0.0"));
+    shot(&mut desk.cx, desk.window.into(), "daemon-new");
+
+    // When
+    desk.click(MouseButton::Left, RESTART.0, RESTART.1);
+
+    // Then
+    assert_eq!(other(&desk).as_deref(), Some("99.0.0"));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
 #[test]

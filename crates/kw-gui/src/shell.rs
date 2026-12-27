@@ -374,7 +374,10 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
+            cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.follow_ends(cx);
+                shell.follow(window, cx);
+            }),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();

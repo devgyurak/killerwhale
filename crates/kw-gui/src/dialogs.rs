@@ -44,6 +44,7 @@ use crate::store::state_of;
 use crate::theme::{self, Palette, doing, dp};
 use crate::tour::Stop;
 use crate::turns::TurnsForm;
+use crate::versions::Ends;
 use crate::welcome::Welcome;
 
 const MOST_FOUND: usize = 12;
@@ -156,6 +157,8 @@ pub(crate) enum Modal {
     Leave,
     /// An old daemon ends, and one of this version starts.
     Renew {
+        /// What the user has read. None when nobody could tell.
+        seen: Option<Ends>,
         is_busy: bool,
         error: Option<String>,
     },
@@ -844,7 +847,7 @@ impl Shell {
                             (*is_busy, *error) = (false, Some(failure.message));
                             false
                         }
-                        Some(Modal::Renew { is_busy, error }) => {
+                        Some(Modal::Renew { is_busy, error, .. }) => {
                             (*is_busy, *error) = (false, Some(failure.message));
                             false
                         }
@@ -1060,7 +1063,7 @@ impl Shell {
                 );
                 self.question("Delete", text, "Delete", cx)
             }
-            Modal::Renew { is_busy, error } => self.renew_sheet(*is_busy, error.as_deref(), cx),
+            Modal::Renew { is_busy, error, .. } => self.renew_sheet(*is_busy, error.as_deref(), cx),
             Modal::Leave => {
                 let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)

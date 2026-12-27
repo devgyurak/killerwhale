@@ -71,10 +71,40 @@ fn look() -> Permission {
 
 #[cfg(target_os = "linux")]
 fn look() -> Permission {
-    // The service starts with the first call where the desktop has one.
-    match notify_rust::get_capabilities() {
-        Ok(_) => Permission::Allowed,
-        Err(_) => Permission::NoService,
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    // The library waits for as long as the service takes, which may be forever.
+    static IS_WAITING: AtomicBool = AtomicBool::new(false);
+    if IS_WAITING.swap(true, Ordering::SeqCst) {
+        return Permission::Unknown;
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The service starts with the first call where the desktop has one.
+        let permission = match notify_rust::get_capabilities() {
+            Ok(_) => Permission::Allowed,
+            Err(e) => of_error(&e.to_string()),
+        };
+        IS_WAITING.store(false, Ordering::SeqCst);
+        // Nobody waits for it any more.
+        let _ = tell.send(permission);
+    });
+    told.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn look() -> Permission {
+    Permission::Unknown
+}
+
+/// The bus says by name that nobody shows notifications. Everything else, such as no bus at all, says nothing about it.
+#[cfg(any(target_os = "linux", test))]
+fn of_error(error: &str) -> Permission {
+    if error.contains("org.freedesktop.DBus.Error.ServiceUnknown") {
+        Permission::NoService
+    } else {
+        Permission::Unknown
     }
 }
 
@@ -132,5 +162,30 @@ impl Shell {
         let settings = (self.permission == Permission::Refused)
             .then(|| Self::answer("silence-settings", "Open System Settings", cx, |_, _, cx| cx.open_url(SETTINGS)));
         Some(Self::strip(NodeState::Unknown, text.into(), cx).child(known).children(settings))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::nobody("org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable", Permission::NoService)]
+    #[case::slow("org.freedesktop.DBus.Error.TimedOut: Failed to activate service", Permission::Unknown)]
+    #[case::no_bus("I/O error: No such file or directory (os error 2)", Permission::Unknown)]
+    fn given_error_of_the_bus_when_looking_for_notifications_then_only_a_missing_service_counts(
+        #[case] error: &str,
+        #[case] expected: Permission,
+    ) {
+        // Given
+        let error = error.to_owned();
+
+        // When
+        let permission = of_error(&error);
+
+        // Then
+        assert_eq!(permission, expected);
     }
 }

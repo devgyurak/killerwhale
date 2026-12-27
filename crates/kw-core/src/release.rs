@@ -15,9 +15,13 @@ pub struct Released {
     pub prerelease: bool,
 }
 
+/// Letters of a tag. A longer one is none of ours.
+const LONGEST_TAG: usize = 64;
+
 impl Released {
     fn version(&self) -> Option<Version> {
-        let version = Version::parse(self.tag_name.strip_prefix('v')?).ok()?;
+        let tag = Some(&self.tag_name).filter(|tag| tag.len() <= LONGEST_TAG)?;
+        let version = Version::parse(tag.strip_prefix('v')?).ok()?;
         // Somebody may have forgotten to mark it.
         (!self.draft && self.prerelease != version.pre.is_empty()).then_some(version)
     }
@@ -88,6 +92,7 @@ mod tests {
     #[case::finished_one_after_its_candidate("0.2.0-rc.2", &["v0.2.0", "v0.2.0-rc.2"], Some("0.2.0"))]
     #[case::other_tags("0.1.1", &["nightly", "0.3.0", "v1"], None)]
     #[case::same_with_other_build("0.1.1", &["v0.1.1+2"], None)]
+    #[case::endless("0.1.1", &["v0.1.2+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], None)]
     fn given_versions_that_were_released_when_looking_for_a_newer_one_then_only_a_fitting_one_is_told(
         #[case] own: &str,
         #[case] tags: &[&str],

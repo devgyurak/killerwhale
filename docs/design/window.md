@@ -174,17 +174,19 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### New versions
 
-- The window asks GitHub for the releases of killerwhale at most once a day, also over several starts. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
+- The window asks GitHub for the releases of killerwhale, and not again for a day after an answer, also over several starts. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
 - Versions that are not for everybody are only told to who runs such a one. <!-- sync: crates/kw-core/src/release.rs::newest -->
-- Without an answer nothing is shown. It is tried again after an hour, then after twice as long each time, up to a day. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
+- Without an answer nothing is shown. It is tried again after an hour, then after twice as long each time, up to a day, and with the next start. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
 - `new_versions = false`, or the command "Tell about new versions of killerwhale", turns it off.
-- A daemon before 0.1.1 does not keep when GitHub was asked. Until it is restarted, each start of the window asks.
+- Nobody is asked while the settings cannot be read, or while the daemon is of another version: one before 0.1.1 does not know the switch. <!-- sync: crates/kw-gui/src/versions.rs::may_ask -->
 
 ### A daemon of another version
 
 - The daemon goes on after an update, because it has the terminals. When its version is not that of the window, or it cannot tell, a line above the terminals says so. <!-- sync: crates/kw-gui/src/versions.rs::other_daemon -->
-- "Later" hides the line until the window starts again.
+- "Later" hides the line until killerwhale starts again.
+- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open killerwhale again. A `kw` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
 - "Restart it…" opens a dialog that names what runs in the terminals, at most eight of them. <!-- sync: crates/kw-gui/src/versions.rs::MOST_NAMED=8 --> When the daemon does not answer, it says that nobody can tell. Enter alone does not restart it.
+- When a terminal or an agent begins or ends while the dialog is open, the choice is taken back, and the user has to choose again. <!-- sync: crates/kw-gui/src/versions.rs::follow_ends -->
 - Only a daemon in which the dialog has shown something running, or could not tell, is made to end it. Otherwise the daemon looks itself, and refuses when something has begun meanwhile. <!-- sync: crates/kw-gui/src/versions.rs::renew_daemon -->
 - What comes back afterwards is in [After the daemon has ended](#after-the-daemon-has-ended).
 

@@ -11,6 +11,8 @@ use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
+use crate::versions::VERSION;
+
 /// Messages of a terminal that may wait to be shown. The daemon notices when nobody takes them.
 const QUEUE: usize = 64;
 /// Keys and pastes that may wait for a program that does not read.
@@ -211,6 +213,19 @@ impl Backend for Daemon {
     }
 
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
+        // An update may have replaced it while this window went on. Everything would end for a daemon that differs again.
+        let answer = Command::new(&self.program).arg("--version").stdin(Stdio::null()).output();
+        let answer = answer.map_err(|e| {
+            Failure::new(FailureKind::Unavailable, format!("cannot start {}: {e}", self.program.display()))
+        })?;
+        let answer = String::from_utf8_lossy(&answer.stdout);
+        let version = answer.split_whitespace().next_back().unwrap_or("unknown");
+        if version != VERSION {
+            let why = format!(
+                "`kw` is version {version} by now, and this window is {VERSION}. Quit killerwhale and open it again first"
+            );
+            return Err(Failure::new(FailureKind::Conflict, why));
+        }
         self.control(if ends_all { &["restart", "--force"] } else { &["restart"] })
     }
 
@@ -285,6 +300,42 @@ mod tests {
 
         // Then
         assert_eq!(longest, seconds.map(Duration::from_secs));
+    }
+
+    /// A `kw` of this version, which writes down what else it is asked to do.
+    fn daemon_with(version: &str, dir: &std::path::Path) -> Daemon {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = dir.join("kw");
+        let asked = dir.join("asked");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'kw {version}'; else echo \"$@\" >> '{}'; fi\n",
+            asked.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Daemon::new(Endpoint::new(dir), program)
+    }
+
+    #[rstest]
+    #[case::same(VERSION, true, Some("daemon restart --force\n"))]
+    #[case::same_with_nothing_to_end(VERSION, false, Some("daemon restart\n"))]
+    #[case::replaced_by_an_update("99.0.0", true, None)]
+    fn given_program_beside_the_window_when_restarting_the_daemon_then_only_one_of_this_version_is_used(
+        #[case] version: &str,
+        #[case] ends_all: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = daemon_with(version, dir.path());
+
+        // When
+        let result = daemon.restart_daemon(ends_all);
+
+        // Then
+        let asked = std::fs::read_to_string(dir.path().join("asked")).ok();
+        assert_eq!((result.is_ok(), asked.as_deref()), (expected.is_some(), expected));
     }
 
     #[test]

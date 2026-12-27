@@ -8,11 +8,13 @@ use gpui::{
     div,
 };
 use kw_app::api::Reply;
+use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
-use kw_core::release::{newest, read};
+use kw_core::id::{AgentId, SessionId};
+use kw_core::release::{is_after, newest, read};
 use kw_core::session::Session;
 
-use crate::dialogs::Modal;
+use crate::dialogs::{Modal, NOTICED};
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::{Connection, Store, now};
@@ -28,6 +30,11 @@ const LARGEST: usize = 4 * 1024 * 1024;
 const LOOK: Duration = Duration::from_secs(60 * 60);
 /// Without a network it is tried again after an hour, and then less and less often.
 const LONGEST_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Until the daemon has told what the user has chosen.
+const UNTIL_CONNECTED: Duration = Duration::from_secs(60);
+
+/// What a restart would end: the terminals in which something runs, and the agent in each.
+pub(crate) type Ends = Vec<(SessionId, Option<AgentId>)>;
 
 type Ask = dyn Fn() -> Option<Vec<u8>> + Send + Sync;
 
@@ -52,11 +59,12 @@ impl Store {
         cx.spawn(async move |store, cx| {
             let mut pause = LOOK;
             loop {
-                let is_due =
-                    store.update(cx, |store, _| store.settings.window.new_versions && store.ui.versions.is_due(now()));
+                let look = store.update(cx, |store, _| {
+                    (store.connection == Connection::Live, store.may_ask() && store.ui.versions.is_due(now()))
+                });
                 // An error means that the application ends.
-                let Ok(is_due) = is_due else { return };
-                let mut wait = LOOK;
+                let Ok((is_live, is_due)) = look else { return };
+                let mut wait = if is_live { LOOK } else { UNTIL_CONNECTED };
                 if is_due {
                     let ask = releases.0.clone();
                     let answer = off_thread(move || ask().and_then(|answer| read(&answer))).recv().await.ok().flatten();
@@ -79,6 +87,14 @@ impl Store {
         .detach();
     }
 
+    /// Does the user want to hear about new versions? Not known from a file that cannot be read, or from an old daemon,
+    /// which does not know the setting and forgets when somebody was asked.
+    fn may_ask(&self) -> bool {
+        let settings = &self.state.settings;
+        let is_known = self.connection == Connection::Live && settings.is_readable && settings.problems.is_empty();
+        is_known && self.settings.window.new_versions && self.other_daemon().is_none()
+    }
+
     /// The version of the daemon, when it is not that of this window. It goes on after an update, because it has the
     /// terminals.
     pub fn other_daemon(&self) -> Option<String> {
@@ -86,15 +102,27 @@ impl Store {
         (version != VERSION).then_some(version)
     }
 
-    /// Terminals in which a program runs, and what each is called.
-    fn running(&self) -> Vec<String> {
-        let name = |session: &Session| {
-            let agent =
-                self.state.agents.iter().find(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive());
+    /// Terminals in which a program runs, and their agents.
+    fn running(&self) -> impl Iterator<Item = (&Session, Option<&Agent>)> {
+        let agent = |session: &Session| {
+            self.state.agents.iter().find(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive())
+        };
+        self.state.sessions.iter().filter(|session| session.is_running()).map(move |session| (session, agent(session)))
+    }
+
+    /// None when the daemon does not answer.
+    fn ends(&self) -> Option<Ends> {
+        let ids =
+            |(session, agent): (&Session, Option<&Agent>)| (session.id.clone(), agent.map(|agent| agent.id.clone()));
+        (self.connection == Connection::Live).then(|| self.running().map(ids).collect())
+    }
+
+    fn named(&self) -> Vec<String> {
+        let name = |(session, agent): (&Session, Option<&Agent>)| {
             let title = crate::panes::title(session);
             agent.map_or(title, |agent| format!("{} ({})", self.label(agent), agent.kind.label()))
         };
-        self.state.sessions.iter().filter(|session| session.is_running()).map(name).collect()
+        self.running().map(name).collect()
     }
 }
 
@@ -128,6 +156,16 @@ impl Shell {
     pub(crate) fn daemon_question(&self, cx: &Context<Self>) -> Option<Div> {
         let store = self.store.read(cx);
         let version = store.other_daemon().filter(|version| store.put_off.as_ref() != Some(version))?;
+        if is_after(&version, VERSION) {
+            // Another start of this daemon would change nothing.
+            let text = format!(
+                "The daemon with your terminals is version {version}, and this window is still {VERSION}. Quit killerwhale and open it again to have the new one. Your terminals go on."
+            );
+            let later = Self::answer("daemon-later", "Later", cx, move |shell, _, cx| {
+                shell.store.update(cx, |store, _| store.put_off = Some(version.clone()));
+            });
+            return Some(Self::strip(NodeState::Unknown, text.into(), cx).child(later));
+        }
         let known =
             if version.is_empty() { "from another version".to_owned() } else { format!("still version {version}") };
         let text = format!(
@@ -137,7 +175,8 @@ impl Shell {
             shell.store.update(cx, |store, _| store.put_off = Some(version.clone()));
         });
         let restart = Self::answer("daemon-restart", "Restart it\u{2026}", cx, |shell, window, cx| {
-            shell.ask_plain(Modal::Renew { is_busy: false, error: None }, window, cx);
+            let seen = shell.store.read(cx).ends();
+            shell.ask_plain(Modal::Renew { seen, is_busy: false, error: None }, window, cx);
         });
         Some(Self::strip(NodeState::Unknown, text.into(), cx).child(later).child(restart))
     }
@@ -145,7 +184,7 @@ impl Shell {
     pub(crate) fn renew_sheet(&self, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> gpui::AnyElement {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
-        let running = store.running();
+        let running = store.named();
         let text = match (store.connection == Connection::Live, running.len()) {
             (false, _) => {
                 "The daemon does not answer, so nobody can tell what runs in its terminals. Whatever does would end."
@@ -175,13 +214,28 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The user has read what ends. What has begun since then is shown there, too.
+    /// Whoever has agreed to end some terminals has not agreed to end others.
+    pub(crate) fn follow_ends(&mut self, cx: &Context<Self>) {
+        let ends = self.store.read(cx).ends();
+        if let Some(Modal::Renew { seen, is_busy: false, .. }) = &mut self.modal
+            && *seen != ends
+        {
+            *seen = ends;
+            self.is_chosen = false;
+            self.asked_at = cx.background_executor().now();
+        }
+    }
+
+    /// The user has read what ends.
     pub(crate) fn renew_daemon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::Renew { is_busy, error }) = &mut self.modal else { return };
+        let is_noticed = cx.background_executor().now().saturating_duration_since(self.asked_at) >= NOTICED;
+        let Some(Modal::Renew { seen, is_busy, error }) = &mut self.modal else { return };
+        if *is_busy || !is_noticed {
+            return;
+        }
         (*is_busy, *error) = (true, None);
-        let is_known = self.store.read(cx).connection == Connection::Live;
         // With nothing to end the daemon looks again itself, and refuses when something has begun.
-        let ends_all = !is_known || !self.store.read(cx).running().is_empty();
+        let ends_all = seen.as_ref().is_none_or(|seen| !seen.is_empty());
         self.store.update(cx, |store, _| store.save_now());
         self.run_modal_with(
             move |backend| backend.restart_daemon(ends_all).map(|()| Reply::Done),
