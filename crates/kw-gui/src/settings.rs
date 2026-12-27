@@ -95,6 +95,7 @@ pub(crate) struct Line {
 }
 
 const AWAKE: [AwakeMode; 3] = [AwakeMode::Off, AwakeMode::Agents, AwakeMode::Always];
+const COMEBACKS: [Option<bool>; 3] = [None, Some(false), Some(true)];
 const WATCHES: [RadarMode; 3] = [RadarMode::Off, RadarMode::Show, RadarMode::Tell];
 
 macro_rules! lines {
@@ -122,9 +123,11 @@ const LINES: &[Line] = lines! {
         |settings| WATCHES.iter().position(|mode| *mode == settings.agents.watches),
         |settings, nth| settings.agents.watches = WATCHES.get(nth).copied().unwrap_or_default(),
     );
-    Agents "agents.go_on_after_limit": "Go on after a usage limit", "Agents that a limit has stopped go on by themselves when it is over, which spends usage." => Control::Switch(
-        |settings| settings.agents.goes_on == Some(true),
-        |settings, is_on| settings.agents.goes_on = Some(is_on),
+    Agents "agents.go_on_after_limit": "Go on after a usage limit", "Agents that a limit has stopped go on by themselves when it is over, which spends usage." => Control::Choice(
+        // It spends usage, so a question that was not asked yet must not look like an answer.
+        &["Ask me", "No", "Yes"],
+        |settings| COMEBACKS.iter().position(|choice| *choice == settings.agents.goes_on),
+        |settings, nth| settings.agents.goes_on = COMEBACKS.get(nth).copied().flatten(),
     );
     Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as killerwhale runs." => Control::Choice(
         &["Never", "With agents", "Always"],
@@ -470,7 +473,6 @@ impl Shell {
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
-            // One that is off already may stand for a question that was not asked yet, which this would answer.
             Control::Switch(is_on, _) if is_on(settings) == (step > 0) => {}
             Control::Switch(_, set) => self.set(|settings| set(settings, step > 0), cx),
             Control::Choice(names, now, set) => {

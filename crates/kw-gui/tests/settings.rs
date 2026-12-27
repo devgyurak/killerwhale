@@ -16,7 +16,7 @@ use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, TerminalLook};
 use kw_gui::ghostty::Places;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{ReviewChanges, ShowKeys, ShowSettings};
+use kw_gui::shell::{ChangeLook, ReviewChanges, ShowKeys, ShowSettings};
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, chosen, desk, desk_of, selected};
@@ -321,7 +321,7 @@ fn given_file_that_cannot_be_read_when_changing_how_changes_look_then_it_is_not_
 #[rstest]
 #[case::theme_that_is_not_here("terminal.theme", &["down", "left", "right"])]
 #[case::color_to_the_left("terminal.background", &["down", "left"])]
-#[case::question_that_was_not_asked("go_on_after_limit", &["down", "left"])]
+#[case::question_that_was_not_asked("go_on_after_limit", &["down", "up", "left"])]
 fn given_look_of_ones_own_when_an_arrow_leads_nowhere_then_nothing_changes(
     #[case] search: &str,
     #[case] pressed: &[&'static str],
@@ -356,6 +356,50 @@ fn given_look_of_ones_own_when_typing_as_in_ghostty_then_it_is_gone(#[case] sear
 
     // Then
     assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::enter(&["enter"], "[agents]|go_on_after_limit = false")]
+#[case::right(&["down", "up", "right"], "[agents]|go_on_after_limit = false")]
+#[case::twice(&["enter", "enter"], "[agents]|go_on_after_limit = true")]
+#[case::all_around(&["enter", "enter", "enter"], "")]
+fn given_question_about_usage_that_was_not_asked_when_choosing_then_no_comes_before_yes(
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("go_on_after_limit");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::theme(&["tab", "tab"], "[terminal]|background = \"#123456\"")]
+#[case::background(&["tab"], "[terminal]|theme = \"Mine\"")]
+fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
+    #[case] first: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = desk(selected("ws_2"), chosen(before, busy()));
+    desk.opened("se_1");
+    desk.does(ChangeLook);
+    keys(&mut desk, first);
+
+    // When
+    desk.write("as in Ghostty");
+    shot(&mut desk.cx, desk.window.into(), "look-plain");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, false));
 }
 
 #[test]

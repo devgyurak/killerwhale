@@ -273,6 +273,21 @@ impl Shell {
             .child(step("text-larger", PLUS, true))
     }
 
+    /// Takes away what was chosen when the field with the keyboard says "As in Ghostty". The rest counted when it was typed
+    /// or clicked.
+    pub(crate) fn finish_look(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return };
+        let says_plain = |is_theme: bool| {
+            let input = form.input(is_theme);
+            input.focus_handle(cx).is_focused(window) && is_plain(&input.read(cx).value())
+        };
+        match (says_plain(true), says_plain(false)) {
+            (true, _) => self.wear_theme(None, cx),
+            (_, true) => self.change_look(|look| look.background = None, cx),
+            _ => {}
+        }
+    }
+
     /// What was typed for the look counts with Enter, and nothing typed leaves it as it is. False when it cannot be.
     pub(crate) fn accept_look(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return true };

@@ -293,7 +293,7 @@ impl Shell {
                     return;
                 }
             }
-            Step::Look => {}
+            Step::Look => self.finish_look(window, cx),
             Step::Project if has_projects => return self.end_welcome(window, cx),
             Step::Project => return self.choose_first(window, cx),
             Step::Tests => return self.turn_tests_on(window, cx),
