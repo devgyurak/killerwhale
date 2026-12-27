@@ -219,6 +219,34 @@ pub fn language(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Letters at the beginning of a script that are looked at for the program that runs it.
+const LONGEST_SHEBANG: usize = 256;
+
+/// Name of the language of a file. One without an ending may say in its first line which program runs it, as in Orca.
+pub fn language_of(path: &Path, text: &str) -> Option<&'static str> {
+    language(path).or_else(|| if path.extension().is_none() { language_of_script(text) } else { None })
+}
+
+fn language_of_script(text: &str) -> Option<&'static str> {
+    let first = text[..text.floor_char_boundary(LONGEST_SHEBANG)].lines().next()?.trim_start().strip_prefix("#!")?;
+    let programs = first.split_whitespace().filter_map(|word| word.rsplit(['/', '\\']).next());
+    // `env` only passes on to another program, and may have options.
+    let program = programs
+        .map(str::to_ascii_lowercase)
+        .find(|name| !matches!(name.as_str(), "" | "env") && !name.starts_with('-'))?;
+    let program = program.strip_suffix(".exe").unwrap_or(&program);
+    Some(match program.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.') {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" => "bash",
+        "python" | "pypy" | "uv" => "python",
+        "node" | "nodejs" | "deno" | "bun" => "javascript",
+        "ts-node" | "tsx" => "typescript",
+        "ruby" => "ruby",
+        "php" => "php",
+        "lua" | "luajit" => "lua",
+        _ => return None,
+    })
+}
+
 /// How files in this language are usually indented, for one that does not tell.
 pub fn usual_indent(language: &str) -> Indent {
     let has_tabs = matches!(language, "go" | "make");
@@ -236,7 +264,7 @@ const LONGEST: Duration = Duration::from_secs(3);
 
 /// Colors of a whole text, in order. Takes long for long texts.
 pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
-    let Some(language) = language(path).filter(|_| !text.is_empty() && text.len() <= MOST_BYTES) else {
+    let Some(language) = language_of(path, text).filter(|_| !text.is_empty() && text.len() <= MOST_BYTES) else {
         return Vec::new();
     };
     prepare();
@@ -246,7 +274,9 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let theme = if is_dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
     // Of many parts in other languages, such as expressions in Astro, it reads only some each time that it is asked. All of
     // the text would be colored again each time, and a piece that was read is remembered.
-    let mut start = 0;
+    // Most languages have no such parts, and asking for each piece of a long file would take long for nothing.
+    let has_parts = LanguageRegistry::singleton().language(language).is_some_and(|known| !known.injections.is_empty());
+    let mut start = if has_parts { 0 } else { text.len() };
     while start < text.len() && began.elapsed() < LONGEST {
         let end = text.ceil_char_boundary(start + PIECE);
         let (mut last, mut same) = (Vec::new(), 0);
@@ -571,6 +601,31 @@ mod tests {
 
         // Then
         assert_eq!(indent, Indent { width: 2, has_tabs: false });
+    }
+
+    #[rstest]
+    #[case::direct("tools/cleanup", "#!/usr/bin/lua\n", Some("lua"))]
+    #[case::through_another("tools/cleanup", "#!/usr/bin/env lua\n", Some("lua"))]
+    #[case::with_options("tools/cleanup", "#! /usr/bin/env -S uv run --script\n", Some("python"))]
+    #[case::with_a_version("tools/cleanup", "#!/usr/local/bin/python3.12\r\n", Some("python"))]
+    #[case::ending_that_counts("tools/cleanup.rb", "#!/usr/bin/env lua\n", Some("ruby"))]
+    #[case::ending_nobody_knows("tools/cleanup.txt", "#!/usr/bin/env lua\n", None)]
+    #[case::program_nobody_knows("tools/cleanup", "#!/usr/bin/env perl\n", None)]
+    #[case::nothing_but_the_sign("tools/cleanup", "#!", None)]
+    #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
+    fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
+        #[case] path: &str,
+        #[case] text: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let path = Path::new(path);
+
+        // When
+        let found = language_of(path, text);
+
+        // Then
+        assert_eq!(found, expected);
     }
 
     #[rstest]
