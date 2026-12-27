@@ -170,8 +170,8 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
 - While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
 - `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux, and so does taking the icon away while the window is closed. <!-- sync: crates/kw-gui/src/household.rs::stays -->
-- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then, and the window says that the daemon has to be restarted. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
-- Text the daemon has not taken yet stays in the application when the window closes. Only quitting asks whether it may be lost, and opens the window for that. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
+- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then. The command says that the daemon has to be restarted, and for the entry in the file that daemon only says that it does not know it. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
+- Text the daemon has not taken yet stays in the application when the window closes. Only "Quit killerwhale" asks whether it may be lost, and opens the window for that. The end of the session, or "Quit" in the Dock, does not wait for an answer: the daemon gets one more chance to take it. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
 - It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs

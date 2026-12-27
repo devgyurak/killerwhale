@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Bounds, Context, Global, HeadlessAppContext, point, px, size};
-use gpui_component::Theme;
+use gpui::{AnyWindowHandle, Bounds, Context, Global, HeadlessAppContext, KeyBinding, Window, point, px, size};
+use gpui_component::{Root, Theme};
 use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
@@ -19,6 +19,7 @@ use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
 use kw_gui::household::{House, Sign, move_in, run_errand, store};
 use kw_gui::news::{Herald, Notice};
+use kw_gui::shell::{NewTerminal, Shell, ShowKeys};
 use kw_gui::shortcuts;
 use kw_gui::store::{Store, Trouble};
 use rstest::rstest;
@@ -447,6 +448,84 @@ fn given_unsaved_text_the_daemon_does_not_take_when_closing_and_quitting_then_on
 
     // Then
     assert_eq!((home.has_ended(), home.windows().len()), (false, 1));
+}
+
+/// As the button of the window does.
+fn may_close(home: &mut Home) -> (bool, bool) {
+    let window = home.windows()[0].downcast::<Root>().unwrap();
+    let ask = |root: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+        let shell = root.view().clone().downcast::<Shell>().unwrap();
+        shell.update(cx, |shell, cx| (shell.may_close(window, cx), shell.is_asking()))
+    };
+    home.cx.update(|cx| window.update(cx, ask)).unwrap()
+}
+
+#[rstest]
+#[case::with_icon(true, (true, false))]
+#[case::without_icon(false, (false, true))]
+fn given_unsaved_text_the_daemon_does_not_take_when_closing_the_window_then_it_asks_only_without_an_icon(
+    #[case] has_menu_bar: bool,
+    #[case] expected: (bool, bool),
+) {
+    // Given
+    let mut home = home(has_menu_bar, busy());
+    home.cx.run_until_parked();
+    let answer = |request: &Request| looks(request).then(|| Err(Failure::new(FailureKind::Unavailable, "no")));
+    *home.daemon.answer.lock().unwrap() = Some(Arc::new(answer));
+    home.changes(|store, cx| {
+        store.ui.messages.insert(WorkspaceId::new("ws_2"), "half a message".into());
+        store.save(cx);
+    });
+
+    // When
+    let answer = may_close(&mut home);
+
+    // Then
+    assert_eq!(answer, expected);
+}
+
+#[test]
+fn given_dialog_when_choosing_to_quit_in_the_icon_then_the_application_ends() {
+    // Given
+    let mut home = home(true, busy());
+    let window = home.windows()[0];
+    home.comes_to_front();
+    home.cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(ShowKeys), cx)).unwrap();
+    home.cx.run_until_parked();
+    let before = may_close(&mut home);
+
+    // When
+    home.errand(Errand::Quit);
+
+    // Then
+    assert_eq!((before, home.has_ended()), ((true, true), true));
+}
+
+/// How many keys start a new terminal now that have a Y in them.
+fn own_keys(home: &mut Home) -> usize {
+    home.cx.update(|cx| {
+        let keys = cx.key_bindings();
+        let keys = keys.borrow();
+        let is_own = |key: &&KeyBinding| key.keystrokes().iter().any(|stroke| stroke.key() == "y");
+        keys.bindings_for_action(&NewTerminal).filter(is_own).count()
+    })
+}
+
+#[test]
+fn given_own_keys_when_they_are_taken_back_without_a_window_then_the_next_window_has_the_usual_ones() {
+    // Given
+    let mut home = home(true, busy());
+    home.finds(json!({"keys": {"new_terminal": ["ctrl+alt+y"]}}));
+    let before = own_keys(&mut home);
+    home.close();
+
+    // When
+    home.finds(json!({}));
+    home.errand(Errand::Show);
+    home.cx.run_until_parked();
+
+    // Then
+    assert_eq!((before, own_keys(&mut home)), (1, 0));
 }
 
 #[test]

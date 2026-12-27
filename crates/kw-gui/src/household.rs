@@ -108,9 +108,11 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
     draw_sign(cx);
 }
 
-fn quit(cx: &mut App) {
-    let quit = cx.global::<Household>().house.quit;
-    quit(cx);
+pub(crate) fn quit(cx: &mut App) {
+    match cx.try_global::<Household>().map(|household| household.house.quit) {
+        Some(quit) => quit(cx),
+        None => cx.quit(),
+    }
 }
 
 /// The window is closed. Whatever would be lost is asked about in a new one.
