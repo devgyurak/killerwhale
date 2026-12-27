@@ -485,6 +485,14 @@ fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
             bound(reader, name, &mut names);
             locals.push((reach(node, constructor), names));
         }
+        // `for (const line of lines)`
+        if let ("for_in_statement", Some(name)) = (node.kind(), node.child_by_field_name("left"))
+            && node.child_by_field_name("kind").is_some()
+        {
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            locals.push((node.byte_range(), names));
+        }
         match node.kind() {
             "assignment_expression" => found.push(node),
             "function_expression"
@@ -683,11 +691,13 @@ impl File {
             }
             Given::Mixed(own, from) => {
                 let Some(own) = before_prototype(own) else { return };
-                let supers = from.iter().filter_map(|from| before_prototype(names(reader, *from)?)).collect();
                 let objects = from.into_iter().filter(|from| from.kind() == "object");
                 let parts = objects.flat_map(|object| parts(reader, object));
-                let members = parts.map(|it| (it.0, part(reader, it))).collect();
-                self.give(reader, span, own, supers, members);
+                let members: Vec<_> = parts.map(|it| (it.0, part(reader, it))).collect();
+                // What is copied from the prototype of another class makes that no class above this one.
+                if !members.is_empty() {
+                    self.give(reader, span, own, vec![], members);
+                }
             }
             Given::Whole(from) => {
                 for from in from {

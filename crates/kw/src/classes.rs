@@ -229,7 +229,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         .changes
         .classes
         .iter()
-        .filter(|class| !class.members.is_empty())
+        .filter(|class| class.change != Change::Same || !class.members.is_empty())
         .flat_map(|class| class.class.places.iter().filter_map(|place| place.path.to_str()))
         .collect();
     report.broken = new

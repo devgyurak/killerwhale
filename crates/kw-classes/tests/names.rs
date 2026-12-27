@@ -1133,6 +1133,21 @@ const TARGETS: (&str, &str) = (
     "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
     &["Cart Holds Shop/Item@Sources/Core/a.swift"]
 )]
+#[case::type_that_an_extension_adds(
+    "public class Order {}\nextension Core.Order { public struct Audit {} }",
+    "import Core\nclass Cart { var audit: Core.Order.Audit }",
+    &["Cart Holds Order/Audit"]
+)]
+#[case::other_name_that_an_extension_of_elsewhere_adds(
+    "public class Order {}\npublic class Real {}",
+    "import Core\nextension Core.Order { typealias Audit = Real }\nclass Cart { var audit: Order.Audit }",
+    &["Cart Holds Real"]
+)]
+#[case::other_name_in_a_type_of_the_same_name(
+    "public class Real {}\npublic class Shop { public typealias Item = Real }",
+    "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
+    &["Cart Holds Real"]
+)]
 #[case::other_name_beside_a_class_that_is_not_imported(
     "public class Real {}\npublic typealias Coin = Real",
     "import Core\nclass Cart { var coin: Coin }",
@@ -1179,6 +1194,7 @@ fn given_prototype_that_another_file_sets_when_it_is_another_one_from_outside_th
 
 #[rstest]
 #[case::in_a_block("if (flag) { const Line = other; } this.line = new Line();", &["cart/Cart Holds cart/Line"])]
+#[case::of_a_loop("for (const Line of other) { this.line = new Line(); }", &[])]
 #[case::everywhere("if (flag) { var Line = other; } this.line = new Line();", &[])]
 #[case::in_the_same_block("if (flag) { const Line = other; this.line = new Line(); }", &[])]
 fn given_name_in_a_constructor_when_a_field_is_made_then_it_counts_only_where_it_reaches(
@@ -1193,6 +1209,46 @@ fn given_name_in_a_constructor_when_a_field_is_made_then_it_counts_only_where_it
 
     // Then
     assert_eq!(relations(&map), expected);
+}
+
+#[rstest]
+#[case::another_class("module.exports = { Base: Actual };", &["cart/Cart Extends base/Actual"])]
+#[case::given_alone("exports.Base = Actual;", &["cart/Cart Extends base/Actual"])]
+#[case::its_own("module.exports = { Base, Actual };", &["cart/Cart Extends base/Base"])]
+fn given_class_with_the_name_of_an_export_when_it_is_required_then_what_is_exported_is_meant(
+    #[case] exports: &str,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let base = format!("class Base {{}}\nclass Actual {{}}\n{exports}");
+    let cart = "const { Base } = require('./base');\nclass Cart extends Base {}";
+
+    // When
+    let map = map(&[("base.cjs", &base), ("cart.js", cart)]);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+#[rstest]
+#[case::javascript("shop/src/index.js", "shop/lib/Order")]
+#[case::typescript("shop/src/index.ts", "shop/src/Order")]
+fn given_package_with_types_when_typescript_imports_it_then_its_sources_count_only_when_they_have_types(
+    #[case] source: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let manifest = ("shop/package.json", "{\"name\": \"shop\", \"exports\": \"./lib/index.js\"}");
+    let types = ("shop/lib/index.d.ts", "export declare class Order {}");
+    let cart = ("app/cart.ts", "import { Order } from 'shop';\nclass Cart { order: Order }");
+
+    // When
+    let map = map(&[manifest, types, (source, "export class Order {}"), cart]);
+
+    // Then
+    let relations = relations(&map);
+    assert_eq!(relations.len(), 1, "{relations:?}");
+    assert!(relations[0].ends_with(expected), "{relations:?}");
 }
 
 #[test]

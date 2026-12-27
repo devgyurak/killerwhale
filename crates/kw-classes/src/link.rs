@@ -252,7 +252,40 @@ fn settled<'f>(files: &[&'f File], projects: &Projects) -> Vec<Cow<'f, Source>> 
         }
         Cow::Owned(file)
     };
-    files.iter().zip(moves).map(settle).collect()
+    let mut settled: Vec<_> = files.iter().zip(moves).map(settle).collect();
+    leave_out_targets(&mut settled, projects);
+    settled
+}
+
+/// What `extension Core.Order` declares is in `Order`, when `Core` is a target of Swift and no type.
+fn leave_out_targets(files: &mut [Cow<'_, Source>], projects: &Projects) {
+    let is_swift = |file: &Source| file.language == Language::Swift;
+    let home = |file: &Source| projects.home(Family::Swift, &file.path).filter(|_| is_swift(file));
+    let last = |home: String| home.rsplit('/').next().map(str::to_owned);
+    let homes: Vec<Option<String>> = files.iter().map(|file| home(file).and_then(last)).collect();
+    let mut targets: HashSet<String> = homes.iter().flatten().cloned().collect();
+    for class in files.iter().filter(|file| is_swift(file)).flat_map(|file| &file.types) {
+        if class.outer.is_none() && class.space.is_empty() {
+            targets.remove(&class.name);
+        }
+    }
+    for (file, home) in files.iter_mut().zip(&homes).filter(|(_, home)| home.is_some()) {
+        let own = |space: &str| {
+            let (first, rest) = space.split_once('/')?;
+            let is_seen = home.as_deref() == Some(first)
+                || file.imports.iter().any(|import| import.module.as_deref() == Some(first));
+            (is_seen && targets.contains(first)).then(|| rest.to_owned())
+        };
+        let types: Vec<_> = file.types.iter().map(|class| own(&class.space)).collect();
+        let aliases: Vec<_> = file.aliases.iter().map(|alias| own(&alias.space)).collect();
+        if types.iter().chain(&aliases).all(Option::is_none) {
+            continue;
+        }
+        let file = file.to_mut();
+        let types = file.types.iter_mut().map(|class| &mut class.space).zip(types);
+        let aliases = file.aliases.iter_mut().map(|alias| &mut alias.space).zip(aliases);
+        types.chain(aliases).for_each(|(space, own)| *space = own.unwrap_or_else(|| std::mem::take(space)));
+    }
 }
 
 /// In how many others each of them is. The one around comes first.
@@ -452,6 +485,14 @@ impl<'f> Linker<'f> {
             if let (Some(inner), None) = (beside.next(), beside.next()) {
                 return Some(Ok(Entity::Type(inner)));
             }
+            let aliases = self.aliases.get(&(family, id.clone())).into_iter().flatten();
+            let mut beside = aliases.filter(|alias| {
+                let is_there = own.is_some() && self.homes[alias.file].as_ref() == own;
+                is_there && self.reaches(near, alias.file, Item::Alias(alias.at))
+            });
+            if let (Some(alias), None) = (beside.next(), beside.next()) {
+                return Some(Ok(Entity::Alias(*alias)));
+            }
         }
         self.declared(family, &id, near)
     }
@@ -647,6 +688,17 @@ impl<'f> Linker<'f> {
             if let Some(import) = self.files[file].imports.iter().rfind(is_it) {
                 // Also when that is not here: its own one is certainly not meant.
                 return Some(self.target(file, import, steps + 1));
+            }
+            // `module.exports = { Order: Real }`
+            let key = (Family::Script, joined(space, name));
+            let is_other = |alias: &&AliasId| {
+                let mentions = &self.files[alias.file].aliases[alias.at].mentions;
+                alias.file == file && !mentions.iter().any(|mention| mention.path[..] == [name])
+            };
+            if self.types.contains_key(&key)
+                && let Some(alias) = self.aliases.get(&key).into_iter().flatten().find(is_other)
+            {
+                return Some(Ok(Entity::Alias(*alias)));
             }
             if self.is_typed(file) && self.has_own(file, &joined(space, name)) {
                 return None;
@@ -862,8 +914,13 @@ impl<'f> Linker<'f> {
         }
         let main = || package.mains(is_required).iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
         let source = || module(joined(folder, "src"));
+        let has_types = |space: &String| {
+            let mut files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
+            files.any(|file| self.is_typed(*file))
+        };
         // What is built from the sources may be there, too.
-        let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
+        let first = if self.is_typed(index) { source().ok().filter(has_types) } else { None };
+        let entry = first.map_or_else(|| main().or_else(|_| source()), Ok);
         entry.or_else(|_| module(folder.clone()))
     }
 

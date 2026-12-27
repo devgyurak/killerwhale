@@ -74,6 +74,20 @@ fn given_changes_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_thos
 }
 
 #[test]
+fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_then_its_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    std::fs::write(world.path(&dir).join("order.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given
     let (world, id, dir) = world_with_worktree();
