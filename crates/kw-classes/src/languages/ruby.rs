@@ -189,6 +189,16 @@ impl Around {
         (inner, last)
     }
 
+    /// Something with this name is here, for the names of all files that may mean it.
+    fn declare(&self, reader: &mut Reader<'_>, name: &str) {
+        if self.is_certain {
+            self.settle(reader, name);
+        } else if let Some(relative) = self.relative {
+            let full = joined(&self.path(reader), name);
+            reader.source.awaited.push((full, relative));
+        }
+    }
+
     /// Its full name, and those of what is around it, are certain.
     fn settle(&self, reader: &mut Reader<'_>, name: &str) {
         let full = joined(&self.path(reader), name);
@@ -229,9 +239,7 @@ impl Around {
     fn module(&self, reader: &mut Reader<'_>, node: Node<'_>) {
         let Some(name) = node.child_by_field_name("name") else { return };
         let (around, name) = self.inside(reader, name);
-        if around.is_certain {
-            around.settle(reader, &name);
-        }
+        around.declare(reader, &name);
         let parts = body(node);
         // Many modules only hold classes together.
         let is_space = |part: &Node<'_>| matches!(part.kind(), "class" | "module" | "comment");
@@ -265,9 +273,7 @@ impl Around {
         parts: &[Node<'_>],
     ) {
         let (around, name) = self.inside(reader, name);
-        if around.is_certain {
-            around.settle(reader, &name);
-        }
+        around.declare(reader, &name);
         let own = around.add(reader, node, name, kind);
         if let Some(above) = above {
             match maker(reader, above) {

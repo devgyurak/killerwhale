@@ -118,9 +118,7 @@ impl Language {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let stem = |ends: &[&str]| ends.iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
         let (stem, itself): (&str, &[&str]) = match self.family() {
-            Family::Script => {
-                (stem(&[".d.ts", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"]), &["index"])
-            }
+            Family::Script => (stem(&source::SCRIPTS), &["index"]),
             Family::Python => (stem(&[".pyi", ".py"]), &["__init__"]),
             Family::Rust => (stem(&[".rs"]), &["mod", "lib", "main"]),
             Family::Go => return folder.to_owned(),

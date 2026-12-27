@@ -130,7 +130,35 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
 )]
 #[case::javascript_with_types_beside_it(
     &[("order.js", "class Order {}\nmodule.exports = Order;"), ("order.d.ts", "declare class Order {}\nexport = Order;"), ("cart.js", "const Order = require('./order');\nclass Cart extends Order {}")],
-    &["cart/Cart Extends order/Order@order.js"]
+    &["cart/Cart Extends order/Order"]
+)]
+#[case::javascript_with_types_as_a_whole_beside_it(
+    &[("order.js", "class Order {}\nmodule.exports = Order;"), ("order.d.ts", "declare class Order {}\nexport = Order;"), ("cart.js", "import Order from './order';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends order/Order"]
+)]
+#[case::javascript_with_types_that_say_nothing(
+    &[("order.js", "export default class Order {}"), ("order.d.ts", "export {};"), ("cart.ts", "import Order from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::types_as_a_whole(
+    &[("order.ts", "class Order {}\nexport = Order;"), ("cart.ts", "import Order from './order';\nclass Cart { order: Order }"), ("bag.ts", "import Order = require('./order');\nclass Bag { order: Order }")],
+    &["bag/Bag Holds order/Order", "cart/Cart Holds order/Order"]
+)]
+#[case::class_as_a_whole(
+    &[("order.ts", "export = class Order {};"), ("cart.ts", "import Own = require('./order');\nclass Cart { order: Own }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::javascript_that_typescript_requires(
+    &[("order.js", "module.exports = class Order {};"), ("cart.ts", "import Order = require('./order');\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::types_with_all_of_their_ending(
+    &[("order.d.ts", "export default class Order {}"), ("cart.ts", "import Order from './order.d.ts';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
+#[case::types_of_a_module(
+    &[("order.d.mts", "export default class Order {}"), ("cart.ts", "import Order from './order.mjs';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
 )]
 #[case::exports_of_another_module(
     &[("order.js", "module.exports = { Order: class Order {} };"), ("index.js", "class Line {}\nObject.assign(module.exports, require('./order'), { Line });"), ("cart.js", "const { Order, Line } = require('./index');\nclass Cart extends Order { line = new Line(); }")],
@@ -479,6 +507,14 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"\"\"\n  Core\n  \"\"\", path: \"\"\"\n  Lib\n  \"\"\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
     &["Cart Holds Order"]
 )]
+#[case::package_in_a_target_of_all_files(
+    &[("Package.swift", "let package = Package(name: \"All\", targets: [.target(name: \"Root\", path: \".\")])"), ("Bag.swift", "class Bag { let data: Data }"), ("Modules/Package.swift", "let package = Package(name: \"Modules\", targets: [.target(name: \"Core\")])"), ("Modules/Sources/Data.swift", "class Data {}\nclass Cart { let data: Data }")],
+    &["Cart Holds Data"]
+)]
+#[case::targets_in_one_folder(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Sources\", sources: [\"A\"]), .target(name: \"B\", path: \"Sources\", sources: [\"B/\", \"C\"])])"), ("Sources/A/Data.swift", "class Data {}\nclass Cart { let data: Data }"), ("Sources/B/Bag.swift", "class Bag { let data: Data\n let line: Line }"), ("Sources/C/Line.swift", "class Line {}")],
+    &["Bag Holds Line", "Cart Holds Data"]
+)]
 #[case::remark_in_a_remark(
     &[("Package.swift", "/* a /* b */ .target(name: \"Ghost\", path: \"App\") */\nlet package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Lib\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("Lib/Line.swift", "import Ghost\npublic class Line { let cart: Cart }")],
     &["Cart Holds Order"]
@@ -580,6 +616,14 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
 #[case::from_elsewhere(
     &[("a.rb", "module Shop\n  class Line; end\n  class Active::Base\n    ONE = Line.new\n  end\n  class Order < Active::Base; end\nend")],
     &["Active/Base Holds Shop/Line", "Shop/Order Extends Active/Base"]
+)]
+#[case::inside_of_a_class_with_such_a_name(
+    &[("a.rb", "module Shop\n  module Admin; end\n  class Admin::Report\n    class Row; end\n    class Row::Cell; end\n    class Table < Row::Cell; end\n  end\nend"), ("b.rb", "class Row; end\nclass Other < Row::Cell; end")],
+    &["Shop/Admin/Report/Table Extends Shop/Admin/Report/Row/Cell"]
+)]
+#[case::inside_of_one_from_another_file(
+    &[("a.rb", "module Shop\n  module Admin; end\n  class Admin::Report\n    class Row::Cell; end\n    class Table < Row::Cell; end\n  end\nend"), ("b.rb", "module Shop\n  class Admin::Report\n    class Row; end\n  end\nend\nclass Row; end")],
+    &["Shop/Admin/Report/Table Extends Shop/Admin/Report/Row/Cell"]
 )]
 #[case::written_in_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart < Line; end")], &["Shop/Cart Extends Line"])]
 #[case::inside_of_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart\n  ONE = Line.new\nend")], &["Shop/Cart Holds Line"])]

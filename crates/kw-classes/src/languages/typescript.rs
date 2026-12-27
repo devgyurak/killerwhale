@@ -1,7 +1,9 @@
 use kw_core::classes::{ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
+use super::javascript::{alias, names};
 use super::visibility;
+use crate::link::WHOLE;
 use crate::source::{Alias, At, Bound, ReadMember, Reader, Super, child, children, has_token, joined};
 
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
@@ -24,6 +26,8 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
                         reader.source.default = reader.field(inner, "name");
                     }
                     item(reader, at, node, inner);
+                } else if has_token(node, "=") {
+                    whole(reader, at, node);
                 } else if let Some(value) =
                     node.child_by_field_name("value").filter(|value| value.kind() == "identifier")
                 {
@@ -85,6 +89,20 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
     });
 }
 
+/// `export = Order`: what `require` gives, as with `module.exports` of JavaScript.
+fn whole(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+    let Some(value) = children(node).into_iter().find(|part| part.kind() != "comment") else { return };
+    let path = if value.kind() == "class" {
+        class(reader, at, node, value);
+        reader.field(value, "name").map(|name| vec![name])
+    } else {
+        names(reader, value)
+    };
+    if let Some(path) = path {
+        alias(reader, at, WHOLE.to_owned(), path);
+    }
+}
+
 pub(super) fn module(reader: &Reader<'_>, node: Node<'_>) -> String {
     reader.written(node).trim_matches(['"', '\'', '`']).to_owned()
 }
@@ -117,6 +135,16 @@ pub(super) fn exported(reader: &mut Reader<'_>, at: &At, list: Node<'_>) {
 }
 
 pub(super) fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
+    // `import Order = require('./order')`
+    if let Some(clause) = child(node, "import_require_clause") {
+        let name = child(clause, "identifier").map(|name| reader.owned(name));
+        if let (Some(name), Some(source)) = (name, clause.child_by_field_name("source")) {
+            let module = self::module(reader, source);
+            reader.import(at, Bound::Name(vec![name]), Some(module), vec![WHOLE.to_owned()]);
+            reader.source.imports.last_mut().into_iter().for_each(|import| import.is_passed_on = false);
+        }
+        return;
+    }
     let Some(module) = node.child_by_field_name("source").map(|source| self::module(reader, source)) else { return };
     let before = reader.source.imports.len();
     for part in child(node, "import_clause").map(children).unwrap_or_default() {

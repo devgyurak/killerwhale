@@ -59,6 +59,10 @@ pub(crate) enum Reach {
     File,
 }
 
+/// The endings of files that are modules of JavaScript and TypeScript. A longer one comes before those it ends with.
+pub(crate) const SCRIPTS: [&str; 11] =
+    [".d.ts", ".d.mts", ".d.cts", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"];
+
 /// Something of a file by its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
@@ -142,6 +146,8 @@ pub(crate) struct Source {
     /// Full names of the modules and classes of Ruby that are certain.
     pub certain: HashSet<String>,
     pub relatives: Vec<Relative>,
+    /// Full names of modules and classes that are certain once the relative with this number is.
+    pub awaited: Vec<(String, usize)>,
     /// The one that a type of this number is in.
     pub relative_of: HashMap<usize, usize>,
     /// What cannot be named from everywhere.
@@ -255,6 +261,7 @@ impl<'s> Reader<'s> {
             nesting: HashMap::new(),
             certain: HashSet::new(),
             relatives: Vec::new(),
+            awaited: Vec::new(),
             relative_of: HashMap::new(),
             reach: HashMap::new(),
             testable: HashSet::new(),
@@ -481,8 +488,11 @@ impl<'s> Reader<'s> {
             self.source.types.iter().map(|class| self.rest(class.bytes.clone(), &class.covered)).collect();
         for (class, outline) in self.source.types.iter_mut().zip(outlines) {
             class.outline = outline;
+        }
+        let of_types = self.source.types.iter_mut().map(|class| &mut class.supers);
+        for own in of_types.chain(self.source.detached.iter_mut().map(|detached| &mut detached.supers)) {
             let mut supers = Vec::new();
-            for named in class.supers.drain(..) {
+            for named in own.drain(..) {
                 if supers.len() == MOST_SUPERS {
                     self.source.has_errors = true;
                     break;
@@ -491,7 +501,7 @@ impl<'s> Reader<'s> {
                     supers.push(named);
                 }
             }
-            class.supers = supers;
+            *own = supers;
         }
         let exported = &self.source.exported;
         for import in &mut self.source.imports {

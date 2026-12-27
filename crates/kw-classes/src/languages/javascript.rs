@@ -68,7 +68,7 @@ impl Given<'_> {
 }
 
 /// The names of `a.b.c`. None when one of them is only known while the program runs.
-fn names(reader: &Reader<'_>, node: Node<'_>) -> Option<Path> {
+pub(super) fn names(reader: &Reader<'_>, node: Node<'_>) -> Option<Path> {
     let (mut names, mut next) = (Path::new(), node);
     while next.kind() == "member_expression" {
         names.push(reader.field(next, "property")?);
@@ -191,7 +191,7 @@ fn base(reader: &Reader<'_>, value: Node<'_>) -> Option<Path> {
 }
 
 /// Takes the place of an earlier one, as an assignment does.
-fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) {
+pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) {
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });

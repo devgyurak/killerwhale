@@ -15,7 +15,8 @@ use kw_core::classes::{
 
 use crate::projects::Projects;
 use crate::source::{
-    Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Source, Super, joined, number, relative,
+    Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Relative, SCRIPTS, Source, Super, joined,
+    number, relative,
 };
 use crate::written::Mention;
 use crate::{Family, File, Language};
@@ -181,23 +182,35 @@ fn moved(moves: &[(String, String)], name: &str) -> String {
 
 /// The files with the full names that only all of them together say: which `Shop` a `class Shop::Order` of Ruby is in.
 fn settled<'f>(files: &[&'f File]) -> Vec<Cow<'f, Source>> {
-    let certain: HashSet<&str> = files.iter().flat_map(|file| &file.0.certain).map(String::as_str).collect();
-    let settle = |file: &'f Source| {
-        let mut moves: Vec<Vec<(String, String)>> = Vec::with_capacity(file.relatives.len());
-        for it in &file.relatives {
-            let mut all = it.outer.and_then(|outer| moves.get(outer)).cloned().unwrap_or_default();
-            let mut choices = it.choices.iter().map(|choice| moved(&all, choice));
-            // The last one is outside of every module: something from elsewhere, such as `ActiveRecord::Base`.
-            let known = choices.find(|choice| certain.contains(choice.as_str()));
-            let meant = known.or_else(|| it.choices.last().cloned());
-            let taken = moved(&all, &it.taken);
-            all.extend(meant.filter(|meant| *meant != taken).map(|meant| (taken, meant)));
-            moves.push(all);
+    let mut certain: HashSet<String> = files.iter().flat_map(|file| &file.0.certain).cloned().collect();
+    let depths: Vec<Vec<usize>> = files.iter().map(|file| depths(&file.0.relatives)).collect();
+    let mut moves: Vec<Vec<Vec<(String, String)>>> =
+        files.iter().map(|file| vec![Vec::new(); file.0.relatives.len()]).collect();
+    let deepest = depths.iter().flatten().max().map_or(0, |deepest| deepest + 1);
+    // From the outside in: what is in a class with such a name is certain only after it, and can be meant further in.
+    for depth in 0..deepest {
+        for ((file, depths), moves) in files.iter().zip(&depths).zip(&mut moves) {
+            for (at, it) in file.0.relatives.iter().enumerate().filter(|(at, _)| depths[*at] == depth) {
+                let mut all = it.outer.and_then(|outer| moves.get(outer)).cloned().unwrap_or_default();
+                let mut choices = it.choices.iter().map(|choice| moved(&all, choice));
+                // The last one is outside of every module: something from elsewhere, such as `ActiveRecord::Base`.
+                let known = choices.find(|choice| certain.contains(choice.as_str()));
+                let meant = known.or_else(|| it.choices.last().cloned());
+                let taken = moved(&all, &it.taken);
+                all.extend(meant.filter(|meant| *meant != taken).map(|meant| (taken, meant)));
+                moves[at] = all;
+            }
         }
+        for ((file, depths), moves) in files.iter().zip(&depths).zip(&moves) {
+            let awaited = file.0.awaited.iter().filter(|(_, relative)| depths[*relative] == depth);
+            certain.extend(awaited.map(|(name, relative)| moved(&moves[*relative], name)));
+        }
+    }
+    let settle = |(file, moves): (&&'f File, Vec<Vec<(String, String)>>)| {
         if moves.iter().all(Vec::is_empty) {
-            return Cow::Borrowed(file);
+            return Cow::Borrowed(&file.0);
         }
-        let mut file = file.clone();
+        let mut file = file.0.clone();
         for (own, relative) in std::mem::take(&mut file.relative_of) {
             let moves = &moves[relative];
             file.types[own].space = moved(moves, &file.types[own].space);
@@ -207,7 +220,17 @@ fn settled<'f>(files: &[&'f File]) -> Vec<Cow<'f, Source>> {
         }
         Cow::Owned(file)
     };
-    files.iter().map(|file| settle(&file.0)).collect()
+    files.iter().zip(moves).map(settle).collect()
+}
+
+/// In how many others each of them is. The one around comes first.
+fn depths(relatives: &[Relative]) -> Vec<usize> {
+    let mut depths: Vec<usize> = Vec::with_capacity(relatives.len());
+    for it in relatives {
+        let around = it.outer.and_then(|outer| depths.get(outer));
+        depths.push(around.map_or(0, |around| around + 1));
+    }
+    depths
 }
 
 impl<'f> Linker<'f> {
@@ -510,13 +533,22 @@ impl<'f> Linker<'f> {
     fn find_passed_on(&self, family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
         // A block in a file, such as an inline module of Rust, passes on what is imported in it.
         let files = all_spaces(space).collect::<Vec<_>>().into_iter().rev();
-        let mut files: Vec<_> =
-            files.filter_map(|space| self.in_space.get(&(family, space))).flatten().copied().collect();
-        if family == Family::Script && name != WHOLE && files.iter().any(|file| self.is_typed(*file)) {
-            files.retain(|file| self.is_typed(*file));
+        let files: Vec<_> = files.filter_map(|space| self.in_space.get(&(family, space))).flatten().copied().collect();
+        if family != Family::Script || name == WHOLE {
+            return self.passed_on_by(&files, family, space, name, steps);
         }
+        let (typed, plain): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| self.is_typed(*file));
+        let found = self.passed_on_by(&typed, family, space, name, steps);
+        // Types beside a file may not say everything that it passes on.
+        if plain.is_empty() || matches!(found, Some(Ok(_))) {
+            return found;
+        }
+        self.passed_on_by(&plain, family, space, name, steps).or(found)
+    }
+
+    fn passed_on_by(&self, files: &[usize], family: Family, space: &str, name: &str, steps: usize) -> Option<Found> {
         let mut from_all = Vec::new();
-        for index in files {
+        for index in files.iter().copied() {
             let file = self.files[index];
             if family == Family::Script && name == "default" && file.space == space {
                 let Some(default) = file.default.as_deref() else {
@@ -646,8 +678,7 @@ impl<'f> Linker<'f> {
         };
         match family {
             Family::Script => {
-                let plain =
-                    [".js", ".mjs", ".cjs", ".jsx", ".tsx", ".ts"].iter().find_map(|end| module.strip_suffix(end));
+                let plain = SCRIPTS.iter().find_map(|end| module.strip_suffix(end));
                 let plain = plain.unwrap_or(module);
                 let module = |path: String| {
                     let folder = if path == "index" { Some("") } else { path.strip_suffix("/index") };

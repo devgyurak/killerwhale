@@ -16,8 +16,8 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 - In JavaScript and Ruby no type can be written for a field. There `new Line()` and `Line.new` say what it holds, in the constructor, too. In other languages a field without a written type says nothing.
 - A function of JavaScript is a class when the same file gives it a prototype. `require` and `module.exports` are followed like imports.
 - `SHOP.Order = class {}` is a class with the name of its object, for the file that it is in. `window` and `globalThis` are left out of names.
-- Where `order.js` stands beside `order.ts`, an import means the one with types.
-- Swift: what is `private`, or internal to another target, is not taken for what another file names. Targets come from `Package.swift`, with the folder that it names, also beside its own. <!-- sync: crates/kw-classes/src/source.rs::Reach -->
+- Where `order.js` stands beside `order.ts` or `order.d.ts`, an import means the one with types, and `order.js` for what that does not have. `export =` is read like `module.exports`.
+- Swift: what is `private`, or internal to another target, is not taken for what another file names. Targets come from `Package.swift`, with the folder and the `sources` that it names, also beside its own. <!-- sync: crates/kw-classes/src/source.rs::Reach -->
 
 ### What is not read
 

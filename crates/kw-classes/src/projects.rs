@@ -95,6 +95,9 @@ impl Projects {
             Family::Php | Family::Ruby => Some(package.folder.clone()),
             Family::Swift => {
                 let usual = package.target(rest);
+                // What a package around this one takes as a whole does not take this one apart.
+                let named =
+                    named.filter(|(of, _, folder)| of.folder == package.folder || folder.len() >= package.folder.len());
                 match named {
                     // One with its usual folder can be inside of one that takes everything.
                     Some((of, target, folder)) if usual.is_none_or(|(_, inside)| folder.len() >= inside) => {
@@ -230,12 +233,23 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             continue;
         }
         let (mut name, mut folder, mut depth, mut end) = (None, None, 1, inside.len());
+        let mut sources = Vec::new();
         for (index, token) in inside.iter().enumerate() {
             match token {
                 Token::Sign('(' | '[' | '{') => depth += 1,
                 Token::Sign(')' | ']' | '}') => depth -= 1,
                 Token::Word(key) if depth == 1 => {
-                    if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
+                    if key == "sources" {
+                        let list = inside.get(index + 3..).unwrap_or_default().iter();
+                        let list = list.take_while(|token| **token != Token::Sign(']'));
+                        sources.extend(list.filter_map(|token| {
+                            if let Token::Text(value) = token {
+                                Some(value.trim_end_matches('/').to_owned())
+                            } else {
+                                None
+                            }
+                        }));
+                    } else if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
                         match key.as_str() {
                             "name" => name = Some(value.clone()),
                             // Outside of the repository there is no file of it.
@@ -252,7 +266,16 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             }
         }
         is_complete &= name.is_some();
-        found.extend(name.map(|name| Target { name, folder, is_test: kind == "testTarget" }));
+        // Single files are left to the folder that they are in.
+        sources.retain(|source| !source.ends_with(".swift"));
+        let folders = match folder {
+            Some(folder) if !sources.is_empty() => sources.iter().map(|source| Some(joined(&folder, source))).collect(),
+            folder => vec![folder],
+        };
+        found.extend(name.into_iter().flat_map(|name| {
+            let is_test = kind == "testTarget";
+            folders.iter().map(move |folder| Target { name: name.clone(), folder: folder.clone(), is_test })
+        }));
         at += 3 + end;
     }
     (found, is_complete)
