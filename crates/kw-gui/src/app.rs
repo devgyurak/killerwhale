@@ -74,6 +74,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     // Tests of all this start without a screen, and ask nobody.
     if is_shown {
         cx.set_global(crate::versions::from_github());
+        cx.set_global(crate::versions::installed());
         cx.set_global(crate::notices::of_system());
     }
     let last = last_look(&daemon, cx);

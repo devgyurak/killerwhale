@@ -48,6 +48,14 @@ jobs:
           IS_THERE: ${{ secrets.PACKAGES_KEY != '' }}
         run: |
           [ "$IS_THERE" = true ] || { echo "::error::The secret PACKAGES_KEY is missing. See docs/releasing.md."; exit 1; }
+      # README.md and the site name both places.
+      - name: The keys for the AUR and Homebrew are there
+        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        env:
+          AUR: ${{ secrets.AUR_KEY != '' }}
+          HOMEBREW: ${{ secrets.HOMEBREW_KEY != '' }}
+        run: |
+          [ "$AUR$HOMEBREW" = truetrue ] || { echo "::error::The secret AUR_KEY or HOMEBREW_KEY is missing. See docs/releasing.md."; exit 1; }
       - id: commit
         run: echo "id=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -168,6 +176,48 @@ jobs:
           path: older
       - run: scripts/try_everywhere.sh signed older
 
+  try-arch:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The number of the artifact is there
+        env:
+          NUMBER: ${{ needs.linux.outputs.X64 }}
+        run: |
+          [[ $NUMBER =~ ^[0-9]+$ ]] || { echo "::error::The number is missing. Run all jobs again."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.linux.outputs.X64 }}
+          path: built
+      - run: scripts/try_arch.sh built/killerwhale-*-linux-x86_64.tar.gz
+
+  try-homebrew:
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The number of the artifact is there
+        env:
+          NUMBER: ${{ needs.macos.outputs[runner.arch] }}
+        run: |
+          [[ $NUMBER =~ ^[0-9]+$ ]] || { echo "::error::The number is missing. Run all jobs again."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.macos.outputs[runner.arch] }}
+          path: built
+      - run: scripts/try_homebrew.sh built/killerwhale-*.dmg
+
   # Building runs code of others, so the secrets are only on another computer, which builds nothing.
   macos-build:
     needs: tests
@@ -252,7 +302,7 @@ jobs:
         run: echo "$RUNNER_ARCH=${{ steps.upload.outputs.artifact-id }}" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: [version, linux, repositories, try, macos]
+    needs: [version, linux, repositories, try, try-arch, macos, try-homebrew]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -324,8 +374,16 @@ jobs:
             exit 1
           fi
           cd dist
-          # A version like 1.0.0-rc.1 is one to try.
-          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          # A version like 1.0.0-rc.1 is one to try. A fix of an older one is not the latest: the site, the AUR, and Homebrew
+          # would go back to it.
+          finished='.[] | select((.draft or .prerelease or (.tag_name | contains("-"))) | not) | .tag_name'
+          released=$(gh api --paginate "repos/$GH_REPO/releases" --jq "$finished")
+          highest=$(printf '%s\n' "$released" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
+          case "$GITHUB_REF_NAME" in
+            *-*) kind=--prerelease ;;
+            "$highest") kind=--latest ;;
+            *) kind=--latest=false ;;
+          esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$kind" ./*
 
   # After the release, because the site leads to its packages. A version to try leaves the site as it is.
@@ -420,3 +478,47 @@ jobs:
           done
           echo "::error::$site does not show this version, or not its packages. Is the domain set for the Worker in site/wrangler.jsonc?"
           exit 1
+
+  # After the release as well, because both take its packages. Each key can write to its one place only.
+  listings:
+    needs: publish
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - place: aur
+            address: ssh://aur@aur.archlinux.org/killerwhale-bin.git
+            branch: master
+            secret: AUR_KEY
+          - place: homebrew
+            address: ssh://git@github.com/devgyurak/homebrew-tap.git
+            branch: main
+            secret: HOMEBREW_KEY
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: listings-${{ matrix.place }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This job can be run again later, when a newer version is listed already.
+      - name: Write the new version, if it is the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLACE: ${{ matrix.place }}
+          ADDRESS: ${{ matrix.address }}
+          BRANCH: ${{ matrix.branch }}
+          KEY: ${{ secrets[matrix.secret] }}
+        run: |
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [ "$latest" != "$GITHUB_REF_NAME" ]; then
+            echo "::notice::Nothing is written, because $latest is newer than $GITHUB_REF_NAME."
+            exit 0
+          fi
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS
+          python3 scripts/listings.py "$PLACE" --version "${GITHUB_REF_NAME#v}" --sums SHA256SUMS --out made
+          scripts/publish_listing.sh made "$ADDRESS" "$BRANCH" "killerwhale ${GITHUB_REF_NAME#v}"

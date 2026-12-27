@@ -150,6 +150,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Packages for apt, dnf, and zypper | From a repository of our own, so that they are there on the day of a release. Those of the systems themselves take packages only slowly, and build them without a network |
 | Where that repository is | Its lists on our site, the packages with the release on GitHub. The lists go online in one step after the release, so nobody sees a half new one, and there is nothing else to run or pay for |
 | Key of the repository | One key for packages and lists of both kinds, without an end, kept by the maintainer. A key that ends would stop updates for everybody who did not fetch the new one |
+| AUR and Homebrew | A package that takes the finished archive, and a cask in a tap of our own. Building from source would need Zig and the source of Ghostty on every computer, and the list of Homebrew itself takes only projects that are known well enough. `--zap` leaves the worktrees, because work in them may be nowhere else |
 | License | MIT, in the name of "The killerwhale authors" |
 | Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |

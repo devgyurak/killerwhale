@@ -46,6 +46,38 @@ pub fn is_after(version: &str, own: &str) -> bool {
     versions.is_some_and(|(version, own)| version.cmp_precedence(&own).is_gt())
 }
 
+/// What has put killerwhale on this computer, and brings its next version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Homebrew,
+    Apt,
+    Dnf,
+    Zypper,
+    Aur,
+}
+
+impl Source {
+    pub const fn phrase(self) -> &'static str {
+        match self {
+            Self::Homebrew => "with brew",
+            Self::Apt => "with apt",
+            Self::Dnf => "with dnf",
+            Self::Zypper => "with zypper",
+            Self::Aur => "from the AUR",
+        }
+    }
+
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::Homebrew => "brew upgrade --cask killerwhale",
+            Self::Apt => "sudo apt update && sudo apt install killerwhale",
+            Self::Dnf => "sudo dnf upgrade --refresh killerwhale",
+            Self::Zypper => "sudo zypper update killerwhale",
+            Self::Aur => "yay -S killerwhale-bin",
+        }
+    }
+}
+
 /// What is known about new versions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
