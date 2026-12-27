@@ -285,6 +285,8 @@ fn bind(reader: &mut Reader<'_>, at: &At, name: String, module: String, part: St
     reader.import(at, Bound::Name(vec![name]), Some(module), vec![part]);
     if let Some(import) = reader.source.imports.last_mut() {
         import.is_passed_on = is_passed_on;
+        // An assignment to `exports` gives the file itself no name.
+        import.is_for_others = is_passed_on;
     }
 }
 

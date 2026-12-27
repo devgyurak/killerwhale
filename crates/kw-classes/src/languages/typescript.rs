@@ -34,7 +34,8 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
                     reader.source.default = Some(reader.owned(value));
                 } else if let Some(value) = node.child_by_field_name("value").filter(|value| value.kind() == "class") {
                     reader.source.default = reader.field(value, "name").or_else(|| Some(NAMELESS.to_owned()));
-                    class(reader, at, node, value);
+                    let name = name_of(reader, value);
+                    class(reader, at, node, value, name);
                 } else if let Some(list) = child(node, "export_clause") {
                     exported(reader, at, list);
                 }
@@ -55,7 +56,8 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
                 }
             }
             "class_declaration" | "abstract_class_declaration" | "interface_declaration" | "enum_declaration" => {
-                class(reader, at, span, node);
+                let name = name_of(reader, node);
+                class(reader, at, span, node, name);
             }
             "type_alias_declaration" => {
                 let (Some(name), Some(value)) = (reader.field(node, "name"), node.child_by_field_name("value")) else {
@@ -77,6 +79,11 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
                         continue;
                     };
                     let name = reader.owned(name);
+                    // `const Order = class {}`
+                    if let Some(value) = declared.child_by_field_name("value").filter(|value| value.kind() == "class") {
+                        class(reader, at, span, value, name);
+                        continue;
+                    }
                     let function = declared.child_by_field_name("value").filter(|value| {
                         matches!(value.kind(), "arrow_function" | "function_expression" | "generator_function")
                     });
@@ -95,11 +102,16 @@ fn item(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
 /// A class that others can only import as a whole.
 pub(super) const NAMELESS: &str = "default";
 
+fn name_of(reader: &Reader<'_>, class: Node<'_>) -> String {
+    reader.field(class, "name").unwrap_or_else(|| NAMELESS.to_owned())
+}
+
 /// `export = Order`: what `require` gives, as with `module.exports` of JavaScript.
 fn whole(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
     let Some(value) = children(node).into_iter().find(|part| part.kind() != "comment") else { return };
     let path = if value.kind() == "class" {
-        class(reader, at, node, value);
+        let name = name_of(reader, value);
+        class(reader, at, node, value, name);
         Some(vec![reader.field(value, "name").unwrap_or_else(|| NAMELESS.to_owned())])
     } else {
         names(reader, value)
@@ -175,6 +187,7 @@ pub(super) fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
 /// `export { A } from './a'`, `export * from './b'`, `export * as c from './c'`
 pub(super) fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module: Node<'_>) {
     let module = self::module(reader, module);
+    let before = reader.source.imports.len();
     if let Some(list) = child(node, "export_clause") {
         specifiers(reader, at, list, &module);
     } else if let Some(name) = child(node, "namespace_export").and_then(|part| children(part).into_iter().next()) {
@@ -183,16 +196,18 @@ pub(super) fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module
     } else {
         reader.import(at, Bound::Wildcard, Some(module), vec![]);
     }
+    for import in &mut reader.source.imports[before..] {
+        import.is_for_others = true;
+    }
 }
 
-fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>) {
+fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, name: String) {
     let kind = match node.kind() {
         "abstract_class_declaration" => ClassKind::AbstractClass,
         "interface_declaration" => ClassKind::Interface,
         "enum_declaration" => ClassKind::Enum,
         _ => ClassKind::Class,
     };
-    let name = reader.field(node, "name").unwrap_or_else(|| NAMELESS.to_owned());
     let hidden = reader.type_parameters(node.child_by_field_name("type_parameters"));
     let own = reader.add_type(at, span, name, kind, hidden);
     let clauses = children(node)
