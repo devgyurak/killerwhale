@@ -889,6 +889,8 @@ impl Shell {
                     if again {
                         shell.plan(cx);
                     }
+                    // Nobody looked while it was busy.
+                    shell.follow_ends(cx);
                     cx.notify();
                 }
             });

@@ -9,6 +9,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::one_line;
 
 use crate::explorer::{Explorer, ExplorerSignal};
+use crate::files::Files;
 
 /// More at once are a mistake, as in Orca.
 const MOST: usize = 256;
@@ -16,6 +17,8 @@ const MOST: usize = 256;
 const MOST_REASONS: usize = 3;
 /// How long somebody stays above a closed folder before it opens.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Until the daemon is asked again to stop, because the copy may not have begun when it was asked.
+const AGAIN: Duration = Duration::from_millis(500);
 
 /// What is dragged here from another application, and what is copied since.
 #[derive(Default)]
@@ -69,11 +72,23 @@ impl Explorer {
     pub(crate) fn stop_bringing(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self.bringing.into.take() else { return };
         cx.notify();
-        let stop = self.files().update(cx, |files, cx| files.ask(workspace, FileAsk::StopBringing, cx));
         cx.spawn(async move |explorer, cx| {
-            if let Err(why) = stop.await {
+            loop {
+                let asked = explorer.update(cx, |explorer, cx| {
+                    let is_stopping = explorer.is_bringing() && explorer.bringing.into.is_none();
+                    let ask = |files: &mut Files, cx: &mut Context<Files>| {
+                        files.ask(workspace.clone(), FileAsk::StopBringing, cx)
+                    };
+                    is_stopping.then(|| explorer.files().update(cx, ask))
+                });
                 // The window may be gone.
-                let _ = explorer.update(cx, |_, cx| cx.emit(ExplorerSignal::Failed(why)));
+                let Ok(Some(stop)) = asked else { return };
+                if let Err(why) = stop.await {
+                    // The same.
+                    let _ = explorer.update(cx, |_, cx| cx.emit(ExplorerSignal::Failed(why)));
+                    return;
+                }
+                cx.background_executor().timer(AGAIN).await;
             }
         })
         .detach();

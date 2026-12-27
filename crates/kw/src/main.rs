@@ -314,6 +314,7 @@ enum TerminalCommand {
         /// Id, branch, folder name or path of a worktree.
         #[arg(long)]
         worktree: Option<String>,
+        /// Folder to start in, also below a worktree or outside of all of them.
         #[arg(long, conflicts_with = "worktree")]
         dir: Option<PathBuf>,
         #[arg(long)]
