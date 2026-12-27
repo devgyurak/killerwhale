@@ -1,0 +1,53 @@
+# Tries the packages for the AUR and Homebrew when something about them changes, with the programs of the last release.
+# The release does the same with its own, before anything is published.
+name: listings
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/listings.yml
+      - scripts/listings.py
+      - scripts/try_arch.sh
+      - scripts/try_homebrew.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: listings-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: gh release download --pattern '*-linux-x86_64.tar.gz' --dir built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - run: scripts/try_arch.sh built/*.tar.gz
+
+  homebrew:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            machine: arm64
+          - os: macos-15-intel
+            machine: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: gh release download --pattern '*-macos-${{ matrix.machine }}.dmg' --dir built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - run: scripts/try_homebrew.sh built/*.dmg

@@ -9,7 +9,8 @@ use gpui::{
     Styled, Window, div,
 };
 use kw_app::api::{Reply, Request};
-use kw_core::agent::{AgentHooks, AgentKind, HookState};
+use kw_core::agent::{AgentHooks, AgentKind, HookState, HookWord};
+use kw_core::graph::NodeState;
 
 use crate::assets::{icon, icon_of};
 use crate::dialogs::Modal;
@@ -21,6 +22,8 @@ use crate::theme::{self, Palette, dp};
 pub(crate) struct Reports {
     /// None until the daemon has told. Empty when it could not.
     known: Option<Vec<AgentHooks>>,
+    /// Was asked for because the user has to be told what is there.
+    is_looked_for: bool,
     last: Change,
 }
 
@@ -31,6 +34,14 @@ enum Change {
     Running,
     Installed(AgentKind),
     Failed(AgentKind, String),
+}
+
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn trust(kind: AgentKind) -> Option<&'static str> {
@@ -167,6 +178,84 @@ impl Shell {
                 .children(what.map(|what| div().text_color(palette.dim).child(what)))
                 .children(Self::problem(self.reports.problem(kind), palette)),
         }
+    }
+
+    /// Do agents get hooks by themselves, and the user does not know?
+    pub(crate) fn owes_word(&self, cx: &Context<Self>) -> bool {
+        let state = &self.store.read(cx).state;
+        state.adds_hooks && state.hook_word != HookWord::Told
+    }
+
+    /// What the user is told has to be what is there.
+    pub(crate) fn look_before_telling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.owes_word(cx) && !std::mem::replace(&mut self.reports.is_looked_for, true) {
+            self.look_at_hooks(window, cx);
+        }
+    }
+
+    /// For whoever has left the first questions, or never saw them because they used a version that said nothing.
+    pub(crate) fn hooks_question(&self, cx: &Context<Self>) -> Option<Div> {
+        if !self.owes_word(cx) || self.modal.is_some() {
+            return None;
+        }
+        let ours = |hooks: &&AgentHooks| matches!(hooks.state, Ok(HookState::Installed | HookState::Outdated));
+        let known = self.reports.known.as_ref()?;
+        let names: Vec<_> = known.iter().filter(ours).map(|hooks| hooks.kind.label()).collect();
+        let is_waiting = self.store.read(cx).state.hook_word == HookWord::Waits;
+        let (what, no, yes) = match (is_waiting, names.as_slice()) {
+            (true, _) => ("adds hooks to the settings of your agents".to_owned(), "Leave them off", "Add them"),
+            // There is nothing to tell yet.
+            (false, []) => return None,
+            (false, names) => {
+                (format!("has added hooks to the settings of {}", listed(names)), "Take them out", "Keep them")
+            }
+        };
+        let text = format!(
+            "killerwhale {what}, so that they can tell when they need you or are done. Everything else in these files stays."
+        );
+        let choose = |wanted: bool| {
+            move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                shell.ask(Request::AnswerHooks { wanted }, cx);
+            }
+        };
+        let files =
+            Self::answer("hooks-files", "Which files\u{2026}", cx, |shell, window, cx| shell.show_hooks(window, cx));
+        let strip = Self::strip(NodeState::NeedsYou, text.into(), cx).child(files);
+        Some(strip.child(Self::answer("hooks-off", no, cx, choose(false))).child(Self::answer(
+            "hooks-on",
+            yes,
+            cx,
+            choose(true),
+        )))
+    }
+
+    /// The choice in the first questions, with the files it is about.
+    pub(crate) fn hooks_choice(
+        &self,
+        is_on: bool,
+        installed: &[AgentKind],
+        chosen: Option<AgentKind>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = Palette::get(cx);
+        let switch = Self::switch("hooks-choice", "Let agents tell when they need you or are done", is_on, palette);
+        let switch = switch.on_click(cx.listener(|shell, _, _, cx| shell.flip_hooks_choice(cx)));
+        let about = if is_on {
+            "This adds hooks to their settings, in these files. Everything else in them stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out."
+        } else {
+            "Their settings stay as they are. What you see here is only a guess then. \u{201c}Hooks of agents\u{201d} in the palette adds them later."
+        };
+        let files = self.reports.known.iter().flatten().filter(|hooks| is_on && installed.contains(&hooks.kind));
+        let files = files.map(|hooks| {
+            let file = match &hooks.state {
+                Ok(_) => hooks.file.clone(),
+                Err(_) => format!("{} (cannot be read, so it stays as it is)", hooks.file),
+            };
+            div().flex().gap(dp(8.0)).child(div().flex_none().w(dp(104.0)).child(hooks.kind.label())).child(file)
+        });
+        let small = div().flex().flex_col().gap(dp(2.0)).text_size(theme::SMALL).text_color(palette.dim);
+        let small = small.child(about).children(files).children(chosen.filter(|_| is_on).and_then(trust));
+        div().flex().flex_col().gap(dp(6.0)).child(switch).child(small)
     }
 
     /// What somebody new should know about the settings of their agents. None when nothing is added to them.

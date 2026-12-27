@@ -9,6 +9,8 @@ export default defineConfig({
   // Icons of the window come from crates/kw-gui/assets, so that the site shows the same ones.
   vite: { server: { fs: { allow: [".."] } } },
   devToolbar: { enabled: false },
+  // Addresses somebody may type. The documentation has no page of its own above the others.
+  redirects: { "/docs": "/docs/get-started/", "/ko/docs": "/docs/get-started/" },
   integrations: [
     starlight({
       title: "killerwhale",

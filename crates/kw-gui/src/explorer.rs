@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
+    AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, uniform_list,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -21,7 +22,8 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
-use crate::assets::{COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
+use crate::assets::{CLOSE, COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
+use crate::bring::Bringing;
 use crate::file_icons::{file_icon, folder_icon};
 use crate::files::Files;
 use crate::review::{color_of, letter};
@@ -98,6 +100,7 @@ pub struct Explorer {
     goal: Option<PathBuf>,
     /// Opened by the user. Folders with nothing but this one folder in them are opened as well.
     opening: Option<PathBuf>,
+    pub(crate) bringing: Bringing,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
@@ -131,6 +134,7 @@ impl Explorer {
             field: None,
             goal: None,
             opening: None,
+            bringing: Bringing::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -208,6 +212,18 @@ impl Explorer {
         self.rows.iter().map(|row| format!("{}{}", "  ".repeat(row.depth), row.label)).collect()
     }
 
+    pub(crate) fn shown(&self) -> Option<&WorkspaceId> {
+        self.shown.as_ref()
+    }
+
+    pub(crate) fn files(&self) -> Entity<Files> {
+        self.files.clone()
+    }
+
+    pub(crate) fn is_closed(&self, folder: &Path) -> bool {
+        !folder.as_os_str().is_empty() && !self.expanded.contains(folder)
+    }
+
     pub fn selected(&self) -> Option<&Path> {
         self.selected.as_deref()
     }
@@ -237,12 +253,17 @@ impl Explorer {
         );
     }
 
+    pub(crate) fn open(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        self.opening = Some(folder.to_path_buf());
+        self.set_open(folder, true, cx);
+    }
+
     fn toggle(&mut self, folder: &Path, cx: &mut Context<Self>) {
-        let is_open = self.expanded.contains(folder);
-        if !is_open {
-            self.opening = Some(folder.to_path_buf());
+        if self.expanded.contains(folder) {
+            self.set_open(folder, false, cx);
+        } else {
+            self.open(folder, cx);
         }
-        self.set_open(folder, !is_open, cx);
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
@@ -548,12 +569,15 @@ impl Explorer {
         };
         let is_selected = self.selected.as_ref() == Some(&row.path);
         let (own, folder) = (row.clone(), Self::folder_of(Some(row)));
+        let is_target = self.target(cx).is_some_and(|target| row.path == target);
+        let (under, into) = (folder.clone(), folder.clone());
         let (explorer, shown) = (cx.weak_entity(), row.clone());
         base.cursor_pointer()
             .text_color(color)
             .when(is_ignored, |row| row.italic())
             .when(is_selected, |row| row.bg(palette.selected))
             .when(!is_selected, |row| row.hover(|style| style.bg(palette.hover)))
+            .when(is_target, |row| row.bg(palette.selected))
             .child(div().w(dp(12.0)).flex_none().text_color(palette.dim).children(sign))
             .child(picture)
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
@@ -575,6 +599,13 @@ impl Explorer {
             .on_drop(cx.listener(move |explorer, dragged: &Dragged, _, cx| {
                 cx.stop_propagation();
                 explorer.dropped(dragged, &folder, cx);
+            }))
+            .on_drag_move(cx.listener(move |explorer, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                explorer.dragged_over_row(at, &under, event, cx);
+            }))
+            .on_drop(cx.listener(move |explorer, files: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                explorer.bring(files, &into, cx);
             }))
             .context_menu(move |menu, _, _| Self::menu(&explorer, Some(&shown), menu))
             .into_any_element()
@@ -690,6 +721,14 @@ impl Render for Explorer {
         let ground = ground.on_drop(cx.listener(|explorer, dragged: &Dragged, _, cx| {
             explorer.dropped(dragged, Path::new(""), cx);
         }));
+        let ground = ground.on_drag_move(cx.listener(|explorer, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+            explorer.dragged_over_ground(event, cx);
+        }));
+        let ground = ground.on_drop(cx.listener(|explorer, files: &ExternalPaths, _, cx| {
+            explorer.bring(files, Path::new(""), cx);
+        }));
+        let is_target = self.target(cx).is_some_and(|target| target.as_os_str().is_empty());
+        let ground = ground.when(is_target, |ground| ground.bg(palette.hover));
         let ground = ground.child(list.track_scroll(&self.scroll).size_full());
         div()
             .key_context("Explorer")
@@ -700,5 +739,12 @@ impl Render for Explorer {
             .flex_col()
             .child(ground.context_menu(move |menu, _, _| Self::menu(&own, None, menu)))
             .children(error)
+            .children(self.progress().map(|(text, can_stop)| {
+                let row = div().flex_none().flex().items_center().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL);
+                let stop = tool("stop-copying", CLOSE, "Stop copying", palette);
+                let stop =
+                    can_stop.then(|| stop.on_click(cx.listener(|explorer, _, _, cx| explorer.stop_bringing(cx))));
+                row.text_color(palette.dim).child(div().flex_1().child(text)).children(stop)
+            }))
     }
 }

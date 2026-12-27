@@ -7,7 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kw_agents::Hooks;
+use kw_agents::{Hooks, were_added};
 use kw_core::agent::{AgentKind, HookState};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -30,6 +30,15 @@ const SETTINGS: &str = r#"{
 }
 "#;
 
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf %s \"$1\" > \"$0\" && exec /bin/chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
+
 struct Setup {
     dir: tempfile::TempDir,
     hooks: Hooks,
@@ -45,6 +54,11 @@ fn setup() -> Setup {
 impl Setup {
     fn path(&self, relative: &str) -> PathBuf {
         self.dir.path().join(relative)
+    }
+
+    /// Something in the place of `kw`, where the hooks look for it.
+    fn program(&self, script: &str) {
+        write_program(&self.path("it's here/kw"), script);
     }
 
     fn write(&self, relative: &str, content: &str) -> PathBuf {
@@ -270,8 +284,7 @@ fn given_installed_hook_when_the_agent_runs_it_then_it_works_with_and_without_ki
 
     // When
     let without = run(command);
-    let cli = s.write("it's here/kw", "#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program("#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
     let with = run(command);
 
     // Then
@@ -400,8 +413,7 @@ fn given_killerwhale_that_cannot_run_when_copilot_runs_a_hook_then_it_gets_the_s
     let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
     let settings: Value = serde_json::from_str(&read(&path)).unwrap();
     let command = settings["hooks"]["PreToolUse"][0]["bash"].as_str().unwrap();
-    let cli = s.write("it's here/kw", program);
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program(program);
 
     // When
     let answer = run(command);
@@ -421,8 +433,7 @@ fn given_copilot_when_it_runs_a_hook_then_it_gets_an_answer_and_the_event_is_nam
     // When
     let without = run(command);
     let program = "#!/bin/sh\necho \"$@\" >\"$0.log\"\n/bin/cat >/dev/null\n";
-    let cli = s.write("it's here/kw", program);
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program(program);
     let with = run(command);
 
     // Then
@@ -486,6 +497,91 @@ fn given_choice_of_the_user_when_adding_hooks_unasked_then_what_they_took_out_st
 
     // Then
     assert_eq!((added, s.hooks.state(AgentKind::Claude).unwrap()), (is_added, expected));
+}
+
+#[test]
+fn given_hooks_that_were_added_when_withdrawing_them_then_the_file_is_as_it_was_and_they_may_be_added_again() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+
+    // When
+    s.hooks.withdraw(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!(read(&path), SETTINGS);
+    assert!(s.hooks.add(AgentKind::Claude).unwrap());
+}
+
+/// Also when they had been added before.
+#[rstest]
+#[case::never_added(false)]
+#[case::added_before(true)]
+fn given_hooks_the_user_has_installed_when_withdrawing_more_than_once_then_they_stay(#[case] is_added: bool) {
+    // Given
+    let s = setup();
+    is_added.then(|| s.hooks.add(AgentKind::Codex).unwrap());
+    s.hooks.set(AgentKind::Codex, true).unwrap();
+
+    // When
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!(s.hooks.state(AgentKind::Codex).unwrap(), HookState::Installed);
+}
+
+#[test]
+fn given_hooks_the_user_took_out_again_when_they_are_withdrawn_and_added_then_they_stay_out() {
+    // Given
+    let s = setup();
+    s.hooks.set(AgentKind::Codex, true).unwrap();
+    s.hooks.set(AgentKind::Codex, false).unwrap();
+    s.hooks.withdraw(AgentKind::Codex).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Codex).unwrap();
+
+    // Then
+    assert_eq!((added, s.hooks.state(AgentKind::Codex).unwrap()), (false, HookState::Missing));
+}
+
+#[test]
+fn given_hooks_somebody_took_out_by_hand_when_the_others_are_withdrawn_and_added_again_then_these_stay_out() {
+    // Given
+    let s = setup();
+    let path = s.write(".claude/settings.json", SETTINGS);
+    s.hooks.add(AgentKind::Claude).unwrap();
+    s.write(".claude/settings.json", SETTINGS);
+    s.hooks.withdraw(AgentKind::Claude).unwrap();
+
+    // When
+    let added = s.hooks.add(AgentKind::Claude).unwrap();
+
+    // Then
+    assert_eq!((added, read(&path).as_str()), (false, SETTINGS));
+}
+
+/// What was done with hooks that a new daemon may find.
+#[rstest]
+#[case::nothing(|_: &Hooks| (), false)]
+#[case::added(|hooks: &Hooks| assert!(hooks.add(AgentKind::Codex).unwrap()), true)]
+#[case::installed_by_the_user(|hooks: &Hooks| drop(hooks.set(AgentKind::Codex, true).unwrap()), false)]
+#[case::added_and_withdrawn(|hooks: &Hooks| { hooks.add(AgentKind::Codex).unwrap(); hooks.withdraw(AgentKind::Codex).unwrap(); }, false)]
+fn given_data_folder_when_asking_whether_hooks_were_added_then_only_those_without_the_user_count(
+    #[case] past: fn(&Hooks),
+    #[case] expected: bool,
+) {
+    // Given
+    let s = setup();
+    past(&s.hooks);
+
+    // When
+    let is_told = were_added(&s.path("kw"));
+
+    // Then
+    assert_eq!(is_told, expected);
 }
 
 #[test]

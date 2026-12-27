@@ -16,9 +16,10 @@ pub struct ListedWorktree {
     pub prunable: bool,
 }
 
-pub fn parse_worktree_list(output: &[u8]) -> Vec<ListedWorktree> {
+/// `end` is what stands after each piece: NUL, or a line break from git before 2.36.
+pub fn parse_worktree_list(output: &[u8], end: u8) -> Vec<ListedWorktree> {
     let mut out: Vec<ListedWorktree> = Vec::new();
-    for field in output.split(|b| *b == 0) {
+    for field in output.split(|b| *b == end) {
         let (key, value) = match field.iter().position(|b| *b == b' ') {
             Some(at) => (&field[..at], &field[at + 1..]),
             None => (field, &[][..]),
@@ -235,7 +236,7 @@ mod tests {
             worktree /w/fix login\0HEAD bbb\0detached\0locked by user\0prunable gone\0\0";
 
         // When
-        let list = parse_worktree_list(output);
+        let list = parse_worktree_list(output, 0);
 
         // Then
         assert_eq!(list.len(), 2);
@@ -251,6 +252,20 @@ mod tests {
                 prunable: true,
             }
         );
+    }
+
+    #[test]
+    fn given_worktree_list_of_an_old_git_when_parsing_then_it_is_read_by_line() {
+        // Given
+        let output = b"worktree /w/app\nHEAD aaa\nbranch refs/heads/main\n\n\
+            worktree /w/fix login\nHEAD bbb\ndetached\nprunable gone\n\n";
+
+        // When
+        let list = parse_worktree_list(output, b'\n');
+
+        // Then
+        let expected = [("/w/app".into(), Some("main".to_owned()), false), (PathBuf::from("/w/fix login"), None, true)];
+        assert_eq!(list.into_iter().map(|w| (w.path, w.branch, w.prunable)).collect::<Vec<_>>(), expected);
     }
 
     #[test]

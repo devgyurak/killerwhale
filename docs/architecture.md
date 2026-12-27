@@ -79,8 +79,8 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - The film in `README.md` and on the site is the window itself with a made-up project, drawn without a screen. `cargo run -p kw-gui --example film -- <folder>` draws its pictures, and `node scripts/film.mjs <folder>` in `site/` makes `film.mp4`, `film.webp` for GitHub, and `film.jpg` from them. It needs ffmpeg, `img2webp`, and `playwright-core` with its Chromium, which is no dependency of the site (the script says how to install both). Make it anew when the window looks different.
 - `merges`, `waiting`, `conflict`, and `rewind-dark` in `assets/readme/` come from the pictures of the same example. All of them follow one made-up change, so what one shows has to fit the others.
 - A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the colors or the first line of the landing page, or the picture of the merge order changes.
-- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. CI does both.
-- A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does, so the site always describes a version that people can download.
+- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. The build fails when a link of the site to itself leads nowhere, also after a heading of `README.md` got another name. CI does both.
+- A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does by itself, so the site always describes a version that people can download. The way by hand in [Releasing](releasing.md) is only for when that job fails.
 
 ## Workspace settings
 

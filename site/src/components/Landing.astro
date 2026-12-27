@@ -24,7 +24,7 @@ const keeps = [["login", "claude", "Fix the login redirect", "working"], ["check
 const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
   { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
-  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo apt-get install libxkbcommon-x11-0 \\\n  libfontconfig1 mesa-vulkan-drivers\nmkdir -p ~/.local &&\n  tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local", last: t.linuxLast },
+  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
 ];
 ---
 <!doctype html>

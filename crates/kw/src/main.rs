@@ -314,6 +314,7 @@ enum TerminalCommand {
         /// Id, branch, folder name or path of a worktree.
         #[arg(long)]
         worktree: Option<String>,
+        /// Folder to start in, also below a worktree or outside of all of them.
         #[arg(long, conflicts_with = "worktree")]
         dir: Option<PathBuf>,
         #[arg(long)]
@@ -603,7 +604,7 @@ impl App {
     fn project(&mut self, command: ProjectCommand) -> Result<()> {
         match command {
             ProjectCommand::Add { path, folder } => {
-                self.perform(&Request::AddProject { path: absolute(path)?, as_folder: folder })
+                self.perform(&Request::AddProject { path: absolute(path)?, as_folder: folder, group: None })
             }
             ProjectCommand::List => {
                 let projects = self.state()?.projects;
@@ -863,6 +864,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         other => other?,
     };
     let mut app = App { client, json: cli.json };
+    // Only somebody who reads it here has been told. In a terminal of ours the window tells them.
+    if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && caller().session.is_none() {
+        app.tell_about_hooks();
+    }
     match cli.command {
         Command::Status | Command::Daemon(_) | Command::Hooks(_) | Command::Guide | Command::ReadClasses => {
             app.status()?

@@ -16,7 +16,7 @@ Give reviewers only the scope. Do not include implementation intent, conclusions
 | Grok | `adversarial-reviewer` subagent | `scripts/agentic/cross_review.sh claude` |
 | Pi | `scripts/agentic/cross_review.sh pi` | `claude` or `codex` from a vendor other than the authoring model's |
 
-To review a whole branch, append the base: `cross_review.sh codex develop`. The cross review takes a few minutes, so run it in the background. Results are kept in `.git/agentic/reviews/`. If the CLI is missing or hits a limit, report that only one side ran.
+To review a whole branch, append the base: `cross_review.sh codex origin/release/v<version>`. The cross review takes a few minutes, so run it in the background. Results are kept in `.git/agentic/reviews/`. If the CLI is missing or hits a limit, report that only one side ran.
 
 For small changes (one file, fixes with an obvious behavior difference) one of the two is enough. If there is data deletion, process termination, concurrency, `unsafe`, or modification of user settings, run both.
 
@@ -31,4 +31,4 @@ For small changes (one file, fixes with an obvious behavior difference) one of t
 
 ## 3. Wrap up
 
-After fixing, rerun verification. Merging into `develop` requires the last verdicts of both Fable (`adversarial-reviewer`) and the other model to be `SHIP`. If either is not, have the fixed parts reviewed again. Do not tell reviewers your conclusions or narrow the scope to get a verdict. Report each reviewer's verdict, the findings fixed, the findings disproved with reasons, and what remains.
+After fixing, rerun verification. Merging into `release/v<version>` requires the last verdicts of both Fable (`adversarial-reviewer`) and the other model to be `SHIP`. If either is not, have the fixed parts reviewed again. Do not tell reviewers your conclusions or narrow the scope to get a verdict. Report each reviewer's verdict, the findings fixed, the findings disproved with reasons, and what remains.

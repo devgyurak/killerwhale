@@ -21,6 +21,7 @@ use crate::editor::{EditorSignal, FileView, Goal, Sources, title};
 use crate::explorer::{Explorer, ExplorerSignal};
 use crate::files::{Files, Watched};
 use crate::finder::Finder;
+use crate::household;
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::Connection;
@@ -63,6 +64,11 @@ impl Shell {
     fn is_view_of(open: &OpenFile, workspace: &WorkspaceId, path: &Path, cx: &App) -> bool {
         let view = open.view.read(cx);
         view.workspace == *workspace && view.path == path
+    }
+
+    /// The view of a file, when it is in memory.
+    pub(crate) fn view_ready(&self, workspace: &WorkspaceId, path: &Path, cx: &App) -> Option<&Entity<FileView>> {
+        self.files_open.iter().find(|open| Self::is_view_of(open, workspace, path, cx)).map(|open| &open.view)
     }
 
     /// The view of a file. Reads it when nobody has looked at it for a while.
@@ -343,7 +349,16 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
-    /// May the window go? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
+    /// May only the window go? The application that stays has what was typed, and gives it to the next window.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if household::stays(cx) {
+            self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
+            return true;
+        }
+        self.may_leave(window, cx)
+    }
+
+    /// May the application end? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
     /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
@@ -358,6 +373,13 @@ impl Shell {
         false
     }
 
+    /// Ends the application, unless something would be lost.
+    pub(crate) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_leave(window, cx) {
+            household::quit(cx);
+        }
+    }
+
     /// Closes the tab of a file, after a question when something in it is not saved.
     pub(crate) fn close_file(&mut self, tab: TabId, file: FileName, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
@@ -366,7 +388,7 @@ impl Shell {
             self.ask_plain(modal, window, cx);
             return;
         }
-        self.store.update(cx, |store, cx| store.change_layout(|layout| layout.close(tab), cx));
+        self.end_page(&workspace, tab, cx);
         self.focus_tab(window, cx);
     }
 
@@ -410,12 +432,7 @@ impl Shell {
     }
 
     fn close_tab_of(&mut self, workspace: &WorkspaceId, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            if let Some(layout) = store.ui.layouts.get_mut(workspace) {
-                layout.close(tab);
-                store.save(cx);
-            }
-        });
+        self.end_page(workspace, tab, cx);
         self.dismiss(window, cx);
     }
 

@@ -145,7 +145,7 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 
 .start { row-gap: 32px; padding-bottom: calc(var(--space) - 60px); scroll-margin-top: 40px; }
 .get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin: 0 0 20px; font-size: 15px; color: var(--dim); }
-.step { margin: 0 0 8px; font-size: 15px; color: var(--dim); } .code + .step { margin-top: 20px; }
+.step { margin: 0 0 8px; font-size: 15px; color: var(--dim); }
 .code { display: flex; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .code pre { flex: 1; min-width: 0; margin: 0; padding: 22px 24px; overflow-x: auto; font: 14px/1.75 var(--mono); }
 .code code { font: inherit; }
@@ -192,7 +192,7 @@ footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
 /* For fingers */
 @media (pointer: coarse) {
   .button.small, .pick button { height: 44px; } .top nav :is(a, button) { padding-block: 12px; } .top nav .theme { width: 44px; height: 44px; }
-  .actions a:not(.button), .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
+  .actions a:not(.button), .start .text a, .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
 }
 @media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .logo img { width: 118px; height: auto; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }

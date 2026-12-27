@@ -6,8 +6,9 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use gpui::{App, Entity, MouseButton, Window};
 use kw_app::api::{
@@ -22,7 +23,7 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal, Reading};
-use kw_gui::shell::{OpenPalette, RemoveWorktree, SaveAll, ToggleSaveAlone};
+use kw_gui::shell::{OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected};
@@ -141,6 +142,15 @@ impl Disk {
                 let (copy, text) = (path.with_file_name("copy.rs"), self.files[path].clone());
                 self.files.insert(copy.clone(), text);
                 FileAnswer::Copied(FileName(copy))
+            }
+            FileAsk::Bring { from, .. } if from.ends_with("bad.png") => {
+                return Err(Failure::new(FailureKind::Unavailable, "no space left on the disk"));
+            }
+            FileAsk::StopBringing => FileAnswer::Done,
+            FileAsk::Bring { from, into } => {
+                let name = into.join(from.file_name().unwrap());
+                self.put(name.to_str().unwrap(), "brought");
+                FileAnswer::Brought { name: FileName(name), left_out: usize::from(from.ends_with("links")) }
             }
             FileAsk::Move { from, to } => {
                 let there = |path: PathBuf| kw_core::files::moved(&path, from, to).unwrap_or(path);
@@ -762,6 +772,188 @@ fn given_part_of_a_name_with_a_line_when_opening_by_name_then_the_cursor_is_ther
     // Then
     let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
     assert_eq!((cursor.line, cursor.character), (3, 7));
+}
+
+#[test]
+fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_it_was() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    peek(&mut desk, "crates/web/src/login.rs", Some(Goal { line: 4, part: Some((7, 7)) }));
+    desk.press("cmd-w", "ctrl-shift-w");
+    open_many(&mut desk, &disk, 20);
+    let before = desk.tabs();
+
+    // When
+    desk.does(ReopenTab);
+    let after = desk.tabs();
+    let view = open(&mut desk, "crates/web/src/login.rs");
+
+    // Then
+    let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
+    assert_eq!((cursor.line, cursor.character), (3, 7));
+    let own = "file crates/web/src/login.rs".to_owned();
+    assert_eq!((before.contains(&own), after.contains(&own)), (false, true));
+}
+
+/// The first row below the title of the file list, and a place below all rows.
+const FIRST_ROW: (f32, f32) = (1000.0, 82.0);
+const NO_ROW: (f32, f32) = (1000.0, 600.0);
+/// The button beside what is said about the copying.
+const STOP: (f32, f32) = (1157.0, 680.0);
+
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
+}
+
+fn brought(desk: &Desk) -> Vec<(String, String)> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let bring = |request: &Request| match request {
+        Request::Files { ask: FileAsk::Bring { from, into }, .. } => {
+            Some((from.display().to_string(), into.display().to_string()))
+        }
+        _ => None,
+    };
+    requests.iter().filter_map(bring).collect()
+}
+
+#[test]
+fn given_files_from_elsewhere_when_dropping_them_on_a_folder_then_they_are_copied_there_and_the_first_is_shown() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+
+    // When
+    desk.drops(&[Path::new("/tmp/a.png"), Path::new("/tmp/b.png")], FIRST_ROW, "drop-on-folder");
+    wait_for_row(&mut desk, "a.png");
+
+    // Then
+    let expected = [("/tmp/a.png", "crates"), ("/tmp/b.png", "crates")];
+    assert_eq!(brought(&desk), expected.map(|(from, into)| (from.to_owned(), into.to_owned())));
+    assert_eq!(on_disk(&disk, "crates/b.png").as_deref(), Some("brought"));
+    let shown =
+        desk.shell().read_with(&desk.cx, |shell, cx| shell.explorer().read(cx).selected().map(Path::to_path_buf));
+    assert_eq!((shown, trouble(&desk)), (Some("crates/a.png".into()), None));
+}
+
+#[test]
+fn given_file_that_cannot_be_copied_when_dropping_it_with_others_below_all_rows_then_they_are_and_it_is_named() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+
+    // When
+    desk.drops(&[Path::new("/tmp/bad.png"), Path::new("/tmp/links")], NO_ROW, "drop-on-ground");
+    wait_for_row(&mut desk, "links");
+    desk.settle();
+
+    // Then
+    assert_eq!(on_disk(&disk, "links").as_deref(), Some("brought"));
+    let expected =
+        "bad.png was not copied: no space left on the disk\nCopied, but one link or other special file was left out";
+    assert_eq!(trouble(&desk).as_deref(), Some(expected));
+}
+
+/// Copying takes until it is stopped.
+fn endless_copies(desk: &Desk, disk: &Shared) {
+    let (own, (stop, stopped)) = (disk.clone(), mpsc::channel::<()>());
+    let stopped = Mutex::new(stopped);
+    desk.answers(move |request| match request {
+        Request::Files { ask: FileAsk::Bring { .. }, .. } => {
+            stopped.lock().unwrap().recv().unwrap();
+            Some(Err(Failure::new(FailureKind::Unavailable, "it was stopped")))
+        }
+        Request::Files { ask: FileAsk::StopBringing, .. } => {
+            stop.send(()).unwrap();
+            Some(Ok(Reply::Files(FileAnswer::Done)))
+        }
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        _ => None,
+    });
+}
+
+/// The first time nothing was copied yet, as when the copy is still on its way.
+fn deaf_to_the_first_stop(desk: &Desk, disk: &Shared) {
+    let (own, (stop, stopped)) = (disk.clone(), mpsc::channel::<()>());
+    let (stopped, asked) = (Mutex::new(stopped), AtomicUsize::new(0));
+    desk.answers(move |request| match request {
+        Request::Files { ask: FileAsk::Bring { .. }, .. } => {
+            stopped.lock().unwrap().recv().unwrap();
+            Some(Err(Failure::new(FailureKind::Unavailable, "it was stopped")))
+        }
+        Request::Files { ask: FileAsk::StopBringing, .. } => {
+            if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.send(()).unwrap();
+            }
+            Some(Ok(Reply::Files(FileAnswer::Done)))
+        }
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        _ => None,
+    });
+}
+
+#[test]
+fn given_files_that_are_copied_when_stopping_then_no_other_is_copied_and_nothing_is_wrong() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    endless_copies(&desk, &disk);
+    desk.drops(&[Path::new("/tmp/a.png"), Path::new("/tmp/b.png")], NO_ROW, "drop-on-ground");
+    desk.asked("the copy", |request| matches!(request, Request::Files { ask: FileAsk::Bring { .. }, .. }));
+    shot(&mut desk.cx, desk.window.into(), "copying");
+
+    // When
+    desk.click(MouseButton::Left, STOP.0, STOP.1);
+    desk.asked("the end", |request| matches!(request, Request::Files { ask: FileAsk::StopBringing, .. }));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the copying to end", |cx| {
+        shell.read_with(cx, |shell, cx| !shell.explorer().read(cx).is_bringing())
+    });
+    desk.settle();
+
+    // Then
+    assert_eq!(brought(&desk), [("/tmp/a.png".to_owned(), String::new())]);
+    assert_eq!(trouble(&desk), None);
+}
+
+#[test]
+fn given_copy_that_begins_after_it_was_to_stop_when_waiting_then_the_daemon_is_told_again() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    deaf_to_the_first_stop(&desk, &disk);
+    desk.drops(&[Path::new("/tmp/a.png")], NO_ROW, "drop-on-ground");
+    desk.asked("the copy", |request| matches!(request, Request::Files { ask: FileAsk::Bring { .. }, .. }));
+
+    // When
+    desk.click(MouseButton::Left, STOP.0, STOP.1);
+    desk.asked("the end", |request| matches!(request, Request::Files { ask: FileAsk::StopBringing, .. }));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the copying to end", |cx| {
+        cx.advance_clock(Duration::from_millis(500));
+        shell.read_with(cx, |shell, cx| !shell.explorer().read(cx).is_bringing())
+    });
+
+    // Then
+    assert_eq!(trouble(&desk), None);
+}
+
+#[test]
+fn given_closed_folder_when_staying_above_it_with_a_file_then_it_opens() {
+    // Given
+    let (mut desk, _) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    let before = rows(&desk);
+
+    // When
+    desk.hovers(&[Path::new("/tmp/a.png")], FIRST_ROW);
+    desk.pass(300);
+    let early = rows(&desk);
+    desk.pass(300);
+    wait_for_row(&mut desk, "login.rs");
+
+    // Then
+    assert_eq!(early, before);
+    assert!(brought(&desk).is_empty());
 }
 
 #[test]

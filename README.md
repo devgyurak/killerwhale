@@ -42,13 +42,13 @@ killerwhale is a development environment for working with several coding agents 
 - **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
 - **You can go back.** When an agent reports its turns, the files are kept before and after them, and going back can be undone. [Its limits](docs/design/conflicts.md#going-back).
 - **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
-- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent when you ask. It can also do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
+- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent when you ask. The window asks whether it should also do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
 
 You have to agree to a check for each project, because it runs the code of the repository.
 
 ## When you're back
 
-- **See who needs you.** Orange at an agent means that it waits for you. An agent you start deep in a monorepo is found, too, and shown under the right worktree.
+- **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
 - **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
 - **Know what to merge first.** killerwhale tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
@@ -62,19 +62,58 @@ You have to agree to a check for each project, because it runs the code of the r
 | System | At least | Packages |
 | --- | --- | --- |
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
-| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
+| Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple.
-- **Linux**: unpack the archive over `~/.local`. The window needs Vulkan and two libraries, on Debian and Ubuntu:
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
 
   ```bash
-  sudo apt-get install libxkbcommon-x11-0 libfontconfig1 mesa-vulkan-drivers
-  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local
+  brew install --cask devgyurak/tap/killerwhale
   ```
 
-  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too.
+- **Linux**: let the package manager of your system install it. It gets new versions together with everything else.
 
-You also need git and at least one coding agent.
+  Debian and Ubuntu:
+
+  ```bash
+  sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources https://killerwhale.devgyurak.com/apt/killerwhale.sources
+  sudo apt update && sudo apt install killerwhale
+  ```
+
+  Fedora:
+
+  ```bash
+  sudo curl -fsSLo /etc/yum.repos.d/killerwhale.repo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
+  sudo dnf install killerwhale
+  ```
+
+  openSUSE:
+
+  ```bash
+  sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
+  sudo zypper install killerwhale
+  ```
+
+  Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
+
+  On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The command expects one archive in the folder; with several, write the name of the one you want. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
+
+  ```bash
+  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
+  ```
+
+  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
+
+  On Arch Linux, install what it needs first, with the Vulkan driver of your graphics card. For the menu, also add `~/.local/bin` to your `PATH` where your desktop reads it, for example in `~/.bash_profile`:
+
+  ```bash
+  sudo pacman -S --needed git fontconfig libxkbcommon-x11 vulkan-icd-loader
+  ```
+
+  We have no package in the AUR yet. One that is there is not from us.
+
+  Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
+
+You also need git 2.34 or later (2.38 to see conflicts before the merge) and at least one coding agent.
 
 ### Build it yourself
 
@@ -96,11 +135,11 @@ python3 scripts/package.py    # prints where the package is
 ```
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
-- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
+- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. It needs Vulkan, `libxkbcommon-x11`, and `fontconfig`.
 
 ### First start
 
-The window asks which agent you use most, how terminals should look, and for your first project. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most and whether it may add its hooks to the settings of your agents, how terminals should look, and for your first project. If that is a Git repository, it then asks whether tests should run by themselves. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 
@@ -127,7 +166,7 @@ Agents at work there can be told, too: Claude Code, Codex, Gemini, OpenCode, and
 
 ### Agents and their subagents
 
-See who works, who is done, and who waits for you. The Agents tab draws who started whom, down to the subagents.
+See who works, who is done, and who waits for you, on macOS also in the menu bar while the window is closed. The Agents tab draws who started whom, down to the subagents.
 
 An agent can also coordinate others: it splits a goal into tasks and gives each one to a worker in a worktree of its own.
 
@@ -195,7 +234,7 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 ### An editor with language servers
 
-Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview, with its source one key away.
+Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview with its contents, search, and Mermaid diagrams, and its source is one key away.
 
 </td>
 <td width="55%">
@@ -227,12 +266,13 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!--
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. Everything else in these files stays. You can also decide that yourself:
+So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
 
 ```bash
 kw hooks status           # where hooks are
 kw hooks remove codex     # takes exactly those entries out, and they stay out
 kw hooks install codex    # puts them back
+kw hooks off              # adds none by itself, and takes out those it has added
 ```
 
 With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
@@ -243,7 +283,7 @@ Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `~/.local/bin`.
+`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
 
 ```bash
 kw project add .                          # the repository that contains this folder
@@ -271,6 +311,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | New worktree | <kbd>⌘ N</kbd> | <kbd>Ctrl Shift N</kbd> |
 | Start an agent | <kbd>⌘ ⌥ T</kbd> | <kbd>Ctrl Alt T</kbd> |
 | New terminal | <kbd>⌘ T</kbd> | <kbd>Ctrl Shift T</kbd> |
+| Open the closed tab again | <kbd>⌘ ⇧ T</kbd> | <kbd>Ctrl Alt Shift T</kbd> |
 | Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
@@ -281,8 +322,9 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for three things:
+By itself, killerwhale uses the network for four things:
 
+- the list of its own releases on GitHub, about once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for

@@ -14,6 +14,11 @@ impl Engine {
         self.awake.set(care.awake);
         self.radar.set(care.watches);
         self.comebacks.set(care.goes_on);
+        // Whoever has turned it off knows about it.
+        if !care.adds_hooks {
+            // It is tried again with the next change, and until then none are added.
+            let _ = self.hook_word.tell();
+        }
     }
 
     /// Looks whether the user has edited the file.
