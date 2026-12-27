@@ -52,7 +52,15 @@ This is the only push such a branch ever gets, and it brings no commit that is n
 
 ## When a job fails
 
-"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, or when a job says that the number of an artifact is missing, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
+"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, or when a job says that the number of an artifact is missing, run all jobs again if nothing was published yet.
+
+When `site` says that, the release is out, and running all jobs again would stop at it. Then put the site online from a checkout of the tag, with a login of wrangler:
+
+```bash
+cd site && npm ci --ignore-scripts && npm run build && git rev-parse HEAD > dist/commit.txt && npx --no-install wrangler deploy
+```
+
+The job `site` of an older release does nothing once there is a newer one.
 
 ## Secrets
 
