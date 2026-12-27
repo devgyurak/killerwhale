@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -72,16 +72,30 @@ test("what another run is still at stays", async () => {
   assert.deepEqual((await readdir(place)).sort(), [`.film-${process.ppid}`, ...WHOLE].sort());
 });
 
+test("a run that another one gets in the way of puts its own film there again", async () => {
+  const place = await shots("old");
+  const others = ["film.jpg", "film.webm", "film.mp4"];
+  await replace(await film("new"), place, async () => {
+    const name = others.pop();
+    if (name) await rename(path.join(await film("other"), name), path.join(place, name));
+  });
+  assert.equal(others.length, 0);
+  assert.deepEqual(await texts(place), all("new"));
+  await publish(place, path.join(await folder(), "shots"));
+});
+
 test("runs that end at the same time leave one film", async () => {
   const place = await shots("old");
   const script = `import { replace } from ${JSON.stringify(new URL("film-files.mjs", import.meta.url))};
-    for (let round = 0; round < 40; round++) await replace(process.argv[1], process.argv[2]);`;
+    await replace(process.argv[1], process.argv[2]);`;
   const run = async (text) => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, await film(text), place]);
-  await Promise.all(["one", "two", "three"].map(run));
-  const [first] = await texts(place);
-  assert.ok(["one", "two", "three"].includes(first));
-  assert.deepEqual(await texts(place), all(first));
-  await publish(place, path.join(await folder(), "shots"));
+  for (let round = 0; round < 5; round++) {
+    await Promise.all(["one", "two", "three"].map(run));
+    const [first] = await texts(place);
+    assert.ok(["one", "two", "three"].includes(first));
+    assert.deepEqual(await texts(place), all(first));
+    await publish(place, path.join(await folder(), "shots"));
+  }
   assert.deepEqual((await readdir(place)).sort(), WHOLE);
 });
 

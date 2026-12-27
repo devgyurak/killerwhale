@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, cp, link, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 export const FILM = ["film.mp4", "film.webm", "film.webp", "film.jpg"];
@@ -34,8 +35,11 @@ function isRunning(id) {
   }
 }
 
-/** Takes the files of a film from `made` into `shots`. */
-export async function replace(made, shots) {
+/** A second name for a file, or a copy where the disk knows no second names. */
+const again = (from, to) => link(from, to).catch(() => copyFile(from, to));
+
+/** Takes the files of a film from `made` into `shots`. `beforeLook` is for tests. */
+export async function replace(made, shots, beforeLook = async () => {}) {
   for (const name of await readdir(shots)) {
     // Of a run that was killed.
     const id = /^\.film-(\d+)$/.exec(name)?.[1];
@@ -53,10 +57,13 @@ export async function replace(made, shots) {
       for (const name of [...FILM, LIST]) {
         // It is still there when the file in place is this one already.
         await rm(next, { force: true });
-        await link(path.join(copies, name), next);
+        await again(path.join(copies, name), next);
         await rename(next, path.join(shots, name));
       }
+      await beforeLook();
       if (await fits(shots, shots)) return;
+      // Not all at the same time again.
+      await pause(Math.random() * 5 * (tries + 1));
     }
     throw new Error(`Other runs keep putting their film into ${shots}. Run it again when they are done.`);
   } finally {
