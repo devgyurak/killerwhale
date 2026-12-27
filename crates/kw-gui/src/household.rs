@@ -99,10 +99,6 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
         std::future::ready(())
     })
     .detach();
-    cx.on_system_notification_response(|response, cx| {
-        let errand = news::errand(&response.tag, &cx.global::<Household>().store.read(cx).state);
-        run_errand(errand, cx);
-    });
     cx.set_global(Household { house, store, window: Window::Closed, is_known: false, glance: None });
     open(Errand::Show, last, cx);
     draw_sign(cx);
@@ -155,6 +151,14 @@ fn draw_sign(cx: &mut App) {
     if is_alone {
         leave(cx);
     }
+}
+
+/// The user has clicked on a notification.
+pub fn answer_notification(tag: &str, cx: &mut App) {
+    // One of the application before can be clicked on before there is a window. That opens anyway.
+    let Some(household) = cx.try_global::<Household>() else { return };
+    let errand = news::errand(tag, &household.store.read(cx).state);
+    run_errand(errand, cx);
 }
 
 /// Does what the user has clicked on outside of the window, which is opened again for it.

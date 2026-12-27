@@ -27,20 +27,11 @@ pub enum Notice {
 
 type Teller = dyn Fn(Notice, &mut App);
 
-/// Hands a notice to the system. Tests put something else here.
+/// Hands a notice to the system. Tests put something else here, and without one nobody is told.
 #[derive(Clone)]
 pub struct Herald(pub Rc<Teller>);
 
 impl Global for Herald {}
-
-impl Default for Herald {
-    fn default() -> Self {
-        Self(Rc::new(|notice, cx| match notice {
-            Notice::Show(notification) => cx.show_system_notification(notification),
-            Notice::TakeBack(tag) => cx.dismiss_system_notification(&tag).detach(),
-        }))
-    }
-}
 
 /// Something that waits for the user, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +91,9 @@ fn waiting(state: &State) -> Waiting {
 }
 
 fn announce(notice: Notice, cx: &mut App) {
-    let herald = cx.try_global::<Herald>().cloned().unwrap_or_default();
-    (herald.0)(notice, cx);
+    if let Some(herald) = cx.try_global::<Herald>().cloned() {
+        (herald.0)(notice, cx);
+    }
 }
 
 /// They come from the store and not from the window, because agents go on while the window is closed.

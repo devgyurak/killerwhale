@@ -17,7 +17,7 @@ use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::ui::Ui;
 use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
-use kw_gui::household::{House, Sign, move_in, run_errand, store};
+use kw_gui::household::{House, Sign, answer_notification, move_in, run_errand, store};
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::{NewTerminal, Shell, ShowKeys};
 use kw_gui::shortcuts;
@@ -194,6 +194,33 @@ fn given_closed_window_when_choosing_an_agent_then_the_window_comes_back_with_it
     let daemon = home.daemon.clone();
     wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
     assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_closed_window_when_clicking_on_a_notification_then_the_window_comes_back_with_its_agent() {
+    // Given
+    let mut home = home(true, busy());
+    home.close();
+
+    // When
+    home.cx.update(|cx| answer_notification("ag_3", cx));
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+    assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_no_window_yet_when_clicking_on_an_old_notification_then_nothing_happens() {
+    // Given
+    let mut cx = application();
+
+    // When
+    cx.update(|cx| answer_notification("ag_3", cx));
+
+    // Then
+    assert_eq!(cx.update(|cx| cx.windows().len()), 0);
 }
 
 #[test]

@@ -1,0 +1,314 @@
+//! Hands notifications to the system, which plays its sound for them. gpui can show some, too, but only without a sound.
+
+#![cfg_attr(target_os = "macos", allow(unsafe_code, reason = "UserNotifications of macOS"))]
+
+use std::rc::Rc;
+
+use gpui::App;
+
+use crate::household;
+use crate::news::Herald;
+
+/// More clicks than anybody makes before the first is answered.
+const CLICKS: usize = 16;
+
+/// Tells the system from now on, and follows clicks on what it shows. macOS tells only one listener about clicks, and
+/// `gpui_component::init` sets that of gpui, so this has to come after it.
+pub(crate) fn install(cx: &mut App) {
+    let (clicked, clicks) = async_channel::bounded::<String>(CLICKS);
+    let Some(poster) = system::Poster::new(clicked) else { return };
+    cx.set_global(Herald(Rc::new(move |notice, _| poster.post(notice))));
+    // Ends with the poster, which has the other end.
+    cx.spawn(async move |cx| {
+        while let Ok(tag) = clicks.recv().await {
+            cx.update(|cx| household::answer_notification(&tag, cx));
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+    use block2::{DynBlock, RcBlock};
+    use gpui::SystemNotification;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{Bool, ProtocolObject};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
+        UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
+        UNUserNotificationCenterDelegate,
+    };
+
+    use crate::news::Notice;
+
+    /// Only a service that does not answer lets so many wait.
+    const WAITING: usize = 256;
+
+    define_class!(
+        // SAFETY: `NSObject` has no requirements for subclasses, and `Listener` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[ivars = async_channel::Sender<String>]
+        struct Listener;
+
+        // SAFETY: `NSObject` has all that this protocol wants.
+        unsafe impl NSObjectProtocol for Listener {}
+
+        // SAFETY: both methods have the arguments that the protocol gives them.
+        unsafe impl UNUserNotificationCenterDelegate for Listener {
+            /// Only for clicks: ours have no buttons, and nobody asked to hear when one is put away.
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn clicked(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                done: &DynBlock<dyn Fn()>,
+            ) {
+                let tag = response.notification().request().identifier().to_string();
+                // It has room for several clicks, and after the end of the application nobody follows one.
+                let _ = self.ivars().try_send(tag);
+                done.call(());
+            }
+
+            /// macOS asks while the application is in front, which it also is after its window was closed.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                show: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                show.call((in_front(),));
+            }
+        }
+    );
+
+    /// The same as when another application is in front.
+    fn in_front() -> UNNotificationPresentationOptions {
+        UNNotificationPresentationOptions::Banner
+            | UNNotificationPresentationOptions::List
+            | UNNotificationPresentationOptions::Sound
+    }
+
+    impl Listener {
+        fn new(clicked: async_channel::Sender<String>) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(clicked);
+            // SAFETY: `init` of `NSObject` takes nothing and returns the object.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    pub(super) struct Poster {
+        notices: SyncSender<Notice>,
+        /// The center does not keep it.
+        _listener: Retained<Listener>,
+    }
+
+    impl Poster {
+        /// None where macOS has no notifications for us.
+        pub(super) fn new(clicked: async_channel::Sender<String>) -> Option<Self> {
+            // The framework ends a process that is not in an application.
+            NSBundle::mainBundle().bundleIdentifier()?;
+            let listener = Listener::new(clicked);
+            autoreleasepool(|_| {
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .setDelegate(Some(ProtocolObject::from_ref(&*listener)));
+            });
+            let (notices, pending) = sync_channel(WAITING);
+            // One thread for all, so that nothing is taken back before it is shown. It ends with the poster.
+            let worker = std::thread::Builder::new().name("notifications".into()).spawn(move || work(&pending));
+            if let Err(error) = worker {
+                log::error!("cannot start the thread for notifications: {error}");
+                return None;
+            }
+            Some(Self { notices, _listener: listener })
+        }
+
+        /// Does not wait for the system, which can take long.
+        pub(super) fn post(&self, notice: Notice) {
+            if let Err(error) = self.notices.try_send(notice) {
+                log::warn!("a notification is left out: {error}");
+            }
+        }
+    }
+
+    fn work(pending: &Receiver<Notice>) {
+        let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
+        let mut has_asked = false;
+        for notice in pending {
+            autoreleasepool(|_| match notice {
+                Notice::Show(notification) => {
+                    if !std::mem::replace(&mut has_asked, true) {
+                        ask(&center);
+                    }
+                    show(&center, &notification);
+                }
+                Notice::TakeBack(tag) => {
+                    let tags = NSArray::from_retained_slice(&[NSString::from_str(&tag)]);
+                    center.removePendingNotificationRequestsWithIdentifiers(&tags);
+                    center.removeDeliveredNotificationsWithIdentifiers(&tags);
+                }
+            });
+        }
+    }
+
+    /// macOS asks the user only the first time.
+    fn ask(center: &UNUserNotificationCenter) {
+        let answered = RcBlock::new(|_: Bool, error: *mut NSError| warn("may not show notifications", error));
+        let wish = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        center.requestAuthorizationWithOptions_completionHandler(wish, &answered);
+    }
+
+    fn show(center: &UNUserNotificationCenter, notification: &SystemNotification) {
+        // Without a trigger it is shown at once. One with the same tag is replaced.
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&notification.tag),
+            &content(notification),
+            None,
+        );
+        let shown = RcBlock::new(|error: *mut NSError| warn("cannot show a notification", error));
+        center.addNotificationRequest_withCompletionHandler(&request, Some(&shown));
+    }
+
+    fn content(notification: &SystemNotification) -> Retained<UNMutableNotificationContent> {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(&notification.title));
+        content.setBody(&NSString::from_str(&notification.body));
+        // macOS is silent without this, whatever the user has switched on.
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        content
+    }
+
+    fn warn(what: &str, error: *mut NSError) {
+        // SAFETY: the framework hands over null or an error that lives as long as this call.
+        if let Some(error) = unsafe { error.as_ref() } {
+            log::warn!("{what}: {}", error.localizedDescription());
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn given_news_when_making_a_notification_for_macos_then_it_has_the_sound_of_the_system() {
+            // Given
+            let (title, body) = ("Claude Code is done".into(), "web / main".into());
+            let news = SystemNotification { tag: "ag_1".into(), title, body, actions: Vec::new() };
+
+            // When
+            let content = content(&news);
+
+            // Then
+            assert_eq!(content.sound(), Some(UNNotificationSound::defaultSound()));
+            assert_eq!(content.title().to_string(), "Claude Code is done");
+            assert_eq!(content.body().to_string(), "web / main");
+        }
+
+        #[test]
+        fn given_application_in_front_when_macos_asks_how_to_show_a_notification_then_it_also_sounds() {
+            // Given
+            let sound = UNNotificationPresentationOptions::Sound;
+
+            // When
+            let options = in_front();
+
+            // Then
+            assert!(options.contains(sound), "{options:?}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod system {
+    use gpui::SystemNotification;
+    use notify_rust::Notification;
+
+    use crate::news::Notice;
+
+    /// A click on the notification itself.
+    const CLICK: &str = "default";
+
+    pub(super) struct Poster {
+        clicked: async_channel::Sender<String>,
+    }
+
+    impl Poster {
+        #[expect(clippy::unnecessary_wraps, reason = "macOS has no notifications for some")]
+        pub(super) fn new(clicked: async_channel::Sender<String>) -> Option<Self> {
+            Some(Self { clicked })
+        }
+
+        pub(super) fn post(&self, notice: Notice) {
+            // Only whoever waits for a click could take one back. Those that are over go away by themselves.
+            let Notice::Show(news) = notice else { return };
+            let (clicked, notification) = (self.clicked.clone(), notification(&news));
+            // Waits until the notification is gone.
+            let waiter = std::thread::Builder::new().name("notification".into()).spawn(move || {
+                match notification.show() {
+                    Ok(shown) => shown.wait_for_action(|action| {
+                        if action == CLICK {
+                            // It has room for several clicks, and after the end of the application nobody follows one.
+                            let _ = clicked.try_send(news.tag.to_string());
+                        }
+                    }),
+                    Err(error) => log::warn!("cannot show a notification: {error}"),
+                }
+            });
+            if let Err(error) = waiter {
+                log::warn!("cannot start the thread for a notification: {error}");
+            }
+        }
+    }
+
+    fn notification(news: &SystemNotification) -> Notification {
+        Notification::new()
+            .appname("killerwhale")
+            .summary(&news.title)
+            .body(&news.body)
+            .action(CLICK, CLICK)
+            // From the names that all sound themes share. Many desktops are silent without one.
+            .sound_name("message-new-instant")
+            .finalize()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use notify_rust::Hint;
+
+        use super::*;
+
+        #[test]
+        fn given_news_when_making_a_notification_for_linux_then_it_names_a_sound() {
+            // Given
+            let (title, body) = ("Claude Code is done".into(), "web / main".into());
+            let news = SystemNotification { tag: "ag_1".into(), title, body, actions: Vec::new() };
+
+            // When
+            let notification = notification(&news);
+
+            // Then
+            assert!(notification.hints.contains(&Hint::SoundName("message-new-instant".to_owned())));
+            assert_eq!(notification.summary, "Claude Code is done");
+            assert_eq!(notification.body, "web / main");
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod system {
+    use crate::news::Notice;
+
+    pub(super) struct Poster;
+
+    impl Poster {
+        pub(super) fn new(_clicked: async_channel::Sender<String>) -> Option<Self> {
+            None
+        }
+
+        pub(super) fn post(&self, _notice: Notice) {}
+    }
+}

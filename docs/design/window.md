@@ -167,6 +167,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Notifications
 
 - Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
+- They come with the sound of the system, also when the application is in front without its window. macOS plays its own; on Linux we name one, and the desktop decides whether it plays it. <!-- sync: crates/kw-gui/src/notifier.rs::install -->
+- There is no choice of sounds. Whoever wants none turns it off for killerwhale in the settings of the system.
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
 
