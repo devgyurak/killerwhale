@@ -13,7 +13,7 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
-const [REWIND, WAITING] = [[1044, 828], [560, 600]];
+const [REWIND, WAITING] = [[1038, 782], [560, 600]];
 // The place is kept before the picture is there.
 const room = ([width, height]: number[]) => `width: min(100%, ${Math.round((420 * width) / height)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);

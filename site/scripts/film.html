@@ -32,13 +32,14 @@
 
       // Seconds, and what the window shows from then on.
       const SHOWN = [
-        [0, "start"], [0.7, "ask"], ...steps("ask", 8, 0.95, 0.14), [2.5, "given-1"], [3.2, "given-2"], [3.9, "given-3"],
+        [0, "start"], [0.6, "ask1"], ...steps("ask1", 8, 0.75, 0.1), [1.75, "given-1"], [2.15, "ask2"], ...steps("ask2", 6, 2.25, 0.08),
+        [2.9, "given-2"], [3.25, "ask3"], ...steps("ask3", 5, 3.35, 0.08), [3.9, "given-3"], [4.3, "given"],
         [15, "back"], [18.4, "asks"], [19.5, "answered-0"], [19.8, "answered-1"], [20.1, "answered-2"],
         [20.7, "classes"], [22.8, "lines"], [23.3, "note"], ...steps("note", 9, 23.45, 0.12), [24.8, "noted"], [25.5, "order"],
       ];
       // Where to look: a place in the window, which is 1180 × 720, and how close.
       const LOOKS = [
-        [0, 590, 360, 1], [0.6, 520, 230, 1.45], [2.4, 400, 210, 1.5], [4.4, 590, 360, 1],
+        [0, 590, 360, 1], [0.5, 480, 270, 1.25], [4.2, 590, 360, 1],
         [17.1, 330, 190, 1.7], [18.9, 520, 200, 1.6], [20.6, 590, 300, 1.25], [22.7, 640, 260, 1.4], [25.4, 590, 220, 1.25], [26.9, 590, 360, 1],
       ];
       // The words below, from and until when.
@@ -157,8 +158,8 @@
 
       // What goes on without a window: the terminals, cut out of the pictures of the window.
       const TERMINALS = [
-        { name: "claude", title: "Fix the login redirect", from: 7.4, gap: 0.72 },
-        { name: "codex", title: "Port the checkout", from: 7.7, gap: 0.8 },
+        { name: "claude", title: "Fix the login redirect", from: 7.4, gap: 0.91 },
+        { name: "codex", title: "Port the checkout", from: 7.7, gap: 0.87 },
         { name: "notes", title: "Sort the notes", from: 7.5, gap: 0.95 },
       ];
       // Rows of the sidebar, cut out in the same way: x, y, width, height.
@@ -177,7 +178,12 @@
           const waits = name === "codex" && step === 7;
           context.fillStyle = waits ? SIGNAL : TEXT;
           if (waits) context.fillRect(x, y + 27, 13, 13);
-          else { context.beginPath(); context.arc(x + 7, y + 34, 5.5, 0, 7); context.fill(); }
+          else {
+            // The marks of the window: a dot for what is done, with a ring around a smaller one for what is at work.
+            const isDone = step === 7;
+            context.beginPath(); context.arc(x + 7, y + 34, isDone ? 5.5 : 3, 0, 7); context.fill();
+            if (!isDone) { context.strokeStyle = TEXT; context.lineWidth = 2; context.beginPath(); context.arc(x + 7, y + 34, 6.5, 0, 7); context.stroke(); }
+          }
           context.fillStyle = TEXT;
           context.font = `600 24px ${FONT}`;
           context.fillText(title, x + 26, y + 42);

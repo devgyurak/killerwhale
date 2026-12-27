@@ -40,9 +40,9 @@ killerwhale is a development environment for working with several coding agents 
 ## While you're away
 
 - **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
-- **You can go back.** The files are kept before and after the turns of an agent, and going back can be undone. [Its limits](docs/design/conflicts.md#going-back).
+- **You can go back.** When an agent reports its turns, the files are kept before and after them, and going back can be undone. [Its limits](docs/design/conflicts.md#going-back).
 - **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
-- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent. It can do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
+- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent when you ask. It can also do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
 
 You have to agree to a check for each project, because it runs the code of the repository.
 
@@ -161,7 +161,7 @@ The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
 
 ### The order to merge
 
-The view "Merges" puts first what is ready and in the way of the fewest others. It is a proposal: nothing is merged for you.
+The view "Merges" tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last. It is a proposal: nothing is merged for you.
 
 Each worktree also shows whether its tests have passed with exactly these files.
 

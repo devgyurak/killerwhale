@@ -23,6 +23,7 @@ use kw_gui::shell::{ReviewChanges, SelectWorkspace, ShowTurns};
 use kw_gui::theme::{self, Palette};
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected};
+use support::wait_for;
 
 const FILE: &str = "packages/web/login.ts";
 const BEFORE: &str = "import { Session } from \"./session\";\n\nexport class Login {\n  constructor(private session: Session) {}\n\n  redirect(wanted?: string): string {\n    return wanted ?? \"/\";\n  }\n}\n";
@@ -33,12 +34,12 @@ const NOTE: &str = "Also refuse //other.example";
 
 const CLAUDE: &[&str] = &[
     "\x1b[2J\x1b[H\x1b[1m> Fix the login redirect\x1b[0m\r\n",
-    "\r\n\x1b[32m●\x1b[0m I will look at the redirect first.\r\n",
     "\r\n\x1b[32m●\x1b[0m \x1b[1mRead\x1b[0m(packages/web/login.ts)\r\n",
     "  \x1b[90m└ 9 lines\x1b[0m\r\n",
     "\r\n\x1b[32m●\x1b[0m \x1b[1mUpdate\x1b[0m(packages/web/login.ts)\r\n",
-    "  \x1b[90m└ 9 lines added, 1 removed\x1b[0m\r\n",
+    "  \x1b[90m└ 8 lines added, 1 removed\x1b[0m\r\n",
     "\r\n\x1b[32m●\x1b[0m \x1b[1mWrite\x1b[0m(packages/web/same-site.ts)\r\n",
+    "\r\n\x1b[32m●\x1b[0m \x1b[1mBash\x1b[0m(rm packages/web/any-site.ts)\r\n",
     "\r\n\x1b[32m●\x1b[0m Fixed. All tests pass.\r\n",
 ];
 const CODEX: &[&str] = &[
@@ -70,6 +71,9 @@ const NOTES: &[&str] = &[
 /// What the projects look like when so many agents were started and this has happened.
 fn world(agents: usize, activities: [Value; 3], has_conflict: bool, has_failed: bool) -> Value {
     let mut value = busy();
+    // Each agent has a terminal of its own, and there are no others.
+    let started = ["se_1", "se_3", "se_4"].map(Value::from);
+    value["sessions"].as_array_mut().unwrap().retain(|session| started[..agents].contains(&session["id"]));
     let all = value["agents"].as_array_mut().unwrap();
     all.truncate(agents);
     for (agent, activity) in all.iter_mut().zip(activities) {
@@ -96,6 +100,18 @@ fn world(agents: usize, activities: [Value; 3], has_conflict: bool, has_failed: 
 
 fn working() -> Value {
     json!("working")
+}
+
+/// Only a worktree at rest whose check has passed is ready, so that the first place in the order is true.
+fn ready() -> Value {
+    let done = || json!({"done": "completed"});
+    let mut value = world(3, [done(), done(), done()], true, true);
+    let mut passed = value["checks"][0].clone();
+    passed["workspace"] = json!("ws_3");
+    passed["evidence"]["workspace"] = json!("ws_3");
+    passed["evidence"]["ending"] = json!("passed");
+    value["checks"].as_array_mut().unwrap().push(passed);
+    value
 }
 
 fn class(name: &str, kind: ClassKind, change: Change, members: &[(&str, &str, Change)]) -> ClassChange {
@@ -163,7 +179,7 @@ fn order() -> MergeOrder {
         "base": "refs/remotes/origin/main", "blind": [],
         "steps": [
             {"workspace": "ws_3", "missing": [], "files": 2, "conflict": null, "with": []},
-            {"workspace": "ws_2", "missing": ["commit", "check"], "files": 2, "conflict": {"files": [FILE], "count": 1},
+            {"workspace": "ws_2", "missing": ["commit", "check"], "files": 3, "conflict": {"files": [FILE], "count": 1},
              "with": [{"workspace": "ws_3", "conflict": {"files": [FILE], "count": 1}}]},
         ],
     }))
@@ -178,6 +194,12 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
     let text = |text: &str| Content::Text(text.to_owned());
     Some(Ok(match request {
         Request::InstalledAgents => Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Gemini]),
+        Request::StartAgent(new) => {
+            let there = new.workspace.as_ref().map(|workspace| json!(workspace.as_str()));
+            let sessions = world(3, [working(), working(), working()], false, false)["sessions"].take();
+            let own = sessions.as_array().unwrap().iter().find(|session| Some(&session["workspace"]) == there.as_ref());
+            Reply::Session(serde_json::from_value(own.unwrap().clone()).unwrap())
+        }
         Request::OrderMerges { .. } => Reply::MergeOrder(order()),
         Request::ShowTurns { workspace } => {
             let turn = |number: u32, moment: &str, files: u32, minutes: u64| {
@@ -185,26 +207,30 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
                        "agent": "claude", "files": files, "saved": {"head": "h", "tree": "t"}})
             };
             let turns =
-                [turn(1, "before", 1, 38), turn(2, "after", 2, 31), turn(3, "before", 1, 12), turn(4, "after", 4, 4)];
+                [turn(1, "before", 1, 38), turn(2, "after", 2, 31), turn(3, "before", 1, 12), turn(4, "after", 3, 4)];
             Reply::Turns(
                 serde_json::from_value(json!({"workspace": workspace, "next": 5, "checkpoints": turns})).unwrap(),
             )
         }
         Request::PreviewRewind { .. } => {
             let name = |path: &str| kw_core::path::FileName(path.into());
-            let gone = vec![name("packages/web/any-host.ts")];
-            let files = [&gone[..], &[name(FILE), name("packages/web/login.test.ts"), name("packages/web/session.ts")]];
+            let gone = vec![name("packages/web/same-site.ts")];
+            let files = [&gone[..], &[name("packages/web/any-site.ts"), name(FILE)]];
             Reply::Rewound { undo: None, files: files.concat(), gone: Some(gone), staying: vec![] }
         }
         Request::Look { look, workspace } => match look {
             Look::Changes => {
-                let files = json!([file(FILE, "modified", 9, 1), file("packages/web/same-site.ts", "untracked", 5, 0)]);
+                let files = json!([
+                    file(FILE, "modified", 8, 1),
+                    file("packages/web/same-site.ts", "untracked", 5, 0),
+                    file("packages/web/any-site.ts", "deleted", 0, 5),
+                ]);
                 let (branch, head) = (Some("fix-login".to_owned()), Some("a".repeat(40)));
                 let files = serde_json::from_value(files).unwrap();
                 Reply::WorkingTree(Box::new(WorkingTree { head, branch, files, ..WorkingTree::default() }))
             }
             Look::Since { .. } => {
-                let (added, removed) = if workspace.as_str() == "ws_3" { (1, 0) } else { (9, 1) };
+                let (added, removed) = if workspace.as_str() == "ws_3" { (1, 0) } else { (8, 1) };
                 let files = serde_json::from_value(json!([file(FILE, "modified", added, removed)])).unwrap();
                 let since = kw_core::source_control::Comparison::Since("a".repeat(40));
                 Reply::ChangeSet(Box::new(kw_core::source_control::ChangeSet::new(since, files)))
@@ -214,6 +240,12 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
                 after: text(
                     "export class SameSite implements Rule {\n  allows(url: string): boolean {\n    return url.startsWith(\"/\");\n  }\n}\n",
                 ),
+            })),
+            Look::Versions { path, .. } if path.ends_with("any-site.ts") => Reply::Versions(Box::new(Versions {
+                before: text(
+                    "export class AnySite implements Rule {\n  allows(): boolean {\n    return true;\n  }\n}\n",
+                ),
+                after: Content::Missing,
             })),
             Look::Versions { .. } => {
                 let after = if workspace.as_str() == "ws_3" { OTHERS } else { AFTER };
@@ -233,8 +265,11 @@ struct Film {
 
 impl Film {
     fn open(value: Value, folder: PathBuf, is_dark: bool) -> Self {
+        let has_terminal = value["sessions"].as_array().is_some_and(|all| !all.is_empty());
         let mut desk = desk_with(selected("ws_2"), value, answer);
-        desk.opened("se_1");
+        if has_terminal {
+            desk.opened("se_1");
+        }
         let palette = if is_dark { Palette::dark() } else { Palette::light() };
         desk.cx.update_window(desk.window.into(), |_, window, cx| theme::paint(palette, window, cx)).unwrap();
         desk.settle();
@@ -284,22 +319,38 @@ impl Film {
 /// The user gives out the work.
 fn leaves(folder: PathBuf) {
     let all = || [working(), working(), working()];
-    let mut film = Film::open(world(0, all(), false, false), folder, true);
-    film.print("se_1", "\x1b[2J\x1b[H~/shop-fix-login \x1b[32mfix-login\x1b[0m\r\n$ ");
+    // They have only just begun.
+    let begun = |agents| {
+        let mut value = world(agents, all(), false, false);
+        for agent in value["agents"].as_array_mut().unwrap() {
+            agent["status"]["since"] = json!(kw_gui::store::now());
+        }
+        value
+    };
+    let mut film = Film::open(begun(0), folder, true);
     film.take("start");
-    film.desk.press("cmd-alt-t", "ctrl-alt-t");
-    film.desk.is_asked();
-    film.desk.settle();
-    film.take("ask");
-    film.types(TASK, "ask");
-    film.desk.press("enter", "enter");
-    film.desk.settle();
-    for count in 1..=3 {
-        film.desk.learns(world(count, all(), false, false));
+    let given = [("se_1", TASK, CLAUDE), ("se_3", "Port the checkout", CODEX), ("se_4", "Sort the notes", NOTES)];
+    for (number, (session, task, lines)) in (1..).zip(given) {
+        film.desk.does(SelectWorkspace(number));
+        film.desk.press("cmd-alt-t", "ctrl-alt-t");
+        film.desk.is_asked();
         film.desk.settle();
-        film.print("se_1", &CLAUDE[..count].concat());
-        film.take(&format!("given-{count}"));
+        if session == "se_3" {
+            film.desk.press("tab", "tab");
+        }
+        film.take(&format!("ask{number}"));
+        film.types(task, &format!("ask{number}"));
+        film.desk.press("enter", "enter");
+        film.desk.learns(begun(number));
+        film.desk.opened(session);
+        film.print(session, lines[0]);
+        film.take(&format!("given-{number}"));
     }
+    film.desk.does(SelectWorkspace(1));
+    // A terminal that is shown again gets its text anew.
+    film.desk.is_live("se_1");
+    film.print("se_1", CLAUDE[0]);
+    film.take("given");
 }
 
 /// What goes on without a window. Each terminal is looked at for its picture.
@@ -353,14 +404,7 @@ fn returns(folder: PathBuf) {
     film.desk.press("enter", "enter");
     film.desk.settle();
     film.take("noted");
-    // Only a worktree at rest whose check has passed is ready, so that the first place in the order is true.
-    let mut ready = world(3, [done(), done(), done()], true, true);
-    let mut passed = ready["checks"][0].clone();
-    passed["workspace"] = json!("ws_3");
-    passed["evidence"]["workspace"] = json!("ws_3");
-    passed["evidence"]["ending"] = json!("passed");
-    ready["checks"].as_array_mut().unwrap().push(passed);
-    film.desk.learns(ready);
+    film.desk.learns(ready());
     film.desk.press("cmd-shift-m", "ctrl-shift-m");
     film.desk.settle();
     film.take("order");
@@ -369,13 +413,27 @@ fn returns(folder: PathBuf) {
 /// Pictures for the README and the site that no test draws, in one of both colors.
 fn stills(folder: PathBuf, is_dark: bool) {
     let end = if is_dark { "-dark" } else { "" };
-    let states = [working(), json!({"needs_you": "permission"}), json!({"done": "completed"})];
-    let mut film = Film::open(world(3, states, true, false), folder, is_dark);
+    let waits = || {
+        let states = [working(), json!({"needs_you": "permission"}), json!({"done": "completed"})];
+        world(3, states, true, false)
+    };
+    let mut film = Film::open(waits(), folder, is_dark);
     film.print("se_1", &CLAUDE[..5].concat());
     film.take(&format!("waiting{end}"));
+    film.desk.learns(ready());
     film.desk.press("cmd-shift-m", "ctrl-shift-m");
     film.desk.settle();
+    film.take(&format!("merges{end}"));
+    film.desk.learns(waits());
+    film.desk.settle();
     film.desk.click(gpui::MouseButton::Left, 416.0, 318.0);
+    // The ground of an added line, and that below all lines.
+    let (window, line, below) = (film.desk.window.into(), (1400, 462), (1400, 1240));
+    wait_for(&mut film.desk.cx, "both sides", |cx| {
+        let picture = cx.capture_screenshot(window).unwrap();
+        picture.get_pixel(line.0, line.1) != picture.get_pixel(below.0, below.1)
+    });
+    film.desk.pass(1000);
     film.take(&format!("conflict{end}"));
 }
 
