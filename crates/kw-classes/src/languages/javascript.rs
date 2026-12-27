@@ -4,6 +4,7 @@
 //! it, so the statements are read twice: first what is declared, then what is given to it.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use kw_core::classes::{Amount, ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
@@ -450,19 +451,39 @@ fn bound(reader: &Reader<'_>, pattern: Node<'_>, names: &mut HashSet<String>) {
     }
 }
 
+/// Where a name counts that is declared in a constructor.
+fn reach(declared: Node<'_>, constructor: Node<'_>) -> Range<usize> {
+    let mut at = declared.parent();
+    // `var` counts everywhere.
+    if at.is_some_and(|parent| parent.kind() == "variable_declaration") {
+        return constructor.byte_range();
+    }
+    while let Some(node) = at.filter(|node| *node != constructor) {
+        if matches!(node.kind(), "statement_block" | "switch_body" | "for_statement" | "for_in_statement") {
+            return node.byte_range();
+        }
+        at = node.parent();
+    }
+    constructor.byte_range()
+}
+
 /// What a constructor gives to `this`.
 fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
-    // A class of the file with one of these names is another one.
-    let mut locals = HashSet::new();
+    // A class of the file with one of these names is another one, as far as the name reaches.
+    let mut locals = Vec::new();
     for name in ["parameters", "parameter"].iter().filter_map(|name| constructor.child_by_field_name(name)) {
-        bound(reader, name, &mut locals);
+        let mut names = HashSet::new();
+        bound(reader, name, &mut names);
+        locals.push((constructor.byte_range(), names));
     }
     let (mut open, mut found) = (Vec::from_iter(constructor.child_by_field_name("body")), Vec::new());
     while let Some(node) = open.pop() {
         if let ("variable_declarator" | "function_declaration" | "class_declaration", Some(name)) =
             (node.kind(), node.child_by_field_name("name"))
         {
-            bound(reader, name, &mut locals);
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            locals.push((reach(node, constructor), names));
         }
         match node.kind() {
             "assignment_expression" => found.push(node),
@@ -486,7 +507,10 @@ fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
             }
             let seen = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
             let mut field = valued(reader, node, name.clone(), Some(value));
-            field.mentions.retain(|made| !locals.contains(&made.path[0]));
+            let is_local = |name: &String| {
+                locals.iter().any(|(reach, names)| reach.contains(&node.start_byte()) && names.contains(name))
+            };
+            field.mentions.retain(|made| !is_local(&made.path[0]));
             attribute(reader, own, field, seen);
         }
     }

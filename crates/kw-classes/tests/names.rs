@@ -1094,6 +1094,107 @@ fn given_other_name_for_a_type_in_two_targets_of_swift_when_only_one_is_imported
     assert_eq!(relations(&map), ["Cart Holds Real"]);
 }
 
+const PASSES_ON_TWO: (&str, &str) = ("index.js", "export * from './widgets.js';\nexport * from './legacy';");
+const GIVES_A_DEFAULT: (&str, &str) = ("widgets.js", "export { default as Base } from './base.js';");
+
+#[rstest]
+#[case::other_one_is_kept(
+    ("legacy.js", "class Base {}\nexport class Old extends Base {}"),
+    &["cart/Cart Extends base/Base", "legacy/Old Extends legacy/Base"]
+)]
+#[case::nobody_knows_about_the_other_one(
+    ("legacy.cjs", "class Base {}\nexports.Old = class Old extends Base {};"),
+    &["legacy/Old Extends legacy/Base"]
+)]
+#[case::other_one_is_exported_too(("legacy.js", "export class Base {}"), &[])]
+fn given_default_class_that_is_passed_on_with_a_name_when_another_module_has_one_of_that_name_then_it_is_not_taken_for_kept(
+    #[case] legacy: (&str, &str),
+    #[case] expected: &[&str],
+) {
+    // Given
+    let base = ("base.js", "export default class Base {}");
+    let cart = ("cart.js", "import { Base } from './index.js';\nclass Cart extends Base {}");
+
+    // When
+    let map = map(&[base, GIVES_A_DEFAULT, PASSES_ON_TWO, legacy, cart]);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+const TARGETS: (&str, &str) = (
+    "Package.swift",
+    "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\"), .target(name: \"Pay\"), .target(name: \"App\")])",
+);
+
+#[rstest]
+#[case::type_in_a_type_of_the_same_name(
+    "public class Shop { public class Item {} }",
+    "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
+    &["Cart Holds Shop/Item@Sources/Core/a.swift"]
+)]
+#[case::other_name_beside_a_class_that_is_not_imported(
+    "public class Real {}\npublic typealias Coin = Real",
+    "import Core\nclass Cart { var coin: Coin }",
+    &["Cart Holds Real"]
+)]
+#[case::only_the_type_that_is_imported(
+    "public struct Marker {}\npublic struct Item {}",
+    "import struct Core.Marker\nclass Cart { var marker: Core.Marker; var item: Core.Item }",
+    &["Cart Holds Marker"]
+)]
+fn given_targets_of_swift_when_one_names_a_type_of_another_then_only_what_it_sees_there_is_meant(
+    #[case] core: &str,
+    #[case] app: &str,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let pay = ("Sources/Pay/a.swift", "public class Coin {}");
+
+    // When
+    let map = map(&[TARGETS, pay, ("Sources/Core/a.swift", core), ("Sources/App/a.swift", app)]);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+#[test]
+fn given_prototype_that_another_file_sets_when_it_is_another_one_from_outside_then_the_class_has_changed() {
+    // Given
+    let order = ("order.js", "export class Order {}");
+    let text = |above: &str| {
+        format!(
+            "import {{ Order }} from './order';\nimport {{ Old, New }} from 'elsewhere';\nObject.setPrototypeOf(Order.prototype, {above}.prototype);"
+        )
+    };
+    let [before, after] = [text("Old"), text("New")].map(|text| map(&[order, ("setup.js", &text)]));
+
+    // When
+    let changes = compare(&before, &after);
+
+    // Then
+    let changed: Vec<_> = changes.classes.iter().map(|class| (class.class.id.as_str(), class.change)).collect();
+    assert_eq!(changed, [("order/Order", Change::Changed)]);
+}
+
+#[rstest]
+#[case::in_a_block("if (flag) { const Line = other; } this.line = new Line();", &["cart/Cart Holds cart/Line"])]
+#[case::everywhere("if (flag) { var Line = other; } this.line = new Line();", &[])]
+#[case::in_the_same_block("if (flag) { const Line = other; this.line = new Line(); }", &[])]
+fn given_name_in_a_constructor_when_a_field_is_made_then_it_counts_only_where_it_reaches(
+    #[case] body: &str,
+    #[case] expected: &[&str],
+) {
+    // Given
+    let text = format!("class Line {{}}\nclass Cart {{ constructor(flag, other) {{ {body} }} }}");
+
+    // When
+    let map = map(&[("cart.js", &text)]);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
 #[test]
 fn given_static_field_when_the_constructor_makes_one_of_the_same_name_then_they_are_two() {
     // Given

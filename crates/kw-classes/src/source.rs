@@ -47,6 +47,13 @@ pub(crate) struct Import {
     pub block: usize,
 }
 
+impl Import {
+    /// Does it bring what has this name in the module, or only another one?
+    pub fn brings(&self, name: &str) -> bool {
+        self.only.as_deref().is_none_or(|only| only == name)
+    }
+}
+
 /// Another name for types.
 #[derive(Debug, Clone)]
 pub(crate) struct Alias {
