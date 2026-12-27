@@ -21,6 +21,7 @@ use crate::editor::{EditorSignal, FileView, Goal, Sources, title};
 use crate::explorer::{Explorer, ExplorerSignal};
 use crate::files::{Files, Watched};
 use crate::finder::Finder;
+use crate::household;
 use crate::link::off_thread;
 use crate::shell::Shell;
 use crate::store::Connection;
@@ -343,7 +344,16 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
-    /// May the window go? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
+    /// May only the window go? The application that stays has what was typed, and gives it to the next window.
+    pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if household::stays(cx) {
+            self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
+            return true;
+        }
+        self.may_leave(window, cx)
+    }
+
+    /// May the application end? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
     /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {

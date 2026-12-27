@@ -16,7 +16,7 @@ use crate::link::Shared;
 use crate::motion;
 use crate::news;
 use crate::shell::Shell;
-use crate::store::Store;
+use crate::store::{Connection, Store};
 use crate::theme::Palette;
 
 /// What a window needs, and the icon.
@@ -43,6 +43,8 @@ struct Household {
     house: House,
     store: Entity<Store>,
     window: Window,
+    /// The daemon has told once what the user has chosen. An icon before that could be one they do not want.
+    is_known: bool,
     /// What the icon shows. None while there is none.
     glance: Option<Glance>,
 }
@@ -85,16 +87,23 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
             return;
         }
         household.window = Window::Closed;
-        if !has_sign(cx) {
+        if !stays(cx) {
             quit(cx);
         }
+    })
+    .detach();
+    let kept = store.clone();
+    // The window that would do it may be closed.
+    cx.on_app_quit(move |cx| {
+        kept.update(cx, |store, _| store.save_now());
+        std::future::ready(())
     })
     .detach();
     cx.on_system_notification_response(|response, cx| {
         let errand = news::errand(&response.tag, &cx.global::<Household>().store.read(cx).state);
         run_errand(errand, cx);
     });
-    cx.set_global(Household { house, store, window: Window::Closed, glance: None });
+    cx.set_global(Household { house, store, window: Window::Closed, is_known: false, glance: None });
     open(Errand::Show, last, cx);
     draw_sign(cx);
 }
@@ -104,35 +113,66 @@ fn quit(cx: &mut App) {
     quit(cx);
 }
 
-/// Is there an icon to come back with?
-fn has_sign(cx: &App) -> bool {
-    let household = cx.global::<Household>();
-    household.house.has_menu_bar && household.store.read(cx).settings.window.menu_bar
+/// The window is closed. Whatever would be lost is asked about in a new one.
+fn leave(cx: &mut App) {
+    let store = cx.global::<Household>().store.clone();
+    if store.update(cx, |store, _| store.would_lose()) {
+        let last = store.read(cx).ui.bounds;
+        open(Errand::Quit, last, cx);
+    } else {
+        quit(cx);
+    }
+}
+
+/// Does the application go on without its window? Only with an icon to come back with.
+pub(crate) fn stays(cx: &App) -> bool {
+    let Some(household) = cx.try_global::<Household>() else { return false };
+    household.house.has_menu_bar && household.is_known && household.store.read(cx).settings.window.menu_bar
+}
+
+/// What every window shows.
+pub fn store(cx: &App) -> Option<Entity<Store>> {
+    cx.try_global::<Household>().map(|household| household.store.clone())
 }
 
 fn draw_sign(cx: &mut App) {
+    if cx.global::<Household>().store.read(cx).connection == Connection::Live {
+        cx.global_mut::<Household>().is_known = true;
+    }
     let household = cx.global::<Household>();
-    let glance = has_sign(cx).then(|| Glance::of(household.store.read(cx)));
+    let glance = stays(cx).then(|| Glance::of(household.store.read(cx)));
     if glance == household.glance {
         return;
     }
+    // Nobody could see or end an application that has neither.
+    let is_alone = glance.is_none() && matches!(household.window, Window::Closed);
     cx.global_mut::<Household>().glance.clone_from(&glance);
     if let Some(sign) = cx.try_global::<Sign>().cloned() {
         (sign.0)(glance.as_ref(), cx);
+    }
+    if is_alone {
+        leave(cx);
     }
 }
 
 /// Does what the user has clicked on outside of the window, which is opened again for it.
 pub fn run_errand(errand: Errand, cx: &mut App) {
-    // Somebody was faster than the first window.
-    let Some(household) = cx.try_global::<Household>() else { return };
+    let Some(household) = cx.try_global::<Household>() else {
+        // Somebody was faster than the first window.
+        if errand == Errand::Quit {
+            cx.quit();
+        }
+        return;
+    };
     let is_shown = household.house.is_shown;
     match &household.window {
-        Window::Closed if errand == Errand::Quit => quit(cx),
+        Window::Closed if errand == Errand::Quit => leave(cx),
         Window::Closed => {
             let last = household.store.read(cx).ui.bounds;
             open(errand, last, cx);
         }
+        // It comes anyway, and still goes to what was chosen before.
+        Window::Opening(_) if errand == Errand::Show => {}
         // The newest click counts.
         Window::Opening(_) => cx.global_mut::<Household>().window = Window::Opening(errand),
         Window::Open(window, shell) => {

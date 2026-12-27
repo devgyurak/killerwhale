@@ -173,15 +173,17 @@ impl Shell {
     /// Comes to the front, and to what the user has clicked on somewhere else.
     pub(crate) fn run_errand(&mut self, errand: &Errand, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
+        if *errand == Errand::Quit {
+            return self.leave(window, cx);
+        }
         // What it is about is still in the sidebar when the dialog is gone.
         if self.modal.is_some() {
             return;
         }
         match errand {
-            Errand::Show => {}
+            Errand::Show | Errand::Quit => {}
             Errand::Agent(id) => self.show_agent(id, window, cx),
             Errand::Decision(id) => self.ask_decision(id, window, cx),
-            Errand::Quit => self.leave(window, cx),
         }
     }
 }

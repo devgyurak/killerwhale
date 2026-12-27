@@ -343,7 +343,7 @@ impl Shell {
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             // A shell that is gone has nothing to lose.
-            shell.update(cx, |shell, cx| shell.may_leave(window, cx)).unwrap_or(true)
+            shell.update(cx, |shell, cx| shell.may_close(window, cx)).unwrap_or(true)
         });
         let outcomes = cx.new(|cx| Outcomes::new(store.clone(), cx));
         let merges = cx.new(|cx| Merges::new(store.clone(), cx));
@@ -453,7 +453,8 @@ impl Shell {
             stamps: (None, HashMap::new()),
             revealed: None,
             reviews: Vec::new(),
-            text_size: 100,
+            // Whatever the last window has set counts for all, so a new one sets its own in any case.
+            text_size: 0,
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,

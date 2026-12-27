@@ -408,7 +408,7 @@ impl Store {
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(wait).await;
             let mut on_its_way: Option<mpsc::Receiver<()>> = None;
-            // An error means that the window is gone, which has stored it itself.
+            // An error means that the application ends, which has stored it itself.
             while let Ok(true) = store.update(cx, |store, _| {
                 let is_waiting =
                     on_its_way.as_ref().is_some_and(|sent| sent.try_recv() == Err(mpsc::TryRecvError::Empty));
@@ -433,6 +433,12 @@ impl Store {
     /// Stores what has not been stored yet, before the application ends.
     pub fn save_now(&mut self) {
         self.save_within(LAST_SAVE);
+    }
+
+    /// Would something the user has typed be gone with the application?
+    pub(crate) fn would_lose(&mut self) -> bool {
+        let has_drafts = self.ui.files.values().any(|files| !files.drafts.is_empty());
+        (has_drafts || self.has_unkept_remarks()) && !(self.connection == Connection::Live && self.has_kept_all())
     }
 
     /// Does the daemon have everything? Waits for it a little, before the user is asked whether the window may go.
@@ -485,6 +491,10 @@ impl Store {
                 store.sent_settings = None;
                 match reply {
                     Ok(Reply::Settings(view)) => {
+                        if view.settings.with_changes(&from, &to) != view.settings {
+                            let why = "the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals";
+                            cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
+                        }
                         store.settled = store.settled.with_changes(&from, &to);
                         store.settle(*view);
                         store.send_settings(cx);

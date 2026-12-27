@@ -44,6 +44,8 @@ pub(crate) struct Keys {
     table: Vec<Keyed>,
     now: Effective,
     chosen: BTreeMap<String, Vec<String>>,
+    /// They count for the whole application, so those of the last window may still be there.
+    are_bound: bool,
     pub(crate) problems: Vec<String>,
 }
 
@@ -57,7 +59,7 @@ impl Keys {
     fn of(chosen: BTreeMap<String, Vec<String>>) -> Self {
         let table = table(cfg!(target_os = "macos"));
         let (now, problems) = effective(&table, &chosen, KEYBOARD);
-        Self { table, now, chosen, problems }
+        Self { table, now, chosen, are_bound: false, problems }
     }
 
     fn of_command(&self, id: &str) -> &[Shortcut] {
@@ -222,12 +224,13 @@ impl Shell {
     /// Binds the keys again when the user has chosen others, here or in the file.
     pub(crate) fn follow_keys(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        if store.settings.keys == self.keys.chosen {
+        if self.keys.are_bound && store.settings.keys == self.keys.chosen {
             return;
         }
         let switches = commands::Switches::of(store);
         self.keys = Keys::of(store.settings.keys.clone());
         bind(&self.keys.now, cx);
+        self.keys.are_bound = true;
         // macOS shows the keys in the menus, as they were when these were made.
         cx.set_menus(menus(switches));
     }

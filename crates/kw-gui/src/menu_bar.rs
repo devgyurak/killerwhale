@@ -2,7 +2,8 @@
 
 #![allow(unsafe_code, reason = "AppKit")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::App;
@@ -24,8 +25,8 @@ const LOGO: &[u8] = include_bytes!("../../../assets/logo/png/menu-bar-36.png");
 const SIDE: f64 = 18.0;
 
 struct Choices {
-    /// By the tag of an item.
-    errands: RefCell<Vec<Errand>>,
+    /// By the tag of an item. Those of the menu before are still there, because a click can come after it was drawn anew.
+    errands: RefCell<BTreeMap<isize, Errand>>,
     chosen: async_channel::Sender<Errand>,
 }
 
@@ -39,8 +40,7 @@ define_class!(
     impl Chooser {
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
-            let at = usize::try_from(item.tag()).ok();
-            let Some(errand) = at.and_then(|at| self.ivars().errands.borrow().get(at).cloned()) else { return };
+            let Some(errand) = self.ivars().errands.borrow().get(&item.tag()).cloned() else { return };
             // AppKit is in the middle of closing the menu. What the user wants is done after that. It has room for several
             // clicks, and more than that nobody makes before the first is answered.
             let _ = self.ivars().chosen.try_send(errand);
@@ -60,6 +60,8 @@ struct Icon {
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     chooser: Retained<Chooser>,
+    /// The first tag of the menu as it is now.
+    first: Cell<isize>,
     thread: MainThreadMarker,
 }
 
@@ -83,7 +85,7 @@ impl Icon {
             button.setImage(Some(&logo));
             button.setImagePosition(NSCellImagePosition::ImageLeft);
         }
-        Self { item, menu, chooser: Chooser::new(chosen, thread), thread }
+        Self { item, menu, chooser: Chooser::new(chosen, thread), first: Cell::new(1), thread }
     }
 
     fn show(&self, glance: &Glance) {
@@ -109,7 +111,14 @@ impl Icon {
             button.setToolTip(Some(&NSString::from_str(&glance.summary())));
         }
         self.menu.removeAllItems();
-        let mut errands = Vec::new();
+        let mut errands = self.chooser.ivars().errands.borrow_mut();
+        let first = self.first.replace(errands.last_key_value().map_or(1, |(tag, _)| tag + 1));
+        errands.retain(|tag, _| *tag >= first);
+        let mut choice = |text: &str, errand: Errand| {
+            let tag = errands.last_key_value().map_or(1, |(tag, _)| tag + 1);
+            self.add(text, Some(tag));
+            errands.insert(tag, errand);
+        };
         let titles = glance.trouble.iter().cloned().chain(glance.parts.is_empty().then(|| glance.summary()));
         for title in titles.take(1) {
             self.add(&title, None);
@@ -117,27 +126,24 @@ impl Icon {
         for part in &glance.parts {
             self.add(&part.title, None);
             for (text, errand) in &part.rows {
-                self.add(text, Some(errands.len()));
-                errands.push(errand.clone());
+                choice(text, errand.clone());
             }
         }
         self.menu.addItem(&NSMenuItem::separatorItem(self.thread));
         for (text, errand) in [("Open killerwhale", Errand::Show), ("Quit killerwhale", Errand::Quit)] {
-            self.add(text, Some(errands.len()));
-            errands.push(errand);
+            choice(text, errand);
         }
-        self.chooser.ivars().errands.replace(errands);
     }
 
     /// Without a place among the errands it is only there to be read.
-    fn add(&self, text: &str, errand: Option<usize>) {
+    fn add(&self, text: &str, errand: Option<isize>) {
         let (text, no_key) = (NSString::from_str(text), NSString::new());
         let action = errand.is_some().then(|| sel!(choose:));
         // SAFETY: `choose:` is a method of `Chooser`, which is the target below, and takes the item.
         let item =
             unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(self.thread.alloc(), &text, action, &no_key) };
         item.setEnabled(errand.is_some());
-        if let Some(tag) = errand.and_then(|at| isize::try_from(at).ok()) {
+        if let Some(tag) = errand {
             item.setTag(tag);
             // SAFETY: the item does not keep its target alive. `Icon` does, and has the menu for itself.
             unsafe { item.setTarget(Some(&self.chooser)) };
