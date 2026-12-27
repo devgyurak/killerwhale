@@ -80,6 +80,7 @@ impl Shell {
                         cx,
                     );
                 });
+                shell.keep_style(cx);
             }));
             (name, review)
         });

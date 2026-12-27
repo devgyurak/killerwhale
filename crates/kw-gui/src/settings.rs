@@ -179,7 +179,7 @@ impl Row {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Line(line) => line.id,
             Self::Keys(command) => command.id,
@@ -385,7 +385,8 @@ impl Shell {
 
     /// A click in a row chooses it, so that Enter is not for another one afterwards.
     pub(crate) fn pick_setting(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_form().is_some_and(|form| form.recording.is_some()) {
+        // Within its row, what is clicked ends it. Drawn without it, that would be somewhere else when the button comes up.
+        if self.settings_form().and_then(|form| form.recording.as_ref()).is_some_and(|own| !row.is_of(own.id)) {
             self.end_recording(None, window, cx);
         }
         let at = self.setting_rows(cx).iter().position(|one| one.id() == row.id());
@@ -464,6 +465,8 @@ impl Shell {
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
+            // One that is off already may stand for a question that was not asked yet, which this would answer.
+            Control::Switch(is_on, _) if is_on(settings) == (step > 0) => {}
             Control::Switch(_, set) => self.set(|settings| set(settings, step > 0), cx),
             Control::Choice(names, now, set) => {
                 let next = now(settings).map_or(0, |now| beside(now, step, names.len()));
@@ -557,8 +560,8 @@ impl Shell {
                 Control::Choice(..) | Control::FirstAgent => "Enter, \u{2190} \u{2192}: another choice",
                 Control::TextSize => "\u{2190} \u{2192}: smaller or larger, Enter: the usual size",
                 Control::Letters => "\u{2190} \u{2192}: smaller or larger, Enter: as in Ghostty",
-                Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color",
-                Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes",
+                Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color, or \"as in Ghostty\"",
+                Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"",
             },
             None => "\u{2191} \u{2193}: a setting, or type what you look for",
         };

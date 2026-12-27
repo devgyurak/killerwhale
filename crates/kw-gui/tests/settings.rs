@@ -15,7 +15,7 @@ use kw_core::awake::AwakeMode;
 use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, TerminalLook};
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{ShowKeys, ShowSettings};
+use kw_gui::shell::{ReviewChanges, ShowKeys, ShowSettings};
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, chosen, desk, desk_of, selected};
@@ -256,6 +256,86 @@ fn given_file_that_cannot_be_read_when_changing_something_then_the_line_is_told_
     shot(&mut desk.cx, desk.window.into(), "settings-broken");
     assert_eq!(settings(&desk), Settings::default());
     assert!(!desk.daemon.asked(|request| matches!(request, Request::ChangeSettings { .. })));
+    let told = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert!(told.is_some_and(|told| told.ends_with("line 2: invalid table header")));
+}
+
+#[test]
+fn given_file_that_cannot_be_read_when_changing_how_changes_look_then_it_is_not_written_later() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    desk.settle();
+    let shell = desk.shell();
+    let review = shell.update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.is_split = true, cx));
+    desk.settle();
+
+    // When
+    desk.learns(chosen(Settings::default(), busy()));
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.shows_whitespace = true, cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(written(&desk), "[changes]|show_whitespace = true");
+}
+
+#[rstest]
+#[case::theme_that_is_not_here("terminal.theme", &["down", "left", "right"])]
+#[case::color_to_the_left("terminal.background", &["down", "left"])]
+#[case::question_that_was_not_asked("go_on_after_limit", &["down", "left"])]
+fn given_look_of_ones_own_when_an_arrow_leads_nowhere_then_nothing_changes(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(settings(&desk), before);
+}
+
+#[rstest]
+#[case::theme("terminal.theme", "[terminal]|background = \"#123456\"")]
+#[case::background("terminal.background", "[terminal]|theme = \"Mine\"")]
+fn given_look_of_ones_own_when_typing_as_in_ghostty_then_it_is_gone(#[case] search: &str, #[case] expected: &str) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write(search);
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write("As in Ghostty");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+
+    // When
+    keys(&mut desk, &["enter", "backspace", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = []");
 }
 
 #[test]

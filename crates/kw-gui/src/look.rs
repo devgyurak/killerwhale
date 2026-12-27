@@ -59,10 +59,22 @@ impl LookForm {
     }
 }
 
-/// The next of several in this direction. Before the first one is none of them, which is as in Ghostty.
-fn beside(at: Option<usize>, step: isize, count: usize) -> Option<usize> {
-    let place = at.map_or(0, |at| at + 1).saturating_add_signed(step).min(count);
-    place.checked_sub(1)
+/// Typed into a field, it takes away what was chosen.
+const PLAIN: &str = "as in ghostty";
+
+fn is_plain(typed: &str) -> bool {
+    typed.trim().eq_ignore_ascii_case(PLAIN)
+}
+
+/// The next of several in this direction. Before the first one is none of them, which is as in Ghostty. An own one that is
+/// not among them is only left forward, because nobody could go back to it.
+fn beside<T: PartialEq + Clone>(now: Option<&T>, step: isize, all: &[T]) -> Option<T> {
+    let at = now.and_then(|now| all.iter().position(|one| one == now));
+    if now.is_some() && at.is_none() && (step < 0 || all.is_empty()) {
+        return now.cloned();
+    }
+    let place = at.map_or(0, |at| at + 1).saturating_add_signed(step).min(all.len());
+    all.get(place.checked_sub(1)?).cloned()
 }
 
 impl Shell {
@@ -227,7 +239,8 @@ impl Shell {
                 .children(is_chosen.then(|| icon(CHECK, dp(16.0), ink)))
         });
         let typed = form.color.input.read(cx).value();
-        let is_wrong = !typed.trim().is_empty() && Color::read(&typed).is_none();
+        let is_begun = PLAIN.starts_with(&typed.trim().to_lowercase());
+        let is_wrong = !is_begun && Color::read(&typed).is_none();
         let remark = is_wrong.then(|| {
             div().text_size(theme::SMALL).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
         });
@@ -258,13 +271,22 @@ impl Shell {
         let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return true };
         if form.input(true).focus_handle(cx).is_focused(window) {
             let first = form.found(cx).next().cloned();
-            let is_empty = form.theme.input.read(cx).value().trim().is_empty();
+            let typed = form.theme.input.read(cx).value();
+            if is_plain(&typed) {
+                self.wear_theme(None, cx);
+                return true;
+            }
+            let is_empty = typed.trim().is_empty();
             if first.is_some() {
                 self.wear_theme(first.clone(), cx);
             }
             return first.is_some() || is_empty;
         }
         let typed = form.color.input.read(cx).value();
+        if is_plain(&typed) {
+            self.change_look(|look| look.background = None, cx);
+            return true;
+        }
         // It counts since it was typed. Nothing typed changes nothing: there is a button for the usual ground.
         typed.trim().is_empty() || Color::read(&typed).is_some()
     }
@@ -286,10 +308,8 @@ impl Shell {
     }
 
     pub(crate) fn step_ground(&mut self, step: isize, cx: &mut Context<Self>) {
-        let now = self.look.background.map(|[red, green, blue]| Color(red, green, blue));
-        let at = now.and_then(|now| GROUNDS.iter().position(|(_, color)| *color == now));
-        let next = beside(at, step, GROUNDS.len()).and_then(|nth| GROUNDS.get(nth));
-        let next = next.map(|(_, Color(red, green, blue))| [*red, *green, *blue]);
+        let all = GROUNDS.map(|(_, Color(red, green, blue))| [red, green, blue]);
+        let next = beside(self.look.background.as_ref(), step, &all);
         self.change_look(|look| look.background = next, cx);
     }
 
@@ -297,8 +317,7 @@ impl Shell {
         let form = self.modal.as_ref().and_then(Modal::look_form);
         // Until they are read nothing can be next.
         let Some(all) = form.and_then(|form| form.themes.as_ref()) else { return };
-        let at = self.look.theme.as_ref().and_then(|now| all.iter().position(|name| name == now));
-        let next = beside(at, step, all.len()).and_then(|nth| all.get(nth)).cloned();
+        let next = beside(self.look.theme.as_ref(), step, all);
         self.wear_theme(next, cx);
     }
 
