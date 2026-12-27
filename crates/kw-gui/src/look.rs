@@ -352,7 +352,7 @@ impl Shell {
     }
 
     fn steps(name: &'static str, now: String, cx: &Context<Self>) -> Div {
-        let name = div().flex_1().child(heading(name, now, Palette::get(cx)));
+        let name = div().flex_1().min_w_0().child(heading(name, now, Palette::get(cx)));
         div().flex().items_center().gap(dp(6.0)).child(name)
     }
 
@@ -411,5 +411,5 @@ impl Shell {
 /// What can be chosen, and what is chosen now.
 fn heading(name: &'static str, now: String, palette: Palette) -> Div {
     let now = div().text_size(theme::SMALL).text_color(palette.dim).child(now);
-    div().flex().items_baseline().gap(dp(8.0)).child(name).child(now)
+    div().flex().flex_wrap().items_baseline().gap(dp(8.0)).child(name).child(now)
 }

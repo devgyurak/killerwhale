@@ -15,6 +15,7 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::ui::Ui;
+use kw_core::words::Language;
 use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
 use kw_gui::household::{House, Sign, move_in, run_errand, store};
@@ -179,6 +180,22 @@ fn given_closed_window_when_an_agent_asks_then_the_user_is_told_once_and_the_ico
     // Then
     assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1".to_owned()], 0, false));
     assert_eq!(home.sign().sign, Some((NodeState::NeedsYou, 2)));
+}
+
+#[test]
+fn given_agent_that_has_just_asked_when_the_language_changes_then_the_user_is_told_and_the_icon_has_it() {
+    // Given
+    let before = busy();
+    let mut home = home(true, before.clone());
+    home.close();
+    home.learns(asking(before));
+
+    // When
+    home.changes(|store, cx| store.change_settings(|settings| settings.language = Some(Language::Korean), cx));
+    home.passes();
+
+    // Then
+    assert_eq!((home.told(), home.sign().language), (vec!["ag_1".to_owned()], Language::Korean));
 }
 
 #[test]

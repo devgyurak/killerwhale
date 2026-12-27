@@ -265,10 +265,11 @@ impl Shell {
         let names = div().flex().flex_col().gap(dp(2.0)).text_size(theme::SMALL).children(names);
         let names = names.children((more > 0).then(|| t!("and {count} more", count = more)));
         let accept = if is_busy { t!("Starting\u{2026}") } else { t!("Restart the daemon") };
-        let hint = div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child(t!("Tab, then Enter"));
+        let hint = div().flex_1().min_w_0().text_size(theme::SMALL).text_color(palette.faint);
+        let hint = hint.child(t!("Tab, then Enter"));
         let cancel = self.button("cancel", t!("Cancel"), false, cx);
         let accept = self.button("accept", accept, self.is_chosen && !is_busy, cx);
-        let buttons = div().flex().items_center().gap(dp(8.0)).pt(dp(6.0)).child(hint);
+        let buttons = div().flex().flex_wrap().justify_end().items_center().gap(dp(8.0)).pt(dp(6.0)).child(hint);
         let buttons = buttons
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));

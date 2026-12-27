@@ -4,6 +4,7 @@ use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId};
 use kw_core::orchestration::Decision;
+use kw_core::words::{Language, language};
 
 use crate::news::place;
 use crate::store::{Connection, Store, state_of};
@@ -80,6 +81,8 @@ pub struct Glance {
     pub parts: Vec<Part>,
     /// Instead of the agents, when nobody knows about them.
     pub trouble: Option<String>,
+    /// The menu has texts of its own, too.
+    pub language: Language,
 }
 
 /// Agents of one kind in the menu. It says how many more there are.
@@ -115,7 +118,7 @@ impl Glance {
             Connection::Lost(_) => Some(t!("The daemon does not answer").to_owned()),
         };
         if trouble.is_some() {
-            return Self { sign: None, parts: Vec::new(), trouble };
+            return Self { sign: None, parts: Vec::new(), trouble, language: language() };
         }
         let at = |label: String, place: String| match place.is_empty() {
             true => short(&label),
@@ -139,7 +142,7 @@ impl Glance {
         let agents = kinds.iter().filter_map(|(standing, agents)| {
             part((standing.counted)(agents.len()), agents.iter().map(|one| agent(one)).collect())
         });
-        Self { sign, parts: asked.into_iter().chain(agents).collect(), trouble: None }
+        Self { sign, parts: asked.into_iter().chain(agents).collect(), trouble: None, language: language() }
     }
 
     /// The same as in the status bar of the window.

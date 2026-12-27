@@ -52,6 +52,13 @@ struct News {
     body: String,
 }
 
+impl News {
+    /// Its texts may be in another language now.
+    fn is_same(&self, other: &Self) -> bool {
+        (self.kind, self.since) == (other.kind, other.since)
+    }
+}
+
 /// By the id of the agent or the question.
 type Waiting = HashMap<String, News>;
 
@@ -138,11 +145,12 @@ impl Store {
 
     fn tell(&mut self, tag: String, news: News, cx: &mut Context<Self>) {
         // It is gone when its kind was turned off meanwhile, or another one when something new has happened.
-        if self.told.pending.get(&tag) != Some(&news) {
+        if !self.told.pending.get(&tag).is_some_and(|other| other.is_same(&news)) {
             return;
         }
         self.told.pending.remove(&tag);
-        let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&tag)) == Some(&news);
+        let now = self.told.waiting.as_ref().and_then(|all| all.get(&tag)).filter(|other| other.is_same(&news));
+        let still_waits = now.is_some();
         if self.told.is_watched || !still_waits {
             return;
         }

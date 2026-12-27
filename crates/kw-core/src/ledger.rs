@@ -51,7 +51,7 @@ impl Bill {
 
     /// Such as `$1.24`, `$0.40 + 12k tokens`, or `12k tokens` when no price is known.
     pub fn label(&self) -> String {
-        let rest = || format!("{} tokens", short(self.unpriced));
+        let rest = || t!("{count} tokens", count = short(self.unpriced));
         match (self.micros, self.unpriced) {
             (0, 1..) => rest(),
             (micros, 0) => dollars(micros),

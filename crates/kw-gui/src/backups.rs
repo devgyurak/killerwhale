@@ -596,6 +596,8 @@ impl Shell {
         let faint = |button: Stateful<Div>| button.when(!is_ready, |button| button.opacity(0.4));
         div()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(dp(8.0))
             .pt(dp(6.0))

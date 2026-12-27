@@ -130,6 +130,7 @@
   "Computer use": "Computer use",
   "Conflict watch": "Conflict watch",
   "Conflicts": "Conflicts",
+  "Conflicts with the ones before it together": "Conflicts with the ones before it together",
   "Conflicts with {name}": "Conflicts with {name}",
   "Connecting…": "Connecting…",
   "Contents": "Contents",
@@ -874,6 +875,7 @@
   "asks for permission": "asks for permission",
   "before going back": "before going back",
   "before {agent}": "before {agent}",
+  "bisect": "bisect",
   "cannot start the daemon: {why}": "cannot start the daemon: {why}",
   "cannot start {program}: {error}": "cannot start {program}: {error}",
   "cannot use {home}: {error}": "cannot use {home}: {error}",
@@ -885,9 +887,12 @@
   "check took too long": "check took too long",
   "check waits": "check waits",
   "checked": "checked",
+  "checking…": "checking…",
+  "cherry-pick": "cherry-pick",
   "closed|pull request": "closed",
   "conflicts with {count}": "conflicts with {count}",
   "conflicts with {name}": "conflicts with {name}",
+  "connecting…": "connecting…",
   "copy path": "copy path",
   "could not be checked": "could not be checked",
   "cut off after {took}": "cut off after {took}",
@@ -929,6 +934,7 @@
   "links": "links",
   "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else.": "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else.",
   "main branch of the remote": "main branch of the remote",
+  "merge": "merge",
   "merged|pull request": "merged",
   "month": "month",
   "name a repository, such as git@github.com:you/settings.git": "name a repository, such as git@github.com:you/settings.git",
@@ -953,6 +959,7 @@
   "permission": "permission",
   "press a key, not only cmd, ctrl, alt, or shift": "press a key, not only cmd, ctrl, alt, or shift",
   "question": "question",
+  "rebase": "rebase",
   "removed · {agents}": "removed · {agents}",
   "removed, but some files could not be deleted: {place}": "removed, but some files could not be deleted: {place}",
   "resets in {left}": "resets in {left}",
@@ -960,6 +967,7 @@
   "restored without its ignored files; {place} is gone": "restored without its ignored files; {place} is gone",
   "restored|files will be": "restored",
   "resumes in {left}": "resumes in {left}",
+  "revert": "revert",
   "settings.toml cannot be read, so no setting changes until it is repaired": "settings.toml cannot be read, so no setting changes until it is repaired",
   "should go on": "should go on",
   "since just now": "since just now",
@@ -980,7 +988,6 @@
   "the daemon speaks another language": "the daemon speaks another language",
   "the file was closed": "the file was closed",
   "the login shell: {error}": "the login shell: {error}",
-  "the ones before it together": "the ones before it together",
   "the request was cut off": "the request was cut off",
   "the settings were not changed": "the settings were not changed",
   "the terminal cannot be shown: {error}": "the terminal cannot be shown: {error}",
@@ -1017,7 +1024,6 @@
   "{at} of {count}": "{at} of {count}",
   "{chosen} of {count}": "{chosen} of {count}",
   "{closed} more were not opened with this password.": "{closed} more were not opened with this password.",
-  "{conflicts} with conflicts are not shown here. Resolve them first.": "{conflicts} with conflicts are not shown here. Resolve them first.",
   "{count} agents failed": {
     "one": "{count} agent failed",
     "other": "{count} agents failed"
@@ -1068,6 +1074,10 @@
   "{count} files with conflicts": {
     "one": "{count} file with conflicts",
     "other": "{count} files with conflicts"
+  },
+  "{count} files with conflicts are not shown here. Resolve them first.": {
+    "one": "{count} file with conflicts is not shown here. Resolve it first.",
+    "other": "{count} files with conflicts are not shown here. Resolve them first."
   },
   "{count} hours": {
     "one": "{count} hour",
@@ -1138,6 +1148,7 @@
     "one": "One theme of Ghostty is there.",
     "other": "{count} themes of Ghostty are there."
   },
+  "{count} tokens": "{count} tokens",
   "{count} uncommitted": "{count} uncommitted",
   "{count} wait for you": {
     "one": "{count} waits for you",

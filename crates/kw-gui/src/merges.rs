@@ -274,42 +274,47 @@ impl Shell {
             let other = rival.workspace.as_ref();
             let name = other.map_or_else(|| short_ref(&order.base).to_owned(), |id| self.worktree_name(id, cx));
             let files: Vec<_> = rival.conflict.files.iter().collect();
-            groups.push((format!("{own}-{nth}"), name, Some(other), files, rival.conflict.count));
+            let title = t!("Conflicts with {name}", name = name);
+            groups.push((format!("{own}-{nth}"), title, Some(other), files, rival.conflict.count));
         }
         let others = step.others();
         if !others.is_empty() || step.with.is_empty() {
             let count = if step.with.is_empty() { conflict.count } else { count_of(&others) };
-            groups.push((format!("{own}-all"), t!("the ones before it together").to_owned(), None, others, count));
+            groups.push((
+                format!("{own}-all"),
+                t!("Conflicts with the ones before it together").to_owned(),
+                None,
+                others,
+                count,
+            ));
         }
-        let groups = groups.into_iter().map(|(id, name, other, files, count)| {
-            let rest = count.saturating_sub(count_of(&files));
-            let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
-            let rows = files.into_iter().enumerate().map(|(at, file)| {
-                let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
-                let (file, all) = (file.clone(), all.clone());
-                div()
-                    .id(SharedString::from(format!("clash-{id}-{at}")))
-                    .max_w_full()
-                    .flex()
-                    .items_center()
-                    .gap(dp(5.0))
-                    .text_color(palette.dim)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.text).underline())
-                    .child(file_icon(&file.0, palette.dim))
-                    .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
-                    .tooltip(|window, cx| Tooltip::new(t!("Compare what both sides changed")).build(window, cx))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
-                    }))
+        let groups =
+            groups.into_iter().map(|(id, title, other, files, count)| {
+                let rest = count.saturating_sub(count_of(&files));
+                let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
+                let rows = files.into_iter().enumerate().map(|(at, file)| {
+                    let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
+                    let (file, all) = (file.clone(), all.clone());
+                    div()
+                        .id(SharedString::from(format!("clash-{id}-{at}")))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap(dp(5.0))
+                        .text_color(palette.dim)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.text).underline())
+                        .child(file_icon(&file.0, palette.dim))
+                        .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
+                        .tooltip(|window, cx| Tooltip::new(t!("Compare what both sides changed")).build(window, cx))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
+                        }))
+                });
+                div().flex().flex_col().child(div().text_color(palette.danger).child(title)).children(rows).children(
+                    (rest > 0).then(|| div().text_color(palette.dim).child(t!("and {count} more", count = rest))),
+                )
             });
-            div()
-                .flex()
-                .flex_col()
-                .child(div().text_color(palette.danger).child(t!("Conflicts with {name}", name = name)))
-                .children(rows)
-                .children((rest > 0).then(|| div().text_color(palette.dim).child(t!("and {count} more", count = rest))))
-        });
         div()
             .flex()
             .flex_col()

@@ -61,7 +61,13 @@ struct Picture {
     stamp: Option<Stamp>,
     image: Option<Arc<RenderImage>>,
     /// Why a diagram has no picture.
-    why: Option<SharedString>,
+    why: Option<Why>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Why {
+    NoTime,
+    Said(SharedString),
 }
 
 /// Where a text is, and what may be shown in it.
@@ -159,19 +165,19 @@ impl Pictures {
                             return None;
                         }
                         if let Some((source, is_dark)) = diagram_in(&address) {
+                            let said = |why: &str| Why::Said(why.to_owned().into());
                             let source = source.to_owned();
                             let draw = move || match painter {
                                 Some(painter) => {
-                                    let pixels = draw_diagram(&source, is_dark, &painter)?;
-                                    dense(pixels).ok_or_else(|| t!("it has no picture").to_owned())
+                                    let pixels = draw_diagram(&source, is_dark, &painter).map_err(|why| said(&why))?;
+                                    dense(pixels).ok_or_else(|| said(t!("it has no picture")))
                                 }
-                                None => Err(text(NO_TIME).to_owned()),
+                                None => Err(Why::NoTime),
                             };
-                            let drawn =
-                                on_deep_stack(draw).await.unwrap_or_else(|| Err(t!("it has no picture").to_owned()));
+                            let drawn = on_deep_stack(draw).await.unwrap_or_else(|| Err(said(t!("it has no picture"))));
                             return Some(match drawn {
                                 Ok(image) => (None, Some(image), None),
-                                Err(why) => (None, None, Some(SharedString::from(why))),
+                                Err(why) => (None, None, Some(why)),
                             });
                         }
                         if found.is_none() && !address.starts_with("data:") {
@@ -239,7 +245,7 @@ impl Pictures {
         let since = if self.frame < self.since { 0 } else { std::mem::replace(&mut self.since, self.frame + 1) };
         self.items.retain(|_, picture| {
             let is_asked = picture.wanted.get() >= since;
-            picture.why.as_ref().is_none_or(|why| is_asked && why != text(NO_TIME))
+            picture.why.as_ref().is_none_or(|why| is_asked && *why != Why::NoTime)
         });
     }
 
@@ -341,7 +347,10 @@ impl Pictures {
         let picture = self.items.get(address)?;
         let why = picture.why.clone()?;
         picture.wanted.set(self.frame);
-        Some(why)
+        Some(match why {
+            Why::NoTime => text(NO_TIME).into(),
+            Why::Said(why) => why,
+        })
     }
 }
 

@@ -913,8 +913,11 @@ impl Render for Review {
         let stale = self.error.as_ref().filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
         let conflicts = (self.conflicts > 0).then(|| {
-            let text =
-                t!("{conflicts} with conflicts are not shown here. Resolve them first.", conflicts = self.conflicts);
+            let text = tn!(
+                self.conflicts,
+                "{count} file with conflicts is not shown here. Resolve it first.",
+                "{count} files with conflicts are not shown here. Resolve them first."
+            );
             Self::strip(text, palette)
         });
         let left_out = (self.left_out > 0)

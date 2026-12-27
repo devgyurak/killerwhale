@@ -1465,7 +1465,7 @@ impl Shell {
         let limits = self.limits(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
         let connection = match &store.connection {
             Connection::Live => None,
-            Connection::Opening => Some("connecting\u{2026}".to_owned()),
+            Connection::Opening => Some(t!("connecting\u{2026}").to_owned()),
             Connection::Lost(why) => Some(why.clone()),
         };
         div()
@@ -1547,7 +1547,8 @@ impl Shell {
         let about = about.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         div()
             .id("awake")
-            .flex_none()
+            .min_w_0()
+            .truncate()
             .cursor_pointer()
             .text_color(if awake.is_held { palette.text } else { palette.faint })
             .hover(|style| style.text_color(palette.text))

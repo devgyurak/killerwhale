@@ -325,7 +325,7 @@ mod tests {
         open.map(|(_, literal)| format!("{name}: {}", literal.text)).collect()
     }
 
-    /// Two words, or one that begins with a large letter and goes on with small ones.
+    /// Two words, or one that begins with a large letter and goes on with small ones, or that something follows.
     fn looks_like_a_text(text: &str) -> bool {
         let mut bare = text.to_owned();
         names(text).iter().for_each(|name| bare = bare.replace(&format!("{{{name}}}"), " "));
@@ -336,6 +336,6 @@ mod tests {
         let words = bare.split_whitespace().filter(|word| is_word(word)).count();
         let mut letters = text.chars();
         let is_name = letters.next().is_some_and(char::is_uppercase) && letters.next().is_some_and(char::is_lowercase);
-        words > 1 || words == 1 && (is_name || text != bare)
+        words > 1 || words == 1 && (is_name || text != bare || text.ends_with('\u{2026}'))
     }
 }

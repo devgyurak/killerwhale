@@ -112,12 +112,12 @@ pub enum Operation {
 impl Operation {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Merge => "merge",
-            Self::Rebase => "rebase",
-            Self::CherryPick => "cherry-pick",
-            Self::Revert => "revert",
+            Self::Merge => t!("merge"),
+            Self::Rebase => t!("rebase"),
+            Self::CherryPick => t!("cherry-pick"),
+            Self::Revert => t!("revert"),
             Self::Patches => "git am",
-            Self::Bisect => "bisect",
+            Self::Bisect => t!("bisect"),
         }
     }
 }

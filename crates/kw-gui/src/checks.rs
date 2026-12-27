@@ -54,7 +54,7 @@ impl CheckForm {
 /// A few words for the line of a worktree. What is in order and what is out of date stay quiet.
 pub fn part(card: &Card) -> Option<(&'static str, Tone)> {
     match (card.stage, &card.evidence) {
-        (Some(Stage::Checking | Stage::Swapping), _) => return Some(("checking\u{2026}", Tone::Plain)),
+        (Some(Stage::Checking | Stage::Swapping), _) => return Some((t!("checking\u{2026}"), Tone::Plain)),
         (Some(Stage::Waiting), _) => return Some((t!("check waits"), Tone::Plain)),
         (None, None) => return card.trouble.is_some().then_some((t!("could not be checked"), Tone::Danger)),
         (None, Some(evidence)) if card.standing == Standing::Fresh => {

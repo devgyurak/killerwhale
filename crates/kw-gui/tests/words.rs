@@ -4,10 +4,11 @@
 
 mod support;
 
-use gpui::{Action, App};
+use gpui::{Action, App, MouseButton};
 use image::{Rgba, RgbaImage};
 use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::backup::BackupView;
 use kw_core::words::Language;
 use kw_gui::shell::{
     HandOver, NewWorktree, RemoveWorktree, SetCheck, ShowBackups, ShowHooks, ShowPermissions, ShowSettings, ShowTurns,
@@ -15,6 +16,7 @@ use kw_gui::shell::{
 };
 use kw_gui::words::of_system;
 use rstest::rstest;
+use serde_json::json;
 use support::desk::{Desk, busy, desk, desk_of, desk_with_globals, facts, selected};
 use support::{lengthen, shot};
 
@@ -107,6 +109,43 @@ fn given_texts_that_are_much_longer_when_opening_a_dialog_then_nothing_leaves_it
 
     // When
     let picture = picture(&mut desk, &format!("long-{name}"));
+
+    // Then
+    assert!(holds_its_content(&picture, IN_DIALOGS));
+}
+
+/// "Restart it…" in the line about an older daemon, with long texts.
+const RESTART: (f32, f32) = (1080.0, 52.0);
+
+#[test]
+fn given_texts_that_are_much_longer_when_asking_whether_to_restart_the_daemon_then_nothing_leaves_the_dialog() {
+    // Given
+    lengthen();
+    let mut desk = desk(selected("ws_2"), busy());
+    *desk.daemon.version.lock().unwrap() = Some("0.0.9".to_owned());
+    desk.store.update(&mut desk.cx, |_, cx| cx.notify());
+    picture(&mut desk, "long-older-daemon");
+
+    // When
+    desk.click(MouseButton::Left, RESTART.0, RESTART.1);
+    let picture = picture(&mut desk, "long-restart");
+
+    // Then
+    assert!(holds_its_content(&picture, IN_DIALOGS));
+}
+
+#[test]
+fn given_texts_that_are_much_longer_when_a_restoring_can_be_undone_then_nothing_leaves_the_dialog() {
+    // Given
+    lengthen();
+    let mut value = busy();
+    let repository = Some("git@github.com:me/settings.git".to_owned());
+    value["backup"] = json!(BackupView { repository, last: Some(1), can_undo: true, ..BackupView::default() });
+    let mut desk = desk(selected("ws_2"), value);
+
+    // When
+    desk.does_one(&ShowBackups);
+    let picture = picture(&mut desk, "long-restored");
 
     // Then
     assert!(holds_its_content(&picture, IN_DIALOGS));
