@@ -26,6 +26,7 @@ const BASE: &str = "refs/remotes/origin/main";
 /// Places in the tab.
 const CLASSES: (f32, f32) = (1125.0, 92.0);
 const SECOND_CHIP: (f32, f32) = (400.0, 124.0);
+const THIRD_CHIP: (f32, f32) = (480.0, 124.0);
 const SECOND_SHARE: (f32, f32) = (350.0, 225.0);
 
 /// Five worktrees with work of their own, and one that cannot be read.
@@ -340,7 +341,7 @@ fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_sin
 }
 
 /// Something in `ws_3` is another one at each look, such as the number of its commits.
-fn busy_checkout(request: &Request, looks: &AtomicU32) -> Option<Result<Reply, Failure>> {
+fn busy_checkout(request: &Request, looks: &AtomicU32, stamp: u32) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { look: Look::Changes, workspace } if workspace.as_str() == "ws_3" => {
             let tree = json!({
@@ -349,16 +350,21 @@ fn busy_checkout(request: &Request, looks: &AtomicU32) -> Option<Result<Reply, F
             });
             Some(Ok(Reply::WorkingTree(Box::new(serde_json::from_value(tree).unwrap()))))
         }
-        _ => answer(request, 2),
+        _ => answer(request, stamp),
     }
 }
 
-#[test]
-fn given_line_that_was_jumped_to_when_the_list_comes_again_then_a_note_still_goes_there() {
+#[rstest]
+#[case::beside_a_line_that_is_gone(1, 9)]
+#[case::below_the_end_of_the_file_as_it_was(2, LATER)]
+fn given_line_that_was_jumped_to_when_the_list_comes_again_then_a_note_still_goes_there(
+    #[case] stamp: u32,
+    #[case] line: u32,
+) {
     // Given
     let looked = Arc::new(AtomicU32::new(0));
     let own = looked.clone();
-    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| busy_checkout(request, &own));
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| busy_checkout(request, &own, stamp));
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
     desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
@@ -376,7 +382,7 @@ fn given_line_that_was_jumped_to_when_the_list_comes_again_then_a_note_still_goe
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write("Say why");
     desk.press("enter", "enter");
-    let note = Note { path: "src/order.py".into(), first: LATER, last: LATER, text: "Say why".into() };
+    let note = Note { path: "src/order.py".into(), first: line, last: line, text: "Say why".into() };
     assert_eq!(notes(&desk, "ws_3"), [note]);
 }
 
@@ -421,6 +427,29 @@ fn watched(mode: &str) -> Value {
     calm["clashes"] = json!([]);
     (value["radar"], value["conflicts"]) = (json!(mode), json!([calm]));
     value
+}
+
+#[test]
+fn given_hidden_worktree_that_could_not_be_read_when_it_is_shown_again_then_it_is_looked_at_again() {
+    // Given
+    let tries = Arc::new(AtomicU32::new(0));
+    let own = tries.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| blind_at_first(request, &own, 2));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
+    (0..3).for_each(|_| desk.pass(130_000));
+    settle(&mut desk);
+    let (before, looks) = (listed(&desk), tries.load(Ordering::SeqCst));
+
+    // When
+    desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
+    (0..6).for_each(|_| desk.pass(130_000));
+    settle(&mut desk);
+
+    // Then
+    assert_eq!((before.iter().any(|file| file.contains("ws_3")), looks), (false, 2));
+    assert_eq!(listed(&desk)[0], "src/order.py: ws_2, ws_3, ws_5 (conflict)");
 }
 
 /// Nobody can look for conflicts once `ws_3` has changed again.

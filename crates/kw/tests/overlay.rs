@@ -113,6 +113,22 @@ fn given_class_that_several_worktrees_change_when_listing_the_classes_of_all_the
 }
 
 #[test]
+fn given_class_that_one_worktree_moves_and_another_changes_when_listing_then_it_is_shown_where_it_is_now() {
+    // Given
+    let world = world(&["card", "tidy"]);
+    write(&world, "card", "shop.py", PAY);
+    let (from, to) = (format!("{}/shop.py", deep(&world, "tidy")), format!("{}/moved.py", deep(&world, "tidy")));
+    std::fs::rename(from, to).unwrap();
+
+    // When
+    let text = world.kw("app/packages/web", &["classes", "--all"]);
+
+    // Then
+    let expected = "~ packages/web/moved/Order  packages/web/moved.py:1  moved from packages/web/shop  card, tidy\n";
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
 fn given_worktree_that_cannot_be_read_when_listing_those_of_all_then_it_is_named_and_the_others_are_there() {
     // Given
     let world = busy();

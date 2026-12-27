@@ -308,9 +308,11 @@ impl Overlay {
     }
 
     fn receive_findings(&mut self, findings: Findings, cx: &mut Context<Self>) {
-        // What could not be read once may be there the next time. It is looked for less and less often.
-        let shared = self.files.iter().filter(|file| file.is_shared()).flat_map(|file| &file.by);
-        let is_blind = shared.into_iter().any(|share| findings.blind_to(&share.workspace).is_some());
+        // What could not be read once may be there the next time. It is looked for less and less often. A worktree that is
+        // hidden now can be shown again.
+        let has_files = |layer: &Layer| layer.set.as_ref().is_some_and(|set| !set.files.is_empty());
+        let mut changed = self.layers.iter().filter(|(_, layer)| has_files(layer));
+        let is_blind = changed.any(|(id, _)| findings.blind_to(id).is_some());
         self.blind_looks = if is_blind { self.blind_looks + 1 } else { 0 };
         self.rests = 2_u32.saturating_pow(self.blind_looks).min(MOST_RESTS);
         (self.findings, self.is_tried) = (Some(findings), true);

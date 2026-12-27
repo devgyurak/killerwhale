@@ -185,6 +185,8 @@ pub struct SharedClass {
     /// `Changed` when worktrees did different things to it.
     pub change: Change,
     pub moved_from: Option<String>,
+    /// Where it is under this name. Where each worktree has it is told with that.
+    pub place: Option<Place>,
     /// The worktrees that changed it. Empty for one that is only next to a change.
     pub by: Vec<Share>,
     /// Those that changed.
@@ -323,6 +325,7 @@ pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a Cl
             kind: own.kind,
             change: together(changed.iter().map(|(_, class)| class.change)),
             moved_from: changed.iter().find_map(|(_, class)| class.moved_from.clone()),
+            place: first_place(&own.places),
             by: changed.iter().map(share).collect(),
             members,
         });
