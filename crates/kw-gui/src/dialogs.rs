@@ -154,6 +154,11 @@ pub(crate) enum Modal {
     },
     /// Closes the window although nobody can keep what is not saved.
     Leave,
+    /// An old daemon ends, and one of this version starts.
+    Renew {
+        is_busy: bool,
+        error: Option<String>,
+    },
     /// Opens a file by a part of its name.
     Files {
         query: Field,
@@ -206,6 +211,7 @@ impl Modal {
                 | Self::Discard(..)
                 | Self::Delete { .. }
                 | Self::Leave
+                | Self::Renew { .. }
         )
     }
 
@@ -222,7 +228,7 @@ impl Modal {
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
             Self::Files { names, .. } => names.is_some(),
-            Self::Unsaved { is_busy, .. } => !is_busy,
+            Self::Unsaved { is_busy, .. } | Self::Renew { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
             Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
@@ -766,6 +772,7 @@ impl Shell {
                 self.take_away(workspace, path, Away::Forever, window, cx);
             }
             Some(Modal::Leave) => cx.quit(),
+            Some(Modal::Renew { .. }) => self.renew_daemon(window, cx),
             Some(Modal::Files { found, goal, at, .. }) => {
                 let Some(path) = found.get(*at).cloned() else { return };
                 let goal = *goal;
@@ -834,6 +841,10 @@ impl Shell {
                     let is_open = shell.is_open(asked);
                     let again = match shell.modal.as_mut().filter(|_| is_open) {
                         Some(Modal::Name { is_busy, error, .. }) => {
+                            (*is_busy, *error) = (false, Some(failure.message));
+                            false
+                        }
+                        Some(Modal::Renew { is_busy, error }) => {
                             (*is_busy, *error) = (false, Some(failure.message));
                             false
                         }
@@ -1049,6 +1060,7 @@ impl Shell {
                 );
                 self.question("Delete", text, "Delete", cx)
             }
+            Modal::Renew { is_busy, error } => self.renew_sheet(*is_busy, error.as_deref(), cx),
             Modal::Leave => {
                 let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)

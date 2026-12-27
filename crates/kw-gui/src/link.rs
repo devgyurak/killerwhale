@@ -27,6 +27,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Hands over every state until the connection ends or `each` returns false. Returns why it ended.
     fn follow(&self, may_start: bool, each: &mut dyn FnMut(State) -> bool) -> Failure;
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure>;
+    /// What the running daemon has said about itself. Empty when it cannot tell, None while nobody has talked to it.
+    fn daemon_version(&self) -> Option<String>;
+    /// Ends the daemon and starts one of this version. Without `ends_all` it is refused while a program runs in a terminal.
+    fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure>;
 }
 
 pub enum Output {
@@ -111,6 +115,7 @@ pub struct Daemon {
     pub endpoint: Endpoint,
     /// The `kw` program, which starts it.
     pub program: PathBuf,
+    version: Mutex<Option<String>>,
 }
 
 fn failure(error: ClientError) -> Failure {
@@ -123,6 +128,10 @@ fn failure(error: ClientError) -> Failure {
 }
 
 impl Daemon {
+    pub fn new(endpoint: Endpoint, program: PathBuf) -> Self {
+        Self { endpoint, program, version: Mutex::default() }
+    }
+
     fn connect(&self, may_start: bool) -> Result<Client, Failure> {
         let connect = || Client::connect(&self.endpoint, Caller::default());
         match connect() {
@@ -140,9 +149,13 @@ impl Daemon {
     }
 
     fn start(&self) -> Result<(), Failure> {
+        self.control(&["start"])
+    }
+
+    fn control(&self, what: &[&str]) -> Result<(), Failure> {
         let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot start the daemon: {why}"));
         let mut command = Command::new(&self.program);
-        command.args(["daemon", "start"]).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
+        command.arg("daemon").args(what).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
         let output = command.output().map_err(|e| failed(format!("{}: {e}", self.program.display())))?;
         let why = String::from_utf8_lossy(&output.stderr);
         if output.status.success() { Ok(()) } else { Err(failed(why.trim().to_owned())) }
@@ -173,7 +186,11 @@ impl Backend for Daemon {
     }
 
     fn follow(&self, may_start: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {
-        let mut states = match self.connect(may_start).and_then(|client| client.subscribe().map_err(failure)) {
+        let subscribed = self.connect(may_start).and_then(|client| {
+            *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(client.daemon_version.clone());
+            client.subscribe().map_err(failure)
+        });
+        let mut states = match subscribed {
             Ok(states) => states,
             Err(failure) => return failure,
         };
@@ -187,6 +204,14 @@ impl Backend for Daemon {
                 Err(error) => return failure(error),
             }
         }
+    }
+
+    fn daemon_version(&self) -> Option<String> {
+        self.version.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
+        self.control(if ends_all { &["restart", "--force"] } else { &["restart"] })
     }
 
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure> {

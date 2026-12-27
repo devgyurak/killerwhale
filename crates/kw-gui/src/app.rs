@@ -70,6 +70,11 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     // Only for when there is no window. The window asks first whether anything would be lost.
     cx.on_action(|_: &Quit, cx| household::run_errand(Errand::Quit, cx));
     cx.set_global(from_github(daemon.endpoint.home().join("avatars")));
+    // Tests of all this start without a screen, and ask nobody.
+    if is_shown {
+        cx.set_global(crate::versions::from_github());
+        cx.set_global(crate::notices::of_system());
+    }
     let last = last_look(&daemon, cx);
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let greets = greets_input_method(std::env::var("XMODIFIERS").ok().as_deref(), is_set("WAYLAND_DISPLAY"));
@@ -102,7 +107,7 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
         Ok(None) => return Err("its window is open already".to_owned()),
         Err(error) => return Err(format!("cannot use {}: {error}", endpoint.home().display())),
     };
-    let daemon = Arc::new(Daemon { endpoint, program: kw_program() });
+    let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };
