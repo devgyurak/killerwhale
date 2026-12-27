@@ -44,9 +44,47 @@ mod system {
     };
 
     use crate::news::Notice;
+    use crate::notices::{Permission, look};
 
     /// Only a service that does not answer lets so many wait.
     const WAITING: usize = 256;
+
+    enum Word {
+        Notice(Notice),
+        /// The user has said whether we may show notifications.
+        Answered,
+    }
+
+    /// macOS drops what comes while it asks the user, so that waits here.
+    enum Permit {
+        Unasked,
+        Asking(Vec<SystemNotification>),
+        Settled,
+    }
+
+    impl Permit {
+        /// What can be shown now.
+        fn pass(&mut self, notification: SystemNotification) -> Option<SystemNotification> {
+            let Self::Asking(held) = self else { return Some(notification) };
+            held.retain(|other| other.tag != notification.tag);
+            held.push(notification);
+            None
+        }
+
+        fn take_back(&mut self, tag: &str) {
+            if let Self::Asking(held) = self {
+                held.retain(|notification| *notification.tag != *tag);
+            }
+        }
+
+        /// What has waited for the answer.
+        fn settle(&mut self) -> Vec<SystemNotification> {
+            match std::mem::replace(self, Self::Settled) {
+                Self::Asking(held) => held,
+                Self::Unasked | Self::Settled => Vec::new(),
+            }
+        }
+    }
 
     define_class!(
         // SAFETY: `NSObject` has no requirements for subclasses, and `Listener` does not implement `Drop`.
@@ -102,7 +140,7 @@ mod system {
     }
 
     pub(super) struct Poster {
-        notices: SyncSender<Notice>,
+        words: SyncSender<Word>,
         /// The center does not keep it.
         _listener: Retained<Listener>,
     }
@@ -117,36 +155,44 @@ mod system {
                 UNUserNotificationCenter::currentNotificationCenter()
                     .setDelegate(Some(ProtocolObject::from_ref(&*listener)));
             });
-            let (notices, pending) = sync_channel(WAITING);
-            // One thread for all, so that nothing is taken back before it is shown. It ends with the poster.
-            let worker = std::thread::Builder::new().name("notifications".into()).spawn(move || work(&pending));
+            let (words, pending) = sync_channel(WAITING);
+            let answered = words.clone();
+            // One thread for all, so that nothing is taken back before it is shown. It ends with the application.
+            let worker =
+                std::thread::Builder::new().name("notifications".into()).spawn(move || work(&pending, &answered));
             if let Err(error) = worker {
                 log::error!("cannot start the thread for notifications: {error}");
                 return None;
             }
-            Some(Self { notices, _listener: listener })
+            Some(Self { words, _listener: listener })
         }
 
         /// Does not wait for the system, which can take long.
         pub(super) fn post(&self, notice: Notice) {
-            if let Err(error) = self.notices.try_send(notice) {
-                log::warn!("a notification is left out: {error}");
+            if self.words.try_send(Word::Notice(notice)).is_err() {
+                log::warn!("a notification is left out, because the system takes none");
             }
         }
     }
 
-    fn work(pending: &Receiver<Notice>) {
+    fn work(pending: &Receiver<Word>, answered: &SyncSender<Word>) {
         let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
-        let mut has_asked = false;
-        for notice in pending {
-            autoreleasepool(|_| match notice {
-                Notice::Show(notification) => {
-                    if !std::mem::replace(&mut has_asked, true) {
-                        ask(&center);
+        let mut permit = Permit::Unasked;
+        for word in pending {
+            autoreleasepool(|_| match word {
+                Word::Notice(Notice::Show(notification)) => {
+                    if matches!(permit, Permit::Unasked) {
+                        let is_open = look() == Permission::NotAsked;
+                        permit = if is_open { Permit::Asking(Vec::new()) } else { Permit::Settled };
+                        ask(&center, answered.clone());
                     }
-                    show(&center, &notification);
+                    if let Some(notification) = permit.pass(notification) {
+                        show(&center, &notification);
+                    }
                 }
-                Notice::TakeBack(tag) => {
+                Word::Answered => permit.settle().iter().for_each(|notification| show(&center, notification)),
+                Word::Notice(Notice::TakeBack(tag)) => {
+                    permit.take_back(&tag);
                     let tags = NSArray::from_retained_slice(&[NSString::from_str(&tag)]);
                     center.removePendingNotificationRequestsWithIdentifiers(&tags);
                     center.removeDeliveredNotificationsWithIdentifiers(&tags);
@@ -155,9 +201,13 @@ mod system {
         }
     }
 
-    /// macOS asks the user only the first time.
-    fn ask(center: &UNUserNotificationCenter) {
-        let answered = RcBlock::new(|_: Bool, error: *mut NSError| warn("may not show notifications", error));
+    /// macOS asks the user only the first time, and answers at once after that.
+    fn ask(center: &UNUserNotificationCenter, answered: SyncSender<Word>) {
+        let answered = RcBlock::new(move |_: Bool, error: *mut NSError| {
+            warn("may not show notifications", error);
+            // Nobody waits for it at the end of the application.
+            let _ = answered.send(Word::Answered);
+        });
         let wish = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
         center.requestAuthorizationWithOptions_completionHandler(wish, &answered);
     }
@@ -193,11 +243,31 @@ mod system {
     mod tests {
         use super::*;
 
+        fn news(tag: &'static str, title: &'static str) -> SystemNotification {
+            SystemNotification { tag: tag.into(), title: title.into(), body: "web / main".into(), actions: Vec::new() }
+        }
+
+        #[test]
+        fn given_question_of_macos_when_it_is_answered_then_only_what_still_waits_is_shown() {
+            // Given
+            let mut permit = Permit::Asking(Vec::new());
+
+            // When
+            let early = [news("ag_1", "asks"), news("ag_2", "asks"), news("ag_1", "is done")].map(|n| permit.pass(n));
+            permit.take_back("ag_2");
+            let held = permit.settle();
+            let later = permit.pass(news("ag_3", "asks"));
+
+            // Then
+            assert_eq!(early, [None, None, None]);
+            assert_eq!(held, [news("ag_1", "is done")]);
+            assert_eq!((later, permit.settle()), (Some(news("ag_3", "asks")), vec![]));
+        }
+
         #[test]
         fn given_news_when_making_a_notification_for_macos_then_it_has_the_sound_of_the_system() {
             // Given
-            let (title, body) = ("Claude Code is done".into(), "web / main".into());
-            let news = SystemNotification { tag: "ag_1".into(), title, body, actions: Vec::new() };
+            let news = news("ag_1", "Claude Code is done");
 
             // When
             let content = content(&news);

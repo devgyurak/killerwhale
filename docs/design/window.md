@@ -171,6 +171,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - There is no choice of sounds. Whoever wants none turns it off for killerwhale in the settings of the system.
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
+- A click can also start the application. It is kept until the daemon has told what runs, and then leads to the agent. <!-- sync: crates/kw-gui/src/household.rs::answer_notification -->
+- macOS asks the user with the first notification whether it may show any. What comes before the answer is shown after it, if it still waits. <!-- sync: crates/kw-gui/src/notifier.rs::Permit -->
 
 - When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
 - "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->

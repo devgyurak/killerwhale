@@ -43,6 +43,11 @@ struct Home {
 
 /// The application with its window, on a system that has a menu bar or not.
 fn home(has_menu_bar: bool, value: Value) -> Home {
+    home_after(has_menu_bar, value, |_| {})
+}
+
+/// `before` runs before there is a window.
+fn home_after(has_menu_bar: bool, value: Value, before: impl FnOnce(&mut gpui::App)) -> Home {
     let (daemon, states) = FakeDaemon::new();
     let ui = Ui { selected: Some(WorkspaceId::new("ws_2")), ..Ui::default() };
     *daemon.answer.lock().unwrap() = Some(Arc::new(move |request| match request {
@@ -61,6 +66,7 @@ fn home(has_menu_bar: bool, value: Value) -> Home {
         shortcuts::install(cx);
         cx.set_global(Sign(Rc::new(move |glance, _| sign.borrow_mut().push(glance.cloned()))));
         cx.set_global(Herald(Rc::new(move |notice, _| ear.borrow_mut().push(notice))));
+        before(cx);
         move_in(backend, house, None, cx);
     });
     let mut home = Home { cx, daemon, states, signs, heard };
@@ -212,15 +218,17 @@ fn given_closed_window_when_clicking_on_a_notification_then_the_window_comes_bac
 }
 
 #[test]
-fn given_no_window_yet_when_clicking_on_an_old_notification_then_nothing_happens() {
+fn given_click_on_a_notification_that_starts_the_application_when_the_window_opens_then_it_shows_the_agent() {
     // Given
-    let mut cx = application();
+    let click = |cx: &mut gpui::App| answer_notification("ag_3", cx);
 
     // When
-    cx.update(|cx| answer_notification("ag_3", cx));
+    let mut home = home_after(true, busy(), click);
 
     // Then
-    assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+    assert_eq!(home.windows().len(), 1);
 }
 
 #[test]

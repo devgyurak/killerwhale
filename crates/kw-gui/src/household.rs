@@ -80,7 +80,14 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
         crate::menu_bar::install(cx);
     }
     let store = cx.new(|cx| Store::new(daemon, cx));
-    cx.observe(&store, |_, cx| draw_sign(cx)).detach();
+    cx.observe(&store, |_, cx| {
+        draw_sign(cx);
+        if let Some(errand) = clicked(cx) {
+            // The window has yet to take the same news.
+            cx.defer(|cx| run_errand(errand, cx));
+        }
+    })
+    .detach();
     cx.on_window_closed(|cx, closed| {
         let household = cx.global_mut::<Household>();
         if !matches!(&household.window, Window::Open(window, _) if window.window_id() == closed) {
@@ -153,12 +160,26 @@ fn draw_sign(cx: &mut App) {
     }
 }
 
-/// The user has clicked on a notification.
+/// The tag of the notification the user has clicked on last, until it is known what it is about.
+#[derive(Default)]
+struct Clicked(Option<String>);
+
+impl Global for Clicked {}
+
+/// The user has clicked on a notification. That also starts the application, long before the daemon has told anything.
 pub fn answer_notification(tag: &str, cx: &mut App) {
-    // One of the application before can be clicked on before there is a window. That opens anyway.
-    let Some(household) = cx.try_global::<Household>() else { return };
-    let errand = news::errand(tag, &household.store.read(cx).state);
+    cx.default_global::<Clicked>().0 = Some(tag.to_owned());
+    // Until it is known, the window is all there is to show.
+    let errand = clicked(cx).unwrap_or(Errand::Show);
     run_errand(errand, cx);
+}
+
+/// What the user has clicked on, once. None also while it is too early to know.
+fn clicked(cx: &mut App) -> Option<Errand> {
+    let store = cx.try_global::<Household>()?.store.clone();
+    let is_early = store.read(cx).connection == Connection::Opening || !store.read(cx).is_ready();
+    let tag = if is_early { None } else { cx.default_global::<Clicked>().0.take() }?;
+    Some(news::errand(&tag, &store.read(cx).state))
 }
 
 /// Does what the user has clicked on outside of the window, which is opened again for it.
