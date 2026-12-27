@@ -42,6 +42,7 @@ use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
 use crate::merges::Merges;
 use crate::motion;
+use crate::notices::Permission;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
@@ -125,6 +126,7 @@ actions!(
         ToggleWebPictures,
         ToggleSaveAlone,
         ToggleMenuBar,
+        ToggleNewVersions,
         ToggleServers,
         ToggleComebacks,
         RestartServers,
@@ -280,6 +282,8 @@ pub struct Shell {
     pub(crate) asked_at: Instant,
     pub(crate) reports: Reports,
     followed: Followed,
+    /// To show notifications.
+    pub(crate) permission: Permission,
     pub(crate) keys: Keys,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
@@ -370,7 +374,10 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
+            cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.follow_ends(cx);
+                shell.follow(window, cx);
+            }),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();
@@ -390,6 +397,7 @@ impl Shell {
                     shell.ask_motion(cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
                     shell.look_at_permissions_again(cx);
+                    shell.look_at_notices(window, cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -417,6 +425,7 @@ impl Shell {
         ];
         let is_active = window.is_window_active();
         store.update(cx, |store, cx| store.watch(is_active, cx));
+        cx.defer_in(window, Self::look_at_notices);
         // Times go on while nothing else changes.
         cx.spawn(async move |shell, cx| {
             loop {
@@ -468,6 +477,7 @@ impl Shell {
             asked_at: Instant::now(),
             reports: Reports::default(),
             followed: Followed::default(),
+            permission: Permission::default(),
             keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
@@ -1414,6 +1424,7 @@ impl Shell {
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
             }))
+            .children(self.new_version(cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -1476,8 +1487,9 @@ impl Shell {
                 (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
             }
             _ => {
-                let question = self.comeback_question(cx).or_else(|| self.hooks_question(cx));
-                return question.or_else(|| self.tests_question(cx));
+                let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
+                let question = question.or_else(|| self.hooks_question(cx)).or_else(|| self.tests_question(cx));
+                return question.or_else(|| self.silence(cx));
             }
         };
         Some(Self::strip(NodeState::Failed, text, cx).child(action))
@@ -1685,6 +1697,12 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleMenuBar, _, cx| {
                 let change = |settings: &mut kw_core::settings::Settings| {
                     settings.window.menu_bar = !settings.window.menu_bar;
+                };
+                shell.store.update(cx, |store, cx| store.change_settings(change, cx));
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleNewVersions, _, cx| {
+                let change = |settings: &mut kw_core::settings::Settings| {
+                    settings.window.new_versions = !settings.window.new_versions;
                 };
                 shell.store.update(cx, |store, cx| store.change_settings(change, cx));
             }))

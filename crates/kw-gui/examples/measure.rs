@@ -80,7 +80,7 @@ impl Bench {
     fn open(folder: &Path) -> Self {
         let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("kw");
         assert!(program.exists(), "build it first: cargo build --release -p kw");
-        let daemon = Arc::new(Daemon { endpoint: Endpoint::new(folder.join("kw")), program });
+        let daemon = Arc::new(Daemon::new(Endpoint::new(folder.join("kw")), program));
         #[cfg(target_os = "macos")]
         let text = gpui_platform_apple::AppleTextSystem::new();
         #[cfg(not(target_os = "macos"))]

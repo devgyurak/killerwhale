@@ -111,6 +111,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
+| Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
+| New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
+| Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
 | Closed window | On macOS the application stays with its icon in the menu bar, and tells what happens. User decision, because the agents go on. On Linux closing the window ends it as before: GNOME shows such icons only with an extension, and an application nobody can see or end would be worse. An icon where the desktop has a place for one can follow |
 | Icon in the menu bar | The logo, a mark, and one number, on from the beginning. A second number would make it wider than most icons, and the menu has them all |
 | Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |

@@ -46,11 +46,13 @@ impl Default for AgentCare {
 pub struct Presence {
     /// An icon in the menu bar of macOS tells about the agents, also while the window is closed.
     pub menu_bar: bool,
+    /// The window asks GitHub once a day whether there is a newer version.
+    pub new_versions: bool,
 }
 
 impl Default for Presence {
     fn default() -> Self {
-        Self { menu_bar: true }
+        Self { menu_bar: true, new_versions: true }
     }
 }
 
@@ -154,7 +156,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 19] = [
+const ENTRIES: [Entry; 20] = [
     Entry {
         table: None,
         name: "text_size",
@@ -256,6 +258,7 @@ const ENTRIES: [Entry; 19] = [
     },
     switch!("agents", "add_hooks", agents.adds_hooks),
     switch!("window", "menu_bar", window.menu_bar),
+    switch!("window", "new_versions", window.new_versions),
 ];
 
 /// One shortcut, or a list of them. An empty list takes them all away.

@@ -81,6 +81,8 @@ pub struct Store {
     waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
     pub(crate) told: Told,
+    /// The user wants to start a daemon of this version later.
+    pub(crate) put_off: Option<String>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -193,6 +195,7 @@ impl Store {
             waits_since: None,
             saver,
             told: Told::default(),
+            put_off: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -270,6 +273,7 @@ impl Store {
             Ok(Reply::Ui(ui)) => {
                 self.ui = *ui;
                 self.is_ready = true;
+                self.follow_versions(cx);
                 self.arrange(&[], cx);
                 cx.notify();
             }
