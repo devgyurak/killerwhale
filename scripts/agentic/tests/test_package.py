@@ -102,7 +102,7 @@ class PackageTest(unittest.TestCase):
 
     def test_given_home_folder_with_a_space_when_building_then_no_compiler_is_to_keep_its_name(self) -> None:
         # Given
-        environment = {"HOME": "/home/a b", "CARGO_HOME": "/home/a b/.cargo", "CFLAGS": "-g0"}
+        environment = {"HOME": "/home/a b", "CARGO_HOME": "/home/a b/.cargo", "CFLAGS": "-g0", "CXXFLAGS": ""}
 
         # When
         with patch.dict(package.os.environ, environment), patch.object(package, "run") as run:

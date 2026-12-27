@@ -18,7 +18,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
 | Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise |
-| Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release, and what an older daemon does not know yet asks for its restart |
+| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol stays at 1 as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one |
 
 ## Workspaces
 
@@ -36,6 +36,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
 | Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
 | Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
+| Order of new projects | User decision: at the bottom, also below the groups. What is new is told from what was there by a list of all places in the look of the window, which a window before 0.1.1 ignores and a daemon before 0.1.1 does not keep: until that is restarted, the panel is as before after each start of the window |
 | Groups of projects | Names the user gives, on one level. Orca also has groups in groups and makes them from the folders it scans |
 
 ## Agents

@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use gpui::{
-    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px, size,
+    Action, AppContext, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px,
+    size,
 };
 use gpui_component::Root;
 use kw_app::api::{Failure, Reply, Request, State};
@@ -307,6 +308,22 @@ impl Desk {
         self.cx
             .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
             .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Drops files of another application, as the system tells about it.
+    pub fn drops(&mut self, files: &[&Path], (x, y): (f32, f32), name: &str) {
+        let (position, paths) =
+            (point(px(x), px(y)), ExternalPaths(files.iter().map(|file| file.to_path_buf()).collect()));
+        let steps = [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }];
+        for step in steps {
+            let step = PlatformInput::FileDrop(step);
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(step, cx)).unwrap();
+            self.cx.run_until_parked();
+        }
+        shot(&mut self.cx, self.window.into(), name);
+        let last = PlatformInput::FileDrop(FileDropEvent::Submit { position });
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(last, cx)).unwrap();
         self.cx.run_until_parked();
     }
 

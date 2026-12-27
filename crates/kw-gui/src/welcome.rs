@@ -291,7 +291,7 @@ impl Shell {
     pub fn add_first(&mut self, path: PathBuf, as_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.change_welcome(cx, |open| (open.is_busy, open.error, open.plain) = (true, None, None));
         let asked = self.asked;
-        let reply = self.store.read(cx).request(Request::AddProject { path: path.clone(), as_folder }, cx);
+        let reply = self.store.read(cx).request(Request::AddProject { path: path.clone(), as_folder, group: None }, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
             // The window is gone.

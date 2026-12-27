@@ -58,17 +58,19 @@ You have to agree to a check for each project, because it runs the code of the r
 | System | At least | Packages |
 | --- | --- | --- |
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
-| Linux | glibc 2.35, as in Ubuntu 22.04 and Debian 12 | `x86_64` and `aarch64` |
+| Linux | glibc 2.35: Ubuntu 22.04, Debian 12, or later | `x86_64` and `aarch64` |
 
 - **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple.
 - **Linux**: unpack the archive over `~/.local`. The window needs Vulkan and two libraries, on Debian and Ubuntu:
 
   ```bash
   sudo apt-get install libxkbcommon-x11-0 libfontconfig1 mesa-vulkan-drivers
-  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local
+  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
-  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too.
+  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
+
+  Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
 You also need git and at least one coding agent.
 
@@ -92,7 +94,7 @@ python3 scripts/package.py    # prints where the package is
 ```
 
 - **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
-- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. The window needs Vulkan. Without a graphics card it stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
+- **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. What the window needs is the same as for a [download](#download).
 
 ### First start
 

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, fill, img, point,
-    px, size,
+    AnyElement, AppContext, Bounds, ClipboardItem, Context, Div, ExternalPaths, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div,
+    fill, img, point, px, size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -16,6 +16,7 @@ use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::limits::{HOLD, Limits, Untold};
+use kw_core::order::Place;
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 use kw_core::pull_request::{PullAnswer, PullRequest};
 use kw_core::source_control::Digest;
@@ -91,6 +92,9 @@ pub fn spans(changes: &[(Millis, NodeState)], now: Millis) -> Vec<(f32, f32, Nod
     all.filter(|(from, to, _)| to > from).collect()
 }
 
+/// The room above the name of a group.
+const ABOVE_GROUP: Rems = dp(10.0);
+
 /// Rows end this far from the edge, so that one sees which is chosen without a band across the sidebar.
 const MARGIN: Pixels = px(6.0);
 
@@ -141,7 +145,7 @@ impl Shell {
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
             let about = "These agents run in terminals of killerwhale, in folders of no project.";
-            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(dp(8.0)).pb(dp(3.0)).text_color(palette.dim);
+            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(dp(8.0)).pb(dp(3.0));
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child("No project").into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
@@ -158,16 +162,20 @@ impl Shell {
             .px(MARGIN)
             .h(dp(26.0))
             .rounded(theme::ROUND)
-            .text_color(palette.dim)
-            .hover(|style| style.text_color(palette.text).bg(palette.hover))
+            .hover(|style| style.bg(palette.hover))
             .cursor_pointer()
-            .on_click(cx.listener(|shell, _, window, cx| shell.add_project(window, cx)))
-            .child(icon(PLUS, dp(13.0), palette.dim))
+            .on_click(cx.listener(|shell, _, window, cx| shell.add_project(None, window, cx)))
+            .child(icon(PLUS, dp(13.0), palette.text))
             .child("Add project");
         div()
+            .id("left-panel")
             .flex()
             .flex_col()
             .size_full()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.hover))
+            .on_drop(cx.listener(|shell, files: &ExternalPaths, _, cx| {
+                shell.add_folders(files.paths().to_vec(), None, cx);
+            }))
             .child(
                 div()
                     .id("projects")
@@ -176,10 +184,26 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.projects_scroll)
                     .children(rows.into_iter().map(|row| div().flex_none().child(row)))
                     .child(Self::empty_space(cx)),
             )
             .child(add.flex_none())
+    }
+
+    /// The row of a project among those of the list.
+    pub(crate) fn row_of(&self, project: &ProjectId, cx: &Context<Self>) -> Option<usize> {
+        let mut row = 0;
+        for shelf in self.store.read(cx).shelves() {
+            row += usize::from(shelf.name.is_some());
+            if shelf.is_open {
+                if let Some(at) = shelf.projects.iter().position(|own| own.id == *project) {
+                    return Some(row + at);
+                }
+                row += shelf.projects.len();
+            }
+        }
+        None
     }
 
     /// How much of their plans the agents have used, beside each other. Without room only what matters most.
@@ -303,12 +327,23 @@ impl Shell {
 
     /// Below all projects. A right click here is about none of them.
     fn empty_space(cx: &Context<Self>) -> impl IntoElement + use<> {
-        let shell = cx.weak_entity();
-        div().id("below-projects").flex_1().min_h(dp(40.0)).context_menu(move |menu, _, _| {
+        let (shell, palette) = (cx.weak_entity(), Palette::get(cx));
+        let space = div().id("below-projects").flex_1().min_h(dp(40.0)).border_t_2();
+        let space = space
+            .border_color(gpui::transparent_black())
+            .drag_over::<MovedProject>(move |style, _, _, _| style.border_color(palette.text))
+            .drag_over::<MovedGroup>(move |style, _, _, _| style.border_color(palette.text))
+            .on_drop(cx.listener(|shell, moved: &MovedProject, _, cx| {
+                shell.store.update(cx, |store, cx| store.stand(&moved.id, None, cx));
+            }))
+            .on_drop(cx.listener(|shell, moved: &MovedGroup, _, cx| {
+                shell.store.update(cx, |store, cx| store.move_group_down(&moved.0, cx));
+            }));
+        space.context_menu(move |menu, _, _| {
             menu.item(Self::does(&shell, "New group\u{2026}", |shell, window, cx| {
                 shell.ask_name(Naming::NewGroup(None), window, cx);
             }))
-            .item(Self::does(&shell, "Add project\u{2026}", Self::add_project))
+            .item(Self::does(&shell, "Add project\u{2026}", |shell, window, cx| shell.add_project(None, window, cx)))
         })
     }
 
@@ -319,8 +354,23 @@ impl Shell {
         let order: Vec<_> =
             self.store.read(cx).shelves().iter().flat_map(|shelf| &shelf.projects).map(|p| p.id.clone()).collect();
         let place = move |id: &ProjectId| order.iter().position(|own| own == id);
-        div()
-            .id(SharedString::from(format!("block-{id}")))
+        let block = div().id(SharedString::from(format!("block-{id}")));
+        let block = match project.group.clone() {
+            Some(group) => block.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.selected)).on_drop(
+                cx.listener(move |shell, files: &ExternalPaths, _, cx| {
+                    shell.add_folders(files.paths().to_vec(), Some(group.clone()), cx);
+                }),
+            ),
+            None => {
+                let onto = Place::Project(id.clone());
+                block.drag_over::<MovedGroup>(move |style, _, _, _| style.bg(palette.selected)).on_drop(cx.listener(
+                    move |shell, moved: &MovedGroup, _, cx| {
+                        shell.store.update(cx, |store, cx| store.move_group(&moved.0, &onto, cx));
+                    },
+                ))
+            }
+        };
+        block
             .border_y_2()
             .border_color(gpui::transparent_black())
             .drag_over::<MovedProject>(move |style, moved, _, _| {
@@ -353,30 +403,53 @@ impl Shell {
             })
             .flatten();
         let key = name.to_owned();
-        let (shell, own, into, onto) = (cx.weak_entity(), name.to_owned(), name.to_owned(), name.to_owned());
-        div()
-            .id(SharedString::from(format!("group-{name}")))
-            .on_drag(MovedGroup(name.to_owned()), |moved, _, _, cx| cx.new(|_| Ghost(moved.0.clone().into())))
-            .drag_over::<MovedGroup>(move |style, _, _, _| style.bg(palette.selected))
+        let (shell, own, into, place) =
+            (cx.weak_entity(), name.to_owned(), name.to_owned(), Place::Group(name.to_owned()));
+        let (onto, files_into) = (place.clone(), name.to_owned());
+        // Between two groups there is nothing else a project could be dropped on.
+        let above = div()
+            .id(SharedString::from(format!("above-{name}")))
+            .h(ABOVE_GROUP)
+            .border_t_2()
+            .border_color(gpui::transparent_black())
+            .drag_over::<MovedProject>(move |style, _, _, _| style.border_color(palette.text))
+            .on_drop(cx.listener(move |shell, moved: &MovedProject, _, cx| {
+                shell.store.update(cx, |store, cx| store.stand(&moved.id, Some(&place), cx));
+            }));
+        let head = div()
+            .id(SharedString::from(format!("into-{name}")))
             .drag_over::<MovedProject>(move |style, _, _, _| style.bg(palette.selected))
-            .on_drop(cx.listener(move |shell, moved: &MovedGroup, _, cx| {
-                shell.store.update(cx, |store, cx| store.move_group(&moved.0, &onto, cx));
-            }))
             .on_drop(cx.listener(move |shell, moved: &MovedProject, _, cx| {
                 shell.store.update(cx, |store, cx| store.move_into(&moved.id, Some(&into), cx));
             }))
+            .rounded(theme::ROUND)
+            .hover(|style| style.bg(palette.hover))
             .flex()
             .items_center()
             .gap(dp(6.0))
             .mx(MARGIN)
             .pl(dp(2.0))
             .pr(MARGIN)
-            .pt(dp(14.0))
+            .pt(dp(4.0))
             .pb(dp(2.0))
             .text_size(theme::SMALL)
-            .text_color(palette.dim)
+            .child(arrow(shelf.is_open, dp(13.0), palette.dim))
+            .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).child(name.to_owned()))
+            .child(div().flex_1())
+            .children(hidden.map(|state| palette.mark(state)))
+            .child(div().text_color(palette.dim).child(shelf.projects.len().to_string()));
+        div()
+            .id(SharedString::from(format!("group-{name}")))
+            .on_drag(MovedGroup(name.to_owned()), |moved, _, _, cx| cx.new(|_| Ghost(moved.0.clone().into())))
+            .drag_over::<MovedGroup>(move |style, _, _, _| style.bg(palette.selected))
+            .on_drop(cx.listener(move |shell, moved: &MovedGroup, _, cx| {
+                shell.store.update(cx, |store, cx| store.move_group(&moved.0, &onto, cx));
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.selected))
+            .on_drop(cx.listener(move |shell, files: &ExternalPaths, _, cx| {
+                shell.add_folders(files.paths().to_vec(), Some(files_into.clone()), cx);
+            }))
             .cursor_pointer()
-            .hover(|style| style.text_color(palette.text))
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.store.update(cx, |store, cx| {
                     if !store.ui.collapsed_groups.remove(&key) {
@@ -385,14 +458,15 @@ impl Shell {
                     store.save(cx);
                 });
             }))
-            .child(arrow(shelf.is_open, dp(13.0), palette.dim))
-            .child(div().min_w_0().truncate().child(name.to_owned()))
-            .child(div().flex_1())
-            .children(hidden.map(|state| palette.mark(state)))
-            .child(div().text_color(palette.faint).child(shelf.projects.len().to_string()))
+            .child(above)
+            .child(head)
             .context_menu(move |menu, _, _| {
-                let (rename, remove) = (own.clone(), own.clone());
-                menu.item(Self::does(&shell, "Rename group\u{2026}", move |shell, window, cx| {
+                let (add, rename, remove) = (own.clone(), own.clone(), own.clone());
+                menu.item(Self::does(&shell, "Add project\u{2026}", move |shell, window, cx| {
+                    shell.add_project(Some(add.clone()), window, cx);
+                }))
+                .separator()
+                .item(Self::does(&shell, "Rename group\u{2026}", move |shell, window, cx| {
                     shell.ask_name(Naming::RenamedGroup(rename.clone()), window, cx);
                 }))
                 .item(Self::does(&shell, "Remove group", move |shell, _, cx| shell.remove_group(remove.clone(), cx)))
@@ -415,7 +489,7 @@ impl Shell {
     fn face(&self, project: &Project, palette: Palette) -> AnyElement {
         const SIDE: Rems = dp(16.0);
         if project.kind == ProjectKind::Folder {
-            return div().flex_none().child(icon(FOLDER, SIDE, palette.dim)).into_any_element();
+            return div().flex_none().child(icon(FOLDER, SIDE, palette.text)).into_any_element();
         }
         let owner = project.forge.as_ref().and_then(owner_of);
         if let Some(face) = owner.and_then(|owner| self.faces.get(&owner)?.clone()) {
@@ -424,7 +498,7 @@ impl Shell {
         let name = project.forge.as_ref().map_or(&project.name, |forge| &forge.owner);
         let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
         let tile = div().size(SIDE).flex_none().flex().items_center().justify_center().rounded(dp(3.0));
-        let tile = tile.bg(palette.selected).text_color(palette.dim).text_size(theme::SMALL);
+        let tile = tile.bg(palette.selected).text_color(palette.text).text_size(theme::SMALL);
         tile.child(letter.unwrap_or_default()).into_any_element()
     }
 
@@ -627,7 +701,7 @@ impl Shell {
                             .truncate()
                             .text_ellipsis_middle()
                             .text_size(theme::SMALL)
-                            .text_color(palette.faint)
+                            .text_color(palette.dim)
                             .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
                     ),
             )
@@ -726,7 +800,6 @@ impl Shell {
         let given = store.given_name(agent.session.as_ref());
         // What nobody has looked at yet stands out like a letter that was not opened.
         let is_news = agent.status.is_unseen();
-        let color = if given.is_some() || is_news { palette.text } else { palette.dim };
         let label = given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned());
         let (shell, session) = (cx.weak_entity(), agent.session.clone());
         let id = agent.id.clone();
@@ -779,7 +852,6 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .text_color(color)
                     .when(is_news, |label| label.font_weight(gpui::FontWeight::BOLD))
                     .child(label),
             )
@@ -806,7 +878,7 @@ impl Shell {
                         .flex_none()
                         .text_right()
                         .text_size(theme::SMALL)
-                        .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.faint })
+                        .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.dim })
                         .child(ago(agent.status.since, now())),
                 )
             })
@@ -826,7 +898,7 @@ impl Shell {
             .pt(dp(14.0))
             .pb(dp(4.0))
             .text_size(theme::SMALL)
-            .text_color(palette.faint)
+            .text_color(palette.dim)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))
             .on_click(cx.listener(|shell, _, window, cx| shell.show_archives(window, cx)))
