@@ -603,7 +603,7 @@ impl App {
     fn project(&mut self, command: ProjectCommand) -> Result<()> {
         match command {
             ProjectCommand::Add { path, folder } => {
-                self.perform(&Request::AddProject { path: absolute(path)?, as_folder: folder })
+                self.perform(&Request::AddProject { path: absolute(path)?, as_folder: folder, group: None })
             }
             ProjectCommand::List => {
                 let projects = self.state()?.projects;

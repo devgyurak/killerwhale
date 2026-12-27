@@ -108,7 +108,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
 - The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
-- An agent that waits says for what, a permission or an answer, and its row has a faint orange ground. One that is done and was not looked at is bold.
+- An agent that waits says for what, a permission or an answer, and its row has an orange ground. One that is done and was not looked at is bold.
+- The sidebar has the ground of the panel on the right, and its names the color of the text there. On the darker ground of the frame, and with most names dimmed, it looked paler than everything beside it.
 - The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
 
 ### What came of a worktree
@@ -122,10 +123,15 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Groups
 
 - A group is a name such as "Work", made with a right click in the sidebar.
-- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`.
+- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`. "Add project" in the menu of a group adds one there right away, and moves one that is there already. The group opens once that has worked.
 - The daemon keeps the name with the project. <!-- sync: crates/kw-core/src/project.rs::group_name -->
-- Projects without a group come first.
-- Projects and groups stand in the order the user has dragged them into, which belongs to the look of the window, as do groups that are empty; new ones come last.
+- Projects without a group stand anywhere between the groups. <!-- sync: crates/kw-core/src/order.rs::Place --> They are dropped above the name of a group, onto each other, or below everything.
+- The order is the one the user has dragged them into. It belongs to the look of the window, as do groups that are empty. <!-- sync: crates/kw-core/src/order.rs::follow_projects -->
+  - What is new comes last, and the list scrolls to a project that was just added.
+  - A project that leaves its group stands right below it.
+  - In a look that was stored before 0.1.1, projects without a group come first, as they did then.
+  - A daemon before 0.1.1 does not keep places between groups. Until it is restarted, each start of the window begins as with such a look.
+- Folders of other applications are dropped on a group, which takes them, or anywhere else in the sidebar. The dialog takes several as well. They are added one after the other; one that fails does not keep back the others, and the window says which ones failed and why. <!-- sync: crates/kw-gui/src/shell.rs::add_folders -->
 - The keys for the next workspace follow the order on the screen and leave out what is closed.
 
 ### Pictures of owners
