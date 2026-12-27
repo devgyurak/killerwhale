@@ -14,7 +14,7 @@ const broken = [];
 for (const [from, html] of pages) {
   const here = new URL(from.replace(/index\.html$/, ""), config.site);
   // Only in tags: code that is shown may have links as well.
-  const tags = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/g, "$1").matchAll(/<[a-z][^<>]*>/g);
+  const tags = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/g, "$1").matchAll(/<[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>/g);
   const targets = [...tags].flatMap(([tag]) => {
     const own = [...tag.matchAll(/\s(?:href|src)="([^"]+)"/g)];
     return /^<meta\s[^>]*"(?:og|twitter):(?:image|url)"/.test(tag) ? [...own, ...tag.matchAll(/\scontent="([^"]+)"/g)] : own;

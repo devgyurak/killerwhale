@@ -755,9 +755,12 @@ mod tests {
         let desk = desk();
         let go_on = AtomicBool::new(false);
         let (first, _) = copy_whole(&desk.path("src/main.rs"), &desk.path("src"), &go_on).unwrap();
+        let closed = desk.outside.join("closed.rs");
+        std::fs::write(&closed, "mine").unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
 
         // When
-        let second = copy_whole(&desk.path("src/none.rs"), &desk.path("src"), &AtomicBool::new(true));
+        let second = copy_whole(&closed, &desk.path("src"), &go_on);
 
         // Then
         assert!(second.is_err());

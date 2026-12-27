@@ -6,8 +6,9 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use gpui::{App, Entity, MouseButton, Window};
 use kw_app::api::{
@@ -870,6 +871,26 @@ fn endless_copies(desk: &Desk, disk: &Shared) {
     });
 }
 
+/// The first time nothing was copied yet, as when the copy is still on its way.
+fn deaf_to_the_first_stop(desk: &Desk, disk: &Shared) {
+    let (own, (stop, stopped)) = (disk.clone(), mpsc::channel::<()>());
+    let (stopped, asked) = (Mutex::new(stopped), AtomicUsize::new(0));
+    desk.answers(move |request| match request {
+        Request::Files { ask: FileAsk::Bring { .. }, .. } => {
+            stopped.lock().unwrap().recv().unwrap();
+            Some(Err(Failure::new(FailureKind::Unavailable, "it was stopped")))
+        }
+        Request::Files { ask: FileAsk::StopBringing, .. } => {
+            if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.send(()).unwrap();
+            }
+            Some(Ok(Reply::Files(FileAnswer::Done)))
+        }
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        _ => None,
+    });
+}
+
 #[test]
 fn given_files_that_are_copied_when_stopping_then_no_other_is_copied_and_nothing_is_wrong() {
     // Given
@@ -891,6 +912,28 @@ fn given_files_that_are_copied_when_stopping_then_no_other_is_copied_and_nothing
 
     // Then
     assert_eq!(brought(&desk), [("/tmp/a.png".to_owned(), String::new())]);
+    assert_eq!(trouble(&desk), None);
+}
+
+#[test]
+fn given_copy_that_begins_after_it_was_to_stop_when_waiting_then_the_daemon_is_told_again() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    deaf_to_the_first_stop(&desk, &disk);
+    desk.drops(&[Path::new("/tmp/a.png")], NO_ROW, "drop-on-ground");
+    desk.asked("the copy", |request| matches!(request, Request::Files { ask: FileAsk::Bring { .. }, .. }));
+
+    // When
+    desk.click(MouseButton::Left, STOP.0, STOP.1);
+    desk.asked("the end", |request| matches!(request, Request::Files { ask: FileAsk::StopBringing, .. }));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the copying to end", |cx| {
+        cx.advance_clock(Duration::from_millis(500));
+        shell.read_with(cx, |shell, cx| !shell.explorer().read(cx).is_bringing())
+    });
+
+    // Then
     assert_eq!(trouble(&desk), None);
 }
 

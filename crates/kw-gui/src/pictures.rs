@@ -233,8 +233,9 @@ impl Pictures {
         for address in self.fresh.drain(..) {
             self.items.remove(&address);
         }
-        // All of a text is laid out once, so whoever did not ask since the last one is in none of them any more.
-        let since = std::mem::replace(&mut self.since, self.frame + 1);
+        // All of a text is laid out once, so whoever did not ask since the last one is in none of them any more. One that was
+        // never drawn says nothing about that.
+        let since = if self.frame < self.since { 0 } else { std::mem::replace(&mut self.since, self.frame + 1) };
         self.items.retain(|_, picture| {
             let is_asked = picture.wanted.get() >= since;
             picture.why.as_ref().is_none_or(|why| is_asked && why != NO_TIME)
