@@ -9,16 +9,18 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Global, HeadlessAppContext};
-use kw_app::api::{Reply, Request, State};
+use gpui::{AnyWindowHandle, Bounds, Context, Global, HeadlessAppContext, point, px, size};
+use gpui_component::Theme;
+use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::graph::NodeState;
-use kw_core::id::{AgentId, WorkspaceId};
+use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::ui::Ui;
 use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
-use kw_gui::household::{House, Sign, move_in, run_errand};
+use kw_gui::household::{House, Sign, move_in, run_errand, store};
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shortcuts;
+use kw_gui::store::{Store, Trouble};
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -61,12 +63,8 @@ fn home(has_menu_bar: bool, value: Value) -> Home {
         move_in(backend, house, None, cx);
     });
     let mut home = Home { cx, daemon, states, signs, heard };
-    let signs = home.signs.clone();
-    let is_live = move || signs.borrow().last().is_some_and(|sign| sign.as_ref().is_none_or(|g| g.trouble.is_none()));
-    let asked = home.daemon.clone();
     wait_for(&mut home.cx, "the first window", |cx| {
-        let has_window = cx.update(|cx| cx.windows().len()) == 1;
-        has_window && asked.asked(|request| matches!(request, Request::Ui)) && (is_live() || !has_menu_bar)
+        cx.update(|cx| cx.windows().len() == 1 && store(cx).unwrap().read(cx).is_ready())
     });
     home
 }
@@ -87,10 +85,46 @@ impl Home {
     }
 
     fn learns(&mut self, value: Value) {
-        let before = self.signs.borrow().len();
+        let wanted = state(value).agents;
+        let mut told = State { agents: wanted.clone(), ..state(busy()) };
+        told.settings = self.cx.update(|cx| store(cx).unwrap().read(cx).state.settings.clone());
+        self.states.send(told).unwrap();
+        self.waits("the news", move |store| store.state.agents == wanted);
+    }
+
+    fn waits(&mut self, what: &str, is_so: impl Fn(&Store) -> bool) {
+        wait_for(&mut self.cx, what, |cx| cx.update(|cx| is_so(store(cx).unwrap().read(cx))));
+    }
+
+    fn changes(&mut self, change: impl FnOnce(&mut Store, &mut Context<Store>)) {
+        self.cx.update(|cx| store(cx).unwrap().update(cx, change));
+    }
+
+    /// Somebody has edited the file with the settings.
+    fn finds(&mut self, settings: Value) {
+        let mut value = busy();
+        value["settings"] = json!({"settings": settings, "is_readable": true});
+        let wanted = state(value.clone()).settings.settings;
         self.states.send(state(value)).unwrap();
-        let signs = self.signs.clone();
-        wait_for(&mut self.cx, "the news", |_| signs.borrow().len() > before);
+        self.waits("the settings", move |store| store.settings == wanted);
+        self.cx.run_until_parked();
+    }
+
+    /// The user looks at the window.
+    fn comes_to_front(&mut self) {
+        let window = self.windows()[0];
+        self.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Long enough for what waits to be worth telling.
+    fn passes(&mut self) {
+        self.cx.advance_clock(Duration::from_secs(3));
+        self.cx.run_until_parked();
+    }
+
+    fn errand(&mut self, errand: Errand) {
+        self.cx.update(|cx| run_errand(errand, cx));
     }
 
     fn sign(&self) -> Glance {
@@ -198,14 +232,247 @@ fn given_same_agents_when_the_daemon_tells_them_again_then_the_icon_is_not_drawn
     let mut home = home(true, value.clone());
     let before = home.signs.borrow().len();
     let mut same = value.clone();
-    same["agents"][0]["status"]["updated"] = json!(kw_gui::store::now() + 1);
+    same["agents"][0]["status"]["since"] = json!(kw_gui::store::now() - 5);
 
     // When
-    home.states.send(state(same)).unwrap();
+    home.learns(same);
+    let after_the_same = home.signs.borrow().len();
     home.learns(asking(value));
 
     // Then
-    assert_eq!(home.signs.borrow().len(), before + 1);
+    assert_eq!((after_the_same, home.signs.borrow().len()), (before, before + 1));
+}
+
+#[test]
+fn given_window_in_front_when_an_agent_asks_then_nothing_is_told_until_the_window_is_closed() {
+    // Given
+    let before = busy();
+    let mut home = home(true, before.clone());
+    home.comes_to_front();
+    home.learns(asking(before.clone()));
+    home.passes();
+    let in_front = home.told();
+
+    // When
+    home.close();
+    let mut later = asking(before);
+    later["agents"][0]["status"]["since"] = json!(kw_gui::store::now() + 5);
+    home.learns(later);
+    home.passes();
+
+    // Then
+    assert_eq!((in_front, home.told()), (vec![], vec!["ag_1".to_owned()]));
+}
+
+#[test]
+fn given_agent_that_was_told_about_when_the_window_comes_back_in_front_then_it_is_taken_back() {
+    // Given
+    let before = busy();
+    let mut home = home(true, before.clone());
+    home.close();
+    home.learns(asking(before));
+    home.passes();
+    let told = home.told();
+
+    // When
+    home.errand(Errand::Show);
+    wait_for(&mut home.cx, "the window", |cx| cx.update(|cx| cx.windows().len()) == 1);
+    home.comes_to_front();
+
+    // Then
+    assert_eq!(told, ["ag_1"]);
+    assert_eq!(home.heard.borrow().last(), Some(&Notice::TakeBack("ag_1".into())));
+}
+
+#[test]
+fn given_window_that_was_moved_when_it_comes_back_then_it_is_where_it_was() {
+    // Given
+    let mut home = home(true, busy());
+    let place = kw_core::ui::Bounds { x: 40, y: 50, width: 900, height: 700 };
+    home.changes(|store, _| store.ui.bounds = Some(place));
+    home.close();
+
+    // When
+    home.errand(Errand::Show);
+    home.cx.run_until_parked();
+
+    // Then
+    let window = home.windows()[0];
+    let bounds = home.cx.update_window(window, |_, window, _| window.bounds()).unwrap();
+    assert_eq!(bounds, Bounds { origin: point(px(40.0), px(50.0)), size: size(px(900.0), px(700.0)) });
+}
+
+#[test]
+fn given_window_that_is_being_opened_when_clicking_again_then_it_goes_to_the_last_agent() {
+    // Given
+    let mut home = home(true, busy());
+    home.close();
+
+    // When
+    home.cx.update(|cx| {
+        run_errand(Errand::Show, cx);
+        run_errand(Errand::Agent(AgentId::new("ag_3")), cx);
+        run_errand(Errand::Show, cx);
+    });
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+    assert_eq!(home.windows().len(), 1);
+}
+
+#[rstest]
+#[case::somebody_waits(json!({"needs_you": "question"}), json!("working"), Some((NodeState::NeedsYou, 1)))]
+#[case::one_has_failed(json!({"done": "failed"}), json!("idle"), Some((NodeState::Failed, 1)))]
+#[case::one_works(json!("working"), json!({"done": "failed"}), Some((NodeState::Working, 1)))]
+fn given_agents_when_looking_at_the_icon_then_it_shows_what_matters_most(
+    #[case] first: Value,
+    #[case] second: Value,
+    #[case] expected: Option<(NodeState, usize)>,
+) {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = first;
+    value["agents"][1]["status"]["activity"] = second;
+
+    // When
+    let home = home(true, value);
+
+    // Then
+    assert_eq!(home.sign().sign, expected);
+}
+
+#[test]
+fn given_agents_of_a_run_that_want_a_decision_when_looking_at_the_icon_then_it_counts_with_those_that_ask() {
+    // Given
+    let mut value = busy();
+    let decision = json!({
+        "id": "dec_1", "run": "run_1", "task": "task_1", "question": "Which database?", "options": ["SQLite"],
+        "answer": null, "asked_at": kw_gui::store::now(), "answered_at": null,
+    });
+    value["teams"] = json!({"runs": [], "tasks": [], "workers": [], "decisions": [decision], "unread": []});
+
+    // When
+    let home = home(true, value);
+
+    // Then
+    assert_eq!(home.sign().sign, Some((NodeState::NeedsYou, 2)));
+    assert_eq!(home.sign().parts[0].rows, [("Which database?".to_owned(), Errand::Decision(DecisionId::new("dec_1")))]);
+}
+
+fn looks(request: &Request) -> bool {
+    matches!(request, Request::SaveUi { .. })
+}
+
+#[test]
+fn given_closed_window_when_the_application_ends_then_the_daemon_still_gets_what_was_changed_last() {
+    // Given
+    let mut home = home(true, busy());
+    home.close();
+    home.changes(|store, cx| {
+        store.ui.sidebar_width = Some(333);
+        store.save(cx);
+    });
+    let before = home.daemon.count(looks);
+
+    // When
+    home.cx.update(|cx| cx.shutdown());
+
+    // Then
+    assert_eq!(home.daemon.count(looks), before + 1);
+}
+
+#[test]
+fn given_closed_window_when_the_icon_is_turned_off_in_the_file_then_the_application_ends() {
+    // Given
+    let mut home = home(true, busy());
+    home.close();
+    let before = home.has_ended();
+
+    // When
+    home.finds(json!({"window": {"menu_bar": false}}));
+
+    // Then
+    assert_eq!((before, home.has_ended()), (false, true));
+    assert_eq!(home.signs.borrow().last(), Some(&None));
+}
+
+#[test]
+fn given_icon_that_is_off_when_starting_then_none_is_ever_drawn() {
+    // Given
+    let mut value = busy();
+    value["settings"] = json!({"settings": {"window": {"menu_bar": false}}, "is_readable": true});
+
+    // When
+    let home = home(true, value);
+
+    // Then
+    assert!(home.signs.borrow().is_empty());
+}
+
+#[test]
+fn given_large_text_when_it_is_taken_back_without_a_window_then_the_next_window_has_the_usual_size() {
+    // Given
+    let mut home = home(true, busy());
+    let usual = home.cx.update(|cx| cx.global::<Theme>().font_size);
+    home.finds(json!({"text": 150}));
+    let large = home.cx.update(|cx| cx.global::<Theme>().font_size);
+    home.close();
+
+    // When
+    home.finds(json!({}));
+    home.errand(Errand::Show);
+    home.cx.run_until_parked();
+
+    // Then
+    assert!(large > usual);
+    assert_eq!(home.cx.update(|cx| cx.global::<Theme>().font_size), usual);
+}
+
+#[test]
+fn given_unsaved_text_the_daemon_does_not_take_when_closing_and_quitting_then_only_quitting_asks() {
+    // Given
+    let mut home = home(true, busy());
+    let answer = |request: &Request| looks(request).then(|| Err(Failure::new(FailureKind::Unavailable, "no")));
+    *home.daemon.answer.lock().unwrap() = Some(Arc::new(answer));
+    home.changes(|store, cx| {
+        store.ui.messages.insert(WorkspaceId::new("ws_2"), "half a message".into());
+        store.save(cx);
+    });
+    home.close();
+
+    // When
+    home.errand(Errand::Quit);
+    home.cx.run_until_parked();
+
+    // Then
+    assert_eq!((home.has_ended(), home.windows().len()), (false, 1));
+}
+
+#[test]
+fn given_daemon_that_does_not_know_the_icon_when_turning_it_off_then_the_user_hears_why_it_stays() {
+    // Given
+    let mut home = home(true, busy());
+    let heard = Rc::<RefCell<Vec<String>>>::default();
+    let ear = heard.clone();
+    home.cx.update(|cx| {
+        let on_trouble =
+            move |_, trouble: &Trouble, _: &mut gpui::App| ear.borrow_mut().push(trouble.0.message.clone());
+        cx.subscribe(&store(cx).unwrap(), on_trouble).detach();
+    });
+    let keeps = |request: &Request| {
+        let is_change = matches!(request, Request::ChangeSettings { .. });
+        is_change.then(|| Ok(Reply::Settings(Box::default())))
+    };
+    *home.daemon.answer.lock().unwrap() = Some(Arc::new(keeps));
+
+    // When
+    home.changes(|store, cx| store.change_settings(|settings| settings.window.menu_bar = false, cx));
+    wait_for(&mut home.cx, "the reason", |_| !heard.borrow().is_empty());
+
+    // Then
+    assert!(heard.borrow()[0].contains("from an earlier version"));
+    assert!(home.cx.update(|cx| store(cx).unwrap().read(cx).settings.window.menu_bar));
 }
 
 #[test]

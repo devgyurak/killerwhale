@@ -175,7 +175,9 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - It is the logo in the color of the menu bar, followed by one mark of the window and how many there are: who needs the user, else who works, else who failed, else who is done. With none of them it is only the logo. <!-- sync: crates/kw-gui/src/menu_bar.rs::show -->
 - Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
 - While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
-- `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux.
+- `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux, and so does taking the icon away while the window is closed. <!-- sync: crates/kw-gui/src/household.rs::stays -->
+- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then, and the window says that the daemon has to be restarted. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
+- Text the daemon has not taken yet stays in the application when the window closes. Only quitting asks whether it may be lost, and opens the window for that. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
 - It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs
