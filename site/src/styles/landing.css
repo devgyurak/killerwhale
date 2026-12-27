@@ -128,9 +128,9 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 /* Words, and beside them a part of the window at its own size. */
 .beside { align-items: center; row-gap: 32px; }
 .beside .on-light { display: block; } [data-theme="dark"] .beside .on-light { display: none; }
-.beside img { display: block; height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.beside img { height: auto; border: 1px solid var(--line); border-radius: 10px; }
 /* This one has an edge of its own. */
-.rising .beside img { border: 0; }
+.rising .beside img { display: block; border: 0; }
 .waits { padding-block: calc(var(--space) - 60px) 0; } .waits + .real { padding-block: var(--space); }
 .sorts + .real { padding-top: var(--space); }
 .film { padding-bottom: var(--space); scroll-margin-top: 40px; }
@@ -178,13 +178,13 @@ footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
   .tail { display: flex; flex-direction: column; justify-content: flex-end; } .tail .line { flex: none; }
 }
 /* Less of it, so that it can be read. The rest of the tab is there to be pushed into view. */
-@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .pushes img { width: 519px !important; max-width: none; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
+@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
 @media (max-width: 860px) {
   /* Each line of the title keeps to one line. */
   h1 { font-size: min(3.4rem, (100vw - 32px) / 9.1); } :lang(ko) h1 { font-size: min(3rem, (100vw - 32px) / 10.1); }
 }
 @media (max-width: 560px) {
-  :root { --space: 60px; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
+  :root { --space: 60px; } .pushes img { width: 519px !important; max-width: none; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
   /* The button stands beside the name of the step, and the command has the whole width. */
   .step { display: flex; align-items: center; min-height: 44px; } .code { position: relative; } .code .button { position: absolute; right: 0; bottom: calc(100% + 8px); margin: 0; }
   .code pre { padding: 16px; font-size: 13px; }
