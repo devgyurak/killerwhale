@@ -33,16 +33,14 @@ const MOST_PATHS: usize = 2_000;
 /// As long as a system takes one.
 const LONGEST_PATH: usize = 4096;
 
-/// The file behind `"exports"` of a `package.json`, for whoever names only the package.
-fn entry(given: &serde_json::Value, depth: usize) -> Option<&str> {
-    if let Some(file) = given.as_str() {
-        return Some(file);
+/// The files behind `"exports"` of a `package.json`, for whoever names only the package.
+fn entries<'a>(given: &'a serde_json::Value, depth: usize, all: &mut Vec<&'a str>) {
+    all.extend(given.as_str());
+    let Some(given) = given.as_object().filter(|_| depth < 5) else { return };
+    let kinds = if given.contains_key(".") { &["."][..] } else { &["import", "require", "node", "default"] };
+    for own in kinds.iter().filter_map(|kind| given.get(*kind)) {
+        entries(own, depth + 1, all);
     }
-    let given = given.as_object().filter(|_| depth < 5)?;
-    if let Some(own) = given.get(".") {
-        return entry(own, depth + 1);
-    }
-    ["import", "require", "node", "default"].iter().find_map(|kind| entry(given.get(*kind)?, depth + 1))
 }
 
 /// Letters of all paths of one target. Each source is added to the folder of the target, and both can be long.
@@ -53,8 +51,9 @@ pub(crate) struct Package {
     pub family: Family,
     pub name: String,
     pub folder: String,
-    /// The file that a `package.json` gives, from the repository and without what says that it is JavaScript.
-    pub main: Option<String>,
+    /// The files that a `package.json` gives, from the repository and without what says that they are JavaScript. Those
+    /// that are built are often not there.
+    pub mains: Vec<String>,
     targets: Vec<Target>,
     /// The name of every target is written there.
     is_complete: bool,
@@ -82,7 +81,7 @@ impl Projects {
             let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
             Some(rest.trim().split(['"', '\'']).nth(1)?.to_owned())
         };
-        let mut main = None;
+        let mut mains = Vec::new();
         let found = match name {
             "Cargo.toml" => {
                 let mut part = "";
@@ -101,10 +100,13 @@ impl Projects {
                 names.into_iter().flatten().next().map(|name| (Family::Rust, name.replace('-', "_")))
             }
             "package.json" => serde_json::from_str::<serde_json::Value>(text).ok().and_then(|json| {
-                let file = json.get("exports").and_then(|given| entry(given, 0));
-                let file = file.or_else(|| json.get("main")?.as_str()).filter(|file| file.len() <= LONGEST_PATH);
+                let mut files = Vec::new();
+                json.get("exports").into_iter().for_each(|given| entries(given, 0, &mut files));
+                files.extend(json.get("main").and_then(|main| main.as_str()));
+                let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
                 let plain = |file| SCRIPTS.iter().find_map(|end| str::strip_suffix(file, end)).unwrap_or(file);
-                main = file.and_then(|file| relative(folder, plain(file)));
+                mains = files.filter_map(|file| relative(folder, plain(file))).collect();
+                mains.dedup();
                 Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
             }),
             "go.mod" => text
@@ -118,7 +120,7 @@ impl Projects {
         };
         if let Some((family, name)) = found.filter(|(_, name)| !name.is_empty()) {
             let (targets, is_complete) = if family == Family::Swift { targets(folder, text) } else { (vec![], true) };
-            self.packages.push(Package { family, name, folder: folder.to_owned(), main, targets, is_complete });
+            self.packages.push(Package { family, name, folder: folder.to_owned(), mains, targets, is_complete });
         }
     }
 

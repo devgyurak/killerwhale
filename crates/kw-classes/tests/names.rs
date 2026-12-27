@@ -225,6 +225,14 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("a/package.json", "{\"name\": \"@shop\"}"), ("b/package.json", "{\"name\": \"@shop/core\"}"), ("a/core/index.js", "export class Order {}"), ("b/index.js", "export class Order {}"), ("cart.js", "import { Order } from '@shop/core';\nclass Cart extends Order {}")],
     &["cart/Cart Extends b/Order"]
 )]
+#[case::package_with_a_file_that_is_still_to_be_built(
+    &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"lib/order.js\", \"exports\": {\".\": {\"import\": \"./dist/index.mjs\"}}}"), ("shop/lib/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/lib/order/Order"]
+)]
+#[case::copy_of_a_package_for_a_test(
+    &[("packages/a/package.json", "{\"name\": \"shop\"}"), ("test/a/package.json", "{\"name\": \"shop\"}"), ("packages/a/index.js", "export class Order {}"), ("test/a/index.js", "export class Order {}"), ("packages/b/cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &["packages/b/cart/Cart Extends packages/a/Order"]
+)]
 #[case::default_beside_types_that_pass_on_a_package(
     &[("index.ts", "export * from '@far/away';"), ("index.js", "export default class Order {}"), ("cart.ts", "import Order from './index';\nclass Cart { order: Order }")],
     &["cart/Cart Holds Order"]

@@ -155,6 +155,11 @@ fn is_along(one: &str, other: &str) -> bool {
     is_in(&one[..folder(one)], other) || is_in(&other[..folder(other)], one)
 }
 
+/// How many folders two have in common from the outermost on.
+fn shared(one: &str, other: &str) -> usize {
+    one.split('/').zip(other.split('/')).take_while(|(one, other)| !one.is_empty() && one == other).count()
+}
+
 fn outer(space: &str) -> Option<&str> {
     if space.is_empty() { None } else { Some(space.rsplit_once('/').map_or("", |(outer, _)| outer)) }
 }
@@ -746,7 +751,7 @@ impl<'f> Linker<'f> {
         if !rest.is_empty() {
             return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
         }
-        let main = || module(package.main.clone().ok_or(Miss::Outside)?);
+        let main = || package.mains.iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
         let source = || module(joined(folder, "src"));
         // What is built from the sources may be there, too.
         let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
@@ -781,14 +786,17 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
-                    let mut found: Vec<_> =
-                        meant.map(|(package, rest)| self.in_package(index, package, rest, &module)).collect();
-                    // Several can have the same name, such as an example and a copy of it.
-                    found.sort_by_key(Result::is_err);
+                    let found = meant.filter_map(|(package, rest)| {
+                        Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
+                    });
+                    let mut found: Vec<_> = found.collect();
+                    // Several can have the same name, such as a copy for a test. The one with most folders in common is meant.
+                    let nearest = found.iter().map(|(shared, _)| *shared).max();
+                    found.retain(|(shared, _)| Some(*shared) == nearest);
                     found.dedup();
                     return match &found[..] {
-                        [Ok(_), Ok(_), ..] => Err(Miss::Ambiguous),
-                        [Ok(space), ..] => Ok(space.clone()),
+                        [_, _, ..] => Err(Miss::Ambiguous),
+                        [(_, space)] => Ok(space.clone()),
                         // The package can have a folder with its name.
                         _ if plain.starts_with('@') || plain.len() == longest => Err(Miss::Outside),
                         _ => self.ending_with(index, plain),
