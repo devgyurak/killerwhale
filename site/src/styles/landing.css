@@ -20,7 +20,9 @@ h1, h2 { font-weight: 650; letter-spacing: -0.035em; line-height: 1.04; margin: 
 h1 { font-size: clamp(2.6rem, 5.8vw, 4.7rem); }
 h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-height: 1.12; }
 .text { color: var(--dim); max-width: 60ch; margin: 14px 0 0; text-wrap: pretty; }
-:lang(ko) :is(h1, h2, p, li, dt, dd) { word-break: keep-all; }
+/* A link at the end of a text keeps to one line. */
+.beside .text a { display: inline-block; }
+:lang(ko) body { word-break: keep-all; }
 :lang(ko) h1 { font-size: clamp(2.3rem, 5.2vw, 4.3rem); line-height: 1.16; }
 :lang(ko) h2 { line-height: 1.25; }
 
@@ -76,7 +78,7 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .water [data-water] { fill: var(--water); }
 .water [data-surface] { fill: none; stroke: var(--surface); stroke-width: 1.25; }
 .hint { position: relative; z-index: 3; display: flex; align-items: center; gap: 16px; height: 52px; font-size: 15px; color: var(--faint); transition: opacity 300ms; }
-.hint .demo { margin-right: auto; } .hint [data-said] { color: var(--text); } .hint [data-said]:empty { position: absolute; }
+.hint .demo { margin-right: auto; text-wrap: balance; } .hint [data-said] { color: var(--text); } .hint [data-said]:empty { position: absolute; }
 .holder { position: relative; z-index: 2; transition: transform 700ms var(--out), opacity 420ms ease; }
 .is-closed .hint { opacity: 0; pointer-events: none; visibility: hidden; }
 .is-closed .holder { transform: translateY(190px) scale(0.93); opacity: 0; pointer-events: none; visibility: hidden; transition: transform 700ms cubic-bezier(0.5, 0, 0.8, 0.4), opacity 500ms 160ms ease, visibility 0s 700ms; }
@@ -120,13 +122,13 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .picture { --wide: 892; --high: 453; position: relative; aspect-ratio: var(--wide) / var(--high); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
 .picture.is-part { --wide: 752; --high: 412; }
 .picture img { width: calc(1180 / var(--wide) * 100%); max-width: none; height: auto; margin: calc(-35 / var(--wide) * 100%) 0 0 calc(-281 / var(--wide) * 100%); }
-.picture > div { position: absolute; inset: 0; overflow: hidden; } .picture > div:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: 10px; }
+.picture > div { position: absolute; inset: 0; overflow: hidden; } [data-pushed]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: 10px; }
 .either > div { transition: opacity 200ms, visibility 200ms; } .either > .is-away { opacity: 0; visibility: hidden; }
 
 /* Words, and beside them a part of the window at its own size. */
 .beside { align-items: center; row-gap: 32px; }
 .beside .on-light { display: block; } [data-theme="dark"] .beside .on-light { display: none; }
-.beside img { height: auto; margin-inline: auto; border: 1px solid var(--line); border-radius: 10px; }
+.beside img { display: block; height: auto; border: 1px solid var(--line); border-radius: 10px; }
 /* This one has an edge of its own. */
 .rising .beside img { border: 0; }
 .waits { padding-block: calc(var(--space) - 60px) 0; } .waits + .real { padding-block: var(--space); }
@@ -176,13 +178,13 @@ footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
   .tail { display: flex; flex-direction: column; justify-content: flex-end; } .tail .line { flex: none; }
 }
 /* Less of it, so that it can be read. The rest of the tab is there to be pushed into view. */
-@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 400; } .picture > div { overflow: auto hidden; } .picture > .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
+@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .pushes img { width: 519px !important; max-width: none; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
 @media (max-width: 860px) {
   /* Each line of the title keeps to one line. */
   h1 { font-size: min(3.4rem, (100vw - 32px) / 9.1); } :lang(ko) h1 { font-size: min(3rem, (100vw - 32px) / 10.1); }
 }
 @media (max-width: 560px) {
-  :root { --space: 72px; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
+  :root { --space: 60px; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
   /* The button stands beside the name of the step, and the command has the whole width. */
   .step { display: flex; align-items: center; min-height: 44px; } .code { position: relative; } .code .button { position: absolute; right: 0; bottom: calc(100% + 8px); margin: 0; }
   .code pre { padding: 16px; font-size: 13px; }

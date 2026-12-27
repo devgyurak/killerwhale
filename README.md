@@ -212,7 +212,7 @@ And also:
 - **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with what is not committed, except for caches that git ignores.
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
-- **Agents in other terminals, too:** `kw agent list` knows them and their worktrees.
+- **Agents in other terminals, too:** `kw agent list` shows them and the folders they run in.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
 - **Going back** to the files as they were before a turn of an agent.
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.

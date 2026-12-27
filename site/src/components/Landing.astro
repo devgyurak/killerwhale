@@ -15,8 +15,8 @@ interface Props { lang: string; other: { href: string; label: string }; t: Recor
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
 const [REWIND, WAITING] = [[1038, 782], [560, 600]];
-// The place is kept before the picture is there.
-const room = ([width, height]: number[]) => `width: min(100%, ${Math.round((420 * width) / height)}px)`;
+// A little larger than in the window, whose pictures have two pixels for each of its own.
+const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
@@ -118,8 +118,8 @@ const systems = [
 
       <section class="deep scene rising">
         <div class="beside five-seven wrap">
-          <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText}</p></div>
-          <img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" />
+          <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
+          <div class="pushes" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
         </div>
       </section>
 

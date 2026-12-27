@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHOTS = path.resolve(HERE, "../../assets/readme");
-const [RATE, LENGTH, PAGES] = [30, 30, 5];
+const [RATE, LENGTH, PAGES, POSTER] = [30, 30, 5, 16.6];
 const [folder, only] = process.argv.slice(2);
 const names = (await readdir(folder)).filter((file) => file.endsWith(".png")).map((file) => file.slice(0, -4));
 const address = pathToFileURL(path.join(HERE, "film.html"));
@@ -48,7 +48,8 @@ try {
     // A whole picture at least every 5, or slow changes in the dark parts are not drawn until the next one.
     const look = ["-lossy", "-q", "85", "-m", "4", "-kmin", "3", "-kmax", "5", "-d", String(3000 / RATE)];
     execFileSync("img2webp", ["-loop", "0", ...look, ...small, "-o", path.join(frames, "film.webp")], { stdio: ["ignore", "ignore", "inherit"] });
-    ffmpeg("-i", file(17 * RATE + 15), "-q:v", "3", path.join(frames, "film.jpg"));
+    // Here the whole window can be seen, before the view comes closer.
+    ffmpeg("-i", file(Math.round(POSTER * RATE)), "-q:v", "3", path.join(frames, "film.jpg"));
     // Only when all three are there, so that they never show different films.
     for (const name of ["film.mp4", "film.webp", "film.jpg"]) await copyFile(path.join(frames, name), path.join(SHOTS, name));
   }
