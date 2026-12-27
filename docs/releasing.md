@@ -1,6 +1,6 @@
 # Releases
 
-The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. It also tells the AUR and Homebrew. How the packages are made: [packages](design/packages.md).
+The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. It also tells Homebrew, and the AUR once we have an account there. How the packages are made: [packages](design/packages.md).
 
 ## Steps
 
@@ -106,30 +106,44 @@ Make it once, in a folder of its own, then move the file to where only the maint
 
 When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `killerwhale.sources` again or trusts the new key, so say so in the release.
 
-`README.md` and the site name the AUR and our tap for Homebrew, so there is no release without these either, except for versions to try:
+`README.md` and the site name our tap for Homebrew, so there is no release without this either, except for versions to try:
 
 | Secret | What it is |
 | --- | --- |
-| `AUR_KEY` | A private key for ssh without a password, whose public key is set in the account at [aur.archlinux.org](https://aur.archlinux.org) |
-| `HOMEBREW_KEY` | Another one, whose public key is a deploy key of the repository `homebrew-tap` with write access |
+| `HOMEBREW_KEY` | A private key for ssh without a password, whose public key is a deploy key of the repository `homebrew-tap` with write access |
 
-The AUR has no keys for a single package, so use an account that has only this one. The first push makes the package there. For Homebrew, make the repository first:
+Make the repository first:
 
 ```bash
 gh repo create homebrew-tap --public --add-readme --description "killerwhale for Homebrew"
 (
   umask 077
   work=$(mktemp -d)
-  ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/aur"
   ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/homebrew"
   gh repo deploy-key add "$work/homebrew.pub" --repo devgyurak/homebrew-tap --title release --allow-write
   gh secret set HOMEBREW_KEY < "$work/homebrew"
-  gh secret set AUR_KEY < "$work/aur"
-  echo "Set this in the account of the AUR, under My Account, SSH Public Key:"
-  cat "$work/aur.pub"
   rm -r "$work"
 )
 ```
+
+Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes on. The AUR has closed its registration more than once in 2026 because of malicious packages, so there is no account yet. When there is one:
+
+1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name in `scripts/listings.py`, in `release.yml`, and where the window looks for it (`crates/kw-gui/src/versions.rs`, `crates/kw-core/src/release.rs`).
+2. Make the key, and set what it prints in the account, under My Account, SSH Public Key:
+
+   ```bash
+   (
+     umask 077
+     work=$(mktemp -d)
+     ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/aur"
+     gh secret set AUR_KEY < "$work/aur"
+     cat "$work/aur.pub"
+     rm -r "$work"
+   )
+   ```
+
+3. The next release makes the package with its first push. To take the name at once, run the job `listings` of the last release again.
+4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
 

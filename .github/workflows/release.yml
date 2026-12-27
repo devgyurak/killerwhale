@@ -48,14 +48,13 @@ jobs:
           IS_THERE: ${{ secrets.PACKAGES_KEY != '' }}
         run: |
           [ "$IS_THERE" = true ] || { echo "::error::The secret PACKAGES_KEY is missing. See docs/releasing.md."; exit 1; }
-      # README.md and the site name both places.
-      - name: The keys for the AUR and Homebrew are there
+      # README.md and the site name it.
+      - name: The key for Homebrew is there
         if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
         env:
-          AUR: ${{ secrets.AUR_KEY != '' }}
-          HOMEBREW: ${{ secrets.HOMEBREW_KEY != '' }}
+          IS_THERE: ${{ secrets.HOMEBREW_KEY != '' }}
         run: |
-          [ "$AUR$HOMEBREW" = truetrue ] || { echo "::error::The secret AUR_KEY or HOMEBREW_KEY is missing. See docs/releasing.md."; exit 1; }
+          [ "$IS_THERE" = true ] || { echo "::error::The secret HOMEBREW_KEY is missing. See docs/releasing.md."; exit 1; }
       - id: commit
         run: echo "id=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -514,6 +513,11 @@ jobs:
           BRANCH: ${{ matrix.branch }}
           KEY: ${{ secrets[matrix.secret] }}
         run: |
+          # README.md does not name the AUR as long as we have no account there.
+          if [ "$PLACE" = aur ] && [ -z "$KEY" ]; then
+            echo "::notice::Nothing is written to the AUR, because there is no AUR_KEY. See docs/releasing.md."
+            exit 0
+          fi
           latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           if [ "$latest" != "$GITHUB_REF_NAME" ]; then
             echo "::notice::Nothing is written, because $latest is newer than $GITHUB_REF_NAME."

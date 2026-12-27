@@ -89,21 +89,23 @@ You have to agree to a check for each project, because it runs the code of the r
   sudo zypper install killerwhale
   ```
 
-  Arch Linux, from the [AUR](https://aur.archlinux.org/packages/killerwhale-bin), for example with yay:
-
-  ```bash
-  yay -S killerwhale-bin
-  ```
-
   Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
 
-  On other systems, or without being an administrator, unpack the archive over `~/.local`. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
+  On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
 
   ```bash
   mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
   Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
+
+  On Arch Linux, install what it needs first, with the Vulkan driver of your graphics card. For the menu, also add `~/.local/bin` to your `PATH`:
+
+  ```bash
+  sudo pacman -S --needed git fontconfig libxkbcommon-x11 vulkan-icd-loader
+  ```
+
+  We have no package in the AUR yet. One that is there is not from us.
 
   Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
