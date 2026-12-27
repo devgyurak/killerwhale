@@ -39,7 +39,7 @@ class PackageTest(unittest.TestCase):
 
         # When
         with patch.object(package, "licenses", return_value="texts"), patch.object(package, "host", return_value="x"):
-            made = package.archive(self.folder, work)
+            made = package.archive(package.placed(self.folder, work), work)
 
         # Then
         with tarfile.open(made) as tar:
@@ -115,6 +115,13 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(shlex.split(told["CFLAGS"])[:3], ["-g0", *in_c])
         self.assertEqual(shlex.split(told["CXXFLAGS"])[:2], in_c)
         self.assertEqual(told["CC_SHELL_ESCAPED_FLAGS"], "1")
+
+    def test_given_versions_to_try_when_naming_them_for_linux_then_they_come_before_the_finished_one(self) -> None:
+        # When
+        named = [package.ordered(version) for version in ("1.0.0-rc.1", "1.0.0-rc-2", "1.0.0")]
+
+        # Then
+        self.assertEqual(named, ["1.0.0~rc.1", "1.0.0~rc.2", "1.0.0"])
 
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given

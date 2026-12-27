@@ -146,7 +146,10 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Identity of the app | `dev.killerwhale`. Notifications and permissions of the system are tied to it, so it should not change after the first release |
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
-| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
+| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. An app that updates itself can follow |
+| Packages for apt, dnf, and zypper | From a repository of our own, so that they are there on the day of a release. Those of the systems themselves take packages only slowly, and build them without a network |
+| Where that repository is | Its lists on our site, the packages with the release on GitHub. The lists go online in one step after the release, so nobody sees a half new one, and there is nothing else to run or pay for |
+| Key of the repository | One key for packages and lists of both kinds, without an end, kept by the maintainer. A key that ends would stop updates for everybody who did not fetch the new one |
 | License | MIT, in the name of "The killerwhale authors" |
 | Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |

@@ -591,6 +591,36 @@ fn given_folder_in_a_repository_or_a_linked_worktree_when_locating_then_all_fold
     assert_eq!((other.toplevel, other.main_root, other.common_dir), of(&linked));
 }
 
+#[rstest]
+#[case::root("app", "")]
+#[case::deep_folder("app", "packages/web")]
+#[case::folder_in_a_linked_worktree("linked", "packages/web")]
+fn given_git_without_a_list_that_ends_in_nul_when_locating_then_the_worktrees_are_found(
+    #[case] name: &str,
+    #[case] below: &str,
+) {
+    // Given
+    let repo = repo();
+    repo.write("packages/web/a", "a");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "more"]);
+    let other = repo.world.path("linked");
+    repo.git(&["worktree", "add", "-q", "-b", "other", other.to_str().unwrap()]);
+    let git = repo.world.old_git();
+    let top = repo.world.path(name);
+
+    // When
+    let found = git.locate(&canonical(&top.join(below))).unwrap();
+    let listed = git.worktrees(&canonical(&repo.root)).unwrap();
+
+    // Then
+    assert_eq!((found.toplevel, found.main_root), (Some(canonical(&top)), Some(canonical(&repo.root))));
+    let listed: Vec<_> = listed.into_iter().map(|w| (w.path, w.branch)).collect();
+    let main = canonical(&repo.root).as_path().to_path_buf();
+    let other = canonical(&other).as_path().to_path_buf();
+    assert_eq!(listed, [(main, Some("main".to_owned())), (other, Some("other".to_owned()))]);
+}
+
 #[test]
 fn given_file_that_does_not_exist_when_staging_then_it_fails_at_once() {
     // Given
