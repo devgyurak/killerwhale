@@ -7,7 +7,7 @@ use crate::source::{joined, relative};
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     name: String,
-    /// From the repository, where the manifest says it. Otherwise the name of the folder is that of the target.
+    /// From the repository, where the manifest says it, or a single file. Otherwise the name of the folder is that of the target.
     folder: Option<String>,
     is_test: bool,
 }
@@ -85,7 +85,7 @@ impl Projects {
         // A manifest can take a folder that is not below its own.
         let named = self.of(family).flat_map(|package| package.targets.iter().map(move |target| (package, target)));
         let named = named.filter_map(|(package, target)| Some((package, target, target.folder.as_deref()?)));
-        let named = named.filter(|(_, _, folder)| below(folder, path).is_some());
+        let named = named.filter(|(_, _, folder)| *folder == path || below(folder, path).is_some());
         let named = named.max_by_key(|(package, _, folder)| (folder.len(), package.folder.len()));
         let own = self.of(family).filter_map(|it| Some((it, below(&it.folder, path)?)));
         let Some((package, rest)) = own.max_by_key(|(it, _)| it.folder.len()) else {
@@ -217,6 +217,21 @@ fn tokens(mut rest: &str) -> Vec<Token> {
     found
 }
 
+/// The texts of `: ["Model", "Core.swift"]`. None when the program makes any of them up.
+fn list(value: &[Token]) -> Vec<&str> {
+    let [Token::Sign(':'), Token::Sign('['), rest @ ..] = value else { return Vec::new() };
+    let mut found = Vec::new();
+    for token in rest {
+        match token {
+            Token::Text(text) => found.push(text.trim_end_matches('/')),
+            Token::Sign(',') => {}
+            Token::Sign(']') => return found,
+            _ => break,
+        }
+    }
+    Vec::new()
+}
+
 /// `.target(name: "Core", path: "Core")` and the like, and whether all names could be read. One inside of another names what
 /// that needs.
 fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
@@ -240,15 +255,7 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                 Token::Sign(')' | ']' | '}') => depth -= 1,
                 Token::Word(key) if depth == 1 => {
                     if key == "sources" {
-                        let list = inside.get(index + 3..).unwrap_or_default().iter();
-                        let list = list.take_while(|token| **token != Token::Sign(']'));
-                        sources.extend(list.filter_map(|token| {
-                            if let Token::Text(value) = token {
-                                Some(value.trim_end_matches('/').to_owned())
-                            } else {
-                                None
-                            }
-                        }));
+                        sources = list(inside.get(index + 1..).unwrap_or_default());
                     } else if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
                         match key.as_str() {
                             "name" => name = Some(value.clone()),
@@ -266,10 +273,12 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             }
         }
         is_complete &= name.is_some();
-        // Single files are left to the folder that they are in.
-        sources.retain(|source| !source.ends_with(".swift"));
         let folders = match folder {
-            Some(folder) if !sources.is_empty() => sources.iter().map(|source| Some(joined(&folder, source))).collect(),
+            Some(folder) if !sources.is_empty() => {
+                // Outside of the repository there is no file of it.
+                let inside = |source| relative(&folder, source).unwrap_or_else(|| "..".to_owned());
+                sources.into_iter().map(|source| Some(inside(source))).collect()
+            }
             folder => vec![folder],
         };
         found.extend(name.into_iter().flat_map(|name| {

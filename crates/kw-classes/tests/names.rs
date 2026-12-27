@@ -148,6 +148,18 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("order.ts", "export = class Order {};"), ("cart.ts", "import Own = require('./order');\nclass Cart { order: Own }")],
     &["cart/Cart Holds order/Order"]
 )]
+#[case::class_without_a_name_as_a_whole(
+    &[("order.ts", "export = class {};"), ("cart.ts", "import Order = require('./order');\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/default"]
+)]
+#[case::class_without_a_name(
+    &[("order.ts", "export default class {}"), ("cart.ts", "import Order from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/default"]
+)]
+#[case::name_only_in_javascript(
+    &[("order.js", "export class Order {}"), ("order.d.ts", "export {};"), ("cart.ts", "import { Order } from './order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds order/Order"]
+)]
 #[case::javascript_that_typescript_requires(
     &[("order.js", "module.exports = class Order {};"), ("cart.ts", "import Order = require('./order');\nclass Cart { order: Order }")],
     &["cart/Cart Holds order/Order"]
@@ -514,6 +526,14 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::targets_in_one_folder(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Sources\", sources: [\"A\"]), .target(name: \"B\", path: \"Sources\", sources: [\"B/\", \"C\"])])"), ("Sources/A/Data.swift", "class Data {}\nclass Cart { let data: Data }"), ("Sources/B/Bag.swift", "class Bag { let data: Data\n let line: Line }"), ("Sources/C/Line.swift", "class Line {}")],
     &["Bag Holds Line", "Cart Holds Data"]
+)]
+#[case::files_of_a_target(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Src\", sources: [\"Model\", \"./Data.swift\"]), .target(name: \"B\", path: \"Src\", sources: [\"Bag.swift\"])])"), ("Src/Data.swift", "class Data { let line: Line }"), ("Src/Model/Line.swift", "class Line { let data: Data }"), ("Src/Bag.swift", "class Bag { let data: Data }")],
+    &["Data Holds Line", "Line Holds Data"]
+)]
+#[case::sources_that_the_manifest_makes_up(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"Sources\", sources: shared), .target(name: \"B\"), .target(name: \"C\", dependencies: [\"B\"])])"), ("Sources/A/Data.swift", "class Data {}\nclass Cart { let data: Data }"), ("Sources/B/Bag.swift", "class Bag { let data: Data }")],
+    &["Cart Holds Data"]
 )]
 #[case::remark_in_a_remark(
     &[("Package.swift", "/* a /* b */ .target(name: \"Ghost\", path: \"App\") */\nlet package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Lib\"), .target(name: \"App\", path: \"App\")])"), ("Lib/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "import Core\nclass Cart { let order: Order }"), ("Lib/Line.swift", "import Ghost\npublic class Line { let cart: Cart }")],

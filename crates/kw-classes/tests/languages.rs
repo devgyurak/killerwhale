@@ -131,6 +131,29 @@ fn given_two_classes_of_one_name_when_the_file_does_not_say_which_then_no_relati
     assert_eq!(doubts, [("c/Shop", "Order", Doubt::Unexplained), ("d/Shop", "Order", Doubt::Ambiguous)]);
 }
 
+#[test]
+fn given_class_that_another_target_keeps_for_itself_when_naming_it_then_it_is_said_to_be_unexplained() {
+    // Given
+    let files = [
+        (
+            "Package.swift",
+            "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\"), .target(name: \"App\")])",
+        ),
+        ("Sources/Core/Order.swift", "class Order {}"),
+        ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }"),
+        ("Sources/App/Bag.swift", "import Core\nimport Foundation\nclass Bag { let order: Order }"),
+    ];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), []);
+    let doubts: Vec<_> = map.unresolved.iter().map(|it| (it.class.as_str(), it.name.as_str(), it.doubt)).collect();
+    // Foundation could have one, too.
+    assert_eq!(doubts, [("Cart", "Order", Doubt::Unexplained)]);
+}
+
 /// The import says that it is somebody else's.
 #[rstest]
 #[case::java(&[("a/Order.java", "package a; public class Order {}"), ("c/Shop.java", "package c; import org.other.Order; public class Shop { Order order; }")])]

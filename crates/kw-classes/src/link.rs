@@ -365,11 +365,13 @@ impl<'f> Linker<'f> {
             }
             // `order.js` beside `order.ts` is the same module, and an import takes the one with types.
             Family::Script if self.is_typed(near) => {
-                if types.iter().any(|node| self.has_typed_twin(self.nodes[*node].parts[0].0)) {
-                    types.to_mut().retain(|node| !self.has_typed_twin(self.nodes[*node].parts[0].0));
-                }
-                if aliases.iter().any(|alias| self.has_typed_twin(alias.file)) {
-                    aliases.to_mut().retain(|alias| !self.has_typed_twin(alias.file));
+                let is_meant = |file: usize| !self.has_typed_twin(file);
+                let is_meant_type = |node: &usize| is_meant(self.nodes[*node].parts[0].0);
+                // Otherwise it is only in the one without types. What is given as a whole is looked for in both by whoever asks.
+                let is_whole = id.rsplit('/').next().is_some_and(|name| matches!(name, "default" | WHOLE));
+                if is_whole || types.iter().any(is_meant_type) || aliases.iter().any(|alias| is_meant(alias.file)) {
+                    types.to_mut().retain(is_meant_type);
+                    aliases.to_mut().retain(|alias| is_meant(alias.file));
                 }
             }
             Family::Script if types.len() + aliases.len() > 1 => {
@@ -1031,7 +1033,10 @@ impl<'f> Linker<'f> {
             return Ok((Entity::Space(space), rest));
         }
         // Something from elsewhere may be meant when the file takes everything from there.
-        let takes_all = imports.iter().any(|(index, import)| self.target(*index, import, steps + 1).is_err());
+        let is_own = |name: &String| family == Family::Swift && self.is_target(name);
+        let takes_all = imports.iter().any(|(index, import)| {
+            !import.module.as_ref().is_some_and(is_own) && self.target(*index, import, steps + 1).is_err()
+        });
         let last = path.last().map_or("", String::as_str);
         let is_known = path.len() == 1 && self.known.contains(&(family, last));
         Err(if is_known && !takes_all { Miss::Unknown } else { Miss::Outside })
