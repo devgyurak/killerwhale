@@ -206,6 +206,7 @@ fn open_with(
     let settings = TerminalSettings { background: Some(Color(23, 22, 20)), ..TerminalSettings::default() };
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         gpui_component::init(cx);
+        kw_gui::syntax::prepare();
         shortcuts::install(cx);
         let own = cx.new(|cx| Store::new(backend, cx));
         store = Some(own.clone());

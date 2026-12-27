@@ -92,7 +92,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |
 | Unsaved text | Kept by the daemon in the document of the window, as Orca does in its session. A deletion of the worktree, or taking its project off the list, has to be confirmed with `--lose unsaved-files`, and an archive keeps it. A worktree that somebody else removed stays in the list as missing while it has unsaved text, also when another one is in its place by now; giving the text up touches nothing there |
 | Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
-| Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
+| Languages with colors | 30 that `gpui-component` has a grammar for and that are common. The seven added in 0.1.2 (Svelte, Astro, GraphQL, Protocol Buffers, CMake, Lua, diffs) make the program 383 KB larger, 83.6 MB in all, so none was left out. Scala, Elixir, and Zig can follow when somebody asks, while Vue and Dart would need a grammar from elsewhere |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
 | Mermaid diagrams | `mermaid-rs-renderer` (MIT), which adds about 4 MB to the program. `merman` keeps closer to Mermaid, but adds 20 to 26 MB. Mermaid itself needs a browser |
