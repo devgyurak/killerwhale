@@ -1,17 +1,18 @@
 //! New versions of killerwhale, and a daemon that is still an old one.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
-    div,
+    Context, Div, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div,
 };
 use kw_app::api::Reply;
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId};
-use kw_core::release::{is_after, newest, read};
+use kw_core::release::{Source, is_after, newest, read};
 use kw_core::session::Session;
 
 use crate::dialogs::{Modal, NOTICED};
@@ -46,6 +47,35 @@ impl Global for Releases {}
 
 pub fn from_github() -> Releases {
     Releases(Arc::new(|| web::fetch(RELEASES, LARGEST)))
+}
+
+/// What brings new versions to this computer. Without one, as in tests, nobody knows.
+#[derive(Clone, Copy)]
+pub struct Installed(pub Option<Source>);
+
+impl Global for Installed {}
+
+/// Which package manager has put this program here. None for one that was unpacked or built by hand. `root` is `/`.
+pub fn source(program: &Path, root: &Path) -> Option<Source> {
+    let has = |path: &str| root.join(path).exists();
+    if program.starts_with(root.join("Applications/killerwhale.app")) {
+        let is_from_brew = has("opt/homebrew/Caskroom/killerwhale") || has("usr/local/Caskroom/killerwhale");
+        return is_from_brew.then_some(Source::Homebrew);
+    }
+    if program.parent()? != root.join("usr/bin") {
+        return None;
+    }
+    let managers = [
+        ("var/lib/dpkg/info/killerwhale.list", Source::Apt),
+        ("usr/bin/pacman", Source::Aur),
+        ("usr/bin/zypper", Source::Zypper),
+        ("usr/bin/dnf", Source::Dnf),
+    ];
+    managers.into_iter().find(|(path, _)| has(path)).map(|(_, source)| source)
+}
+
+pub(crate) fn installed() -> Installed {
+    Installed(std::env::current_exe().ok().and_then(|own| source(&own, Path::new("/"))))
 }
 
 fn page(version: &str) -> String {
@@ -136,13 +166,23 @@ impl Shell {
         let version = store.ui.versions.news(VERSION).filter(|_| store.settings.window.new_versions)?.to_owned();
         let palette = Palette::get(cx);
         let (address, dismissed) = (page(&version), version.clone());
-        let tip = |text: &'static str| {
-            move |window: &mut Window, cx: &mut gpui::App| gpui_component::tooltip::Tooltip::new(text).build(window, cx)
+        let source = cx.try_global::<Installed>().and_then(|installed| installed.0);
+        let tip = |text: SharedString| {
+            move |window: &mut Window, cx: &mut gpui::App| {
+                gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            }
+        };
+        let (text, hint) = match source {
+            Some(source) => (
+                format!("Version {version} is out. Update {}", source.phrase()),
+                format!("{}. A click opens the page of the release", source.command()),
+            ),
+            None => (format!("Version {version} is out"), "Open the page of the release".to_owned()),
         };
         let open = div().id("new-version").cursor_pointer().hover(|style| style.text_color(palette.text));
-        let open = open.tooltip(tip("Open the page of the release")).child(format!("Version {version} is out"));
+        let open = open.tooltip(tip(hint.into())).child(text);
         let close = div().id("new-version-dismiss").cursor_pointer().hover(|style| style.text_color(palette.text));
-        let close = close.tooltip(tip("Do not tell about this version again")).child("\u{2715}");
+        let close = close.tooltip(tip("Do not tell about this version again".into())).child("\u{2715}");
         let close = close.on_click(cx.listener(move |shell, _, _, cx| {
             shell.store.update(cx, |store, cx| {
                 store.ui.versions.dismissed = Some(dismissed.clone());

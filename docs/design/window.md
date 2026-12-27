@@ -177,6 +177,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - The window asks GitHub for the releases of killerwhale, and not again for a day after an answer, also over several starts. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
 - Versions that are not for everybody are only told to who runs such a one. <!-- sync: crates/kw-core/src/release.rs::newest -->
 - Without an answer nothing is shown. It is tried again after an hour, then after twice as long each time, up to a day, and with the next start. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
+- Where a package manager has put killerwhale here, the notice names it, and its command when the pointer is on it. <!-- sync: crates/kw-gui/src/versions.rs::source -->
 - `new_versions = false`, or the command "Tell about new versions of killerwhale", turns it off.
 - Nobody is asked while the settings cannot be read, or while the daemon is of another version: one before 0.1.1 does not know the switch. <!-- sync: crates/kw-gui/src/versions.rs::may_ask -->
 

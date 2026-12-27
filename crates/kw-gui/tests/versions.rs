@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use gpui::{App, Keystroke, MouseButton, Window};
 use kw_app::api::{Failure, FailureKind};
-use kw_core::release::Versions;
+use kw_core::release::{Source, Versions};
 use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::ToggleNewVersions;
 use kw_gui::store::{Connection, now};
-use kw_gui::versions::{Releases, VERSION};
+use kw_gui::versions::{Releases, VERSION, source};
 use rstest::rstest;
 use serde_json::json;
 
@@ -74,6 +74,33 @@ fn given_newer_version_when_the_window_starts_then_it_is_told_until_it_is_dismis
     assert_eq!((before.newest.as_deref(), before.dismissed), (Some("99.1.0"), None));
     assert_eq!((after.dismissed.as_deref(), after.news(VERSION)), (Some("99.1.0"), None));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// Each has its own way to the next version.
+#[rstest]
+#[case::disk_image("Applications/killerwhale.app/Contents/MacOS/killerwhale", &[], None)]
+#[case::brew("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], Some(Source::Homebrew))]
+#[case::brew_on_intel("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["usr/local/Caskroom/killerwhale"], Some(Source::Homebrew))]
+#[case::built_beside_that_of_brew("work/target/release/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], None)]
+#[case::apt("usr/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], Some(Source::Apt))]
+#[case::unpacked_beside_that_of_apt("home/me/.local/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], None)]
+#[case::dnf("usr/bin/killerwhale", &["usr/bin/dnf"], Some(Source::Dnf))]
+#[case::zypper_with_dnf_beside_it("usr/bin/killerwhale", &["usr/bin/zypper", "usr/bin/dnf"], Some(Source::Zypper))]
+#[case::arch("usr/bin/killerwhale", &["usr/bin/pacman"], Some(Source::Aur))]
+fn given_place_of_the_program_when_asking_what_updates_it_then_only_its_own_package_manager_is_named(
+    #[case] program: &str,
+    #[case] there: &[&str],
+    #[case] expected: Option<Source>,
+) {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    there.iter().for_each(|path| std::fs::create_dir_all(root.path().join(path)).unwrap());
+
+    // When
+    let found = source(&root.path().join(program), root.path());
+
+    // Then
+    assert_eq!(found, expected);
 }
 
 #[rstest]
