@@ -6,7 +6,7 @@ use kw_core::source_control::{Area, ChangedFile};
 
 use crate::{App, Result};
 
-fn letter(kind: ChangeKind) -> char {
+pub(crate) fn letter(kind: ChangeKind) -> char {
     match kind {
         ChangeKind::Modified => 'M',
         ChangeKind::Added => 'A',

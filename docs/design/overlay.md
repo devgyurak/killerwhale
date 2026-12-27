@@ -1,0 +1,53 @@
+# Changes of all worktrees
+
+In short:
+
+- One view shows what every worktree of a project has changed, file by file or class by class, with the names of the worktrees.
+- The changes are laid over each other, not merged, so it stays visible who has changed what.
+- Only worktrees whose files have changed are read again, and one that cannot be read hides none of the others.
+
+## Where it is
+
+- "Worktrees" in the title bar and "Changes of all worktrees" in the list of commands open the tab. <!-- sync: crates/kw-gui/src/overlay.rs::Overlay --> It shows the project of the selected worktree.
+- `kw changes --all` and `kw classes --all` tell the same in the terminal, for the project of the current folder.
+
+## What counts
+
+- The changes of each worktree since it left the default branch, with what is not committed. What the default branch has got since then is nobody's change here. <!-- sync: crates/kw/src/overlay.rs::default_branch -->
+- The default branch is the one that conflicts are looked for with: [Conflicts](conflicts.md).
+- The main worktree counts like the others, because an agent can work there, too.
+- A worktree without changes is not shown. One that cannot be read is named with the reason, and the lists say so when they are older than the last try.
+
+## Files
+
+- Those that conflict come first, then those that several have changed, then the others. <!-- sync: crates/kw-core/src/overlay.rs::lay_files -->
+- A file that one worktree has renamed is the same file as under its old name in the others.
+- A file of several worktrees says whether they conflict, from [merges that were tried out](conflicts.md). It says "not known" when nobody has tried, or when not all of the conflicts are named.
+- When the user has turned the watch for conflicts off, the tab looks once for each state of the changes, and only when several have changed the same file.
+- 300 files are shown at first, and more when asked. <!-- sync: crates/kw-gui/src/overlay.rs::MOST_SHOWN=300 -->
+
+## Classes
+
+- A class of several worktrees is one box. It is the same one when name and file are the same, so two new classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
+- The names of the worktrees stand below the class and beside each member that they have changed. Two that changed a member in different ways have a line each.
+- Classes next to a change are drawn as in the [diagram of one worktree](classes.md), without a name.
+- When there are too many classes, those that only one worktree has changed are left out before those of several. The number is told.
+
+## Choosing and going there
+
+- A click on the name of a worktree above takes it out of the picture or puts it back. Its name is struck through then.
+- Worktrees are told apart by name and never by color: green and red are for new and gone, and orange is for an agent that waits.
+- A click on a file, a member, or a name beside it selects that worktree and opens the lines there. <!-- sync: crates/kw-gui/src/overlay.rs::OpenChange --> A note at a line goes to the agent of that worktree.
+- When several have made the same change, a click on the member opens the first of them, and a click on a name opens that one.
+
+## Reading
+
+- One worktree is read after the other, and each is shown as soon as it is there.
+- Classes are only read while they are shown, and again only for a worktree whose changes are other ones than before.
+- Nobody looks while the tab is hidden. The rest between two looks grows with how long one takes, and it is longer while the window is in the background.
+- `kw` reads everything anew each time.
+
+## What is not there
+
+- The structure as it would be after a merge.
+- Changes that break each other although git sees no conflict.

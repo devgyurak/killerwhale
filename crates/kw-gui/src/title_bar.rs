@@ -11,10 +11,10 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use kw_core::layout::{Content, Edge, Layout};
 
-use crate::assets::{self, CLASSES, CREW, MERGES, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::assets::{self, CLASSES, CREW, MERGES, OVERLAY, PANEL, PLUS, SIDEBAR, arrow, icon};
 use crate::shell::{
-    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowKeys, ShowMerges,
-    SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
+    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowAllWorktrees, ShowKeys,
+    ShowMerges, SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
 use crate::tour::Stop;
@@ -23,7 +23,7 @@ const HIGH: f32 = 24.0;
 /// Of each view, so that they stay in place whatever they are called.
 const WIDE: f32 = 88.0;
 /// In a narrower window they have only their signs, so that the name of the worktree can still be read.
-const ROOM: f32 = 900.0;
+const ROOM: f32 = 990.0;
 
 /// The hint has the key of the action, too, when there is one.
 fn hinted(id: &'static str, about: &'static str, action: Option<Box<dyn Action>>) -> Stateful<Div> {
@@ -196,6 +196,7 @@ impl Shell {
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
         let shows_agents = matches!(front, Some(Content::Agents));
         let shows_merges = matches!(front, Some(Content::Merges));
+        let shows_all = matches!(front, Some(Content::Overlay));
         let shows_classes = store.settings.review.shows_classes && matches!(front, Some(Content::Review(_)));
         // Whether it is shown now must be seen without a click.
         let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
@@ -216,6 +217,8 @@ impl Shell {
         let classes = view("classes", "Classes", about, Some(Box::new(ReviewClasses)), CLASSES, shows_classes);
         let about = "The worktrees in the order to merge them, with their conflicts, in a tab";
         let merges = view("merges", "Merges", about, Some(Box::new(ShowMerges)), MERGES, shows_merges);
+        let about = "What all worktrees have changed, laid over each other, in a tab";
+        let all = view("worktrees", "Worktrees", about, Some(Box::new(ShowAllWorktrees)), OVERLAY, shows_all);
         div()
             .flex()
             .flex_none()
@@ -230,5 +233,6 @@ impl Shell {
             .child(agents.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))))
             .child(classes.on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))))
             .child(merges.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))))
+            .child(all.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Overlay, window, cx))))
     }
 }

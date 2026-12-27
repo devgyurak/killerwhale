@@ -420,6 +420,10 @@ pub enum Request {
     FindConflicts {
         project: ProjectId,
     },
+    /// The branch that the worktrees of a project are merged into, by its full name.
+    DefaultBranch {
+        project: ProjectId,
+    },
     /// In which order its worktrees are merged with the least to solve.
     OrderMerges {
         project: ProjectId,
@@ -825,6 +829,7 @@ pub enum Reply {
     PullDraft(PullDraft),
     Classes(ClassAnswer),
     Conflicts(Findings),
+    DefaultBranch(String),
     MergeOrder(MergeOrder),
     Check(Box<Card>),
     /// None when nothing tells it, or more than one thing does.
