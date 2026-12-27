@@ -128,7 +128,7 @@ gh repo create homebrew-tap --public --add-readme --description "killerwhale for
 
 Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes on. The AUR has closed its registration more than once in 2026 because of malicious packages, so there is no account yet. When there is one:
 
-1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name wherever `git grep killerwhale-bin` finds it. A new name needs a new release.
+1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name wherever `git grep killerwhale-bin` finds it. Such a change counts from the next release on: see step 3.
 2. Make the key, and set what it prints in the account, under My Account, SSH Public Key:
 
    ```bash
@@ -142,7 +142,7 @@ Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes
    )
    ```
 
-3. The next release makes the package with its first push. To take the name at once, run the job `listings` of the release that GitHub marks as Latest again, which it allows for 30 days. For any other release the job writes nothing. This is only for the name that release was made with: the job runs with the files of its tag, so it would still use the old name after a change.
+3. The next release that GitHub marks as Latest makes the package with its first push. Versions to try and fixes for older versions write nothing to the AUR. To take the name at once, run the job `listings` of the release that is Latest now again, which GitHub allows for 30 days. That takes only the name this release was made with, because the job runs with the files of its tag. Another name needs a new release that becomes Latest.
 4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none, and set `IN_THE_AUR` in `crates/kw-gui/src/versions.rs`, with which the window names it, too. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
