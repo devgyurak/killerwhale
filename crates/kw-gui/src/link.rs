@@ -11,6 +11,8 @@ use kw_core::id::SessionId;
 use kw_core::session::GridSize;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
+use crate::versions::VERSION;
+
 /// Messages of a terminal that may wait to be shown. The daemon notices when nobody takes them.
 const QUEUE: usize = 64;
 /// Keys and pastes that may wait for a program that does not read.
@@ -27,6 +29,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Hands over every state until the connection ends or `each` returns false. Returns why it ended.
     fn follow(&self, may_start: bool, each: &mut dyn FnMut(State) -> bool) -> Failure;
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure>;
+    /// What the running daemon has said about itself. Empty when it cannot tell, None while nobody has talked to it.
+    fn daemon_version(&self) -> Option<String>;
+    /// Ends the daemon and starts one of this version. Without `ends_all` it is refused while a program runs in a terminal.
+    fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure>;
 }
 
 pub enum Output {
@@ -111,6 +117,7 @@ pub struct Daemon {
     pub endpoint: Endpoint,
     /// The `kw` program, which starts it.
     pub program: PathBuf,
+    version: Mutex<Option<String>>,
 }
 
 fn failure(error: ClientError) -> Failure {
@@ -123,6 +130,10 @@ fn failure(error: ClientError) -> Failure {
 }
 
 impl Daemon {
+    pub fn new(endpoint: Endpoint, program: PathBuf) -> Self {
+        Self { endpoint, program, version: Mutex::default() }
+    }
+
     fn connect(&self, may_start: bool) -> Result<Client, Failure> {
         let connect = || Client::connect(&self.endpoint, Caller::default());
         match connect() {
@@ -140,9 +151,13 @@ impl Daemon {
     }
 
     fn start(&self) -> Result<(), Failure> {
+        self.control(&["start"])
+    }
+
+    fn control(&self, what: &[&str]) -> Result<(), Failure> {
         let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot start the daemon: {why}"));
         let mut command = Command::new(&self.program);
-        command.args(["daemon", "start"]).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
+        command.arg("daemon").args(what).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
         let output = command.output().map_err(|e| failed(format!("{}: {e}", self.program.display())))?;
         let why = String::from_utf8_lossy(&output.stderr);
         if output.status.success() { Ok(()) } else { Err(failed(why.trim().to_owned())) }
@@ -173,7 +188,11 @@ impl Backend for Daemon {
     }
 
     fn follow(&self, may_start: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {
-        let mut states = match self.connect(may_start).and_then(|client| client.subscribe().map_err(failure)) {
+        let subscribed = self.connect(may_start).and_then(|client| {
+            *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(client.daemon_version.clone());
+            client.subscribe().map_err(failure)
+        });
+        let mut states = match subscribed {
             Ok(states) => states,
             Err(failure) => return failure,
         };
@@ -187,6 +206,27 @@ impl Backend for Daemon {
                 Err(error) => return failure(error),
             }
         }
+    }
+
+    fn daemon_version(&self) -> Option<String> {
+        self.version.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
+        // An update may have replaced it while this window went on. Everything would end for a daemon that differs again.
+        let answer = Command::new(&self.program).arg("--version").stdin(Stdio::null()).output();
+        let answer = answer.map_err(|e| {
+            Failure::new(FailureKind::Unavailable, format!("cannot start {}: {e}", self.program.display()))
+        })?;
+        let answer = String::from_utf8_lossy(&answer.stdout);
+        let version = answer.split_whitespace().next_back().unwrap_or("unknown");
+        if version != VERSION {
+            let why = format!(
+                "`kw` is version {version} by now, and this window is {VERSION}. Quit killerwhale and open it again first"
+            );
+            return Err(Failure::new(FailureKind::Conflict, why));
+        }
+        self.control(if ends_all { &["restart", "--force"] } else { &["restart"] })
     }
 
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure> {
@@ -261,6 +301,42 @@ mod tests {
 
         // Then
         assert_eq!(longest, seconds.map(Duration::from_secs));
+    }
+
+    /// A `kw` of this version, which writes down what else it is asked to do.
+    fn daemon_with(version: &str, dir: &std::path::Path) -> Daemon {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = dir.join("kw");
+        let asked = dir.join("asked");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'kw {version}'; else echo \"$@\" >> '{}'; fi\n",
+            asked.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Daemon::new(Endpoint::new(dir), program)
+    }
+
+    #[rstest]
+    #[case::same(VERSION, true, Some("daemon restart --force\n"))]
+    #[case::same_with_nothing_to_end(VERSION, false, Some("daemon restart\n"))]
+    #[case::replaced_by_an_update("99.0.0", true, None)]
+    fn given_program_beside_the_window_when_restarting_the_daemon_then_only_one_of_this_version_is_used(
+        #[case] version: &str,
+        #[case] ends_all: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = daemon_with(version, dir.path());
+
+        // When
+        let result = daemon.restart_daemon(ends_all);
+
+        // Then
+        let asked = std::fs::read_to_string(dir.path().join("asked")).ok();
+        assert_eq!((result.is_ok(), asked.as_deref()), (expected.is_some(), expected));
     }
 
     #[test]

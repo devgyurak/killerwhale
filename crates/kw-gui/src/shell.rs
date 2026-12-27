@@ -13,7 +13,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
-use kw_core::agent::{Activity, Agent, Need};
+use kw_core::agent::Agent;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
@@ -35,13 +35,14 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
+use crate::glance::{STANDINGS, counted};
 use crate::ground::Ground;
 use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
 use crate::merges::Merges;
 use crate::motion;
-use crate::news::Told;
+use crate::notices::Permission;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
@@ -125,6 +126,8 @@ actions!(
         TogglePreviewFirst,
         ToggleWebPictures,
         ToggleSaveAlone,
+        ToggleMenuBar,
+        ToggleNewVersions,
         ToggleServers,
         ToggleComebacks,
         RestartServers,
@@ -200,55 +203,6 @@ fn rounded_off(palette: Palette) -> Div {
 pub(crate) fn gives_way(part: Div) -> Div {
     part.min_w_0().flex_shrink(1000.0)
 }
-
-/// Agents that have something in common, for the numbers in the status bar.
-struct Standing {
-    one: &'static str,
-    several: &'static str,
-    /// Ends "the next one that".
-    about: &'static str,
-    state: NodeState,
-    is_like: fn(&Agent) -> bool,
-}
-
-/// What stops somebody's work comes first.
-const STANDINGS: [Standing; 5] = [
-    Standing {
-        one: "permission",
-        several: "permissions",
-        about: "asks for permission",
-        state: NodeState::NeedsYou,
-        is_like: |agent| agent.status.activity == Activity::NeedsYou(Need::Permission),
-    },
-    Standing {
-        one: "question",
-        several: "questions",
-        about: "asks you something",
-        state: NodeState::NeedsYou,
-        is_like: |agent| agent.status.activity == Activity::NeedsYou(Need::Question),
-    },
-    Standing {
-        one: "failed",
-        several: "failed",
-        about: "has failed",
-        state: NodeState::Failed,
-        is_like: |agent| state_of(agent) == NodeState::Failed,
-    },
-    Standing {
-        one: "done",
-        several: "done",
-        about: "is done, which you have not seen yet",
-        state: NodeState::Done,
-        is_like: |agent| state_of(agent) == NodeState::Done,
-    },
-    Standing {
-        one: "working",
-        several: "working",
-        about: "works",
-        state: NodeState::Working,
-        is_like: |agent| state_of(agent) == NodeState::Working,
-    },
-];
 
 /// The border of the sidebar, while it is dragged.
 struct SidebarEdge;
@@ -329,6 +283,8 @@ pub struct Shell {
     pub(crate) asked_at: Instant,
     pub(crate) reports: Reports,
     followed: Followed,
+    /// To show notifications.
+    pub(crate) permission: Permission,
     pub(crate) keys: Keys,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
@@ -359,7 +315,6 @@ pub struct Shell {
     /// Terminals that were cut off and started again, with the run that was cut off and the connection it was tried with.
     /// A daemon that was ending has refused it, and the next one has not.
     brought_back: HashSet<(SessionId, Millis, u64)>,
-    pub(crate) told: Told,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
     _subscriptions: Vec<Subscription>,
@@ -396,7 +351,7 @@ impl Shell {
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             // A shell that is gone has nothing to lose.
-            shell.update(cx, |shell, cx| shell.may_leave(window, cx)).unwrap_or(true)
+            shell.update(cx, |shell, cx| shell.may_close(window, cx)).unwrap_or(true)
         });
         let outcomes = cx.new(|cx| Outcomes::new(store.clone(), cx));
         let merges = cx.new(|cx| Merges::new(store.clone(), cx));
@@ -420,7 +375,10 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
+            cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.follow_ends(cx);
+                shell.follow(window, cx);
+            }),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();
@@ -432,14 +390,15 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
+                shell.store.update(cx, |store, cx| store.watch(is_active, cx));
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
                 shell.outcomes.update(cx, |outcomes, cx| outcomes.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
                 if is_active {
                     shell.ask_motion(cx);
-                    shell.take_back(|_, _| true, cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
                     shell.look_at_permissions_again(cx);
+                    shell.look_at_notices(window, cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -452,6 +411,8 @@ impl Shell {
                 });
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
+            // The application can go on without a window.
+            cx.on_release(|shell, cx| shell.store.update(cx, |store, cx| store.watch(false, cx))),
             cx.on_app_quit(|shell, cx| {
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
@@ -463,6 +424,9 @@ impl Shell {
                 std::future::ready(())
             }),
         ];
+        let is_active = window.is_window_active();
+        store.update(cx, |store, cx| store.watch(is_active, cx));
+        cx.defer_in(window, Self::look_at_notices);
         // Times go on while nothing else changes.
         cx.spawn(async move |shell, cx| {
             loop {
@@ -504,7 +468,8 @@ impl Shell {
             stamps: (None, HashMap::new()),
             revealed: None,
             reviews: Vec::new(),
-            text_size: 100,
+            // Whatever the last window has set counts for all, so a new one sets its own in any case.
+            text_size: 0,
             recent: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
@@ -513,6 +478,7 @@ impl Shell {
             asked_at: Instant::now(),
             reports: Reports::default(),
             followed: Followed::default(),
+            permission: Permission::default(),
             keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
@@ -531,7 +497,6 @@ impl Shell {
             modal_scroll: ScrollHandle::new(),
             is_chosen: false,
             brought_back: HashSet::new(),
-            told: Told::default(),
             discarding: None,
             _subscriptions: subscriptions,
         }
@@ -594,6 +559,7 @@ impl Shell {
         self.enter_awaited(window, cx);
         self.reveal_added(cx);
         self.welcome_new_user(window, cx);
+        self.look_before_telling(window, cx);
         self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
@@ -602,7 +568,6 @@ impl Shell {
         self.bring_back(cx);
         self.look_for_faces(cx);
         self.notice_answered(cx);
-        self.tell_news(window, cx);
         self.notice(window, cx);
         cx.notify();
     }
@@ -1450,17 +1415,17 @@ impl Shell {
                     .child(palette.mark(state))
                     .child(match (has_words, count) {
                         (false, count) => count.to_string(),
-                        (true, 1) => format!("1 {one}"),
-                        (true, count) => format!("{count} {several}"),
+                        (true, count) => counted(count, one, several),
                     })
             }))
             .children((questions > 0).then(|| {
-                let text = if questions == 1 { "1 decision".to_owned() } else { format!("{questions} decisions") };
+                let text = counted(questions, "decision", "decisions");
                 let item = div().id("questions").flex().flex_none().items_center().gap(dp(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
             }))
+            .children(self.new_version(cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -1513,32 +1478,36 @@ impl Shell {
         let store = self.store.read(cx);
         let (text, action) = match (&store.connection, &self.trouble) {
             (Connection::Lost(why), _) => {
-                let start = Self::answer("banner-action", "Start", cx, |shell, cx| {
+                let start = Self::answer("banner-action", "Start", cx, |shell, _, cx| {
                     shell.store.read(cx).start_daemon();
                     shell.trouble = None;
                 });
                 (format!("Not connected: {why}").into(), start)
             }
             (_, Some(trouble)) => {
-                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _| shell.trouble = None))
+                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
             }
-            _ => return self.comeback_question(cx),
+            _ => {
+                let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
+                let question = question.or_else(|| self.hooks_question(cx)).or_else(|| self.tests_question(cx));
+                return question.or_else(|| self.silence(cx));
+            }
         };
         Some(Self::strip(NodeState::Failed, text, cx).child(action))
     }
 
-    fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
+    pub(crate) fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
         let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         banner.child(palette.mark(state)).child(div().flex_1().min_w_0().child(text))
     }
 
-    fn answer(
+    pub(crate) fn answer(
         id: &'static str,
         text: &'static str,
         cx: &Context<Self>,
-        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let palette = Palette::get(cx);
         div()
@@ -1550,8 +1519,8 @@ impl Shell {
             .rounded(theme::ROUND)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                act(shell, cx);
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                act(shell, window, cx);
                 cx.notify();
             }))
             .child(text)
@@ -1572,7 +1541,9 @@ impl Shell {
             agent.kind.label()
         );
         let choose = |is_on: bool| {
-            move |shell: &mut Self, cx: &mut Context<Self>| shell.ask(Request::TurnComebacks { is_on }, cx)
+            move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                shell.ask(Request::TurnComebacks { is_on }, cx);
+            }
         };
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
         let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));
@@ -1725,6 +1696,18 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleSaveAlone, _, cx| {
                 shell.change_edit(|edit| edit.saves_alone = !edit.saves_alone, cx);
             }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleMenuBar, _, cx| {
+                let change = |settings: &mut kw_core::settings::Settings| {
+                    settings.window.menu_bar = !settings.window.menu_bar;
+                };
+                shell.store.update(cx, |store, cx| store.change_settings(change, cx));
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleNewVersions, _, cx| {
+                let change = |settings: &mut kw_core::settings::Settings| {
+                    settings.window.new_versions = !settings.window.new_versions;
+                };
+                shell.store.update(cx, |store, cx| store.change_settings(change, cx));
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleComebacks, _, cx| {
                 let is_on = !shell.store.read(cx).state.has_comebacks;
                 shell.ask(Request::TurnComebacks { is_on }, cx);
@@ -1737,11 +1720,7 @@ impl Render for Shell {
                 shell.consulted = None;
                 shell.consult_shown(cx);
             }))
-            .on_action(cx.listener(|shell, _: &Quit, window, cx| {
-                if shell.may_leave(window, cx) {
-                    cx.quit();
-                }
-            }))
+            .on_action(cx.listener(|shell, _: &Quit, window, cx| shell.leave(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewChanges, window, cx| {
                 shell.review(Scope::Uncommitted, None, window, cx);
             }))

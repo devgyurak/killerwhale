@@ -1,4 +1,4 @@
-//! What comes from the web, always because the user wanted it.
+//! What comes from the web, always because the user wanted it or can turn it off.
 
 use std::io::Read as _;
 use std::process::{Command, Stdio};

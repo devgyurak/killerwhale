@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use crate::agent::AgentKind;
-use crate::id::WorkspaceId;
+use crate::id::{SessionId, WorkspaceId};
 use crate::layout::{Content, Spot};
 
 /// As many as Orca keeps for a worktree. Here they are for the whole window.
@@ -36,6 +36,7 @@ pub struct Cursor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
+    pub session: SessionId,
     /// Where it was last.
     pub folder: PathBuf,
     /// Given by the user.
@@ -85,7 +86,7 @@ mod tests {
     fn closed(workspace: &str, folder: &str) -> Closed {
         let mut layout = Layout::default();
         let tab = layout.open(Content::Agents);
-        let ended = Ended { folder: folder.into(), name: None, talk: None };
+        let ended = Ended { session: SessionId::new("se_1"), folder: folder.into(), name: None, talk: None };
         Closed { workspace: WorkspaceId::new(workspace), was: Was::Terminal(ended), spot: layout.spot(tab).unwrap() }
     }
 

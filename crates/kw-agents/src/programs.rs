@@ -157,6 +157,18 @@ impl AgentPrograms for Programs {
         })
     }
 
+    fn withdraw_hooks(&self) -> Vec<AgentHooks> {
+        let (hooks, is_certain) = self.hooks_of_the_user();
+        let withdraw = |kind| {
+            let told = hooks.told(kind)?;
+            if !is_certain {
+                return Some(Self::uncertain(told));
+            }
+            hooks.withdraw(kind).err().map(|e| AgentHooks { state: Err(e.to_string()), ..told })
+        };
+        Hooks::SUPPORTED.into_iter().filter_map(withdraw).collect()
+    }
+
     fn adds_hooks(&self) -> bool {
         // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
         resolved(&self.home) == resolved(&self.shell.home().join(DATA))

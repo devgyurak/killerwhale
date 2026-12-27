@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use gpui::{App, Context, Window};
-use kw_app::api::{NewAgent, NewSession, Reply, Request};
+use kw_app::api::{Failure, FailureKind, NewAgent, NewSession, Reply, Request};
 use kw_core::agent::Agent;
 use kw_core::closed::{Closed, Cursor, Ended, Talk, Was};
 use kw_core::id::{SessionId, WorkspaceId};
@@ -12,16 +12,17 @@ use kw_core::session::Session;
 
 use crate::editor::Goal;
 use crate::shell::Shell;
-use crate::store::{Connection, Store};
+use crate::store::{Connection, Store, Trouble};
 
-/// What starts in place of an ended terminal, the best first. A folder may be gone by now.
+/// What starts in place of an ended terminal, the best first. A folder may be gone by now, or be outside the workspace,
+/// where nobody would see what starts.
 fn successors(workspace: &WorkspaceId, ended: Ended) -> VecDeque<Request> {
-    let Ended { folder, name, talk } = ended;
+    let Ended { folder, name, talk, .. } = ended;
     let agent = talk.map(|Talk { kind, conversation, folder }| {
         Request::StartAgent(NewAgent {
             kind,
             dir: Some(folder),
-            workspace: None,
+            workspace: Some(workspace.clone()),
             prompt: None,
             model: None,
             resume: Some(conversation),
@@ -29,13 +30,31 @@ fn successors(workspace: &WorkspaceId, ended: Ended) -> VecDeque<Request> {
             size: None,
         })
     });
-    let shell = |dir, workspace| {
+    let shell = |dir| {
+        let workspace = Some(workspace.clone());
         Request::CreateSession(NewSession { dir, workspace, command: Vec::new(), name: name.clone(), size: None })
     };
-    agent.into_iter().chain([shell(Some(folder), None), shell(None, Some(workspace.clone()))]).collect()
+    agent.into_iter().chain([shell(Some(folder)), shell(None)]).collect()
+}
+
+/// A shell opens instead.
+fn silent(why: &str) -> Trouble {
+    Trouble(Failure::new(FailureKind::Conflict, format!("The conversation does not go on: {why}")))
 }
 
 impl Store {
+    /// Does an agent hold this conversation? The user may have continued it elsewhere.
+    fn is_held(&self, talk: &Talk, closed: &SessionId) -> bool {
+        let holds = |agent: &Agent| {
+            agent.is_alive()
+                && agent.kind == talk.kind
+                && agent.conversation.as_ref() == Some(&talk.conversation)
+                // The state without the closed one may come later than the answer.
+                && agent.session.as_ref() != Some(closed)
+        };
+        self.state.agents.iter().any(holds)
+    }
+
     /// The conversation that goes on when this terminal comes back: that of an agent that ends with it, or for which it
     /// was made. When the user has ended one in a shell, they are done with it.
     fn talk_in(&self, session: &Session) -> Option<Talk> {
@@ -54,7 +73,12 @@ impl Store {
         let workspace = session.workspace.clone()?;
         let layout = self.ui.layouts.get(&workspace)?;
         let spot = layout.spot(layout.find(&Content::Terminal(session.id.clone()))?)?;
-        let ended = Ended { folder: session.cwd.clone(), name: session.name.clone(), talk: self.talk_in(session) };
+        let ended = Ended {
+            session: session.id.clone(),
+            folder: session.cwd.clone(),
+            name: session.name.clone(),
+            talk: self.talk_in(session),
+        };
         Some(Closed { workspace, was: Was::Terminal(ended), spot })
     }
 
@@ -67,7 +91,7 @@ impl Store {
         cx: &mut Context<Self>,
     ) {
         let Some(request) = requests.pop_front() else { return };
-        let is_last = requests.is_empty();
+        let (is_last, is_talk) = (requests.is_empty(), matches!(request, Request::StartAgent(_)));
         let reply = self.request(request, cx);
         cx.spawn(async move |store, cx| {
             let reply = reply.await;
@@ -85,8 +109,13 @@ impl Store {
                     then(cx);
                 }
                 Ok(_) => {}
-                Err(_) if !is_last => store.start_again(requests, spot, then, cx),
-                Err(failure) => cx.emit(crate::store::Trouble(failure)),
+                Err(failure) if !is_last => {
+                    if is_talk {
+                        cx.emit(silent(&failure.message));
+                    }
+                    store.start_again(requests, spot, then, cx);
+                }
+                Err(failure) => cx.emit(Trouble(failure)),
             });
         })
         .detach();
@@ -144,7 +173,7 @@ impl Shell {
         });
         let Some(Closed { workspace, was, spot }) = closed else { return };
         match was {
-            Was::Terminal(ended) => {
+            Was::Terminal(mut ended) => {
                 let (window, shell) = (window.window_handle(), cx.weak_entity());
                 let focus = move |cx: &mut Context<Store>| {
                     cx.defer(move |cx| {
@@ -154,6 +183,9 @@ impl Shell {
                     });
                 };
                 self.store.update(cx, |store, cx| {
+                    if ended.talk.take_if(|talk| store.is_held(talk, &ended.session)).is_some() {
+                        cx.emit(silent("it is open in another terminal"));
+                    }
                     store.start_again(successors(&workspace, ended), spot, focus, cx);
                 });
             }

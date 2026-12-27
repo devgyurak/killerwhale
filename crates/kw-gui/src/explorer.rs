@@ -22,7 +22,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::path::FileName;
 use kw_core::source_control::WorkingTree;
 
-use crate::assets::{COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
+use crate::assets::{CLOSE, COLLAPSE, NEW_FOLDER, OUTSIDE, PLUS, arrow, icon};
 use crate::bring::Bringing;
 use crate::file_icons::{file_icon, folder_icon};
 use crate::files::Files;
@@ -739,9 +739,12 @@ impl Render for Explorer {
             .flex_col()
             .child(ground.context_menu(move |menu, _, _| Self::menu(&own, None, menu)))
             .children(error)
-            .children(self.progress().map(|text| {
-                let row = div().flex_none().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL);
-                row.text_color(palette.dim).child(text)
+            .children(self.progress().map(|(text, can_stop)| {
+                let row = div().flex_none().flex().items_center().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL);
+                let stop = tool("stop-copying", CLOSE, "Stop copying", palette);
+                let stop =
+                    can_stop.then(|| stop.on_click(cx.listener(|explorer, _, _, cx| explorer.stop_bringing(cx))));
+                row.text_color(palette.dim).child(div().flex_1().child(text)).children(stop)
             }))
     }
 }

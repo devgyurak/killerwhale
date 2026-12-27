@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use kw_core::agent::{Agent, AgentHooks, AgentKind};
+use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
 use kw_core::checkpoint::History;
@@ -47,7 +47,7 @@ pub struct Caller {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
-    /// Folder to start in. The workspace follows from it.
+    /// Folder to start in. The workspace follows from it, and has to be the one below when that is given, too.
     #[serde(default, with = "any_path::option")]
     pub dir: Option<PathBuf>,
     /// Starts in this workspace's start folder when `dir` is not given.
@@ -256,6 +256,8 @@ pub enum FileAsk {
         #[serde(with = "any_path")]
         into: PathBuf,
     },
+    /// Ends what `Bring` copies into this workspace now.
+    StopBringing,
     Move {
         #[serde(with = "any_path")]
         from: PathBuf,
@@ -431,6 +433,10 @@ pub enum Request {
     UnsetCheck {
         project: ProjectId,
     },
+    /// The command that tests a project, as far as its files tell. Nothing is run or set.
+    SuggestCheck {
+        project: ProjectId,
+    },
     /// Checks a worktree when it is its turn. `swaps` tries the new tests with the old code, too, or does not, whatever is
     /// set for the project.
     RunCheck {
@@ -566,6 +572,11 @@ pub enum Request {
     SetHooks {
         kind: AgentKind,
         installed: bool,
+    },
+    /// The user has heard that installed agents get them by themselves, and says whether they want that. When not, it is
+    /// turned off, and what is there is taken out. Only for the user.
+    AnswerHooks {
+        wanted: bool,
     },
     /// An event from a hook, sent by the program the hook runs.
     ReportEvent {
@@ -716,6 +727,9 @@ pub struct State {
     /// Whether installed agents get our hooks without anybody asking for it.
     #[serde(default)]
     pub adds_hooks: bool,
+    /// Whether they have heard about it.
+    #[serde(default)]
+    pub hook_word: HookWord,
     /// Worktrees that would conflict, by project.
     #[serde(default)]
     pub conflicts: Vec<Findings>,
@@ -813,6 +827,8 @@ pub enum Reply {
     Conflicts(Findings),
     MergeOrder(MergeOrder),
     Check(Box<Card>),
+    /// None when nothing tells it, or more than one thing does.
+    Suggestion(Option<String>),
     Turns(History),
     /// `undo` is the checkpoint with what was there before. None when nothing was done.
     Rewound {

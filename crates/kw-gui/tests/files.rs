@@ -145,6 +145,7 @@ impl Disk {
             FileAsk::Bring { from, .. } if from.ends_with("bad.png") => {
                 return Err(Failure::new(FailureKind::Unavailable, "no space left on the disk"));
             }
+            FileAsk::StopBringing => FileAnswer::Done,
             FileAsk::Bring { from, into } => {
                 let name = into.join(from.file_name().unwrap());
                 self.put(name.to_str().unwrap(), "brought");
@@ -796,6 +797,8 @@ fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_i
 /// The first row below the title of the file list, and a place below all rows.
 const FIRST_ROW: (f32, f32) = (1000.0, 82.0);
 const NO_ROW: (f32, f32) = (1000.0, 600.0);
+/// The button beside what is said about the copying.
+const STOP: (f32, f32) = (1157.0, 680.0);
 
 fn trouble(desk: &Desk) -> Option<String> {
     desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
@@ -847,6 +850,48 @@ fn given_file_that_cannot_be_copied_when_dropping_it_with_others_below_all_rows_
     let expected =
         "bad.png was not copied: no space left on the disk\nCopied, but one link or other special file was left out";
     assert_eq!(trouble(&desk).as_deref(), Some(expected));
+}
+
+/// Copying takes until it is stopped.
+fn endless_copies(desk: &Desk, disk: &Shared) {
+    let (own, (stop, stopped)) = (disk.clone(), mpsc::channel::<()>());
+    let stopped = Mutex::new(stopped);
+    desk.answers(move |request| match request {
+        Request::Files { ask: FileAsk::Bring { .. }, .. } => {
+            stopped.lock().unwrap().recv().unwrap();
+            Some(Err(Failure::new(FailureKind::Unavailable, "it was stopped")))
+        }
+        Request::Files { ask: FileAsk::StopBringing, .. } => {
+            stop.send(()).unwrap();
+            Some(Ok(Reply::Files(FileAnswer::Done)))
+        }
+        Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
+        _ => None,
+    });
+}
+
+#[test]
+fn given_files_that_are_copied_when_stopping_then_no_other_is_copied_and_nothing_is_wrong() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    wait_for_row(&mut desk, "crates");
+    endless_copies(&desk, &disk);
+    desk.drops(&[Path::new("/tmp/a.png"), Path::new("/tmp/b.png")], NO_ROW, "drop-on-ground");
+    desk.asked("the copy", |request| matches!(request, Request::Files { ask: FileAsk::Bring { .. }, .. }));
+    shot(&mut desk.cx, desk.window.into(), "copying");
+
+    // When
+    desk.click(MouseButton::Left, STOP.0, STOP.1);
+    desk.asked("the end", |request| matches!(request, Request::Files { ask: FileAsk::StopBringing, .. }));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the copying to end", |cx| {
+        shell.read_with(cx, |shell, cx| !shell.explorer().read(cx).is_bringing())
+    });
+    desk.settle();
+
+    // Then
+    assert_eq!(brought(&desk), [("/tmp/a.png".to_owned(), String::new())]);
+    assert_eq!(trouble(&desk), None);
 }
 
 #[test]

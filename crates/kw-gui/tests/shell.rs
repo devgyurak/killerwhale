@@ -14,6 +14,7 @@ use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
+use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::{Axis, Content, Node, Tab};
 use kw_core::notes::Note;
@@ -23,7 +24,7 @@ use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, Ui};
+use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, TestsQuestion, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
@@ -1125,6 +1126,8 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-project");
@@ -1201,6 +1204,8 @@ fn given_groups_and_a_project_of_none_when_dragging_one_of_them_then_it_can_stan
     let ui = Ui { collapsed: [ProjectId::new("pr_1")].into(), ..ui };
     let mut desk = desk(ui, grouped());
     desk.opened("se_4");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-between");
@@ -2065,6 +2070,7 @@ fn newcomer(ui: Ui, value: Value) -> Desk {
             Some(Err(Failure::new(FailureKind::Invalid, "not in a git repository")))
         }
         Request::AddProject { .. } => Some(Ok(Reply::Project(Box::new(project.clone())))),
+        Request::SuggestCheck { .. } => Some(Ok(Reply::Suggestion(Some("cargo test".to_owned())))),
         Request::StartAgent(_) | Request::CreateSession(_) => Some(Ok(Reply::Session(new.clone()))),
         _ => None,
     })
@@ -2091,16 +2097,80 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     let done = steps(&desk);
     desk.adds_first("/code/shop");
     desk.asked("the project", |request| matches!(request, Request::AddProject { .. }));
+    desk.states.send(state(with_nothing_open())).unwrap();
+    desk.asked("a command", |request| matches!(request, Request::SuggestCheck { .. }));
+    desk.pass(600);
+    shot(&mut desk.cx, desk.window.into(), "welcome-tests");
+    let before = desk.daemon.asked(|request| matches!(request, Request::StartAgent(_) | Request::SetCheck(_)));
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the tests", |request| *request == Request::SetCheck(tests_of_shop("cargo test")));
+    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
+    assert_eq!((done, steps(&desk).are_over, before), (FirstSteps { done: 2, are_over: false }, true, false));
+    assert_eq!(stop(&desk), Some("Your projects and agents"));
+}
+
+fn with_nothing_open() -> Value {
     let mut known = busy();
     known["agents"] = json!([]);
     known["sessions"] = json!([]);
-    desk.states.send(state(known)).unwrap();
+    known
+}
+
+fn tests_of_shop(command: &str) -> CheckPlan {
+    let (project, command) = (ProjectId::new("pr_1"), command.to_owned());
+    CheckPlan { project, command, setup: None, is_automatic: true, swaps: false, minutes: 30 }
+}
+
+/// Somebody new who has just added their first project.
+fn asked_about_tests() -> Desk {
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    desk.adds_first("/code/shop");
+    desk.asked("a command", |request| matches!(request, Request::SuggestCheck { .. }));
+    desk.states.send(state(with_nothing_open())).unwrap();
+    desk.settle();
+    desk
+}
+
+fn sets_tests(request: &Request) -> bool {
+    matches!(request, Request::SetCheck(_))
+}
+
+#[test]
+fn given_question_about_tests_when_an_enter_comes_right_after_the_folder_then_it_is_no_consent() {
+    // Given
+    let mut desk = asked_about_tests();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
 
     // Then
-    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
-    assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
-    assert_eq!(stop(&desk), Some("Your projects and agents"));
+    assert!(!desk.daemon.asked(sets_tests));
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
+
+#[test]
+fn given_question_about_tests_when_saying_no_then_nothing_runs_and_the_project_opens_and_it_is_not_asked_again() {
+    // Given
+    let mut desk = asked_about_tests();
+
+    // When
+    desk.click(MouseButton::Left, NOT_NOW.0, NOT_NOW.1);
+    desk.asked("a terminal", |request| matches!(request, Request::CreateSession(_)));
+    desk.pass(1000);
+    shot(&mut desk.cx, desk.window.into(), "welcome-tests-no");
+
+    // Then
+    let answered = [(ProjectId::new("pr_1"), TestsQuestion::Answered)].into();
+    desk.asked("the look", |request| looks(request, |ui| ui.tests_questions == answered));
+    assert!(!desk.daemon.asked(sets_tests));
+}
+
+const NOT_NOW: (f32, f32) = (307.0, 478.0);
 
 #[test]
 fn given_new_user_when_going_on_from_the_welcome_then_nothing_has_been_chosen_for_them_yet() {

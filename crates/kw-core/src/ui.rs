@@ -14,6 +14,7 @@ use crate::layout::Layout;
 use crate::notes::Note;
 use crate::order::Place;
 use crate::path::FileName;
+use crate::release::Versions;
 use crate::text::Form;
 
 /// In logical pixels. The window may be on a screen that is gone by now, so whoever opens it has to check.
@@ -90,6 +91,14 @@ pub struct TerminalLook {
 pub enum StartsWith {
     Terminal,
     Agent(AgentKind),
+}
+
+/// Whether the user has said if the tests of a project run by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestsQuestion {
+    Open,
+    Answered,
 }
 
 /// The questions a new user is asked.
@@ -200,6 +209,14 @@ pub struct Ui {
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     #[serde(deserialize_with = "or_none")]
     pub first_steps: FirstSteps,
+    /// Of projects that were added in the window. The others were there before anybody asked, or came from `kw`.
+    #[serde(deserialize_with = "or_none")]
+    pub tests_questions: BTreeMap<ProjectId, TestsQuestion>,
+    #[serde(deserialize_with = "or_none")]
+    pub versions: Versions,
+    /// The user knows that the system shows no notifications, and leaves it so.
+    #[serde(deserialize_with = "or_none")]
+    pub knows_silence: bool,
     /// Has seen what the parts of the window do.
     #[serde(deserialize_with = "or_none")]
     pub is_shown_around: bool,

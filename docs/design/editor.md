@@ -50,7 +50,7 @@ In short:
 - Files and folders of other applications are dropped into the explorer, up to 256 at once. <!-- sync: crates/kw-gui/src/bring.rs::MOST=256 --> They are copied, never moved.
   - The folder that gets them is marked, and a closed one opens after half a second. Below all rows it is the workspace itself.
   - Where a name is taken, the copy gets another one, such as `notes copy.md`. Nothing is replaced.
-  - A copy gets its name only once it is whole. When it fails, nothing of it stays, and the window says which one and why. The others are still copied. <!-- sync: crates/kw-host/src/bring.rs::copy_whole -->
+  - A copy gets its name only once it is whole. Until then it is called `.killerwhale-copy-…`, which the window does not show, but git and agents can see. When it fails or the user stops it, nothing of it stays, and the window says which one and why. The others are still copied. <!-- sync: crates/kw-host/src/bring.rs::copy_whole -->
   - Links are left out, and the window says how many: they would lead out of the workspace.
   - When the daemon is killed halfway, a folder or file `.killerwhale-copy-…` stays, which can be deleted.
 - Deleting puts something in the trash without a question; when there is none, it is deleted for good only after one.
@@ -65,7 +65,7 @@ In short:
 - Saving without being asked is off at first.
 - While a file is moved or deleted, nothing writes it. <!-- sync: crates/kw-gui/src/editor.rs::FileView -->
 - Files with unsaved text and the sixteen seen last stay in memory. <!-- sync: crates/kw-gui/src/open_files.rs::MOST_CLEAN=16 -->
-- The window does not close without the daemon while text is unsaved, unless the user gives it up.
+- The application does not end without the daemon while text is unsaved, unless the user gives it up.
 
 ### Markdown
 

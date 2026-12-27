@@ -434,10 +434,16 @@ pub trait FileTree: Send + Sync {
     fn create(&self, root: &CanonicalPath, path: &Path, is_folder: bool) -> Result<(), FileError>;
     /// Copies a file next to itself, under a new name.
     fn copy(&self, root: &CanonicalPath, file: &Path) -> Result<PathBuf, FileError>;
-    /// Copies a file or folder from outside into `into`, under a new name where its own is taken. What is there is whole:
-    /// nothing of it can be seen before that, and nothing stays when it fails. Links are left out and counted, because
+    /// Copies a file or folder from outside into `into`, under a new name where its own is taken. What is there
+    /// under that name is whole, and nothing stays when it fails or `stop` is set. Links are left out and counted, because
     /// they would lead somewhere else, or out of the workspace.
-    fn bring(&self, root: &CanonicalPath, from: &Path, into: &Path) -> Result<(PathBuf, usize), FileError>;
+    fn bring(
+        &self,
+        root: &CanonicalPath,
+        from: &Path,
+        into: &Path,
+        stop: &AtomicBool,
+    ) -> Result<(PathBuf, usize), FileError>;
     /// Never replaces anything.
     fn rename(&self, root: &CanonicalPath, from: &Path, to: &Path, keep: &[CanonicalPath]) -> Result<(), FileError>;
     /// `Failed` when there is no trash for it.
@@ -640,6 +646,9 @@ pub trait AgentPrograms: Send + Sync {
     /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have
     /// none.
     fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks>;
+    /// Takes out of the settings of all agents what [`Self::add_hooks`] has added, as if it had never been there: it may be
+    /// added again. Tells of those where that did not work.
+    fn withdraw_hooks(&self) -> Vec<AgentHooks>;
     /// Whether [`Self::add_hooks`] does anything here.
     fn adds_hooks(&self) -> bool;
     /// Adds our entries for agents that run, and for all that are installed, without having been asked, and brings old ones

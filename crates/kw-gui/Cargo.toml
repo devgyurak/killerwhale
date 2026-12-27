@@ -50,14 +50,20 @@ rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
-# Tells whether the user wants less motion.
+# Tell whether the user wants less motion and whether the system shows notifications, and draw the icon in the menu bar.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+objc2-user-notifications.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust.workspace = true
 
 # Fonts for windows without a screen. The usual way to them works only on the first thread, which tests do not have.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple.workspace = true
-objc2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_renderer_wgpu.workspace = true
