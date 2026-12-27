@@ -25,7 +25,10 @@
 
 <p align="center">
   <a href="assets/readme/film.mp4">
-    <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, the agent in orange gets its answer, a class diagram and a note at a line follow, and then the order to merge." width="960" />
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/film.jpg" />
+      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, the agent in orange gets its answer, a class diagram and a note at a line follow, and then the order to merge." width="960" />
+    </picture>
   </a>
 </p>
 
@@ -37,9 +40,9 @@ killerwhale is a development environment for working with several coding agents 
 ## While you're away
 
 - **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
-- **You can go back.** The files are kept before and after each turn of an agent, and going back can be undone. [What is left out](docs/design/conflicts.md#going-back).
+- **You can go back.** The files are kept before and after the turns of an agent, and going back can be undone. [Its limits](docs/design/conflicts.md#going-back).
 - **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
-- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent. It can do so each time an agent finishes, and it can check that new tests fail on the old code.
+- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent. It can do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
 
 You have to agree to a check for each project, because it runs the code of the repository.
 
@@ -48,7 +51,7 @@ You have to agree to a check for each project, because it runs the code of the r
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start deep in a monorepo is found, too, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
 - **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
-- **Know what to merge first.** killerwhale proposes an order: what is ready goes first, and of these what is in the way of the fewest others.
+- **Know what to merge first.** killerwhale tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
 
 ## Get started
 
@@ -206,7 +209,7 @@ Open, search, and edit files beside your terminals. Files are checked, completed
 
 And also:
 
-- **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with everything that is not committed.
+- **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with what is not committed, except for caches that git ignores.
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
 - **Agents in other terminals, too:** `kw agent list` knows them and their worktrees.
