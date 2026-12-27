@@ -59,7 +59,7 @@ In short:
 - Saving without being asked is off at first.
 - While a file is moved or deleted, nothing writes it. <!-- sync: crates/kw-gui/src/editor.rs::FileView -->
 - Files with unsaved text and the sixteen seen last stay in memory. <!-- sync: crates/kw-gui/src/open_files.rs::MOST_CLEAN=16 -->
-- The window does not close without the daemon while text is unsaved, unless the user gives it up.
+- The application does not end without the daemon while text is unsaved, unless the user gives it up.
 
 ### Markdown
 

@@ -123,7 +123,7 @@ pub fn desk_with(
 const USUAL: (f32, f32) = (1180.0, 720.0);
 
 /// Nothing is installed.
-struct NoTools;
+pub struct NoTools;
 
 impl Starter for NoTools {
     fn start(&self, _: &'static Tool, _: &Path, _: Hear) -> Result<Client, NotStarted> {
