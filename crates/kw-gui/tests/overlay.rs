@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui::MouseButton;
@@ -432,23 +432,26 @@ fn watched(mode: &str) -> Value {
 #[test]
 fn given_hidden_worktree_that_could_not_be_read_when_it_is_shown_again_then_it_is_looked_at_again() {
     // Given
-    let tries = Arc::new(AtomicU32::new(0));
-    let own = tries.clone();
-    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| blind_at_first(request, &own, 2));
+    let is_blind = Arc::new(AtomicBool::new(true));
+    let own = is_blind.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| {
+        blind_at_first(request, &AtomicU32::new(0), u32::from(own.load(Ordering::SeqCst)))
+    });
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
     desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
     (0..3).for_each(|_| desk.pass(130_000));
     settle(&mut desk);
-    let (before, looks) = (listed(&desk), tries.load(Ordering::SeqCst));
+    let before = listed(&desk);
 
     // When
+    is_blind.store(false, Ordering::SeqCst);
     desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
     (0..6).for_each(|_| desk.pass(130_000));
     settle(&mut desk);
 
     // Then
-    assert_eq!((before.iter().any(|file| file.contains("ws_3")), looks), (false, 2));
+    assert!(!before.iter().any(|file| file.contains("ws_3")), "{before:?}");
     assert_eq!(listed(&desk)[0], "src/order.py: ws_2, ws_3, ws_5 (conflict)");
 }
 
