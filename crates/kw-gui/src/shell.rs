@@ -20,7 +20,7 @@ use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::describe;
-use kw_core::project::Millis;
+use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
@@ -292,6 +292,9 @@ pub struct Shell {
     pub(crate) limits_held_until: Option<Millis>,
     /// A project that was just added, and is opened when its folder is known here.
     pub(crate) awaited: Option<ProjectId>,
+    /// Was added, to a group or none, and is not there in the list yet.
+    added: Option<(ProjectId, Option<String>)>,
+    pub(crate) projects_scroll: ScrollHandle,
     panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
@@ -482,6 +485,8 @@ impl Shell {
             stops: Vec::new(),
             limits_held_until: None,
             awaited: None,
+            added: None,
+            projects_scroll: ScrollHandle::new(),
             panes: HashMap::new(),
             trees,
             outcomes,
@@ -586,6 +591,7 @@ impl Shell {
         self.follow_text_size(window, cx);
         self.follow_settings(window, cx);
         self.enter_awaited(window, cx);
+        self.reveal_added(cx);
         self.welcome_new_user(window, cx);
         self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
@@ -1061,20 +1067,16 @@ impl Shell {
         }
     }
 
-    pub(crate) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for folders, which go into a group when there is one.
+    pub(crate) fn add_project(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let options =
-            PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
+            PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add project".into()) };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
             let Ok(chosen) = chosen.await else { return };
             // The window is gone.
             let _ = shell.update(cx, |shell, cx| match chosen {
-                Ok(paths) => {
-                    for path in paths.into_iter().flatten() {
-                        // The daemon takes the repository the folder is in, and says so when there is none.
-                        shell.ask(Request::AddProject { path, as_folder: false }, cx);
-                    }
-                }
+                Ok(paths) => shell.add_folders(paths.unwrap_or_default(), group, cx),
                 Err(error) => {
                     shell.trouble = Some(no_dialog(&error).into());
                     cx.notify();
@@ -1082,6 +1084,64 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Adds folders one after the other, so that they stand as they came. One that fails does not keep back the others.
+    pub fn add_folders(&mut self, paths: Vec<PathBuf>, group: Option<String>, cx: &mut Context<Self>) {
+        let are_many = paths.len() > 1;
+        cx.spawn(async move |shell, cx| {
+            let mut failed = Vec::new();
+            for path in paths {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+                let own = path.clone();
+                if cx.background_spawn(async move { own.is_file() }).await {
+                    failed.push(format!("{name} is not a folder"));
+                    continue;
+                }
+                // The daemon takes the repository the folder is in, and says so when there is none.
+                let request = Request::AddProject { path, as_folder: false, group: group.clone() };
+                // The window is gone.
+                let Ok(reply) = shell.update(cx, |shell, cx| shell.store.read(cx).request(request, cx)) else { return };
+                let reply = reply.await;
+                let done = shell.update(cx, |shell, cx| match reply {
+                    Ok(Reply::Project(project)) => {
+                        shell.store.update(cx, |store, cx| store.added(&project, group.as_deref(), cx));
+                        shell.added = Some((project.id, group.clone()));
+                        shell.reveal_added(cx);
+                    }
+                    Ok(_) => {}
+                    Err(failure) if are_many => failed.push(format!("{name}: {}", failure.message)),
+                    Err(failure) => failed.push(failure.message),
+                });
+                if done.is_err() {
+                    return;
+                }
+            }
+            if !failed.is_empty() {
+                // The window is gone.
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.trouble = Some(failed.join("\n").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Scrolls to a project that was just added, as soon as it is in the list.
+    fn reveal_added(&mut self, cx: &mut Context<Self>) {
+        let Some((added, group)) = &self.added else { return };
+        // A daemon before 0.1.1 puts it there only afterwards.
+        let is_group = |project: &Project| group.is_none() || project.group == *group;
+        let projects = &self.store.read(cx).state.projects;
+        if !projects.iter().any(|project| project.id == *added && is_group(project)) {
+            return;
+        }
+        if let Some(row) = self.row_of(added, cx) {
+            self.projects_scroll.scroll_to_item(row);
+            self.added = None;
+            cx.notify();
+        }
     }
 
     /// Where something new in this window starts: beside what is shown.
@@ -1544,7 +1604,8 @@ impl Render for Shell {
                 .h_full()
                 .cursor_col_resize()
                 .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
-            let sidebar = div().flex_none().w(width).h_full().bg(palette.sunken);
+            // The same ground as the panel on the right, or it looks as if it were behind a veil.
+            let sidebar = div().flex_none().w(width).h_full().bg(palette.panel).rounded_r(theme::ROUND_LARGE);
             let sidebar = if fits.sidebar {
                 sidebar.relative()
             } else {
@@ -1686,7 +1747,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewBranch, window, cx| {
                 shell.review_branch(window, cx);
             }))
-            .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ChangeLook, window, cx| shell.ask_look(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetUp, window, cx| shell.show_welcome(0, window, cx)))

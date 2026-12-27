@@ -12,6 +12,7 @@ use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
 use crate::notes::Note;
+use crate::order::Place;
 use crate::path::FileName;
 use crate::text::Form;
 
@@ -177,6 +178,13 @@ pub struct Ui {
     /// Projects from the top, as far as the user has moved them. New ones come last.
     #[serde(deserialize_with = "or_none")]
     pub project_order: Vec<ProjectId>,
+    /// Groups, and the projects of no group between them. Versions before 0.1.1 have only the two lists above.
+    #[serde(deserialize_with = "readable_ones")]
+    pub order: Vec<Place>,
+    /// Projects that have such a place already and are in a group still, because the daemon has not told yet that they
+    /// have left it.
+    #[serde(skip)]
+    pub leaving: BTreeSet<ProjectId>,
     #[serde(deserialize_with = "or_none")]
     pub sidebar_width: Option<u32>,
     #[serde(deserialize_with = "or_none")]
@@ -313,6 +321,29 @@ mod tests {
         // Then
         assert_eq!((count, layout.tabs().count()), (layouts, 3));
         assert_eq!(layout.current().map(|tab| &tab.content), Some(&Content::Agents));
+    }
+
+    /// Written by 0.1.0. Every later version has to read it: do not change it together with the types.
+    const OF_0_1_0: &str = r##"{"selected":"ws_1","layouts":{"ws_1":{"root":{"group":{"id":0,"tabs":[{"id":1,"content":
+        {"terminal":"se_1"}}],"active":0}},"focus":0,"next":2}},"collapsed":["pr_2"],"collapsed_groups":["Work"],
+        "groups":["Work"],"project_order":["pr_2","pr_1"],"sidebar_width":260,"bounds":{"x":1,"y":2,"width":900,"height":700},
+        "side":"changes","last_side":null,"side_width":320,"files":{"ws_1":{"expanded":["src"],"recent":["src/a.rs"],"drafts":
+        [{"path":"src/a.rs","text":"mine","form":{"bom":false,"crlf":true},"over":7}]}},"first_steps":{"done":3,"are_over":true},
+        "is_shown_around":true,"messages":{"ws_1":"fix: it"},"notes":{"ws_1":[{"path":"src/a.rs","first":1,"last":2,"text":"why?"}]}}"##;
+
+    #[test]
+    fn given_look_that_0_1_0_has_stored_when_reading_it_then_nothing_of_the_user_is_lost() {
+        // Given
+        let workspace = WorkspaceId::new("ws_1");
+
+        // When
+        let ui = Ui::read(OF_0_1_0);
+
+        // Then
+        let texts = (ui.files[&workspace].drafts[0].text.as_str(), ui.notes[&workspace][0].text.as_str());
+        assert_eq!((texts, ui.messages[&workspace].as_str()), (("mine", "why?"), "fix: it"));
+        assert_eq!((ui.layouts[&workspace].tabs().count(), ui.side), (1, Some(Side::Changes)));
+        assert_eq!((ui.groups, ui.project_order.len(), ui.collapsed.len()), (vec!["Work".to_owned()], 2, 1));
     }
 
     #[test]

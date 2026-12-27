@@ -339,6 +339,9 @@ pub enum Request {
         path: PathBuf,
         #[serde(default)]
         as_folder: bool,
+        /// The group it goes into, also when the project is there already. A daemon before 0.1.1 does not know this.
+        #[serde(default)]
+        group: Option<String>,
     },
     /// Refused while there is unsaved text in it that the user has not given up.
     ForgetProject {

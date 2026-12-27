@@ -883,8 +883,11 @@ impl Engine {
             Request::Ping => Reply::Pong { version: self.version.clone(), pid: std::process::id() },
             Request::State => Reply::State(Box::new(self.state())),
             Request::Resolve { dir } => Reply::Owner(self.current_owner_of(&dir)?),
-            Request::AddProject { path, as_folder } => {
-                let added = |w: &mut Workspaces| w.add_project(&path, as_folder).and_then(|id| w.project(&id).cloned());
+            Request::AddProject { path, as_folder, group } => {
+                let added = |w: &mut Workspaces| {
+                    let id = w.add_project_to(&path, as_folder, group.as_deref())?;
+                    w.project(&id).cloned()
+                };
                 Reply::Project(Box::new(self.change(added)?))
             }
             Request::ForgetProject { project, confirmed } => {
