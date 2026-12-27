@@ -27,20 +27,24 @@ pub struct Ink {
 /// Other names that languages go by in Markdown, which the library does not know.
 const MORE_NAMES: &[(&str, &str)] = &[("gql", "graphql"), ("patch", "diff")];
 
-/// Colors that the library leaves out or gets wrong. Later rules win.
+/// Words of Protocol Buffers without a color.
+const MORE_OF_PROTO: &str = r#"
+["optional" "required" "map" "stream" "extend" "extensions" "weak" "public" "max"] @keyword
+["\"proto2\"" "\"proto3\""] @string"#;
+
+/// Colors that the library leaves out or gets wrong. Of two rules for the same part, the first one counts.
 fn corrected(language: &str, colors: &str) -> String {
     match language {
         // It has none at all.
         "graphql" => include_str!("../assets/colors/graphql.scm").into(),
-        // Its last rule takes the color of every function away.
-        "lua" => colors.trim_end().strip_suffix("(identifier) @variable").unwrap_or(colors).into(),
-        "proto" => format!("{colors}\n[\"\\\"proto2\\\"\" \"\\\"proto3\\\"\"] @string\n"),
-        // A condition only other editors know. Without it every argument looks like a constant.
-        "cmake" => {
-            colors.replace(r#"#lua-match? @constant "^[%u@][%u%d_]+$""#, r#"#match? @constant "^[A-Z@][A-Z0-9_]+$""#)
-        }
+        "proto" => format!("{colors}\n{MORE_OF_PROTO}\n"),
+        // Conditions only other editors know, so that they always hold: every argument would look like a constant, and a
+        // remark at the beginning like a word of the language.
+        "cmake" => colors
+            .replace(r#"#lua-match? @constant "^[%u@][%u%d_]+$""#, r#"#match? @constant "^[A-Z@][A-Z0-9_]+$""#)
+            .replace(r##"#lua-match? @keyword.directive "^#!/""##, r##"#match? @keyword.directive "^#!/""##),
         // Nearer to red than the color of keywords.
-        "diff" => format!("{colors}\n[(deletion) (old_file)] @constant\n"),
+        "diff" => colors.replace("[(deletion) (old_file)] @keyword", "[(deletion) (old_file)] @constant"),
         _ => colors.into(),
     }
 }
@@ -50,11 +54,17 @@ pub fn prepare() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let known = LanguageRegistry::singleton();
-        for name in ["graphql", "lua", "proto", "cmake", "diff"] {
+        for name in ["graphql", "lua", "proto", "cmake", "diff", "svelte"] {
             if let Some(mut language) = known.language(name) {
                 language.highlights = corrected(name, &language.highlights).into();
-                // Nobody asks for them, and in Lua they take colors away, too.
+                // In Lua they take the color of every function away. The others have none.
                 language.locals = "".into();
+                // Read as one text, `total` before `() => …` in the next braces would look like a function.
+                let (apart, joined) = (
+                    "((svelte_raw_text) @injection.content\n (#set! injection.language \"typescript\")",
+                    "\n (#set! injection.combined)",
+                );
+                language.injections = language.injections.replace(&format!("{apart}{joined}"), apart).into();
                 known.register(name, &language);
             }
         }
@@ -222,7 +232,7 @@ mod tests {
     #[case::svelte("App.svelte", "<script lang=\"ts\">\n  const total = \"one\";\n</script>\n{#if total}<p>{total}</p>{/if}\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "if", "p>", "color"])]
     #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "p class", "class", "color"])]
     #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &["# one", "type", "User", "id", "@key", "\"x\"", "query", "Find", "$id", "user("])]
-    #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  string name = 1;\n}\n", &["syntax", "\"proto3\"", "message", "User", "string", "1"])]
+    #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  optional string name = 1;\n  map<string, int32> all = 2;\n}\nservice Users { rpc All(stream User) returns (User); }\n", &["syntax", "\"proto3\"", "message", "User", "optional", "string", "1", "map", "stream"])]
     #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "set", "\"x\"", "endif"])]
     #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &["-- one", "local", "run", "\"x\"", "end"])]
     #[case::diff("a.patch", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n", &["--- a", "+++ b", "@@", "-old", "+new"])]
@@ -248,7 +258,7 @@ mod tests {
 
     #[rstest]
     #[case::cmake("CMakeLists.txt", "add_executable(app main.cpp)\n", "main.cpp")]
-    #[case::lua("a.lua", "local total = other\n", "other")]
+    #[case::svelte("a.svelte", "<p>{total}</p><button on:click={() => f(2)}>x</button>\n", "total")]
     fn given_ordinary_word_when_coloring_then_it_stays_quiet(
         #[case] path: &str,
         #[case] text: &str,
@@ -281,6 +291,19 @@ mod tests {
         let others = inks.iter().filter(|ink| !(ink.start..ink.end).contains(&at)).map(|ink| ink.color);
         assert_eq!(of_line.len(), 1);
         assert!(others.into_iter().all(|color| color != of_line[0]));
+        assert_ne!(of_line[0], super::inks("fn", Path::new("a.rs"), true)[0].color);
+    }
+
+    #[test]
+    fn given_remark_at_the_beginning_of_cmake_when_coloring_then_it_looks_like_the_others() {
+        // Given
+        let text = "# one\nproject(shop)\n# two\n";
+
+        // When
+        let inks = inks(text, Path::new("CMakeLists.txt"), true);
+
+        // Then
+        assert_eq!(inks[0].color, inks[inks.len() - 1].color);
     }
 
     #[rstest]

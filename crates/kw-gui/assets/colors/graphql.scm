@@ -1,4 +1,4 @@
-; Colors for GraphQL. The grammar comes without any. Later rules win.
+; Colors for GraphQL. The grammar comes without any. Of two rules for the same part, the first one counts.
 
 (comment) @comment
 (string_value) @string
