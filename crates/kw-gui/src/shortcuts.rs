@@ -20,6 +20,9 @@ use crate::{commands, editor, review, terminal};
 /// Worktrees and tabs have the numbers from 1 to this one.
 const NUMBERS: usize = 9;
 
+/// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
+const LATE: &[&str] = &["settings"];
+
 fn all() -> impl Iterator<Item = &'static Command> {
     NUMBERED.iter().chain(COMMANDS).chain(LOCAL)
 }
@@ -32,6 +35,7 @@ pub fn table(is_mac: bool) -> Vec<Keyed> {
         // A test reads them all.
         usual: command.keys[usize::from(!is_mac)].iter().filter_map(|text| text.parse().ok()).collect(),
         is_numbered: matches!(command.does, Does::Numbered(_)),
+        yields: LATE.contains(&command.id),
     };
     all().map(keyed).collect()
 }

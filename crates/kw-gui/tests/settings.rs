@@ -139,6 +139,34 @@ fn given_themes_with_similar_names_when_pressing_enter_then_the_one_that_fits_be
     assert_eq!(settings(&desk).terminal.theme.as_deref(), Some(expected));
 }
 
+#[rstest]
+#[case::tab("tab")]
+#[case::tab_back("shift-tab")]
+#[case::down("down")]
+#[case::up("up")]
+fn given_text_in_the_field_of_the_theme_when_tab_goes_to_another_setting_then_enter_is_for_that_one(
+    #[case] key: &'static str,
+) {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("Material"), "background = 102030\n").unwrap();
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.");
+    keys(&mut desk, &["down", "down", "down", "enter"]);
+    desk.write("Material");
+
+    // When
+    keys(&mut desk, &[key, "enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.theme, None);
+}
+
 #[test]
 fn given_open_screen_when_going_down_then_the_first_setting_is_chosen() {
     // Given
@@ -379,10 +407,12 @@ fn given_question_about_usage_that_was_not_asked_when_choosing_then_no_comes_bef
 }
 
 #[rstest]
-#[case::theme(&["tab", "tab"], "[terminal]|background = \"#123456\"")]
-#[case::background(&["tab"], "[terminal]|theme = \"Mine\"")]
+#[case::theme(&["tab", "tab"], &["enter"], "[terminal]|background = \"#123456\"")]
+#[case::background(&["tab"], &["enter"], "[terminal]|theme = \"Mine\"")]
+#[case::background_and_on_to_the_next_field(&["tab"], &["tab", "enter"], "[terminal]|theme = \"Mine\"")]
 fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
     #[case] first: &[&'static str],
+    #[case] last: &[&'static str],
     #[case] expected: &str,
 ) {
     // Given
@@ -396,7 +426,7 @@ fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
     // When
     desk.write("as in Ghostty");
     shot(&mut desk.cx, desk.window.into(), "look-plain");
-    keys(&mut desk, &["enter"]);
+    keys(&mut desk, last);
 
     // Then
     assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, false));
@@ -598,17 +628,22 @@ fn given_kind_that_is_off_when_it_happens_then_it_is_not_sent_and_with_the_other
     assert_eq!(heard.map(|heard| heard.borrow().len()), [0, 1]);
 }
 
-#[test]
-fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_it_is_not_sent() {
+#[rstest]
+#[case::it_was_off(only("done", false))]
+#[case::off_and_on(only("none", false))]
+fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_it_is_not_sent(
+    #[case] settings: Settings,
+) {
     // Given
     let before = busy();
     let mut later = before.clone();
     comes_to(&mut later, json!({"done": "completed"}));
-    let mut desk = desk(selected("ws_2"), chosen(only("done", false), before));
+    let mut desk = desk(selected("ws_2"), chosen(settings.clone(), before));
     let heard = listen(&mut desk);
-    desk.learns(chosen(only("done", false), later));
+    desk.learns(chosen(settings, later));
 
     // When
+    desk.chooses(|settings| settings.notifications = only("done", false).notifications);
     desk.chooses(|settings| settings.notifications = only("none", false).notifications);
     desk.pass(2_000);
 

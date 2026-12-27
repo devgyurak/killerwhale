@@ -470,6 +470,7 @@ impl Store {
                 Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
                 None => view.settings.with_changes(&self.settled, &self.settings),
             };
+            self.drop_unwanted_news();
             self.settled = view.settings.clone();
             self.state.settings = view;
         }
@@ -492,6 +493,7 @@ impl Store {
         }
         change(&mut self.settings);
         crate::words::follow(self.settings.language, cx);
+        self.drop_unwanted_news();
         cx.notify();
         self.send_settings(cx);
     }

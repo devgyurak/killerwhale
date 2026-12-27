@@ -785,10 +785,7 @@ impl Shell {
                 self.open_file(path, true, goal, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
-            Some(Modal::Look { .. }) => {
-                self.finish_look(window, cx);
-                self.dismiss(window, cx);
-            }
+            Some(Modal::Look { .. }) => self.dismiss(window, cx),
             Some(Modal::Welcome(_)) => self.accept_welcome(window, cx),
             Some(Modal::Tour(_)) => self.step_tour(1, window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
@@ -939,7 +936,7 @@ impl Shell {
         // Programs in terminals use the arrows all the time, so they may be meant for one.
         self.modal.as_ref().is_some_and(Modal::needs_choice)
             || self.step_in_form(step, window, cx)
-            || self.step_choice(step, cx)
+            || self.step_on(step, window, cx)
     }
 
     /// The same while a text has the keyboard, which gets the arrows it needs itself.
@@ -960,10 +957,18 @@ impl Shell {
     fn step_with_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // It has fields as well, so the choice is left to the arrows.
         let has_fields = matches!(self.modal, Some(Modal::Handover(_)));
-        if !has_fields && self.step_choice(step, cx) {
+        if !has_fields && self.step_on(step, window, cx) {
             return;
         }
         if step < 0 { window.focus_prev(cx) } else { window.focus_next(cx) }
+    }
+
+    fn step_on(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Enter would still be for the field, and not for the setting that is chosen then.
+        if self.is_in_setting(window, cx) {
+            self.back_to_search(window, cx);
+        }
+        self.step_choice(step, cx)
     }
 
     /// Returns whether there is something to choose.
