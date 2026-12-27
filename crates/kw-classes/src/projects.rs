@@ -9,6 +9,10 @@ struct Target {
     name: String,
     /// From the repository, where the manifest says it, or single files. Otherwise the name of the folder is that of the target.
     folders: Vec<String>,
+    /// Where it is, when only some of the files there belong to it.
+    root: Option<String>,
+    /// The only files and folders of its usual folder that belong to it, when the manifest names any.
+    only: Vec<String>,
     /// What the manifest leaves out: from the repository when it says where the target is, otherwise from its usual folder.
     excluded: Vec<String>,
     is_test: bool,
@@ -20,10 +24,14 @@ impl Target {
         self.excluding(path).is_some()
     }
 
-    /// What of [`Target::excluded`] leaves it out.
+    /// What of [`Target::excluded`] leaves it out. Empty when it only is not among the files that belong to the target.
     fn excluding(&self, path: &str) -> Option<&str> {
         let is_it = |it: &&String| *it == path || below(it, path).is_some_and(|_| !it.is_empty());
-        self.excluded.iter().find(is_it).map(String::as_str)
+        let named = self.excluded.iter().find(is_it).map(String::as_str);
+        let is_in = |all: &[String]| all.iter().any(|it| it == path || below(it, path).is_some());
+        let is_in_root = self.root.as_ref().is_some_and(|root| below(root, path).is_some());
+        let is_other = is_in_root && !is_in(&self.folders) || !self.only.is_empty() && !is_in(&self.only);
+        named.or(is_other.then_some(""))
     }
 }
 
@@ -43,6 +51,24 @@ fn entries<'a>(given: &'a serde_json::Value, depth: usize, all: &mut Vec<&'a str
     }
 }
 
+/// The way of a file without what says that it is JavaScript.
+fn plain(file: &str) -> &str {
+    SCRIPTS.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(file)
+}
+
+/// What `"exports"` of a `package.json` gives for each part of the package, such as `order` for `"./order"`.
+fn parts(given: &serde_json::Value, folder: &str) -> Vec<(String, Vec<String>)> {
+    let named = given.as_object().into_iter().flatten().take(MOST_PATHS);
+    let named = named.filter_map(|(key, files)| {
+        let mut all = Vec::new();
+        entries(files, 1, &mut all);
+        let all = all.into_iter().filter(|file| file.len() <= LONGEST_PATH);
+        let all = all.filter_map(|file| relative(folder, plain(file))).collect();
+        Some((plain(key.strip_prefix("./")?).to_owned(), all))
+    });
+    named.collect()
+}
+
 /// Letters of all paths of one target. Each source is added to the folder of the target, and both can be long.
 const MOST_LETTERS: usize = 1 << 20;
 
@@ -54,6 +80,8 @@ pub(crate) struct Package {
     /// The files that a `package.json` gives, from the repository and without what says that they are JavaScript. Those
     /// that are built are often not there.
     pub mains: Vec<String>,
+    /// The same for its parts. None when others can take whatever is in the folder.
+    parts: Option<Vec<(String, Vec<String>)>>,
     targets: Vec<Target>,
     /// The name of every target is written there.
     is_complete: bool,
@@ -81,7 +109,7 @@ impl Projects {
             let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
             Some(rest.trim().split(['"', '\'']).nth(1)?.to_owned())
         };
-        let mut mains = Vec::new();
+        let (mut mains, mut own_parts) = (Vec::new(), None);
         let found = match name {
             "Cargo.toml" => {
                 let mut part = "";
@@ -104,9 +132,9 @@ impl Projects {
                 json.get("exports").into_iter().for_each(|given| entries(given, 0, &mut files));
                 files.extend(json.get("main").and_then(|main| main.as_str()));
                 let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
-                let plain = |file| SCRIPTS.iter().find_map(|end| str::strip_suffix(file, end)).unwrap_or(file);
                 mains = files.filter_map(|file| relative(folder, plain(file))).collect();
                 mains.dedup();
+                own_parts = json.get("exports").filter(|given| !given.is_null()).map(|given| parts(given, folder));
                 Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
             }),
             "go.mod" => text
@@ -120,7 +148,15 @@ impl Projects {
         };
         if let Some((family, name)) = found.filter(|(_, name)| !name.is_empty()) {
             let (targets, is_complete) = if family == Family::Swift { targets(folder, text) } else { (vec![], true) };
-            self.packages.push(Package { family, name, folder: folder.to_owned(), mains, targets, is_complete });
+            self.packages.push(Package {
+                family,
+                name,
+                folder: folder.to_owned(),
+                mains,
+                parts: own_parts,
+                targets,
+                is_complete,
+            });
         }
     }
 
@@ -160,7 +196,7 @@ impl Projects {
         }
     }
 
-    pub(crate) fn of(&self, family: Family) -> impl Iterator<Item = &Package> {
+    pub(crate) fn of(&self, family: Family) -> impl Iterator<Item = &Package> + Clone {
         self.packages.iter().filter(move |it| it.family == family)
     }
 }
@@ -171,6 +207,30 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 }
 
 impl Package {
+    /// Does it say which parts others can have?
+    pub(crate) fn names_its_parts(&self) -> bool {
+        self.parts.is_some()
+    }
+
+    /// The files that others get as this part of the package. None when they cannot have it, and nothing in the list when it
+    /// is wherever its name says.
+    pub(crate) fn part(&self, name: &str) -> Option<Vec<String>> {
+        let Some(parts) = &self.parts else { return Some(Vec::new()) };
+        if let Some((_, files)) = parts.iter().find(|(own, _)| own == name) {
+            return Some(files.clone()).filter(|files| !files.is_empty());
+        }
+        // `"./*": "./lib/*.js"`
+        let between = |own: &str| {
+            let (start, end) = own.split_once('*')?;
+            Some((start.len(), name.strip_prefix(start)?.strip_suffix(end)?.to_owned()))
+        };
+        let fitting = parts.iter().filter_map(|(own, files)| Some((between(own)?, files)));
+        let ((_, between), files) = fitting.max_by_key(|((start, _), _)| *start)?;
+        let whole = |file: &String| file.replacen('*', &between, 1);
+        Some(files.iter().map(whole).filter(|file| file.len() <= LONGEST_PATH).collect())
+            .filter(|all: &Vec<_>| !all.is_empty())
+    }
+
     /// What a target leaves out is part of nothing, and not of what another one leaves out either. It gets a name that no
     /// target can have.
     fn left_out(&self, path: &str) -> Option<String> {
@@ -358,15 +418,17 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
         } else {
             Vec::new()
         };
-        let folders = match folder {
-            Some(folder) if !sources.is_empty() && letters(&folder) <= MOST_LETTERS => {
-                // Outside of the repository there is no file of it.
-                let inside = |source| relative(&folder, source).unwrap_or_else(|| "..".to_owned());
-                sources.into_iter().map(inside).collect()
-            }
-            folder => folder.into_iter().collect(),
+        let sources = if letters(&base) <= MOST_LETTERS { sources } else { Vec::new() };
+        // Outside of the repository there is no file of it.
+        let sources = sources.into_iter().map(|source| relative(&base, source).unwrap_or_else(|| "..".to_owned()));
+        let sources: Vec<_> = sources.collect();
+        let (folders, root, only) = match folder {
+            Some(folder) if !sources.is_empty() => (sources, Some(folder), Vec::new()),
+            Some(folder) => (vec![folder], None, Vec::new()),
+            None => (Vec::new(), None, sources),
         };
-        found.extend(name.map(|name| Target { name, folders, excluded, is_test: kind == "testTarget" }));
+        let is_test = kind == "testTarget";
+        found.extend(name.map(|name| Target { name, folders, root, only, excluded, is_test }));
         at += 3 + end;
     }
     (found, is_complete)

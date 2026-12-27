@@ -749,6 +749,11 @@ impl<'f> Linker<'f> {
     ) -> Result<String, Miss> {
         let folder = &package.folder;
         if !rest.is_empty() {
+            let given = package.part(rest).ok_or(Miss::Outside)?;
+            if let Some(found) = given.into_iter().find_map(|file| module(file).ok()) {
+                return Ok(found);
+            }
+            // What is built may be missing, while its source is there.
             return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
         }
         let main = || package.mains.iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
@@ -786,6 +791,7 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
+                    let is_closed = meant.clone().any(|(package, _)| package.names_its_parts());
                     let found = meant.filter_map(|(package, rest)| {
                         Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
                     });
@@ -798,7 +804,7 @@ impl<'f> Linker<'f> {
                         [_, _, ..] => Err(Miss::Ambiguous),
                         [(_, space)] => Ok(space.clone()),
                         // The package can have a folder with its name.
-                        _ if plain.starts_with('@') || plain.len() == longest => Err(Miss::Outside),
+                        _ if plain.starts_with('@') || plain.len() == longest || is_closed => Err(Miss::Outside),
                         _ => self.ending_with(index, plain),
                     };
                 }

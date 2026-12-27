@@ -233,6 +233,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("packages/a/package.json", "{\"name\": \"shop\"}"), ("test/a/package.json", "{\"name\": \"shop\"}"), ("packages/a/index.js", "export class Order {}"), ("test/a/index.js", "export class Order {}"), ("packages/b/cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
     &["packages/b/cart/Cart Extends packages/a/Order"]
 )]
+#[case::part_of_a_package_at_another_place(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./lib/real.js\"}}"), ("shop/order.js", "export class Order {}"), ("shop/lib/real.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/lib/real/Order"]
+)]
+#[case::part_of_a_package_by_a_pattern(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": {\"default\": \"./lib/*.js\"}, \"./old/*\": null}}"), ("shop/order.js", "export class Order {}"), ("shop/lib/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order.js';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/lib/order/Order"]
+)]
+#[case::part_that_a_package_keeps(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": \"./index.js\"}}"), ("shop/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
+    &[]
+)]
+#[case::part_of_a_package_that_is_built_later(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./dist/order.js\"}}"), ("shop/src/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/src/order/Order"]
+)]
+#[case::constant_with_a_class_in_typescript(
+    &[("order.ts", "export const Order = class { pay() {} };"), ("cart.ts", "import { Order } from './order';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends order/Order"]
+)]
 #[case::default_beside_types_that_pass_on_a_package(
     &[("index.ts", "export * from '@far/away';"), ("index.js", "export default class Order {}"), ("cart.ts", "import Order from './index';\nclass Cart { order: Order }")],
     &["cart/Cart Holds Order"]
@@ -555,6 +575,14 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::folder_of_a_target_beside_the_package(
     &[("pkg/Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"../lib\"), .target(name: \"App\", path: \"App\")])"), ("lib/Order.swift", "class Order {}\npublic class Line {}"), ("pkg/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let line: Line }")],
     &["Cart Holds Line"]
+)]
+#[case::sources_of_a_target_in_its_usual_folder(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", sources: [\"Order.swift\", \"Model\"]), .target(name: \"App\", dependencies: [\"Core\"])])"), ("Sources/Core/Order.swift", "public class Order { let line: Line\n  let note: Note }"), ("Sources/Core/Model/Line.swift", "public class Line {}"), ("Sources/Core/Note.swift", "public class Note {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let note: Note }")],
+    &["Cart Holds Order", "Order Holds Line"]
+)]
+#[case::file_that_the_sources_do_not_name(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Sources/Core\", sources: [\"Order.swift\"]), .target(name: \"App\")])"), ("Sources/Core/Order.swift", "public class Order { let note: Note }"), ("Sources/Core/Note.swift", "public class Note {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let note: Note }")],
+    &["Cart Holds Order"]
 )]
 #[case::what_two_targets_leave_out(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"A\", exclude: [\"Old\"]), .target(name: \"B\", exclude: [\"Old\"])])"), ("A/Old/Order.swift", "class Order {}"), ("Sources/B/Old/Cart.swift", "class Cart { let order: Order }"), ("A/Old/Bag.swift", "class Bag { let order: Order }")],
