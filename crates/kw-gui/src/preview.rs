@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BoxShadow, ClipboardItem, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla, KeyDownEvent,
-    ListOffset, Overflow, Pixels, SharedString, StyleRefinement, WeakEntity, Window, canvas, div, img, px, relative,
+    AnyElement, App, BoxShadow, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla,
+    KeyDownEvent, ListOffset, Overflow, Pixels, SharedString, StyleRefinement, WeakEntity, Window, canvas, div, img,
+    px, relative,
 };
 use gpui_base::{TextView, TextViewStyle};
 use gpui_component::ActiveTheme as _;
@@ -519,6 +520,11 @@ impl Preview {
     /// The whole text, as it is shown.
     pub fn text(&self, cx: &App) -> String {
         self.state.read(cx).rendered_text().as_str().to_owned()
+    }
+
+    /// Has the keyboard after a click into the text.
+    pub fn focus(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle().clone()
     }
 
     pub fn scroll_top(&self, cx: &App) -> ListOffset {

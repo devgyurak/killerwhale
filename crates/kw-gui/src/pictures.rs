@@ -91,6 +91,8 @@ pub struct Pictures {
     far: VecDeque<SharedUri>,
     fetching: usize,
     frame: u64,
+    /// The first frame of the text.
+    since: u64,
     wasted: Duration,
     views: HashSet<EntityId>,
     is_waiting: bool,
@@ -116,6 +118,7 @@ impl Pictures {
             far: VecDeque::new(),
             fetching: 0,
             frame: 0,
+            since: 0,
             wasted: Duration::ZERO,
             views: HashSet::new(),
             is_waiting: true,
@@ -230,10 +233,11 @@ impl Pictures {
         for address in self.fresh.drain(..) {
             self.items.remove(&address);
         }
-        let frame = self.frame;
+        // All of a text is laid out once, so whoever did not ask since the last one is in none of them any more.
+        let since = std::mem::replace(&mut self.since, self.frame + 1);
         self.items.retain(|_, picture| {
-            let is_seen = picture.wanted.get() == frame;
-            picture.why.as_ref().is_none_or(|why| is_seen && why != NO_TIME)
+            let is_asked = picture.wanted.get() >= since;
+            picture.why.as_ref().is_none_or(|why| is_asked && why != NO_TIME)
         });
     }
 

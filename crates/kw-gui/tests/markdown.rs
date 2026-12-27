@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{Context, Entity, MouseButton, Window};
 use kw_app::api::{FileAnswer, FileAsk, FileState, Reply, Request, Seen};
+use kw_core::id::SessionId;
+use kw_core::layout::{Content, Edge, Layout};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use kw_gui::drawings::Painter;
@@ -464,7 +466,10 @@ impl Shop {
     "![a](data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='40'%3E%3Cimage%20width='60'%20height='40'%20href='SECRET'/%3E%3C/svg%3E)"
 )]
 #[case::html("<img src='SECRET'>")]
-fn given_text_that_names_a_picture_outside_of_the_workspace_when_opening_it_then_it_is_not_shown(#[case] text: &str) {
+#[case::diagram("![a](<diagram:flowchart LR; A --- B; style A fill:#fa0000>)")]
+fn given_text_that_names_a_picture_that_is_none_of_the_workspace_when_opening_it_then_it_is_not_shown(
+    #[case] text: &str,
+) {
     // Given
     let outside = TempDir::new().unwrap();
     let secret = outside.path().canonicalize().unwrap().join("secret.png");
@@ -677,6 +682,35 @@ fn given_search_beside_the_source_when_pressing_escape_then_the_next_keys_are_no
     // Then
     let is_typed = view.read_with(&shop.desk.cx, |view, _| view.is_dirty());
     assert_eq!((during, found(&shop, &view), is_typed), ((0, 22), (0, 0), false));
+}
+
+#[test]
+fn given_search_beside_a_terminal_when_the_preview_goes_while_somebody_types_there_then_they_keep_the_keyboard() {
+    // Given
+    let (mut shop, view) = looking_for("part 5");
+    let other = Content::Terminal(SessionId::new("se_2"));
+    let beside = |layout: &mut Layout| {
+        layout.close(layout.find(&other).unwrap());
+        layout.split(Edge::Right, other.clone());
+    };
+    let store = shop.desk.store.clone();
+    store.update(&mut shop.desk.cx, |store, cx| store.change_layout(beside, cx));
+    shop.desk.opened("se_2");
+    shop.desk.click(MouseButton::Left, 1_000.0, 500.0);
+    let window = shop.desk.window.into();
+    let typing = shop.desk.cx.update_window(window, |_, window, cx| window.focused(cx)).unwrap();
+
+    // When
+    shop.others_write("README.md", &format!("{}a", "> ".repeat(3_000)));
+    wait_for(&mut shop.desk.cx, "the reason", |cx| {
+        shot(cx, window, "markdown-find-gone");
+        view.read_with(cx, |view, _| view.obstacle().is_some())
+    });
+    shop.desk.settle();
+
+    // Then
+    let after = shop.desk.cx.update_window(window, |_, window, cx| window.focused(cx)).unwrap();
+    assert!(typing.is_some() && after == typing);
 }
 
 #[test]

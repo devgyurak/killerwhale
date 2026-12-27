@@ -13,7 +13,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use kw_core::markdown::Heading;
 
 use crate::assets::{CLOSE, DOWN, UP};
-use crate::editor::FileView;
+use crate::editor::{FileView, Reading};
 use crate::preview::Preview;
 use crate::terminal::{FINDING, Find, FindNewer, FindOlder};
 use crate::theme::{self, Palette, dp};
@@ -77,12 +77,24 @@ impl FileView {
 
     /// The preview is a new one, which knows nothing of the words yet.
     pub(crate) fn find_again(&mut self, cx: &mut Context<Self>) {
+        let source = self.editor().map(|editor| editor.focus_handle(cx));
+        let text = self.preview().filter(|_| self.reading(cx) == Reading::Both).map(|preview| preview.focus(cx));
         if let Some(finding) = &mut self.finding {
-            // It may have been the old preview.
-            finding.before = None;
+            if finding.before != source {
+                // It was the old preview.
+                finding.before = text;
+            }
             let words = finding.input.read(cx).value();
             self.in_preview(|preview, cx| preview.seek(&words, cx), cx);
         }
+    }
+
+    /// The preview is gone, maybe because of what an agent has written while somebody types elsewhere.
+    pub(crate) fn lose_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_finding(window, cx) {
+            self.stop_finding(window, cx);
+        }
+        self.finding = None;
     }
 
     pub(crate) fn has_finding(&self) -> bool {

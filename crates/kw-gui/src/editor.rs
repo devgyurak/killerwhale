@@ -1102,8 +1102,8 @@ impl FileView {
             self.refresh_preview(cx);
         }
         if self.obstacle.is_some() {
-            // There is nothing to look in, and nobody sees where they type.
-            self.stop_finding(window, cx);
+            // There is nothing to look in, and nobody would see where they type.
+            self.lose_finding(window, cx);
         }
         if let Some(obstacle) = &self.obstacle {
             return Self::remark("There is no preview of this file", obstacle.clone(), cx);
