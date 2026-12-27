@@ -23,14 +23,14 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 - `--formats deb rpm` makes them from the same programs and files as the archive. They go into `/usr`, belong to root, and name what they need: glibc 2.35, Vulkan, `libxkbcommon-x11`, fontconfig, and git. A system that is too old refuses them. <!-- sync: scripts/package.py -->
 - A version to try, such as `1.0.0-rc.1`, is `1.0.0~rc.1` there, which comes before `1.0.0`.
 - An update and a removal end nothing: the daemon goes on with its terminals, and `~/.killerwhale` stays.
-- Whoever has unpacked the archive before still starts that one, because `~/.local/bin` and `/usr/local/bin` are looked at first. The package says so while it is installed, and touches nothing there. <!-- sync: assets/linux/installed.sh -->
+- Whoever has unpacked the archive before still starts that one, because `~/.local/bin` and `/usr/local/bin` are looked at first. The package says so while it is installed, for everybody who has a home on that computer, and touches nothing there. <!-- sync: assets/linux/installed.sh -->
 
 The repository:
 
 - The lists are on the site, below `/apt` and `/rpm`. The packages stay with the release on GitHub, where `site/public/_redirects` leads to. So the lists of a version go online at once, after its packages. <!-- sync: scripts/repositories.py -->
 - It holds one version, the newest. Older ones are on GitHub.
 - One key signs the lists and every `.rpm`. The key is in `killerwhale.sources` itself and counts only for this repository. dnf and zypper fetch it from the site and ask whether to trust it.
-- `scripts/try_everywhere.sh` starts a container for each system. There an older version is installed next to one that was unpacked by hand, a terminal is started, the new version comes from the repository, and then it is removed. The terminal has to go on through all of it. Two systems that are too old have to refuse it. The window is not opened there. <!-- sync: scripts/try_packages.sh -->
+- `scripts/try_everywhere.sh` starts a container for each system. There an older version is installed next to one that was unpacked by hand, a terminal is started, the new version comes from the repository, and then it is removed. The terminal has to go on through all of it. Two systems that are too old have to refuse it. The window is not opened there, and both versions are the same programs, so this shows what the packages do and not whether a new version gets on with an older daemon. <!-- sync: scripts/try_packages.sh -->
 
 ## In both
 

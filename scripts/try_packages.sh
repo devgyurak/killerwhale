@@ -25,8 +25,9 @@ elif command -v zypper > /dev/null; then
 	prepare() { zypper -nq install --no-recommends curl shadow util-linux procps; }
 	# The older one is not signed.
 	install_file() { zypper -n --no-gpg-checks install --no-recommends --allow-unsigned-rpm "$1"; }
-	add() { sed "s#$site#$address#" > /etc/zypp/repos.d/killerwhale.repo && zypper -n --gpg-auto-import-keys refresh killerwhale; }
-	update() { zypper -n update --no-recommends killerwhale; }
+	# As users do it. It has to find what is new by itself.
+	add() { sed "s#$site#$address#" > /tmp/killerwhale.repo && zypper -n addrepo /tmp/killerwhale.repo; }
+	update() { zypper -n --gpg-auto-import-keys update --no-recommends killerwhale; }
 	installed() { rpm -q --qf '%{version}' killerwhale; }
 	remove() { zypper -n remove killerwhale; }
 	list=rpm/killerwhale.repo
@@ -59,7 +60,7 @@ useradd -m someone
 home=$(getent passwd someone | cut -d: -f6)
 mkdir -p "$home/.local/bin"
 touch "$home/.local/bin/killerwhale"
-told=$(SUDO_USER=someone install_file "$old" 2>&1) || fail "$told"
+told=$(install_file "$old" 2>&1) || fail "$told"
 echo "$told" | grep "killerwhale is also in $home/.local/bin" || fail "nothing was said about the other one: $told"
 before=$(installed)
 

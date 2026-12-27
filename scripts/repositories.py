@@ -121,6 +121,8 @@ def for_dnf(packages: list[Path], place: str, out: Path, signer: Signer) -> None
         "name": "killerwhale",
         "baseurl": f"{SITE}/rpm",
         "enabled": 1,
+        # Without it zypper never looks for a new version by itself.
+        "autorefresh": 1,
         "gpgcheck": 1,
         "repo_gpgcheck": 1,
         "gpgkey": f"{SITE}/rpm/repodata/repomd.xml.key",

@@ -400,11 +400,23 @@ jobs:
         if: steps.newest.outputs.yes
         run: |
           # Two versions can look the same, but each has its own commit.
+          site=https://killerwhale.devgyurak.com
           wanted=$(cat dist/commit.txt)
           [ -n "$wanted" ]
+          version=${GITHUB_REF_NAME#v}
+          is_there() {
+            [ "$(curl -fsS "$site/commit.txt?commit=$wanted")" = "$wanted" ] || return 1
+            for list in apt/dists/stable/InRelease rpm/repodata/repomd.xml; do
+              curl -fsS "$site/$list?commit=$wanted" | cmp - "dist/$list" || return 1
+            done
+            # They lead to the release. The first byte is enough.
+            for package in apt/pool/$version/killerwhale-$version-linux-x86_64.deb rpm/pool/$version/killerwhale-$version-linux-x86_64.rpm; do
+              curl -fsSL -r 0-0 -o /dev/null "$site/$package" || return 1
+            done
+          }
           for _ in $(seq 20); do
-            if [ "$(curl -fsS "https://killerwhale.devgyurak.com/commit.txt?commit=$wanted")" = "$wanted" ]; then exit 0; fi
+            if is_there; then exit 0; fi
             sleep 6
           done
-          echo "::error::https://killerwhale.devgyurak.com does not show this version. Is the domain set for the Worker in site/wrangler.jsonc?"
+          echo "::error::$site does not show this version, or not its packages. Is the domain set for the Worker in site/wrangler.jsonc?"
           exit 1
