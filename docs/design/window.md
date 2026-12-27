@@ -167,8 +167,12 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Notifications
 
 - Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
-- A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
+- They come with the sound of the system, also when the application is in front without its window. macOS plays its own; on Linux we name one, and the desktop decides whether it plays it. <!-- sync: crates/kw-gui/src/notifier.rs::install -->
+- There is no choice of sounds. Whoever wants none turns it off for killerwhale in the settings of the system.
+- A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and on macOS they go away when nothing waits there any more; on Linux we cannot take one back, and the desktop puts it away in its own time. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
+- A click can also start the application. It is kept for up to half a minute, until the daemon has told what runs and how the window looked last, and then leads to the agent. <!-- sync: crates/kw-gui/src/household.rs::LONGEST_CLICK -->
+- macOS asks the user with the first notification whether it may show any. What comes before the answer is shown after it, if it still waits. Whoever puts the question away and allows them in the settings later sees them a few seconds after that. <!-- sync: crates/kw-gui/src/notifier.rs::Permit -->
 
 - When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
 - "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->
