@@ -77,7 +77,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
 - A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the first line of the landing page, or the picture of the merge order changes.
-- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. CI does both.
+- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. The build fails when a link of the site to itself leads nowhere, also after a heading of `README.md` got another name. CI does both.
 - A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does, so the site always describes a version that people can download.
 
 ## Workspace settings
