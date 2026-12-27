@@ -104,6 +104,11 @@ pub struct FakeDaemon {
     /// What each terminal shows at first.
     pub screens: Mutex<HashMap<SessionId, String>>,
     pub opened: Mutex<HashMap<SessionId, Vec<Opened>>>,
+    /// None: it says nothing about itself, as most tests do not care.
+    pub version: Mutex<Option<String>>,
+    /// How often it was started again, and whether everything in it was to end.
+    pub restarts: Mutex<Vec<bool>>,
+    pub refusal: Mutex<Option<Failure>>,
     /// Terminals it cannot show.
     pub broken: Mutex<Vec<SessionId>>,
 }
@@ -180,6 +185,15 @@ impl Backend for FakeDaemon {
             }
         }
         Failure::new(FailureKind::Unavailable, "the daemon is not running")
+    }
+
+    fn daemon_version(&self) -> Option<String> {
+        self.version.lock().unwrap().clone()
+    }
+
+    fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
+        self.restarts.lock().unwrap().push(ends_all);
+        self.refusal.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
     fn attach(&self, session: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {

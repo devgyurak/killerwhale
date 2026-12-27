@@ -42,6 +42,7 @@ use crate::languages::{Languages, Starter, touched};
 use crate::link::off_thread;
 use crate::merges::Merges;
 use crate::motion;
+use crate::notices::Permission;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
@@ -125,6 +126,7 @@ actions!(
         ToggleWebPictures,
         ToggleSaveAlone,
         ToggleMenuBar,
+        ToggleNewVersions,
         ToggleServers,
         ToggleComebacks,
         RestartServers,
@@ -280,6 +282,8 @@ pub struct Shell {
     pub(crate) asked_at: Instant,
     pub(crate) reports: Reports,
     followed: Followed,
+    /// To show notifications.
+    pub(crate) permission: Permission,
     pub(crate) keys: Keys,
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
@@ -370,7 +374,10 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, _, window, cx| shell.follow(window, cx)),
+            cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.follow_ends(cx);
+                shell.follow(window, cx);
+            }),
             cx.subscribe(&store, |shell, _, trouble: &Trouble, cx| {
                 shell.trouble = Some(trouble.0.message.clone().into());
                 cx.notify();
@@ -390,6 +397,7 @@ impl Shell {
                     shell.ask_motion(cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
                     shell.look_at_permissions_again(cx);
+                    shell.look_at_notices(window, cx);
                 }
                 shell.notice(window, cx);
             }),
@@ -417,6 +425,7 @@ impl Shell {
         ];
         let is_active = window.is_window_active();
         store.update(cx, |store, cx| store.watch(is_active, cx));
+        cx.defer_in(window, Self::look_at_notices);
         // Times go on while nothing else changes.
         cx.spawn(async move |shell, cx| {
             loop {
@@ -468,6 +477,7 @@ impl Shell {
             asked_at: Instant::now(),
             reports: Reports::default(),
             followed: Followed::default(),
+            permission: Permission::default(),
             keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
@@ -1413,6 +1423,7 @@ impl Shell {
                     .child(palette.mark(NodeState::NeedsYou))
                     .child(text)
             }))
+            .children(self.new_version(cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -1465,32 +1476,35 @@ impl Shell {
         let store = self.store.read(cx);
         let (text, action) = match (&store.connection, &self.trouble) {
             (Connection::Lost(why), _) => {
-                let start = Self::answer("banner-action", "Start", cx, |shell, cx| {
+                let start = Self::answer("banner-action", "Start", cx, |shell, _, cx| {
                     shell.store.read(cx).start_daemon();
                     shell.trouble = None;
                 });
                 (format!("Not connected: {why}").into(), start)
             }
             (_, Some(trouble)) => {
-                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _| shell.trouble = None))
+                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
             }
-            _ => return self.comeback_question(cx),
+            _ => {
+                let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
+                return question.or_else(|| self.silence(cx));
+            }
         };
         Some(Self::strip(NodeState::Failed, text, cx).child(action))
     }
 
-    fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
+    pub(crate) fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
         let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         banner.child(palette.mark(state)).child(div().flex_1().min_w_0().child(text))
     }
 
-    fn answer(
+    pub(crate) fn answer(
         id: &'static str,
         text: &'static str,
         cx: &Context<Self>,
-        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let palette = Palette::get(cx);
         div()
@@ -1502,8 +1516,8 @@ impl Shell {
             .rounded(theme::ROUND)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                act(shell, cx);
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                act(shell, window, cx);
                 cx.notify();
             }))
             .child(text)
@@ -1524,7 +1538,9 @@ impl Shell {
             agent.kind.label()
         );
         let choose = |is_on: bool| {
-            move |shell: &mut Self, cx: &mut Context<Self>| shell.ask(Request::TurnComebacks { is_on }, cx)
+            move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                shell.ask(Request::TurnComebacks { is_on }, cx);
+            }
         };
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
         let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));
@@ -1679,6 +1695,12 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ToggleMenuBar, _, cx| {
                 let change = |settings: &mut kw_core::settings::Settings| {
                     settings.window.menu_bar = !settings.window.menu_bar;
+                };
+                shell.store.update(cx, |store, cx| store.change_settings(change, cx));
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ToggleNewVersions, _, cx| {
+                let change = |settings: &mut kw_core::settings::Settings| {
+                    settings.window.new_versions = !settings.window.new_versions;
                 };
                 shell.store.update(cx, |store, cx| store.change_settings(change, cx));
             }))

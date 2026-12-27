@@ -261,8 +261,9 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for three things:
+By itself, killerwhale uses the network for four things:
 
+- the list of its own releases on GitHub, once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
