@@ -1,6 +1,6 @@
 # Releases
 
-The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. How the packages are made: [packages](design/packages.md).
+The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. It also tells the AUR and Homebrew. How the packages are made: [packages](design/packages.md).
 
 ## Steps
 
@@ -64,7 +64,7 @@ npx --no-install wrangler deploy
 
 Never leave out the second line, also when only a word of the site changes: a site without the lists breaks `apt update` for everybody who has added the repository.
 
-The job `site` of an older release does nothing once there is a newer one.
+The jobs `site` and `listings` of an older release do nothing once there is a newer one.
 
 ## Secrets
 
@@ -98,6 +98,31 @@ gh secret set PACKAGES_KEY < ~/killerwhale-packages.asc
 ```
 
 When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `killerwhale.sources` again or trusts the new key, so say so in the release.
+
+`README.md` and the site name the AUR and our tap for Homebrew, so there is no release without these either, except for versions to try:
+
+| Secret | What it is |
+| --- | --- |
+| `AUR_KEY` | A private key for ssh without a password, whose public key is set in the account at [aur.archlinux.org](https://aur.archlinux.org) |
+| `HOMEBREW_KEY` | Another one, whose public key is a deploy key of the repository `homebrew-tap` with write access |
+
+The AUR has no keys for a single package, so use an account that has only this one. The first push makes the package there. For Homebrew, make the repository first:
+
+```bash
+gh repo create homebrew-tap --public --add-readme --description "killerwhale for Homebrew"
+(
+  umask 077
+  work=$(mktemp -d)
+  ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/aur"
+  ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/homebrew"
+  gh repo deploy-key add "$work/homebrew.pub" --repo devgyurak/homebrew-tap --title release --allow-write
+  gh secret set HOMEBREW_KEY < "$work/homebrew"
+  gh secret set AUR_KEY < "$work/aur"
+  echo "Set this in the account of the AUR, under My Account, SSH Public Key:"
+  cat "$work/aur.pub"
+  rm -r "$work"
+)
+```
 
 Without these the release is published, but the site stays as it was:
 

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Brings the files of a listing into the git repository that has it, and does nothing when they are there already:
+#   KEY=<private key for ssh> publish_listing.sh <folder with the files> <address of the repository> <branch> <message>
+# Only the servers in assets/listings/known_hosts are trusted. Nothing is forced.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+made=$(cd "$1" && pwd) address=$2 branch=$3 message=$4
+[ -n "${KEY:-}" ] || { echo "error: there is no KEY" >&2; exit 1; }
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s\n' "$KEY" > "$work/key"
+unset KEY
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_SSH_COMMAND="ssh -F none -i '$work/key' -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$here/../assets/listings/known_hosts' -o GlobalKnownHostsFile=/dev/null"
+
+# A new repository of the AUR is empty and has no branch.
+git clone -q -- "$address" "$work/listing"
+cd "$work/listing"
+git symbolic-ref HEAD "refs/heads/$branch"
+umask 022
+cp -R "$made/." .
+git add --all
+if git diff --cached --quiet; then
+	echo "There is nothing new in it."
+	exit 0
+fi
+git -c user.name=devgyurak -c user.email=devgyurak@users.noreply.github.com commit -q -m "$message"
+git push -q origin "HEAD:refs/heads/$branch"
+git log --oneline -1

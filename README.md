@@ -60,7 +60,12 @@ You have to agree to a check for each project, because it runs the code of the r
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple.
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
+
+  ```bash
+  brew install --cask devgyurak/tap/killerwhale
+  ```
+
 - **Linux**: let the package manager of your system install it. It gets new versions together with everything else.
 
   Debian and Ubuntu:
@@ -82,6 +87,12 @@ You have to agree to a check for each project, because it runs the code of the r
   ```bash
   sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
   sudo zypper install killerwhale
+  ```
+
+  Arch Linux, from the [AUR](https://aur.archlinux.org/packages/killerwhale-bin), for example with yay:
+
+  ```bash
+  yay -S killerwhale-bin
   ```
 
   Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
