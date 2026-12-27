@@ -183,7 +183,7 @@ pub fn language(path: &Path) -> Option<&'static str> {
     // As in Orca, `README.MD` is the same kind as `readme.md`.
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let name = name.as_str();
-    Some(match (name, Path::new(name).extension().and_then(|extension| extension.to_str()).unwrap_or(name)) {
+    Some(match (name, Path::new(name).extension().and_then(|extension| extension.to_str()).unwrap_or_default()) {
         ("cargo.lock" | "uv.lock" | "poetry.lock", _) => "toml",
         ("cmakelists.txt", _) | (_, "cmake") => "cmake",
         ("makefile" | "gnumakefile", _) | (_, "mk") => "make",
@@ -228,13 +228,13 @@ pub fn language_of(path: &Path, text: &str) -> Option<&'static str> {
 }
 
 fn language_of_script(text: &str) -> Option<&'static str> {
-    let first = text[..text.floor_char_boundary(LONGEST_SHEBANG)].lines().next()?.trim_start().strip_prefix("#!")?;
+    let first = text[..text.floor_char_boundary(LONGEST_SHEBANG)].lines().next()?;
+    let first = first.trim_start_matches('\u{feff}').trim_start().strip_prefix("#!")?;
     let programs = first.split_whitespace().filter_map(|word| word.rsplit(['/', '\\']).next());
+    let programs = programs.map(str::to_ascii_lowercase);
+    let mut programs = programs.map(|name| name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name));
     // `env` only passes on to another program, and may have options.
-    let program = programs
-        .map(str::to_ascii_lowercase)
-        .find(|name| !matches!(name.as_str(), "" | "env") && !name.starts_with('-'))?;
-    let program = program.strip_suffix(".exe").unwrap_or(&program);
+    let program = programs.find(|name| !matches!(name.as_str(), "" | "env") && !name.starts_with('-'))?;
     Some(match program.trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.') {
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" => "bash",
         "python" | "pypy" | "uv" => "python",
@@ -612,6 +612,9 @@ mod tests {
     #[case::ending_nobody_knows("tools/cleanup.txt", "#!/usr/bin/env lua\n", None)]
     #[case::program_nobody_knows("tools/cleanup", "#!/usr/bin/env perl\n", None)]
     #[case::nothing_but_the_sign("tools/cleanup", "#!", None)]
+    #[case::name_like_an_ending("bin/go", "#!/bin/bash\n", Some("bash"))]
+    #[case::name_like_an_ending_that_says_nothing("bin/go", "", None)]
+    #[case::from_windows("tools/cleanup", "\u{feff}#!/usr/bin/env.exe python.exe\n", Some("python"))]
     #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
     fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
         #[case] path: &str,
@@ -626,6 +629,18 @@ mod tests {
 
         // Then
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn given_script_without_an_ending_when_coloring_then_it_has_colors() {
+        // Given
+        let text = "#!/usr/bin/env lua\nlocal function run() end\n";
+
+        // When
+        let inks = inks(text, Path::new("tools/cleanup"), true);
+
+        // Then
+        assert!(!inks.is_empty());
     }
 
     #[rstest]
