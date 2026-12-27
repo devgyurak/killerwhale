@@ -259,6 +259,7 @@ And also:
 - **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
 - **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get.
+- **While you were away:** one line says who waits for you, what is done, and what failed, and a click brings you there.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
 ## Supported agents

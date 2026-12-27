@@ -1,7 +1,9 @@
 //! Rules and state transitions of killerwhale. Never calls time, randomness, files or processes itself.
 
+pub mod absence;
 pub mod agent;
 pub mod archive;
+pub mod attendance;
 pub mod awake;
 pub mod backup;
 pub mod buffer;

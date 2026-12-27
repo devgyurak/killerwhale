@@ -150,7 +150,7 @@ impl WorkingTrees {
                 Reply::Digest(self.git.digest(worktree, base.as_deref())?)
             }
             Look::Branches => Reply::Branches(self.git.branches(worktree)?),
-            Look::PullRequest => Reply::PullRequest(self.pull_request(worktree, forge)?),
+            Look::PullRequest => Reply::PullRequest(self.pull_request(worktree, forge, |_| false)?.1),
             Look::PullDraft => {
                 // Without one the user has to name it.
                 let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).unwrap_or_default();
@@ -181,18 +181,28 @@ impl WorkingTrees {
         })
     }
 
-    fn pull_request(&self, worktree: &CanonicalPath, forge: Option<&Forge>) -> Result<PullAnswer, Failure> {
-        let Some(forge) = forge.filter(|forge| forge.is_github()) else { return Ok(PullAnswer::Elsewhere) };
+    /// Also gives the branch that the answer is about. `had_one` says whether a branch had a pull request the last time: git
+    /// forgets that a branch was pushed when somebody merges it and deletes it there.
+    pub fn pull_request(
+        &self,
+        worktree: &CanonicalPath,
+        forge: Option<&Forge>,
+        had_one: impl FnOnce(&str) -> bool,
+    ) -> Result<(Option<String>, PullAnswer), Failure> {
+        let Some(forge) = forge.filter(|forge| forge.is_github()) else { return Ok((None, PullAnswer::Elsewhere)) };
         let place = match self.git.push_place(worktree) {
-            Ok(place) if place.gap.is_some() => place,
-            Ok(_) | Err(GitError::Refused(_)) => return Ok(PullAnswer::Unpublished),
+            Ok(place) => place,
+            Err(GitError::Refused(_)) => return Ok((None, PullAnswer::Unpublished)),
             Err(e) => return Err(e.into()),
         };
+        if place.gap.is_none() && !had_one(&place.local) {
+            return Ok((Some(place.local), PullAnswer::Unpublished));
+        }
         let from = Forge::read(&place.remote.url).filter(|from| from.host == forge.host);
-        let Some(from) = from else { return Ok(PullAnswer::Elsewhere) };
+        let Some(from) = from else { return Ok((None, PullAnswer::Elsewhere)) };
         let head = self.git.log(worktree, 1)?.pop().map(|commit| commit.id);
         let found = self.pulls.of_branch(forge, &from, &place.branch, head.as_deref())?;
-        Ok(found.map_or(PullAnswer::None, PullAnswer::Found))
+        Ok((Some(place.local), found.map_or(PullAnswer::None, PullAnswer::Found)))
     }
 
     /// What is in the way is told as a conflict, the first thing in the order of Orca.

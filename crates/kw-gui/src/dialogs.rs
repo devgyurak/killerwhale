@@ -23,6 +23,7 @@ use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
 use kw_core::ui::{StartsWith, TerminalLook};
 
+use crate::absence::NewsList;
 use crate::assets::{icon, icon_of};
 use crate::backups::BackupsForm;
 use crate::changes::describe_discard;
@@ -116,6 +117,7 @@ pub(crate) enum Modal {
         scroll: ScrollHandle,
     },
     Archives,
+    News(NewsList),
     Costs(Box<Costs>),
     /// How terminals look, and how they did before.
     Look {
@@ -240,7 +242,7 @@ impl Modal {
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
             Self::Hooks { .. } | Self::Settings(_) | Self::Palette { .. } | Self::Archives => true,
-            Self::Costs(_) | Self::Look { .. } | Self::Tour(_) => true,
+            Self::Costs(_) | Self::Look { .. } | Self::Tour(_) | Self::News(_) => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
         }
@@ -672,6 +674,7 @@ impl Shell {
             Some(Modal::Pull(_)) => self.accept_pull(window, cx),
             Some(Modal::Check(_)) => self.accept_check(window, cx),
             Some(Modal::Turns(_)) => self.accept_turn(window, cx),
+            Some(Modal::News(_)) => self.accept_news(window, cx),
             Some(Modal::Handover(_)) => self.accept_handover(window, cx),
             Some(Modal::Removal { workspace, path, plans, mode, confirmed, is_busy, error }) => {
                 let Some(plans) = plans else { return };
@@ -1016,6 +1019,10 @@ impl Shell {
             self.step_backups(step, cx);
             return true;
         }
+        if matches!(self.modal, Some(Modal::News(_))) {
+            self.step_news(step, cx);
+            return true;
+        }
         let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
             Some(Modal::Hooks { chosen }) => {
@@ -1082,6 +1089,7 @@ impl Shell {
                 self.palette_list(query, entries, found, *at, scroll, cx)
             }
             Modal::Archives => self.archives_list(cx),
+            Modal::News(list) => self.news_sheet(list, high, cx),
             Modal::Costs(open) => self.costs_sheet(open, cx),
             Modal::Look { form, before } => self.look_question(form, before, cx),
             Modal::Welcome(open) => self.welcome_sheet(open, cx),

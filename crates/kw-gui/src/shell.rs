@@ -13,6 +13,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
+use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
@@ -51,7 +52,7 @@ use crate::review::{Review, ReviewSignal};
 use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
-use crate::store::{Connection, Store, Trouble, state_of};
+use crate::store::{Connection, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
@@ -99,6 +100,7 @@ actions!(
         OpenPalette,
         NextWaiting,
         GoBack,
+        ShowNews,
         NextWorkspace,
         PreviousWorkspace,
         ShowAgents,
@@ -403,7 +405,10 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
-                shell.store.update(cx, |store, cx| store.watch(is_active, cx));
+                shell.store.update(cx, |store, cx| {
+                    store.watch(is_active, cx);
+                    store.note(if is_active { Sign::Front } else { Sign::Back }, now(), cx);
+                });
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
                 shell.outcomes.update(cx, |outcomes, cx| outcomes.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
@@ -426,7 +431,13 @@ impl Shell {
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
             // The application can go on without a window.
-            cx.on_release(|shell, cx| shell.store.update(cx, |store, cx| store.watch(false, cx))),
+            cx.on_release(|shell, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.watch(false, cx);
+                    store.note(Sign::Closed, now(), cx);
+                });
+            }),
+            Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
@@ -434,12 +445,18 @@ impl Shell {
                 for open in &shell.files_open {
                     open.view.update(cx, FileView::keep_draft);
                 }
-                shell.store.update(cx, |store, _| store.save_now());
+                shell.store.update(cx, |store, cx| {
+                    store.note(Sign::Closed, now(), cx);
+                    store.save_now();
+                });
                 std::future::ready(())
             }),
         ];
         let is_active = window.is_window_active();
-        store.update(cx, |store, cx| store.watch(is_active, cx));
+        store.update(cx, |store, cx| {
+            store.watch(is_active, cx);
+            store.note(if is_active { Sign::Front } else { Sign::Back }, now(), cx);
+        });
         cx.defer_in(window, Self::look_at_notices);
         // Times go on while nothing else changes.
         cx.spawn(async move |shell, cx| {
@@ -714,8 +731,9 @@ impl Shell {
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
-    fn notice(&self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() {
+    pub(crate) fn notice(&self, window: &Window, cx: &mut Context<Self>) {
+        // One that is in front of a locked screen, or of nobody, has shown it to nobody.
+        if !window.is_window_active() || !self.store.read(cx).attendance.is_there(now()) {
             return;
         }
         let store = self.store.read(cx);
@@ -1007,6 +1025,8 @@ impl Shell {
         if let Some(session) = &agent.session {
             self.show_session(session, window, cx);
         }
+        // Its terminal can be in another worktree than the one it works in.
+        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
     }
 
     pub(crate) fn show_session(&mut self, session: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1710,6 +1730,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowNews, window, cx| shell.show_news(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
@@ -1837,7 +1858,9 @@ impl Render for Shell {
             .font_family(theme::UI_FONT)
             .map(theme::tabular)
             .child(self.title_bar(window, cx))
+            .child(Self::listen_to_input(cx))
             .children(self.banner(cx))
+            .children(self.news_line(cx))
             .child(
                 div()
                     .flex()
