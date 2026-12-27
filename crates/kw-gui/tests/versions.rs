@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui::{App, Keystroke, MouseButton, Window};
 use kw_app::api::{Failure, FailureKind};
 use kw_core::release::{Source, Versions};
+use kw_core::settings::Notices;
 use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::ToggleNewVersions;
@@ -384,6 +385,22 @@ fn desk_that_may(permission: Permission) -> (Desk, Arc<Mutex<Permission>>) {
     let mut desk = desk_with_globals(selected("ws_2"), busy(), move |cx| cx.set_global(permissions));
     desk.settle();
     (desk, says)
+}
+
+#[test]
+fn given_system_without_notifications_when_the_user_wants_none_anyway_then_nothing_is_told() {
+    // Given
+    let (mut desk, _says) = desk_that_may(Permission::Refused);
+    let before = is_told(&mut desk);
+
+    // When
+    desk.chooses(|settings| {
+        settings.notifications =
+            Notices { permission: false, question: false, done: false, failed: false, decision: false };
+    });
+
+    // Then
+    assert!(before && !is_told(&mut desk));
 }
 
 fn is_told(desk: &mut Desk) -> bool {

@@ -1,0 +1,652 @@
+//! The screen for everything in the file with the settings.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui::MouseButton;
+use kw_app::api::{Reply, Request};
+use kw_core::agent::AgentKind;
+use kw_core::awake::AwakeMode;
+use kw_core::settings::Settings;
+use kw_core::ui::{StartsWith, TerminalLook};
+use kw_gui::ghostty::Places;
+use kw_gui::news::{Herald, Notice};
+use kw_gui::shell::{ChangeLook, ReviewChanges, ShowKeys, ShowSettings};
+use rstest::rstest;
+use serde_json::{Value, json};
+use support::desk::{Desk, busy, chosen, desk, desk_of, selected};
+use support::shot;
+
+fn with_screen(value: Value) -> Desk {
+    with_agents(value, &[AgentKind::Claude, AgentKind::Codex])
+}
+
+fn with_agents(value: Value, agents: &'static [AgentKind]) -> Desk {
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk.answers(|request| matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(agents.to_vec()))));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk
+}
+
+/// Presses these keys one after the other. They are the same everywhere.
+fn keys(desk: &mut Desk, keys: &[&'static str]) {
+    for key in keys {
+        desk.press(key, key);
+    }
+    desk.settle();
+}
+
+fn settings(desk: &Desk) -> Settings {
+    desk.store.read_with(&desk.cx, |store, _| store.settings.clone())
+}
+
+fn is_open(desk: &Desk) -> bool {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking())
+}
+
+/// What the file would get.
+fn written(desk: &Desk) -> String {
+    let text = kw_core::settings::edited("", &Settings::default(), &settings(desk)).unwrap();
+    text.lines().skip(2).collect::<Vec<_>>().join("|")
+}
+
+#[rstest]
+#[case::switch_with_enter("notifications.done", &["enter"], "[notifications]|done = false")]
+#[case::switch_to_the_side("notifications.done", &["down", "up", "left", "left"], "[notifications]|done = false")]
+#[case::choice("stay_awake", &["down", "right"], "[agents]|stay_awake = \"always\"")]
+#[case::choice_from_the_last_to_the_first("stay_awake", &["enter", "enter"], "[agents]|stay_awake = \"off\"")]
+#[case::first_agent("start_with", &["enter", "enter"], "start_with = \"codex\"")]
+#[case::size_of_the_text("text_size", &["down", "right", "right", "left"], "text_size = 115")]
+#[case::usual_size("text_size", &["down", "right", "enter"], "")]
+#[case::letters_of_terminals("terminal.larger", &["down", "left"], "[terminal]|larger = -1")]
+#[case::letters_as_in_ghostty("terminal.larger", &["down", "left", "enter"], "")]
+#[case::ground("terminal.background", &["down", "right", "right"], "[terminal]|background = \"#121316\"")]
+#[case::ground_as_in_ghostty("terminal.background", &["down", "right", "left"], "")]
+#[case::typed_ground("terminal.background", &["enter", "#", "a", "b", "c", "enter"], "[terminal]|background = \"#aabbcc\"")]
+fn given_search_for_a_setting_when_using_only_the_keyboard_then_it_changes(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, true));
+}
+
+#[rstest]
+#[case::nothing_looked_for("", &["enter", "right", "left"])]
+#[case::only_a_space(" ", &["enter"])]
+#[case::up_from_nothing("", &["up", "enter"])]
+#[case::first_agent_that_counts_already("start_with", &["down", "up", "left"])]
+#[case::no_color("terminal.background", &["enter", "enter"])]
+#[case::no_theme("terminal.theme", &["enter", "enter"])]
+fn given_chosen_look_when_pressing_enter_without_a_choice_then_it_stays(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let terminal = TerminalLook { background: Some([1, 2, 3]), theme: Some("Mine".into()), larger: 2 };
+    let before = Settings { text: Some(150), terminal, ..Settings::default() };
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!((settings(&desk), is_open(&desk)), (before, true));
+}
+
+#[rstest]
+#[case::whole_name("material", "Material")]
+#[case::beginning("mat", "Material")]
+#[case::anywhere("ruv", "Gruvbox Material")]
+fn given_themes_with_similar_names_when_pressing_enter_then_the_one_that_fits_best_is_taken(
+    #[case] typed: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    let write = |name: &str| std::fs::write(themes.path().join(name), "background = 102030\n").unwrap();
+    ["Gruvbox Material", "Material", "Material Dark"].iter().for_each(|name| write(name));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.theme");
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write(typed);
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.theme.as_deref(), Some(expected));
+}
+
+#[rstest]
+#[case::tab("tab")]
+#[case::tab_back("shift-tab")]
+#[case::down("down")]
+#[case::up("up")]
+fn given_text_in_the_field_of_the_theme_when_tab_goes_to_another_setting_then_enter_is_for_that_one(
+    #[case] key: &'static str,
+) {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("Material"), "background = 102030\n").unwrap();
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.");
+    keys(&mut desk, &["down", "down", "down", "enter"]);
+    desk.write("Material");
+
+    // When
+    keys(&mut desk, &[key, "enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.theme, None);
+}
+
+#[test]
+fn given_open_screen_when_going_down_then_the_first_setting_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+
+    // When
+    keys(&mut desk, &["down", "right"]);
+
+    // Then
+    assert_eq!(written(&desk), "text_size = 115");
+}
+
+#[test]
+fn given_field_for_a_color_when_pressing_escape_then_only_the_field_is_left_and_then_the_screen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("terminal.background");
+    keys(&mut desk, &["enter"]);
+
+    // When
+    keys(&mut desk, &["escape"]);
+    let after_first = is_open(&desk);
+    keys(&mut desk, &["escape"]);
+
+    // Then
+    assert_eq!((after_first, is_open(&desk)), (true, false));
+}
+
+#[test]
+fn given_text_in_the_search_when_moving_in_it_then_no_setting_changes() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("one");
+
+    // When
+    keys(&mut desk, &["left", "left"]);
+    desk.write("d");
+    keys(&mut desk, &["backspace", "backspace", "delete", "delete"]);
+    desk.write("stay_awake");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    let settings = settings(&desk);
+    assert_eq!(settings.agents.awake, AwakeMode::Always);
+    assert_eq!(Settings { agents: Settings::default().agents, ..settings }, Settings::default());
+}
+
+#[test]
+fn given_open_screen_when_the_file_changes_then_the_screen_goes_on_from_there() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("start_with");
+    let in_file = Settings { starts_with: Some(StartsWith::Agent(AgentKind::Claude)), ..Settings::default() };
+
+    // When
+    desk.learns(chosen(in_file, busy()));
+    shot(&mut desk.cx, desk.window.into(), "settings-first-agent");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).starts_with, Some(StartsWith::Agent(AgentKind::Codex)));
+}
+
+#[rstest]
+#[case::other_keys(&["enter", "cmd-alt-y"], "[keys]|split_right = \"cmd+alt+y\"")]
+#[case::one_more(&["down", "right", "right", "enter", "cmd-alt-y"], "[keys]|split_right = [\"cmd+d\", \"cmd+alt+y\"]")]
+#[case::instead_of_one(&["down", "right", "enter", "cmd-alt-y"], "[keys]|split_right = \"cmd+alt+y\"")]
+#[case::none(&["enter", "backspace"], "[keys]|split_right = []")]
+#[case::without_one(&["down", "right", "enter", "backspace"], "[keys]|split_right = []")]
+#[case::nothing_after_all(&["enter", "escape"], "")]
+#[case::usual_ones_again(&["enter", "backspace", "right", "right", "enter"], "")]
+#[cfg(target_os = "macos")]
+fn given_command_when_using_only_the_keyboard_then_its_shortcuts_change(
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split_right");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+const GROUND: [u8; 3] = [0x12, 0x34, 0x56];
+
+#[rstest]
+#[case::to_the_left(&["down", "left"])]
+#[case::to_the_right_without_themes(&["down", "right"])]
+#[case::empty_field(&["enter", "enter"])]
+fn given_background_of_ones_own_when_no_theme_is_chosen_then_it_stays(#[case] pressed: &[&'static str]) {
+    // Given
+    let mut before = Settings::default();
+    before.terminal.background = Some(GROUND);
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write("terminal.theme");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.background, Some(GROUND));
+}
+
+/// A part at the left, while the screen has all of its rows.
+const PART_NOTIFICATIONS: (f32, f32) = (265.0, 328.0);
+
+#[test]
+fn given_shortcut_that_waits_for_keys_when_going_to_another_part_then_it_waits_no_more() {
+    // Given
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    desk.opened("se_1");
+    desk.does(ShowKeys);
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.click(MouseButton::Left, PART_NOTIFICATIONS.0, PART_NOTIFICATIONS.1);
+    desk.settle();
+    desk.press("cmd-alt-y", "ctrl-alt-y");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "[notifications]|permission = false");
+}
+
+#[test]
+fn given_file_that_cannot_be_read_when_changing_something_then_the_line_is_told_and_nothing_is_asked_for() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = with_screen(value);
+
+    // When
+    keys(
+        &mut desk,
+        &["down", "enter", "right", "down", "enter", "right", "down", "right", "down", "right", "down", "enter"],
+    );
+
+    desk.write("split_right");
+    keys(&mut desk, &["enter", "cmd-alt-y", "ctrl-alt-y"]);
+    desk.write("terminal.background");
+    keys(&mut desk, &["enter", "#", "a", "b", "c", "enter"]);
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "settings-broken");
+    assert_eq!(settings(&desk), Settings::default());
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::ChangeSettings { .. })));
+    let told = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert!(told.is_some_and(|told| told.ends_with("line 2: invalid table header")));
+}
+
+#[test]
+fn given_file_that_cannot_be_read_when_changing_how_changes_look_then_it_is_not_written_later() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    desk.settle();
+    let shell = desk.shell();
+    let review = shell.update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.is_split = true, cx));
+    desk.settle();
+
+    // When
+    desk.learns(chosen(Settings::default(), busy()));
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.shows_whitespace = true, cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(written(&desk), "[changes]|show_whitespace = true");
+}
+
+#[rstest]
+#[case::theme_that_is_not_here("terminal.theme", &["down", "left", "right"])]
+#[case::color_to_the_left("terminal.background", &["down", "left"])]
+#[case::question_that_was_not_asked("go_on_after_limit", &["down", "up", "left"])]
+fn given_look_of_ones_own_when_an_arrow_leads_nowhere_then_nothing_changes(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(settings(&desk), before);
+}
+
+#[rstest]
+#[case::theme("terminal.theme", "[terminal]|background = \"#123456\"")]
+#[case::background("terminal.background", "[terminal]|theme = \"Mine\"")]
+fn given_look_of_ones_own_when_typing_as_in_ghostty_then_it_is_gone(#[case] search: &str, #[case] expected: &str) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write(search);
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write("As in Ghostty");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::enter(&["enter"], "[agents]|go_on_after_limit = false")]
+#[case::right(&["down", "up", "right"], "[agents]|go_on_after_limit = false")]
+#[case::twice(&["enter", "enter"], "[agents]|go_on_after_limit = true")]
+#[case::all_around(&["enter", "enter", "enter"], "")]
+fn given_question_about_usage_that_was_not_asked_when_choosing_then_no_comes_before_yes(
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("go_on_after_limit");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::theme(&["tab", "tab"], &["enter"], "[terminal]|background = \"#123456\"")]
+#[case::background(&["tab"], &["enter"], "[terminal]|theme = \"Mine\"")]
+#[case::background_and_on_to_the_next_field(&["tab"], &["tab", "enter"], "[terminal]|theme = \"Mine\"")]
+fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
+    #[case] first: &[&'static str],
+    #[case] last: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = desk(selected("ws_2"), chosen(before, busy()));
+    desk.opened("se_1");
+    desk.does(ChangeLook);
+    keys(&mut desk, first);
+
+    // When
+    desk.write("as in Ghostty");
+    shot(&mut desk.cx, desk.window.into(), "look-plain");
+    keys(&mut desk, last);
+
+    // Then
+    assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, false));
+}
+
+#[test]
+fn given_no_agent_here_when_pressing_enter_on_what_starts_first_then_nothing_is_written() {
+    // Given
+    let mut desk = with_agents(chosen(Settings::default(), busy()), &[]);
+    desk.write("start_with");
+
+    // When
+    keys(&mut desk, &["enter", "enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+
+    // When
+    keys(&mut desk, &["enter", "backspace", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = []");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_chosen_command_that_is_not_found_any_more_when_going_down_then_the_first_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // When
+    keys(&mut desk, &["down", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_down = []|split_right = []");
+}
+
+#[test]
+fn given_screen_when_using_the_mouse_then_a_part_and_its_switches_can_be_reached() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    shot(&mut desk.cx, desk.window.into(), "settings");
+
+    // When
+    desk.click(MouseButton::Left, PART_NOTIFICATIONS.0, PART_NOTIFICATIONS.1);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "settings-notifications");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "[notifications]|permission = false");
+}
+
+/// The switch for the menu bar, which only macOS has.
+#[cfg(target_os = "macos")]
+const MENU_BAR: (f32, f32) = (917.0, 294.0);
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_click_on_a_switch_when_pressing_enter_then_it_is_for_the_same_setting() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+
+    // When
+    desk.click(MouseButton::Left, MENU_BAR.0, MENU_BAR.1);
+    desk.settle();
+    let after_click = settings(&desk).window.menu_bar;
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert!(!after_click);
+    assert_eq!(settings(&desk), Settings::default());
+}
+
+/// Right of what is typed in the search.
+const SEARCH: (f32, f32) = (900.0, 160.0);
+
+#[test]
+fn given_chosen_row_when_going_back_into_the_search_then_the_arrows_move_there() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("notifications");
+    keys(&mut desk, &["down", "up"]);
+
+    // When
+    desk.click(MouseButton::Left, SEARCH.0, SEARCH.1);
+    keys(&mut desk, &["left"]);
+
+    // Then
+    assert_eq!(written(&desk), "");
+}
+
+#[test]
+fn given_command_for_shortcuts_when_opening_it_then_the_screen_begins_with_them() {
+    // Given
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    desk.opened("se_1");
+
+    // When
+    desk.does(ShowKeys);
+    shot(&mut desk.cx, desk.window.into(), "settings-shortcuts");
+    // The first command of all, for the whole of the application.
+    keys(&mut desk, &["enter"]);
+    desk.press("cmd-alt-y", "ctrl-alt-y");
+
+    // Then
+    assert_eq!(settings(&desk).keys.into_keys().collect::<Vec<_>>(), ["set_up"]);
+}
+
+/// The button for larger letters in the smallest window.
+const LARGER: (f32, f32) = (538.0, 200.0);
+
+#[test]
+fn given_small_window_with_large_text_when_opening_the_screen_then_the_chosen_row_is_in_sight() {
+    // Given
+    let value = chosen(Settings { text: Some(175), ..Settings::default() }, busy());
+    let mut desk = desk_of((640.0, 400.0), selected("ws_2"), value, |_| None);
+    desk.settle();
+
+    // When
+    desk.does(ShowSettings);
+    desk.write("terminal.larger");
+    keys(&mut desk, &["down"]);
+    shot(&mut desk.cx, desk.window.into(), "settings-small");
+    desk.click(MouseButton::Left, LARGER.0, LARGER.1);
+    desk.settle();
+
+    // Then
+    assert_eq!(settings(&desk).terminal.larger, 1);
+}
+
+/// The tags of what the system was told, instead of the real one.
+fn listen(desk: &mut Desk) -> Rc<RefCell<Vec<String>>> {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let ear = heard.clone();
+    let tell = move |notice: Notice, _: &mut gpui::App| {
+        if let Notice::Show(notification) = notice {
+            ear.borrow_mut().push(notification.tag.to_string());
+        }
+    };
+    desk.cx.update(|cx| cx.set_global(Herald(Rc::new(tell))));
+    heard
+}
+
+/// The first agent has just come to this.
+fn comes_to(value: &mut Value, activity: Value) {
+    value["agents"][0]["status"]["activity"] = activity;
+    value["agents"][0]["status"]["since"] = kw_gui::store::now().into();
+}
+
+fn asks_for_a_decision(value: &mut Value) {
+    value["teams"] = json!({"runs": [], "tasks": [], "workers": [], "unread": [], "decisions": [{
+        "id": "dec_1", "run": "run_1", "task": "task_1", "question": "Which?", "options": [], "answer": null,
+        "asked_at": kw_gui::store::now(), "answered_at": null,
+    }]});
+}
+
+/// Settings in which this kind of notifications is the only one that is on, or the only one that is off.
+fn only(kind: &str, is_on: bool) -> Settings {
+    let kinds = ["permission", "question", "done", "failed", "decision"].map(|one| (one, (one == kind) == is_on));
+    serde_json::from_value(json!({"notifications": BTreeMap::from(kinds)})).unwrap()
+}
+
+#[rstest]
+#[case::permission("permission", |value: &mut Value| comes_to(value, json!({"needs_you": "permission"})))]
+#[case::question("question", |value: &mut Value| comes_to(value, json!({"needs_you": "question"})))]
+#[case::done("done", |value: &mut Value| comes_to(value, json!({"done": "completed"})))]
+#[case::failed("failed", |value: &mut Value| comes_to(value, json!({"done": "failed"})))]
+#[case::decision("decision", asks_for_a_decision)]
+fn given_kind_that_is_off_when_it_happens_then_it_is_not_sent_and_with_the_others_off_it_is(
+    #[case] kind: &str,
+    #[case] happens: fn(&mut Value),
+) {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    happens(&mut later);
+    let mut without = desk(selected("ws_2"), chosen(only(kind, false), before.clone()));
+    let mut with = desk(selected("ws_2"), chosen(only(kind, true), before));
+    let heard = [listen(&mut without), listen(&mut with)];
+
+    // When
+    without.learns(chosen(only(kind, false), later.clone()));
+    with.learns(chosen(only(kind, true), later));
+    without.pass(2_000);
+    with.pass(2_000);
+
+    // Then
+    assert_eq!(heard.map(|heard| heard.borrow().len()), [0, 1]);
+}
+
+#[rstest]
+#[case::it_was_off(only("done", false))]
+#[case::off_and_on(only("none", false))]
+fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_it_is_not_sent(
+    #[case] settings: Settings,
+) {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(settings.clone(), before));
+    let heard = listen(&mut desk);
+    desk.learns(chosen(settings, later));
+
+    // When
+    desk.chooses(|settings| settings.notifications = only("done", false).notifications);
+    desk.chooses(|settings| settings.notifications = only("none", false).notifications);
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(heard.borrow().len(), 0);
+}

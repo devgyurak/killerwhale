@@ -469,14 +469,29 @@ impl Store {
                 Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
                 None => view.settings.with_changes(&self.settled, &self.settings),
             };
+            self.drop_unwanted_news();
             self.settled = view.settings.clone();
             self.state.settings = view;
         }
     }
 
+    /// A file that cannot be read is never written, so its settings stay as they are.
+    pub fn may_change_settings(&self) -> bool {
+        let view = &self.state.settings;
+        // A daemon of an earlier version says neither.
+        view.is_readable || view.problems.is_empty()
+    }
+
     /// Counts at once here, and as soon as the daemon has it in the file.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        if !self.may_change_settings() {
+            let first = self.state.settings.problems.first().map(|first| format!(": {first}")).unwrap_or_default();
+            let why = format!("settings.toml cannot be read, so no setting changes until it is repaired{first}");
+            cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
+            return;
+        }
         change(&mut self.settings);
+        self.drop_unwanted_news();
         cx.notify();
         self.send_settings(cx);
     }

@@ -5,21 +5,23 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers,
-    Pixels, Point, ScrollHandle, Subscription, Window, div,
+    App, Context, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, KeystrokeEvent, Modifiers, MouseButton,
+    Subscription, Window, div,
 };
-use gpui_component::input::Input;
 use gpui_component::kbd::Kbd;
 use kw_core::keys::{Effective, Keyboard, Keyed, Scope, Shortcut, allowed, conflicts, effective};
 
-use crate::commands::{COMMANDS, Command, Does, LOCAL, NUMBERED, PLACES, menus};
-use crate::dialogs::{Field, Modal};
-use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
+use crate::commands::{COMMANDS, Command, Does, LOCAL, NUMBERED, menus};
+use crate::settings::{Row, SettingsForm, beside, in_order};
+use crate::shell::{NextChoice, NextRow, NextValue, PreviousChoice, PreviousRow, PreviousValue, Shell};
 use crate::theme::{self, Palette, dp};
 use crate::{commands, editor, review, terminal};
 
 /// Worktrees and tabs have the numbers from 1 to this one.
 const NUMBERS: usize = 9;
+
+/// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
+const LATE: &[&str] = &["settings", "all_worktrees"];
 
 fn all() -> impl Iterator<Item = &'static Command> {
     NUMBERED.iter().chain(COMMANDS).chain(LOCAL)
@@ -33,6 +35,7 @@ pub fn table(is_mac: bool) -> Vec<Keyed> {
         // A test reads them all.
         usual: command.keys[usize::from(!is_mac)].iter().filter_map(|text| text.parse().ok()).collect(),
         is_numbered: matches!(command.does, Does::Numbered(_)),
+        yields: LATE.contains(&command.id),
     };
     all().map(keyed).collect()
 }
@@ -131,7 +134,7 @@ fn bindings(command: &Command, now: &Effective, cx: &App) -> Vec<KeyBinding> {
 }
 
 /// How to get around in dialogs is not for choice, so that nobody is locked in.
-fn in_dialogs() -> [KeyBinding; 6] {
+fn in_dialogs() -> [KeyBinding; 8] {
     [
         KeyBinding::new("tab", NextChoice, Some("Dialog")),
         KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog")),
@@ -140,6 +143,8 @@ fn in_dialogs() -> [KeyBinding; 6] {
         KeyBinding::new("shift-tab", PreviousChoice, Some("Dialog > Input")),
         KeyBinding::new("down", NextRow, Some("Dialog > Input")),
         KeyBinding::new("up", PreviousRow, Some("Dialog > Input")),
+        KeyBinding::new("right", NextValue, Some("Dialog > Input")),
+        KeyBinding::new("left", PreviousValue, Some("Dialog > Input")),
     ]
 }
 
@@ -177,7 +182,7 @@ fn pressed(keystroke: &Keystroke) -> Option<Shortcut> {
 
 /// What the next keys are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
+pub(crate) enum Slot {
     /// They take the place of all others.
     All,
     /// They take the place of this one.
@@ -185,25 +190,20 @@ enum Slot {
     New,
 }
 
-struct Recording {
-    id: &'static str,
+/// What the arrows to the sides have chosen in the row of a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Piece {
+    /// Nothing of its own: Enter is for all of its keys.
+    #[default]
+    Row,
+    Keys(Slot),
+    Reset,
+}
+
+pub(crate) struct Recording {
+    pub(crate) id: &'static str,
     slot: Slot,
     _keys: Subscription,
-}
-
-pub(crate) struct KeysForm {
-    query: Field,
-    at: usize,
-    scroll: ScrollHandle,
-    recording: Option<Recording>,
-    error: Option<String>,
-}
-
-impl KeysForm {
-    pub(crate) fn step(&mut self, step: isize, count: usize) {
-        self.at = self.at.checked_add_signed(step).unwrap_or(0).min(count.saturating_sub(1));
-        self.error = None;
-    }
 }
 
 /// Commands that have all these words in what the dialog shows of them.
@@ -215,8 +215,8 @@ fn found(text: &str, keys: &Keys) -> Vec<&'static Command> {
         let all = format!("{} {} {} {own}", command.name, command.id, command.place.name()).to_lowercase();
         words.iter().all(|word| all.contains(word))
     };
-    let mut found: Vec<_> = all().filter(is_found).collect();
-    found.sort_by_key(|command| PLACES.iter().position(|place| *place == command.place));
+    let mut found: Vec<_> = all().filter(|command| command.is_here()).filter(is_found).collect();
+    in_order(&mut found);
     found
 }
 
@@ -228,57 +228,36 @@ impl Shell {
             return;
         }
         let switches = commands::Switches::of(store);
-        self.keys = Keys::of(store.settings.keys.clone());
+        let keys = Keys::of(store.settings.keys.clone());
+        let row_at = |shell: &Self, cx: &App| shell.setting_rows(cx).get(shell.settings_form()?.at).map(|row| row.id());
+        let chosen = row_at(self, cx);
+        self.keys = keys;
+        if row_at(self, cx) != chosen {
+            let at = self.setting_rows(cx).iter().position(|row| Some(row.id()) == chosen);
+            if let Some(form) = self.settings_form_mut() {
+                // When the search does not find it any more, another one is at its place, and nobody has chosen that.
+                form.at = at.unwrap_or(usize::MAX);
+            }
+        }
         bind(&self.keys.now, cx);
         self.keys.are_bound = true;
         // macOS shows the keys in the menus, as they were when these were made.
         cx.set_menus(menus(switches));
     }
 
-    pub(crate) fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.field("Name of a command, or keys such as cmd+d", window, cx, |shell, _, cx| {
-            if let Some(Modal::Keys(form)) = &mut shell.modal {
-                (form.at, form.error) = (0, None);
-                form.scroll.scroll_to_item(0);
-                shell.modal_scroll.set_offset(Point::default());
-                cx.notify();
-            }
-        });
-        query.input.update(cx, |input, cx| input.focus(window, cx));
-        let form = KeysForm { query, at: 0, scroll: ScrollHandle::new(), recording: None, error: None };
-        self.show(Modal::Keys(Box::new(form)), window, cx);
+    pub(crate) fn found_keys(&self, text: &str) -> Vec<&'static Command> {
+        found(text, &self.keys)
     }
 
-    fn found_keys(&self, cx: &App) -> Vec<&'static Command> {
-        let Some(Modal::Keys(form)) = &self.modal else { return Vec::new() };
-        found(&form.query.input.read(cx).value(), &self.keys)
+    fn place_of_keys(&self, id: &str, cx: &App) -> Option<usize> {
+        self.setting_rows(cx).iter().position(|row| row.is_of(id))
     }
 
-    pub(crate) fn count_keys(&self, cx: &App) -> usize {
-        self.found_keys(cx).len()
-    }
-
-    /// Lets the chosen row be seen. Names of groups are lines of the list, too.
-    pub(crate) fn reveal_keys(&self, cx: &App) {
-        let Some(Modal::Keys(form)) = &self.modal else { return };
-        let found = self.found_keys(cx);
-        let before = found.iter().take(form.at + 1);
-        let groups = PLACES.iter().filter(|place| before.clone().any(|command| command.place == **place)).count();
-        form.scroll.scroll_to_item(form.at + groups);
-        // In a small window all of the dialog scrolls, and the list is at its end.
-        self.modal_scroll.scroll_to_bottom();
-    }
-
-    /// Enter asks for the keys of the chosen command.
-    pub(crate) fn accept_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::Keys(form)) = &self.modal else { return };
-        if let Some(command) = self.found_keys(cx).get(form.at) {
-            self.record(command.id, Slot::All, window, cx);
+    pub(crate) fn record(&mut self, id: &'static str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_set(cx) {
+            return;
         }
-    }
-
-    fn record(&mut self, id: &'static str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.found_keys(cx).iter().position(|command| command.id == id);
+        let at = self.place_of_keys(id, cx);
         let (own, shell) = (window.window_handle(), cx.weak_entity());
         // Before anything else gets them: the keys may do something already, also in the menu of macOS.
         let keys = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
@@ -291,7 +270,7 @@ impl Shell {
                 cx.stop_propagation();
             }
         });
-        let Some(Modal::Keys(form)) = &mut self.modal else { return };
+        let Some(form) = self.settings_form_mut() else { return };
         form.at = at.unwrap_or(form.at);
         form.error = None;
         form.recording = Some(Recording { id, slot, _keys: keys });
@@ -302,12 +281,17 @@ impl Shell {
 
     /// Returns whether the keys were for the recording.
     fn hear(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(Modal::Keys(form)) = &self.modal else { return false };
+        let Some(form) = self.settings_form() else { return false };
         let Some(Recording { id, slot, .. }) = &form.recording else { return false };
         let (id, slot) = (*id, *slot);
         let Some(shortcut) = pressed(keystroke) else { return true };
         if shortcut.key == "escape" && keystroke.modifiers == Modifiers::default() {
             self.end_recording(None, window, cx);
+            return true;
+        }
+        if shortcut.key == "backspace" && keystroke.modifiers == Modifiers::default() {
+            self.end_recording(None, window, cx);
+            self.take_keys(id, slot, cx);
             return true;
         }
         let Some(keyed) = self.keys.keyed(id) else { return true };
@@ -330,16 +314,53 @@ impl Shell {
                 }
             },
         };
-        if let Some(Modal::Keys(form)) = &mut self.modal {
+        if let Some(form) = self.settings_form_mut() {
             form.error = Some(error);
         }
         cx.notify();
         true
     }
 
-    fn end_recording(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::Keys(form)) = &mut self.modal else { return };
-        (form.recording, form.error) = (None, error);
+    /// Takes a shortcut of a command away, or all of them.
+    fn take_keys(&mut self, id: &'static str, slot: Slot, cx: &mut Context<Self>) {
+        let mut own = self.keys.of_command(id).to_vec();
+        match slot {
+            Slot::All => own.clear(),
+            Slot::One(nth) if nth < own.len() => drop(own.remove(nth)),
+            Slot::One(_) | Slot::New => return,
+        }
+        self.set_keys(id, own, cx);
+        if let Some(form) = self.settings_form_mut() {
+            (form.piece, form.recording) = (Piece::Row, None);
+        }
+    }
+
+    /// What can be chosen in the row of a command, from left to right.
+    fn pieces(&self, id: &str) -> Vec<Piece> {
+        let own = (0..self.keys.of_command(id).len()).map(|nth| Piece::Keys(Slot::One(nth)));
+        let reset = self.keys.chosen.contains_key(id).then_some(Piece::Reset);
+        std::iter::once(Piece::Row).chain(own).chain([Piece::Keys(Slot::New)]).chain(reset).collect()
+    }
+
+    pub(crate) fn step_piece(&mut self, id: &'static str, step: isize, cx: &mut Context<Self>) {
+        let pieces = self.pieces(id);
+        let Some(form) = self.settings_form_mut() else { return };
+        let at = pieces.iter().position(|piece| *piece == form.piece).unwrap_or_default();
+        form.piece = pieces.get(beside(at, step, pieces.len())).copied().unwrap_or_default();
+        cx.notify();
+    }
+
+    pub(crate) fn accept_piece(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings_form().map(|form| form.piece).unwrap_or_default() {
+            Piece::Row => self.record(id, Slot::All, window, cx),
+            Piece::Keys(slot) => self.record(id, slot, window, cx),
+            Piece::Reset => self.reset_keys(id, cx),
+        }
+    }
+
+    pub(crate) fn end_recording(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.settings_form_mut() else { return };
+        (form.recording, form.is_on_row, form.error) = (None, true, error);
         let input = form.query.input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -372,11 +393,14 @@ impl Shell {
         // Another command may have taken them meanwhile.
         let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual));
         let usual = keyed.usual.clone();
+        if let Some(form) = self.settings_form_mut() {
+            form.piece = Piece::Row;
+        }
         if refusal.is_none() {
             self.set_keys(id, usual, cx);
         }
-        let at = self.found_keys(cx).iter().position(|command| command.id == id);
-        if let Some(Modal::Keys(form)) = &mut self.modal {
+        let at = self.place_of_keys(id, cx);
+        if let Some(form) = self.settings_form_mut() {
             (form.at, form.error, form.recording) = (at.unwrap_or(form.at), refusal, None);
         }
         cx.notify();
@@ -386,58 +410,14 @@ impl Shell {
         self.store.update(cx, |store, cx| store.open_settings(cx));
     }
 
-    pub(crate) fn keys_sheet(&self, form: &KeysForm, high: Pixels, cx: &Context<Self>) -> AnyElement {
-        let palette = Palette::get(cx);
-        let mut lines = Vec::new();
-        let mut group = None;
-        for (at, command) in self.found_keys(cx).into_iter().enumerate() {
-            if group != Some(command.place) {
-                group = Some(command.place);
-                let head = div().px(dp(8.0)).pt(dp(10.0)).pb(dp(3.0)).text_size(theme::SMALL);
-                lines.push(head.text_color(palette.faint).child(command.place.name()).into_any_element());
-            }
-            lines.push(self.keys_row(command, at, form, cx).into_any_element());
-        }
-        let is_empty = lines.is_empty();
-        let list = div()
-            .id("keys")
-            .flex()
-            .flex_col()
-            .h(high)
-            .overflow_y_scroll()
-            .track_scroll(&form.scroll)
-            .children(lines)
-            .when(is_empty, |list| list.text_color(palette.faint).child("No command has this name or these keys."));
-        let file = self.button("open-settings", "Open settings.toml", false, cx);
-        let close = self.button("close", "Close", false, cx);
-        let hint = "Enter: other keys for the chosen command";
-        Self::sheet("Keyboard shortcuts")
-            .child(Input::new(&form.query.input))
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(8.0))
-                    .pt(dp(6.0))
-                    .child(file.on_click(cx.listener(|shell, _, _, cx| shell.open_settings(cx))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(theme::SMALL)
-                            .text_color(palette.faint)
-                            .child(hint),
-                    )
-                    .child(close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)))),
-            )
-            .into_any_element()
-    }
-
-    fn keys_row(&self, command: &'static Command, at: usize, form: &KeysForm, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn keys_row(
+        &self,
+        command: &'static Command,
+        is_chosen: bool,
+        form: &SettingsForm,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (palette, id) = (Palette::get(cx), command.id);
-        let is_chosen = at == form.at;
         let slot = form.recording.as_ref().filter(|recording| recording.id == id).map(|recording| recording.slot);
         let own = self.keys.of_command(id);
         let is_numbered = matches!(command.does, Does::Numbered(_));
@@ -445,7 +425,12 @@ impl Shell {
             let button = div().id(id).flex_none().px(dp(5.0)).rounded(theme::ROUND).cursor_pointer();
             button.text_color(palette.faint).hover(|style| style.bg(palette.hover).text_color(palette.text)).child(text)
         };
-        let listens = || div().text_color(palette.dim).child("Press the keys\u{2026} Esc cancels");
+        let listens = || {
+            let more = if slot == Some(Slot::New) { "" } else { ", Backspace takes them away" };
+            div().text_color(palette.dim).child(format!("Press the keys\u{2026} Esc cancels{more}"))
+        };
+        let is_at = |piece: Piece| is_chosen && form.piece == piece;
+        let edge = |piece| if is_at(piece) { palette.text } else { gpui::transparent_black() };
         let caps = own.iter().enumerate().map(|(nth, shortcut)| {
             if slot == Some(Slot::One(nth)) {
                 return listens().into_any_element();
@@ -455,18 +440,14 @@ impl Shell {
                 .px(dp(6.0))
                 .py(dp(1.0))
                 .border_1()
-                .border_color(palette.line)
+                .border_color(if is_at(Piece::Keys(Slot::One(nth))) { palette.text } else { palette.line })
                 .rounded(theme::ROUND)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .child(shown(shortcut, is_numbered))
                 .on_click(cx.listener(move |shell, _, window, cx| shell.record(id, Slot::One(nth), window, cx)));
             let remove = small(("keys-remove", nth), "\u{d7}").on_click(cx.listener(move |shell, _, _, cx| {
-                let mut own = shell.keys.of_command(id).to_vec();
-                if nth < own.len() {
-                    own.remove(nth);
-                }
-                shell.set_keys(id, own, cx);
+                shell.take_keys(id, Slot::One(nth), cx);
             }));
             div().flex().items_center().child(cap).child(remove).into_any_element()
         });
@@ -475,10 +456,10 @@ impl Shell {
         if slot == Some(Slot::New) {
             keys.push(listens().into_any_element());
         }
-        let add = small(("keys-add", 0), "+");
+        let add = small(("keys-add", 0), "+").border_1().border_color(edge(Piece::Keys(Slot::New)));
         let add = add.on_click(cx.listener(move |shell, _, window, cx| shell.record(id, Slot::New, window, cx)));
         let is_changed = self.keys.chosen.contains_key(id);
-        let reset = small(("keys-reset", 0), "Reset");
+        let reset = small(("keys-reset", 0), "Reset").border_1().border_color(edge(Piece::Reset));
         let reset = reset.on_click(cx.listener(move |shell, _, _, cx| shell.reset_keys(id, cx)));
         div()
             .id(id)
@@ -489,6 +470,13 @@ impl Shell {
             .py(dp(4.0))
             .rounded(theme::ROUND)
             .when(is_chosen, |row| row.bg(palette.selected))
+            .when(!self.may_set(cx), |row| row.opacity(0.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.pick_setting(Row::Keys(command), window, cx);
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -530,5 +518,22 @@ mod tests {
         let written = all().map(|command| command.keys[system].len()).sum::<usize>();
         assert_eq!(now.values().map(Vec::len).sum::<usize>(), written);
         assert_eq!((now.len(), problems), (all().count(), Vec::new()));
+    }
+
+    #[rstest]
+    #[case::settings("settings", "cmd+,")]
+    #[case::all_worktrees("all_worktrees", "cmd+alt+m")]
+    fn given_command_newer_than_the_choice_of_the_user_when_they_have_its_keys_elsewhere_then_these_stay_there(
+        #[case] late: &str,
+        #[case] keys: &str,
+    ) {
+        // Given
+        let chosen = BTreeMap::from([("changes".to_owned(), vec![keys.to_owned()])]);
+
+        // When
+        let (now, problems) = effective(&table(true), &chosen, Keyboard::Mac);
+
+        // Then
+        assert_eq!((now["changes"].len(), now[late].len(), problems), (1, 0, Vec::new()));
     }
 }

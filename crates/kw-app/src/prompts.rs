@@ -62,6 +62,8 @@ impl Manner {
     }
 }
 
+const UNWANTED: &str = "it is not wanted any more";
+
 struct Turn<'a> {
     prompts: &'a Prompts,
     session: SessionId,
@@ -150,9 +152,24 @@ impl Prompts {
 
     /// Types a prompt and submits it.
     pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
+        self.send_while(sessions, id, text, manner, || true)
+    }
+
+    /// The same for one that the user may not want any more while it waits for its turn or is typed.
+    pub fn send_while(
+        &self,
+        sessions: &Arc<Sessions>,
+        id: &AgentId,
+        text: &str,
+        manner: Manner,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, typed: false };
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
+        if !is_wanted() {
+            return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED)));
+        }
         let untouched = input.typing_count() + 1;
         let bytes = paste(text);
         let mut own = Draft::default();
@@ -165,6 +182,9 @@ impl Prompts {
         let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
         if !now.is_same_run(&input) {
             return Err(conflict("the terminal was restarted"));
+        }
+        if !is_wanted() {
+            return Err(conflict(UNWANTED));
         }
         // Enter would begin a turn that nobody has asked for.
         if manner == Manner::Working && agent.status.activity != Activity::Working {

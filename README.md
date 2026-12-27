@@ -258,7 +258,7 @@ And also:
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
 - **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
-- **Your keys and settings** in one file, `~/.killerwhale/settings.toml`, and in the window.
+- **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
 ## Supported agents
@@ -317,7 +317,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
 
-"Keyboard shortcuts" in the command palette lists all of them and changes them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
+The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
 
 ## Your data
 

@@ -10,6 +10,7 @@ use kw_core::agent::{Activity, Need};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::project::Millis;
+use kw_core::settings::NoticeKind;
 
 use crate::glance::Errand;
 use crate::shell::Shell;
@@ -45,6 +46,7 @@ impl Default for Herald {
 /// Something that waits for the user, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct News {
+    kind: NoticeKind,
     since: Millis,
     title: String,
     body: String,
@@ -60,6 +62,8 @@ pub(crate) struct Told {
     /// None before the first state: what has happened before is no news.
     waiting: Option<Waiting>,
     shown: HashMap<String, Millis>,
+    /// What the user is told unless it is over in a moment.
+    pending: Waiting,
 }
 
 pub(crate) fn place(state: &State, workspace: Option<&WorkspaceId>) -> String {
@@ -79,22 +83,24 @@ fn waiting(state: &State) -> Waiting {
     let agents = state.agents.iter().filter_map(|agent| {
         // Nobody can go to one in another application from here.
         let session = agent.session.clone()?;
-        let says = match (state_of(agent), agent.status.activity) {
-            (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => "asks for permission",
-            (NodeState::NeedsYou, _) => "asks you something",
-            (NodeState::Failed, _) => "has failed",
-            (NodeState::Done, _) if !is_worker(session) => "is done",
+        let (kind, says) = match (state_of(agent), agent.status.activity) {
+            (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => {
+                (NoticeKind::Permission, "asks for permission")
+            }
+            (NodeState::NeedsYou, _) => (NoticeKind::Question, "asks you something"),
+            (NodeState::Failed, _) => (NoticeKind::Failed, "has failed"),
+            (NodeState::Done, _) if !is_worker(session) => (NoticeKind::Done, "is done"),
             _ => return None,
         };
         let title = format!("{} {says}", agent.kind.label());
-        let news = News { since: agent.status.since, title, body: place(state, agent.workspace.as_ref()) };
+        let news = News { kind, since: agent.status.since, title, body: place(state, agent.workspace.as_ref()) };
         Some((agent.id.to_string(), news))
     });
     let questions = state.teams.decisions.iter().map(|decision| {
         let title = "Your agents need a decision".to_owned();
         let worker = state.teams.workers.iter().rfind(|worker| worker.task == decision.task);
         let body = place(state, worker.and_then(|worker| worker.workspace.as_ref()));
-        (decision.id.to_string(), News { since: decision.asked_at, title, body })
+        (decision.id.to_string(), News { kind: NoticeKind::Decision, since: decision.asked_at, title, body })
     });
     agents.chain(questions).collect()
 }
@@ -113,9 +119,11 @@ impl Store {
         let Some(before) = self.told.waiting.replace(now.clone()) else { return };
         let is_new = |(tag, news): &(String, News)| before.get(tag).is_none_or(|old| old.since != news.since);
         for (tag, news) in now.into_iter().filter(is_new) {
-            if is_watched {
+            // One that is turned on in the meantime counts only for what comes then.
+            if is_watched || !self.settings.notifications.has(news.kind) {
                 continue;
             }
+            self.told.pending.insert(tag.clone(), news.clone());
             cx.spawn(async move |store, cx| {
                 cx.background_executor().timer(SETTLES).await;
                 // The application may have ended.
@@ -126,6 +134,11 @@ impl Store {
     }
 
     fn tell(&mut self, tag: String, news: News, cx: &mut Context<Self>) {
+        // It is gone when its kind was turned off meanwhile, or another one when something new has happened.
+        if self.told.pending.get(&tag) != Some(&news) {
+            return;
+        }
+        self.told.pending.remove(&tag);
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&tag)) == Some(&news);
         if self.told.is_watched || !still_waits {
             return;
@@ -133,6 +146,12 @@ impl Store {
         self.told.shown.insert(tag.clone(), news.since);
         let (title, body) = (news.title.into(), news.body.into());
         announce(Notice::Show(SystemNotification { tag: tag.into(), title, body, actions: Vec::new() }), cx);
+    }
+
+    /// A kind that is turned off and on again counts only for what comes then.
+    pub(crate) fn drop_unwanted_news(&mut self) {
+        let wanted = &self.settings.notifications;
+        self.told.pending.retain(|_, news| wanted.has(news.kind));
     }
 
     /// The window is in front now, or no longer. Whoever comes back to it sees there what they were told.

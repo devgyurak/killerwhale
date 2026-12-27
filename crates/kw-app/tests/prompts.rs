@@ -5,7 +5,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
@@ -225,6 +225,26 @@ fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submi
     // Then
     assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
     assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
+}
+
+#[rstest]
+#[case::before_it_is_typed(0, "")]
+#[case::before_it_is_submitted(1, TYPED)]
+fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submitted(
+    #[case] wanted: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || asked.fetch_add(1, Ordering::SeqCst) < wanted;
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert!(sent.is_err());
+    assert_eq!(s.typed(), expected);
 }
 
 /// The new program may be anything, also a shell.

@@ -45,6 +45,7 @@ pub const PLUS: &str = "plus.svg";
 pub const REFRESH: &str = "refresh.svg";
 pub const SEARCH: &str = "search.svg";
 pub const SIDEBAR: &str = "sidebar.svg";
+pub const SLIDERS: &str = "sliders.svg";
 pub const SPLIT_DOWN: &str = "split-down.svg";
 pub const SPLIT_RIGHT: &str = "split-right.svg";
 pub const UNDO: &str = "undo.svg";
@@ -102,6 +103,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         REFRESH => include_bytes!("../assets/refresh.svg"),
         SEARCH => include_bytes!("../assets/search.svg"),
         SIDEBAR => include_bytes!("../assets/sidebar.svg"),
+        SLIDERS => include_bytes!("../assets/sliders.svg"),
         SPLIT_DOWN => include_bytes!("../assets/split-down.svg"),
         SPLIT_RIGHT => include_bytes!("../assets/split-right.svg"),
         UNDO => include_bytes!("../assets/undo.svg"),
