@@ -90,6 +90,7 @@ All their checkouts are linked worktrees, so each of them can be archived and re
 
 ## Starting git
 
+- git 2.34, the one of Ubuntu 22.04, is enough. Before 2.36 its list of worktrees is read by lines, as in Orca, and trying out merges needs 2.38. <!-- sync: crates/kw-git/src/lib.rs::listed -->
 - On macOS `/usr/bin/git` only looks for the git of the developer tools, which takes longer than most questions to it.
 - What only reads starts that git directly, and everything that may run a hook goes through the command the user has.
 - A git that comes earlier in the `PATH` is always used as it is. <!-- sync: crates/kw-git/src/program.rs::behind_go_between -->
