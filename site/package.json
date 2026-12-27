@@ -9,7 +9,7 @@
     "build": "npm run sync && astro build && node scripts/check-links.mjs",
     "preview": "astro preview",
     "check": "npm run sync && astro check",
-    "test": "node --test scripts/"
+    "test": "node --test scripts/film-files.test.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "0.42.6",

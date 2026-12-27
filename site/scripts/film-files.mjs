@@ -1,15 +1,17 @@
 // How a new film takes the place of the old one: all of its files or none, also when a run is interrupted.
-import { constants } from "node:fs";
-import { copyFile, cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, copyFile, cp, link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
 export const FILM = ["film.mp4", "film.webm", "film.webp", "film.jpg"];
+/** Has the number of the process that is at the film. Everything here is done by one at a time. */
+const LOCK = ".film-lock";
 /** A whole film that is on its way into place. While it is there, the files beside it can be of two films. */
 const READY = ".film-ready";
-/** Files of a run, with the number of its process: not all there yet, or not needed anymore. */
-const OF_A_RUN = /^\.film-(\d+)$/;
+/** Not all there yet, or not needed anymore. */
+const PART = ".film-part";
 
-const isGone = (error) => error.code === "ENOENT";
 function isRunning(id) {
   try {
     process.kill(id, 0);
@@ -18,64 +20,86 @@ function isRunning(id) {
     return error.code !== "ESRCH";
   }
 }
+const isThere = (file) => access(file).then(() => true, () => false);
+
+/** Does something while no other process is at the film. */
+export async function alone(shots, act, patience = 60_000) {
+  const lock = path.join(shots, LOCK);
+  const own = `${lock}-${randomUUID()}`;
+  await writeFile(own, String(process.pid));
+  try {
+    for (const end = Date.now() + patience; ; ) {
+      try {
+        // With its number in it from the start, which creating a file and then writing to it would not have.
+        await link(own, lock);
+        break;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      const holder = await readFile(lock, "utf8").catch(() => null);
+      if (holder !== null && !isRunning(Number(holder))) await takeAway(lock, holder, own);
+      else if (Date.now() > end) throw new Error(`Another run is at the film. If there is none, delete ${lock}`);
+      else await wait(50);
+    }
+  } finally {
+    await rm(own, { force: true });
+  }
+  try {
+    return await act();
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/** Removes the lock of a process that has ended, unless somebody else has done so and has one of its own there by now. */
+async function takeAway(lock, holder, own) {
+  const old = `${own}-old`;
+  try {
+    await rename(lock, old);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  if ((await readFile(old, "utf8")) !== holder) await link(old, lock).catch(() => {});
+  await rm(old, { force: true });
+}
 
 /** Puts a film in place whose run was interrupted while it did so. Without one, nothing happens. */
-export async function finish(shots) {
-  const ready = path.join(shots, READY);
-  try {
-    // Copied and not moved: until all are in place, this can begin again from the start.
-    for (const name of FILM) await copyFile(path.join(ready, name), path.join(shots, name), constants.COPYFILE_FICLONE);
-    const old = path.join(shots, `.film-${process.pid}`);
-    // Away at once, so that nobody finds a part of it.
-    await rename(ready, old);
-    await rm(old, { recursive: true, force: true });
-  } catch (error) {
-    // Not there, or somebody else has finished it.
-    if (!isGone(error)) throw error;
+async function finish(shots) {
+  const [ready, part] = [path.join(shots, READY), path.join(shots, PART)];
+  await rm(part, { recursive: true, force: true });
+  if (!(await isThere(ready))) return;
+  await mkdir(part);
+  for (const name of FILM) {
+    // Copied and not moved from there: until all are in place, this can begin again. Renamed over the old one, so that a
+    // link in its place is replaced and not followed.
+    await copyFile(path.join(ready, name), path.join(part, name));
+    await rename(path.join(part, name), path.join(shots, name));
   }
+  await rm(part, { recursive: true });
+  // Away at once, so that nobody takes what is left of it for a whole film.
+  await rename(ready, part);
+  await rm(part, { recursive: true });
 }
 
 /** Takes the files of a film from `made` into `shots`. */
-export async function replace(made, shots) {
-  await clear(shots);
+export const replace = (made, shots) => alone(shots, async () => {
   await finish(shots);
-  const mine = path.join(shots, `.film-${process.pid}`);
-  await rm(mine, { recursive: true, force: true });
-  await mkdir(mine);
+  const part = path.join(shots, PART);
+  await mkdir(part);
   // The disk can be full. Then the old film stays.
   try {
-    for (const name of FILM) await copyFile(path.join(made, name), path.join(mine, name));
-    await rename(mine, path.join(shots, READY));
+    for (const name of FILM) await copyFile(path.join(made, name), path.join(part, name));
+    await rename(part, path.join(shots, READY));
   } catch (error) {
-    await rm(mine, { recursive: true, force: true });
+    await rm(part, { recursive: true, force: true });
     throw error;
   }
   await finish(shots);
-}
-
-/** Removes what interrupted runs have left. Stops when another run is at it. */
-async function clear(shots) {
-  for (const name of await readdir(shots)) {
-    const id = Number(name.match(OF_A_RUN)?.[1]);
-    if (!id || id === process.pid) continue;
-    if (isRunning(id)) throw new Error(`Another run is putting its film in place. If there is none, delete ${path.join(shots, name)}`);
-    await rm(path.join(shots, name), { recursive: true, force: true });
-  }
-}
+});
 
 /** Copies the pictures to where the site is built from, with the files of one film only. */
-export async function publish(shots, target) {
-  const stamp = async () => JSON.stringify(await Promise.all(FILM.map(async (name) => {
-    const { ino, size, mtimeMs } = await stat(path.join(shots, name));
-    return [ino, size, mtimeMs];
-  })));
-  for (let left = 5; left > 0; left--) {
-    await finish(shots);
-    const before = await stamp();
-    await rm(target, { recursive: true, force: true });
-    await cp(shots, target, { recursive: true, filter: (file) => !path.basename(file).startsWith(".") });
-    // A film that was replaced meanwhile would be there in parts.
-    if (await stamp() === before) return;
-  }
-  throw new Error(`The film in ${shots} keeps changing`);
-}
+export const publish = (shots, target) => alone(shots, async () => {
+  await finish(shots);
+  await cp(shots, target, { recursive: true, filter: (file) => !path.basename(file).startsWith(".") });
+});
