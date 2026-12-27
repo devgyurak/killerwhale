@@ -393,12 +393,9 @@ fn all_of(class: &Class, change: Change) -> ClassChange {
     }
 }
 
-/// The file in the id of a class that has twins in other files, such as `Order@lib/order.rb`, and the id without it.
-fn told_apart(class: &Class) -> Option<(&str, &Path)> {
-    class.places.iter().find_map(|place| {
-        let rest = class.id.strip_suffix(place.path.to_str()?)?;
-        Some((rest.strip_suffix('@')?, place.path.as_path()))
-    })
+/// The id of a class that has twins in other files, such as `Order@lib/order.rb`, without the file.
+fn told_apart(class: &Class) -> Option<&str> {
+    class.places.iter().find_map(|place| class.id.strip_suffix(place.path.to_str()?)?.strip_suffix('@'))
 }
 
 /// Classes of `many` that have a twin there and had none in `few`.
@@ -406,8 +403,10 @@ fn without_twins<'a>(few: &[&'a Class], many: &[&'a Class]) -> Vec<(&'a str, &'a
     let alone: HashMap<_, _> = few.iter().map(|class| (class.id.as_str(), *class)).collect();
     let mut seen = HashSet::new();
     let pairs = many.iter().filter_map(|class| {
-        let (id, path) = told_apart(class)?;
-        let one = alone.get(id).filter(|one| one.places.iter().any(|place| place.path == path))?;
+        let id = told_apart(class)?;
+        // A class of several files has only the first of them in its id.
+        let is_there = |path: &Path| class.places.iter().any(|place| place.path == path);
+        let one = alone.get(id).filter(|one| one.places.iter().any(|place| is_there(&place.path)))?;
         seen.insert(id).then_some((one.id.as_str(), class.id.as_str()))
     });
     pairs.collect()
@@ -790,6 +789,24 @@ mod tests {
         let expected = [Change::Added, Change::Removed][usize::from(is_reversed)];
         assert_eq!(seen(&changes), [("Order@test/a.rb", expected)]);
         assert!(changes.relations.is_empty(), "{:?}", changes.relations);
+    }
+
+    #[test]
+    fn given_class_that_gets_a_twin_and_a_first_file_when_comparing_then_it_is_the_same_class() {
+        // Given
+        let order = |id: &str, paths: &[&str]| {
+            let places = paths.iter().map(|path| Place { path: path.into(), first: 1, last: 3 }).collect();
+            Class { id: id.into(), places, ..class("Order", vec![member("r", "int", 1)]) }
+        };
+        let before = map(vec![order("Order", &["order.rb"])], vec![]);
+        let after =
+            map(vec![order("Order@a/x.rb", &["a/x.rb", "order.rb"]), order("Order@b/x.rb", &["b/x.rb"])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Order@b/x.rb", Change::Added)]);
     }
 
     #[test]

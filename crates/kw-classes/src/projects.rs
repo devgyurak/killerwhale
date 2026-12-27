@@ -41,14 +41,35 @@ const MOST_PATHS: usize = 2_000;
 /// As long as a system takes one.
 const LONGEST_PATH: usize = 4096;
 
-/// The files behind `"exports"` of a `package.json`, for whoever names only the package.
+/// Files of one part of a package. Each import of it looks for all of them.
+const MOST_FILES: usize = 50;
+
+/// The files behind `"exports"` of a `package.json`, for whoever names only the package. Under every condition, those of
+/// Node first.
 fn entries<'a>(given: &'a serde_json::Value, depth: usize, all: &mut Vec<&'a str>) {
     all.extend(given.as_str());
-    let Some(given) = given.as_object().filter(|_| depth < 5) else { return };
-    let kinds = if given.contains_key(".") { &["."][..] } else { &["import", "require", "node", "default"] };
-    for own in kinds.iter().filter_map(|kind| given.get(*kind)) {
-        entries(own, depth + 1, all);
+    if depth >= 5 || all.len() >= MOST_FILES {
+        return;
     }
+    given.as_array().into_iter().flatten().for_each(|own| entries(own, depth + 1, all));
+    let Some(given) = given.as_object() else { return };
+    if let Some(own) = given.get(".") {
+        return entries(own, depth + 1, all);
+    }
+    let usual = ["import", "require", "node", "default"];
+    // The others begin with a dot where they are parts, and no conditions.
+    let others = given.iter().filter(|(kind, _)| !usual.contains(&kind.as_str()) && !kind.starts_with('.'));
+    let all_of_them = usual.iter().filter_map(|kind| given.get(*kind)).chain(others.map(|(_, own)| own));
+    all_of_them.for_each(|own| entries(own, depth + 1, all));
+}
+
+/// What a package says about one of its parts.
+#[derive(Debug, Clone)]
+struct Part {
+    /// Such as `order` for `"./order"`.
+    name: String,
+    /// None when nobody else can have it.
+    files: Option<Vec<String>>,
 }
 
 /// The way of a file without what says that it is JavaScript.
@@ -56,15 +77,17 @@ fn plain(file: &str) -> &str {
     SCRIPTS.iter().find_map(|end| file.strip_suffix(end)).unwrap_or(file)
 }
 
-/// What `"exports"` of a `package.json` gives for each part of the package, such as `order` for `"./order"`.
-fn parts(given: &serde_json::Value, folder: &str) -> Vec<(String, Vec<String>)> {
+/// What `"exports"` of a `package.json` gives for each part of the package.
+fn parts(given: &serde_json::Value, folder: &str) -> Vec<Part> {
     let named = given.as_object().into_iter().flatten().take(MOST_PATHS);
     let named = named.filter_map(|(key, files)| {
         let mut all = Vec::new();
         entries(files, 1, &mut all);
         let all = all.into_iter().filter(|file| file.len() <= LONGEST_PATH);
-        let all = all.filter_map(|file| relative(folder, plain(file))).collect();
-        Some((plain(key.strip_prefix("./")?).to_owned(), all))
+        // `"./lib/": "./src/"` is an older way to write `"./lib/*": "./src/*"`.
+        let of_folder = |path: &str| if path.ends_with('/') { format!("{path}*") } else { plain(path).to_owned() };
+        let all = all.filter_map(|file| relative(folder, &of_folder(file))).collect();
+        Some(Part { name: of_folder(key.strip_prefix("./")?), files: (!files.is_null()).then_some(all) })
     });
     named.collect()
 }
@@ -80,8 +103,8 @@ pub(crate) struct Package {
     /// The files that a `package.json` gives, from the repository and without what says that they are JavaScript. Those
     /// that are built are often not there.
     pub mains: Vec<String>,
-    /// The same for its parts. None when others can take whatever is in the folder.
-    parts: Option<Vec<(String, Vec<String>)>>,
+    /// The same for its parts.
+    parts: Vec<Part>,
     targets: Vec<Target>,
     /// The name of every target is written there.
     is_complete: bool,
@@ -109,7 +132,7 @@ impl Projects {
             let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
             Some(rest.trim().split(['"', '\'']).nth(1)?.to_owned())
         };
-        let (mut mains, mut own_parts) = (Vec::new(), None);
+        let (mut mains, mut own_parts) = (Vec::new(), Vec::new());
         let found = match name {
             "Cargo.toml" => {
                 let mut part = "";
@@ -134,7 +157,7 @@ impl Projects {
                 let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
                 mains = files.filter_map(|file| relative(folder, plain(file))).collect();
                 mains.dedup();
-                own_parts = json.get("exports").filter(|given| !given.is_null()).map(|given| parts(given, folder));
+                own_parts = json.get("exports").map(|given| parts(given, folder)).unwrap_or_default();
                 Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
             }),
             "go.mod" => text
@@ -188,7 +211,7 @@ impl Projects {
                     }
                     _ => {
                         let usual = usual.map(|(name, _)| joined(&package.folder, name));
-                        usual.or_else(|| package.left_out(rest))
+                        usual.or_else(|| package.left_out(rest, false))
                     }
                 }
             }
@@ -207,33 +230,27 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 }
 
 impl Package {
-    /// Does it say which parts others can have?
-    pub(crate) fn names_its_parts(&self) -> bool {
-        self.parts.is_some()
-    }
-
-    /// The files that others get as this part of the package. None when they cannot have it, and nothing in the list when it
-    /// is wherever its name says.
+    /// The files that others get as this part of the package. None when the package forbids it. Nothing in the list when it
+    /// does not say anything about it: not everybody who finds modules reads `exports`.
     pub(crate) fn part(&self, name: &str) -> Option<Vec<String>> {
-        let Some(parts) = &self.parts else { return Some(Vec::new()) };
-        if let Some((_, files)) = parts.iter().find(|(own, _)| own == name) {
-            return Some(files.clone()).filter(|files| !files.is_empty());
+        if let Some(part) = self.parts.iter().find(|part| part.name == name) {
+            return part.files.clone();
         }
         // `"./*": "./lib/*.js"`
         let between = |own: &str| {
             let (start, end) = own.split_once('*')?;
             Some((start.len(), name.strip_prefix(start)?.strip_suffix(end)?.to_owned()))
         };
-        let fitting = parts.iter().filter_map(|(own, files)| Some((between(own)?, files)));
-        let ((_, between), files) = fitting.max_by_key(|((start, _), _)| *start)?;
-        let whole = |file: &String| file.replacen('*', &between, 1);
-        Some(files.iter().map(whole).filter(|file| file.len() <= LONGEST_PATH).collect())
-            .filter(|all: &Vec<_>| !all.is_empty())
+        let fitting = self.parts.iter().filter_map(|part| Some((between(&part.name)?, &part.files)));
+        let Some(((_, between), files)) = fitting.max_by_key(|((start, _), _)| *start) else { return Some(Vec::new()) };
+        let is_short = |file: &&String| file.len() + file.matches('*').count() * between.len() <= LONGEST_PATH;
+        Some(files.as_ref()?.iter().filter(is_short).map(|file| file.replace('*', &between)).collect())
     }
 
     /// What a target leaves out is part of nothing, and not of what another one leaves out either. It gets a name that no
-    /// target can have.
-    fn left_out(&self, path: &str) -> Option<String> {
+    /// target can have. A target that takes only some files of the whole package says nothing for sure about the others:
+    /// they can belong to one whose name the manifest makes up.
+    fn left_out(&self, path: &str, is_sure: bool) -> Option<String> {
         let own = path.split_once('/').map(|(_, rest)| rest);
         let full = joined(&self.folder, path);
         let mut all = self.targets.iter().filter_map(|target| {
@@ -242,7 +259,9 @@ impl Package {
             } else {
                 target.excluding(&full)
             };
-            Some(format!("{} without {}", target.name, part?.replace('/', ":")))
+            let takes_all = target.root.as_ref() == Some(&self.folder);
+            let part = part.filter(|part| !(is_sure && takes_all && part.is_empty()))?;
+            Some(format!("{} without {}", target.name, part.replace('/', ":")))
         });
         all.next().map(|name| joined(&self.folder, &name))
     }
@@ -260,7 +279,7 @@ impl Package {
         if let Some((depth, target)) = named.max_by_key(|(depth, _)| *depth) {
             return Some((&target.name, depth));
         }
-        if self.left_out(path).is_some() {
+        if self.left_out(path, true).is_some() {
             return None;
         }
         let mut parts = path.split('/');

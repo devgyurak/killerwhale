@@ -242,8 +242,28 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &["cart/Cart Extends shop/lib/order/Order"]
 )]
 #[case::part_that_a_package_keeps(
-    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": \"./index.js\"}}"), ("shop/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./*.js\", \"./own/*\": null}}"), ("shop/own/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/own/order';\nclass Cart extends Order {}")],
     &[]
+)]
+#[case::part_that_a_package_says_nothing_about(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": \"./src/index.ts\"}}"), ("shop/src/order.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/src/order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds shop/src/order/Order"]
+)]
+#[case::part_of_a_package_in_a_list(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": [\"./src/real.ts\"]}}"), ("shop/src/real.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds shop/src/real/Order"]
+)]
+#[case::part_of_a_package_under_another_condition(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"types\": \"./lib/real.d.ts\", \"bun\": \"./dist/order.js\"}}}"), ("shop/lib/real.d.ts", "export declare class Order {}"), ("shop/order.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds shop/lib/real/Order"]
+)]
+#[case::folder_of_a_package_at_another_place(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./lib/\": \"./src/\"}}"), ("shop/src/order.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/lib/order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds shop/src/order/Order"]
+)]
+#[case::pattern_with_two_places_for_the_name(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./src/*/*.ts\"}}"), ("shop/src/order/order.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/order';\nclass Cart { order: Order }")],
+    &["cart/Cart Holds shop/src/order/order/Order"]
 )]
 #[case::part_of_a_package_that_is_built_later(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./dist/order.js\"}}"), ("shop/src/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
@@ -583,6 +603,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::file_that_the_sources_do_not_name(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Sources/Core\", sources: [\"Order.swift\"]), .target(name: \"App\")])"), ("Sources/Core/Order.swift", "public class Order { let note: Note }"), ("Sources/Core/Note.swift", "public class Note {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order\n  let note: Note }")],
     &["Cart Holds Order"]
+)]
+#[case::target_of_some_files_beside_one_with_a_name_from_elsewhere(
+    &[("Package.swift", "let core = \"Core\"\nlet package = Package(name: \"Shop\", targets: [.target(name: core), .target(name: \"All\", path: \".\", sources: [\"main.swift\"]), .target(name: \"App\", dependencies: [])])"), ("Sources/Core/Order.swift", "public class Order {}\nclass In {}"), ("Sources/Other/Bad.swift", "class Bad { let own: In }"), ("Sources/App/Bag.swift", "import Core\nclass Bag { let order: Order }")],
+    &["Bag Holds Order"]
 )]
 #[case::what_two_targets_leave_out(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"A\", path: \"A\", exclude: [\"Old\"]), .target(name: \"B\", exclude: [\"Old\"])])"), ("A/Old/Order.swift", "class Order {}"), ("Sources/B/Old/Cart.swift", "class Cart { let order: Order }"), ("A/Old/Bag.swift", "class Bag { let order: Order }")],

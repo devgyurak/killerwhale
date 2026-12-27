@@ -791,7 +791,7 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
-                    let is_closed = meant.clone().any(|(package, _)| package.names_its_parts());
+                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest).is_none());
                     let found = meant.filter_map(|(package, rest)| {
                         Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
                     });
