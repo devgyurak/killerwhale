@@ -17,7 +17,7 @@ use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::Ui;
+use kw_core::ui::{TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
 
@@ -721,6 +721,10 @@ impl Store {
         if let Some(group) = group.or(project.group.as_deref()) {
             self.ui.collapsed_groups.remove(group);
         }
+        // One that is gone has another id when it comes again.
+        let projects = &self.state.projects;
+        self.ui.tests_questions.retain(|id, _| projects.iter().any(|project| project.id == *id));
+        self.ui.tests_questions.entry(project.id.clone()).or_insert(TestsQuestion::Open);
         self.save(cx);
     }
 

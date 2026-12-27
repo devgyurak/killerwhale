@@ -95,6 +95,10 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 ### Hooks that are added by themselves
 
+- Nothing is written before the user has been told. Until then the daemon waits, and `state` says so. <!-- sync: crates/kw-core/src/agent/hook.rs::HookWord -->
+- They are told in the first questions, where a switch leaves the hooks off, and in a line above the terminals when they have left those questions. `kw` tells it once when somebody reads its errors in a terminal, and counts that as told; in a terminal of ours the window does it. <!-- sync: crates/kw-app/src/hook_word.rs::Word -->
+- Whoever used a version that said nothing, which is known from what is stored, is told which agents have hooks, and can keep them or have them taken out.
+- `kw hooks off`, and "no" in the window, set `add_hooks = false` and take out what the daemon has added. Hooks the user has installed themselves stay. <!-- sync: crates/kw-agents/src/hooks.rs::withdraw -->
 - The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date as long as they are as we wrote them. When `backups/` is gone, that is told from their form: they, or the whole file for Pi and OpenCode, have to be what we write for the `kw` they name. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
 - What the user has taken out or changed stays so, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place, also for when the file becomes a link later. An installation ends that as soon as the entries are in the file, even when `backups/` cannot be written then. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
 - `add_hooks = false` in `[agents]` of `settings.toml`, or the button in "Hooks of agents", turns it off. Hooks that are there stay. While something in the file cannot be read, none are added.
@@ -114,7 +118,8 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The daemon does it, and looks where the shell of the user says the agents have their settings. When that shell does not answer, nothing is written, because hooks in the wrong file would look as if they worked. <!-- sync: crates/kw-agents/src/programs.rs::set_hooks -->
 - Enter installs only for an agent the user has gone to in the list.
 - Only the user can ask for it, not an agent. <!-- sync: crates/kw-app/src/engine/checks.rs::check_user -->
-- Somebody new reads about the hooks where they choose their agent. They are asked for a consent there only when the daemon says that it does not add any.
+- Somebody new reads about the hooks where they choose their agent, with the files they go into, and can leave them off. An agent that needs hooks is offered them there when the daemon does not add any. <!-- sync: crates/kw-gui/src/hooks.rs::hooks_choice -->
+- The line above the terminals has a button that shows the files. <!-- sync: crates/kw-gui/src/hooks.rs::hooks_question -->
 
 ## What a hook does
 

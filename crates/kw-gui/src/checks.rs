@@ -2,14 +2,16 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use kw_app::api::Request;
+use kw_app::api::{Reply, Request};
 use kw_core::evidence::{Card, CheckPlan, Ending, Stage, Standing, Swap, USUAL_MINUTES};
+use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::layout::Content;
 use kw_core::project::ProjectKind;
+use kw_core::ui::TestsQuestion;
 
 use crate::dialogs::{Field, Modal};
 use crate::outcomes::Tone;
@@ -160,7 +162,69 @@ impl Shell {
             is_busy: false,
             error: None,
         };
-        self.show(Modal::Check(Box::new(form)), window, cx);
+        let is_new = known.is_none();
+        let project = form.project.clone();
+        let asked = self.show(Modal::Check(Box::new(form)), window, cx);
+        if is_new {
+            self.suggest_check(project, asked, window, cx);
+        }
+    }
+
+    /// Fills in what the files of the project say, unless the user was faster.
+    pub(crate) fn suggest_check(&self, project: ProjectId, asked: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.store.read(cx).request(Request::SuggestCheck { project }, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            // A daemon that does not know the question leaves the field empty.
+            let Ok(Reply::Suggestion(Some(command))) = reply.await else { return };
+            // The window may be gone.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                let is_open = shell.is_open(asked);
+                let field = match shell.modal.as_ref().filter(|_| is_open) {
+                    Some(Modal::Check(open)) => Some(&open.command),
+                    Some(Modal::Welcome(open)) => open.tests_command(),
+                    _ => None,
+                };
+                let Some(input) = field.map(|field| field.input.clone()) else { return };
+                if input.read(cx).value().is_empty() {
+                    input.update(cx, |input, cx| input.set_value(command, window, cx));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Once for a project that was added here, without a dialog in the way.
+    pub(crate) fn tests_question(&self, cx: &Context<Self>) -> Option<Div> {
+        let store = self.store.read(cx);
+        let id = store.selected()?.project.clone();
+        let project = store.state.projects.iter().find(|project| project.id == id)?;
+        let is_open = store.ui.tests_questions.get(&id) == Some(&TestsQuestion::Open);
+        if self.modal.is_some() || !is_open || project.kind != ProjectKind::Git || self.plan_of(&id, cx).is_some() {
+            return None;
+        }
+        let text = format!(
+            "Run the tests of {} whenever an agent is done? It takes time and battery, and you can change it later.",
+            project.name
+        );
+        let (no, yes) = (id.clone(), id);
+        let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
+        let no = Self::answer("tests-off", "Not now", cx, move |shell, _, cx| shell.answer_tests(&no, cx));
+        let yes = Self::answer("tests-on", "Choose the command\u{2026}", cx, move |shell, window, cx| {
+            shell.ask_check(yes.clone(), None, window, cx);
+            if let Some(Modal::Check(open)) = &mut shell.modal {
+                open.is_automatic = true;
+            }
+        });
+        Some(strip.child(no).child(yes))
+    }
+
+    /// The user has said whether they want it, and is not asked about this project again.
+    pub(crate) fn answer_tests(&self, project: &ProjectId, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.ui.tests_questions.insert(project.clone(), TestsQuestion::Answered);
+            store.save(cx);
+        });
     }
 
     pub(crate) fn accept_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -168,11 +232,20 @@ impl Shell {
         let Some(request) = open.request(cx).filter(|_| !open.is_busy) else { return };
         (open.is_busy, open.error) = (true, None);
         let then = open.then.clone().filter(|_| matches!(request, Request::SetCheck(_)));
+        let project = open.project.clone();
         self.run_modal(request, window, cx, move |shell, _, _, _, cx| {
+            shell.answer_tests(&project, cx);
             if let Some(workspace) = then {
                 shell.ask(Request::RunCheck { workspace, swaps: None }, cx);
             }
         });
+    }
+
+    /// A line that can be on or off.
+    pub(crate) fn switch(id: &'static str, label: &'static str, is_on: bool, palette: Palette) -> Stateful<Div> {
+        let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
+        let tick = tick.when(is_on, |tick| tick.bg(palette.text));
+        div().id(id).flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick).child(label)
     }
 
     fn tick(
@@ -182,11 +255,7 @@ impl Shell {
         flip: fn(&mut CheckForm),
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let palette = Palette::get(cx);
-        let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
-        let tick = tick.when(is_on, |tick| tick.bg(palette.text));
-        let line = div().id(id).flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick).child(label);
-        line.on_click(cx.listener(move |shell, _, _, cx| {
+        Self::switch(id, label, is_on, Palette::get(cx)).on_click(cx.listener(move |shell, _, _, cx| {
             if let Some(Modal::Check(open)) = &mut shell.modal {
                 flip(open);
                 cx.notify();

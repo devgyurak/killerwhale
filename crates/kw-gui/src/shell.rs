@@ -593,6 +593,7 @@ impl Shell {
         self.enter_awaited(window, cx);
         self.reveal_added(cx);
         self.welcome_new_user(window, cx);
+        self.look_before_telling(window, cx);
         self.show_around_new_user(window, cx);
         // Whoever has just seen the first tabs wants to type.
         if self.focus.is_focused(window) && self.modal.is_none() {
@@ -1506,32 +1507,35 @@ impl Shell {
         let store = self.store.read(cx);
         let (text, action) = match (&store.connection, &self.trouble) {
             (Connection::Lost(why), _) => {
-                let start = Self::answer("banner-action", "Start", cx, |shell, cx| {
+                let start = Self::answer("banner-action", "Start", cx, |shell, _, cx| {
                     shell.store.read(cx).start_daemon();
                     shell.trouble = None;
                 });
                 (format!("Not connected: {why}").into(), start)
             }
             (_, Some(trouble)) => {
-                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _| shell.trouble = None))
+                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
             }
-            _ => return self.comeback_question(cx),
+            _ => {
+                let question = self.comeback_question(cx).or_else(|| self.hooks_question(cx));
+                return question.or_else(|| self.tests_question(cx));
+            }
         };
         Some(Self::strip(NodeState::Failed, text, cx).child(action))
     }
 
-    fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
+    pub(crate) fn strip(state: NodeState, text: SharedString, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let banner = div().flex().flex_none().items_center().gap(dp(10.0)).px(dp(12.0)).py(dp(6.0));
         let banner = banner.mx(GAP).mb(GAP).rounded(theme::ROUND).bg(palette.panel);
         banner.child(palette.mark(state)).child(div().flex_1().min_w_0().child(text))
     }
 
-    fn answer(
+    pub(crate) fn answer(
         id: &'static str,
         text: &'static str,
         cx: &Context<Self>,
-        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let palette = Palette::get(cx);
         div()
@@ -1543,8 +1547,8 @@ impl Shell {
             .rounded(theme::ROUND)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                act(shell, cx);
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                act(shell, window, cx);
                 cx.notify();
             }))
             .child(text)
@@ -1565,7 +1569,9 @@ impl Shell {
             agent.kind.label()
         );
         let choose = |is_on: bool| {
-            move |shell: &mut Self, cx: &mut Context<Self>| shell.ask(Request::TurnComebacks { is_on }, cx)
+            move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                shell.ask(Request::TurnComebacks { is_on }, cx);
+            }
         };
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
         let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));

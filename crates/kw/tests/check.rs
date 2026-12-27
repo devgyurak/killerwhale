@@ -4,6 +4,7 @@
 
 mod support;
 
+use kw_app::api::{Reply, Request, State};
 use rstest::rstest;
 use serde_json::Value;
 use support::World;
@@ -38,12 +39,42 @@ fn world(options: &[&str]) -> World {
     world
 }
 
+fn state(world: &World) -> State {
+    match world.client().request(&Request::State).unwrap() {
+        Reply::State(state) => *state,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn write(world: &World, name: &str, text: &str) {
     std::fs::write(world.path(WEB).join(name), text).unwrap();
 }
 
 fn card(world: &World) -> Value {
     serde_json::from_str(&world.kw(WEB, &["--json", "check", "show"])).unwrap()
+}
+
+#[rstest]
+#[case::one_way("Cargo.toml", "[package]\nname = \"web\"\n", Some("cargo test"))]
+#[case::nothing_that_tells("notes.txt", "cargo test\n", None)]
+fn given_project_when_asking_in_a_subfolder_how_it_is_tested_then_the_files_at_its_top_tell_and_nothing_is_set(
+    #[case] name: &str,
+    #[case] text: &str,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let world = World::new();
+    std::fs::write(world.path("app/packages/web/go.mod"), "module web\n").unwrap();
+    std::fs::write(world.path("app").join(name), text).unwrap();
+    world.kw("app/packages/web", &["project", "add"]);
+    let project = state(&world).projects[0].id.clone();
+
+    // When
+    let reply = world.client().request(&Request::SuggestCheck { project }).unwrap();
+
+    // Then
+    assert_eq!(reply, Reply::Suggestion(expected.map(str::to_owned)));
+    assert!(state(&world).checks.is_empty());
 }
 
 #[test]

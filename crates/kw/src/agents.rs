@@ -1,7 +1,7 @@
 //! `kw agent`, `kw hooks` and `kw limits`.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
@@ -11,15 +11,15 @@ use clap::{Subcommand, ValueEnum};
 use kw_agents::{Hooks, LoginShell, Programs, Theirs};
 use kw_app::api::{Accepted, FailureKind, NewAgent, Reply, Request, State, Successor};
 use kw_app::ports::AgentPrograms;
-use kw_core::agent::{Activity, Agent, AgentKind, HookState, Need, Outcome};
+use kw_core::agent::{Activity, Agent, AgentKind, HookState, HookWord, Need, Outcome};
 use kw_core::comeback::Comeback;
 use kw_core::project::Millis;
 use kw_core::session::Session;
-use kw_ipc::ClientError;
+use kw_ipc::{Client, ClientError, Endpoint};
 
 use crate::hook::{now, windows};
 use crate::rewind::Keep;
-use crate::{App, Result, TIMED_OUT, attach, select, session_line};
+use crate::{App, Result, TIMED_OUT, attach, caller, daemon, print, select, session_line};
 
 /// Longer than startup files of a shell usually take.
 const START_PATIENCE: Duration = Duration::from_secs(10);
@@ -130,6 +130,8 @@ pub enum HooksCommand {
     },
     /// Take those entries out again.
     Remove { agent: Option<Kind> },
+    /// Add none without being asked, and take out those that are there.
+    Off,
 }
 
 pub fn ago(since: Millis) -> String {
@@ -211,7 +213,21 @@ impl Awaited {
     }
 }
 
+const ABOUT_HOOKS: &str = "\
+killerwhale adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
+Everything else in these files stays. `kw hooks status` shows them, and `kw hooks off` leaves them off.
+";
+
 impl App {
+    /// Once, before agents get hooks by themselves. What the user has asked for matters more, so nothing fails here.
+    pub fn tell_about_hooks(&mut self) {
+        let is_untold = |state: State| state.adds_hooks && state.hook_word != HookWord::Told;
+        if self.state().is_ok_and(is_untold) && write!(std::io::stderr(), "{ABOUT_HOOKS}").is_ok() {
+            // It is said again the next time.
+            let _ = self.ask(&Request::AnswerHooks { wanted: true });
+        }
+    }
+
     pub fn agent_named(&mut self, wanted: &str) -> Result<Agent> {
         self.ask(&Request::FindAgents)?;
         Ok(select::agent(&self.state()?, wanted)?.clone())
@@ -397,7 +413,18 @@ impl App {
     }
 }
 
-/// Runs without the daemon: the settings belong to the user who types this.
+fn leave_hooks_off(data: &Path) -> Result<()> {
+    let endpoint = Endpoint::new(data);
+    let mut client = match Client::connect(&endpoint, caller()) {
+        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        other => other?,
+    };
+    client.request(&Request::AnswerHooks { wanted: false })?;
+    print("no agent gets hooks by itself any more, and those that were added are gone");
+    Ok(())
+}
+
+/// Runs without the daemon where it can: the settings belong to the user who types this.
 pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let home = std::env::home_dir().ok_or("cannot find the home folder")?;
     // By one name, however it was started.
@@ -407,6 +434,7 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         HooksCommand::Status { agent } => (agent, None),
         HooksCommand::Install { agent } => (agent, Some(true)),
         HooksCommand::Remove { agent } => (agent, Some(false)),
+        HooksCommand::Off => return leave_hooks_off(data),
     };
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],

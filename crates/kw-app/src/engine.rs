@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Agent, AgentKind, LaunchOptions};
+use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Turns;
@@ -37,6 +37,7 @@ use crate::checks::Checks;
 use crate::comebacks::Comebacks;
 use crate::files::{self as work_files, WorkFiles};
 use crate::hook_turns::HookTurns;
+use crate::hook_word::Word;
 use crate::ledger::Ledger;
 use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
 use crate::prompts::{Manner, Prompts};
@@ -75,6 +76,7 @@ pub struct Parts {
     pub teams: Teams,
     pub window: Arc<Window>,
     pub preferences: Preferences,
+    pub hook_word: Word,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
     pub git: Arc<dyn Git>,
@@ -100,6 +102,7 @@ pub struct Engine {
     teams: Teams,
     window: Arc<Window>,
     preferences: Preferences,
+    hook_word: Word,
     awake: Wakefulness,
     files: Arc<dyn Files>,
     git: Arc<dyn Git>,
@@ -118,6 +121,8 @@ pub struct Engine {
     /// When the agents are asked for their limits.
     turns: Mutex<Turns>,
     hook_turns: Mutex<HookTurns>,
+    /// Held while the settings of agents change without a question, or all at once.
+    hooking: Mutex<()>,
     ticks: AtomicU32,
     /// What the repositories of the projects looked like when their worktrees were listed last.
     stamps: Mutex<HashMap<ProjectId, u64>>,
@@ -160,6 +165,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            hook_word,
             awake,
             files,
             git,
@@ -185,6 +191,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            hook_word,
             awake,
             files,
             git,
@@ -201,6 +208,7 @@ impl Engine {
             telling: Mutex::default(),
             turns: Mutex::default(),
             hook_turns: Mutex::default(),
+            hooking: Mutex::default(),
             ticks: AtomicU32::new(0),
             stamps: Mutex::default(),
             version,
@@ -340,6 +348,7 @@ impl Engine {
             teams: self.teams.overview(),
             awake: self.awake.state(),
             adds_hooks: self.wants_hooks() && self.programs.adds_hooks() && self.hook_turns().is_working(),
+            hook_word: self.hook_word.get(),
             comebacks: self.comebacks.all(),
             has_comebacks: self.comebacks.is_on(),
             unasked_comebacks: self.comebacks.unasked(),
@@ -832,13 +841,37 @@ impl Engine {
     /// Gives installed agents our hooks, once, and later those that run for the first time. May wait for a shell.
     pub fn follow_hooks(&self) {
         let agents = self.sessions.agents();
-        let round = self.hook_turns().begin(self.wants_hooks(), agents.running(), agents.now());
+        // Before it is asked whether they are wanted, which may change meanwhile.
+        let _one = self.hooking.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_wanted = self.wants_hooks() && self.hook_word.get() != HookWord::Waits;
+        let round = self.hook_turns().begin(is_wanted, agents.running(), agents.now());
         let Some(round) = round else { return };
         let is_done = self.programs.add_hooks(&round.running, round.is_first);
         let has_changed = self.hook_turns().end(round, is_done, agents.now());
         if has_changed {
             self.changes.announce();
         }
+    }
+
+    fn answer_hooks(&self, caller: &Caller, wanted: bool) -> Result<(), Failure> {
+        self.check_user(caller, "change the settings of agents")?;
+        if !wanted {
+            let _one = self.hooking.lock().unwrap_or_else(PoisonError::into_inner);
+            // Without a word none were added, and those that are there are from the user.
+            let has_added = self.hook_word.get() != HookWord::Waits;
+            self.choose(caller, |settings| settings.agents.adds_hooks = false)?;
+            let failed = if has_added { self.programs.withdraw_hooks() } else { Vec::new() };
+            if let Some(AgentHooks { kind, file, state: Err(why) }) = failed.into_iter().next() {
+                let message = format!("the hooks of {} may still be in {file}: {why}", kind.label());
+                return Err(Failure::new(FailureKind::Unavailable, message));
+            }
+        }
+        if wanted {
+            self.choose(caller, |settings| settings.agents.adds_hooks = true)?;
+        }
+        self.hook_word.tell()?;
+        self.changes.announce();
+        Ok(())
     }
 
     /// All at once, because each may take its time. One that is still being asked is left out.
@@ -1016,6 +1049,12 @@ impl Engine {
                 self.unset_check(caller, &project)?;
                 Reply::Done
             }
+            Request::SuggestCheck { project } => {
+                let view = self.view();
+                let project = view.projects.iter().find(|known| known.id == project);
+                let project = project.ok_or_else(|| Failure::new(FailureKind::NotFound, "no such project"))?;
+                Reply::Suggestion(self.work_files.test_command(&project.root).map(str::to_owned))
+            }
             Request::RunCheck { workspace, swaps } => Reply::Check(Box::new(self.ask_check(&workspace, swaps)?)),
             Request::HandOver { agent, to, accepted } => Reply::Session(self.hand_over(caller, &agent, to, &accepted)?),
             Request::TurnComebacks { is_on } => {
@@ -1145,6 +1184,10 @@ impl Engine {
             Request::SetHooks { kind, installed } => {
                 self.check_user(caller, "change the settings of agents")?;
                 Reply::Hooks(self.programs.set_hooks(kind, installed).into_iter().collect())
+            }
+            Request::AnswerHooks { wanted } => {
+                self.answer_hooks(caller, wanted)?;
+                Reply::Done
             }
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();

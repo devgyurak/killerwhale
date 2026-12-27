@@ -549,6 +549,21 @@ impl Hooks {
         changed
     }
 
+    /// Takes our entries out and forgets that they were there, so that [`Self::add`] may add them again. What the user has
+    /// taken out before stays out.
+    pub fn withdraw(&self, kind: AgentKind) -> Result<(), HookError> {
+        let names = self.names(kind)?;
+        let _lock = self.lock()?;
+        self.change(kind, false)?;
+        for path in names.iter().flat_map(|name| [name.with_extension(NOTED), name.clone()]) {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(HookError::Io(path, e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Adds our entries, or brings them up to date, without having been asked. Returns whether something was written: not
     /// when the user has taken them out or changed them, with us or by hand.
     pub fn add(&self, kind: AgentKind) -> Result<bool, HookError> {
