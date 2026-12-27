@@ -55,6 +55,7 @@ fn using(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
         module: None,
         path,
         is_passed_on: false,
+        is_for_others: false,
         is_global: has_token(node, "global"),
     });
 }

@@ -187,6 +187,7 @@ pub(super) fn import(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
 /// `export { A } from './a'`, `export * from './b'`, `export * as c from './c'`
 pub(super) fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module: Node<'_>) {
     let module = self::module(reader, module);
+    let before = reader.source.imports.len();
     if let Some(list) = child(node, "export_clause") {
         specifiers(reader, at, list, &module);
     } else if let Some(name) = child(node, "namespace_export").and_then(|part| children(part).into_iter().next()) {
@@ -194,6 +195,9 @@ pub(super) fn passed_on(reader: &mut Reader<'_>, at: &At, node: Node<'_>, module
         reader.import(at, Bound::Name(vec![name]), Some(module), vec![]);
     } else {
         reader.import(at, Bound::Wildcard, Some(module), vec![]);
+    }
+    for import in &mut reader.source.imports[before..] {
+        import.is_for_others = true;
     }
 }
 

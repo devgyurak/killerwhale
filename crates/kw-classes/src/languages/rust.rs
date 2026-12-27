@@ -123,7 +123,15 @@ fn import(reader: &mut Reader<'_>, at: &At, is_passed_on: bool, node: Node<'_>, 
             }
         };
         let space = at.space.clone();
-        reader.source.imports.push(Import { space, bound, module: None, path, is_passed_on, is_global: false });
+        reader.source.imports.push(Import {
+            space,
+            bound,
+            module: None,
+            path,
+            is_passed_on,
+            is_for_others: false,
+            is_global: false,
+        });
     });
 }
 
