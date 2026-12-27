@@ -42,6 +42,16 @@ fn versions(desk: &Desk) -> Versions {
     desk.store.read_with(&desk.cx, |store, _| store.ui.versions.clone())
 }
 
+/// The button is behind a text, which has another width in the font of each system. Right of it there is nothing.
+fn dismiss(desk: &mut Desk) {
+    for x in (300..640).rev().step_by(4) {
+        desk.click(MouseButton::Left, x as f32, 708.0);
+        if versions(desk).dismissed.is_some() {
+            return;
+        }
+    }
+}
+
 fn known(asked_at: u64) -> Ui {
     let versions = Versions { asked_at, newest: Some("99.0.0".into()), dismissed: None };
     Ui { versions, ..selected("ws_2") }
@@ -57,7 +67,7 @@ fn given_newer_version_when_the_window_starts_then_it_is_told_until_it_is_dismis
     let before = versions(&desk);
 
     // When
-    desk.click(MouseButton::Left, DISMISS.0, DISMISS.1);
+    dismiss(&mut desk);
 
     // Then
     let after = versions(&desk);
@@ -65,8 +75,6 @@ fn given_newer_version_when_the_window_starts_then_it_is_told_until_it_is_dismis
     assert_eq!((after.dismissed.as_deref(), after.news(VERSION)), (Some("99.1.0"), None));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
-
-const DISMISS: (f32, f32) = (381.0, 708.0);
 
 #[rstest]
 #[case::asked_an_hour_ago(3_600_000, 0)]
