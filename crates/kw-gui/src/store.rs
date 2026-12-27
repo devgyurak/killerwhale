@@ -19,6 +19,7 @@ use kw_core::settings::Settings;
 use kw_core::ui::Ui;
 
 use crate::link::{Shared, off_thread};
+use crate::news::Told;
 
 /// Agents show what they did in this time.
 pub const HISTORY: Millis = 30 * 60 * 1000;
@@ -78,6 +79,7 @@ pub struct Store {
     /// Since when a change waits to be sent.
     waits_since: Option<Instant>,
     saver: mpsc::Sender<Look>,
+    pub(crate) told: Told,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -198,6 +200,7 @@ impl Store {
             kept,
             waits_since: None,
             saver,
+            told: Told::default(),
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -230,6 +233,7 @@ impl Store {
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view);
                 self.remember();
+                self.tell_news(cx);
                 if self.is_ready {
                     self.arrange();
                 } else {
@@ -693,6 +697,12 @@ impl Store {
     pub fn given_name(&self, session: Option<&SessionId>) -> Option<String> {
         let session = self.state.sessions.iter().find(|known| Some(&known.id) == session)?;
         session.name.clone().filter(|name| !name.is_empty())
+    }
+
+    /// What an agent is called: by the user, by its task, or only by what it is.
+    pub fn label(&self, agent: &Agent) -> String {
+        let given = self.given_name(agent.session.as_ref());
+        given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
     /// Living agents of a workspace, oldest first.

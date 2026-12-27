@@ -11,8 +11,9 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::project::Millis;
 
+use crate::glance::Errand;
 use crate::shell::Shell;
-use crate::store::{Connection, state_of};
+use crate::store::{Store, state_of};
 
 /// Much of what stops an agent goes on by itself a moment later.
 const SETTLES: Duration = Duration::from_secs(2);
@@ -54,12 +55,14 @@ type Waiting = HashMap<String, News>;
 
 #[derive(Default)]
 pub(crate) struct Told {
+    /// The user looks at the window, and needs nobody to tell them.
+    is_watched: bool,
     /// None before the first state: what has happened before is no news.
     waiting: Option<Waiting>,
     shown: HashMap<String, Millis>,
 }
 
-fn place(state: &State, workspace: Option<&WorkspaceId>) -> String {
+pub(crate) fn place(state: &State, workspace: Option<&WorkspaceId>) -> String {
     let workspace = workspace.and_then(|id| state.workspaces.iter().find(|w| w.id == *id));
     let project = workspace.and_then(|w| state.projects.iter().find(|p| p.id == w.project));
     [project.map(|p| p.name.as_str()), workspace.map(|w| w.name.as_str())]
@@ -101,33 +104,30 @@ fn announce(notice: Notice, cx: &mut App) {
     (herald.0)(notice, cx);
 }
 
-impl Shell {
+/// They come from the store and not from the window, because agents go on while the window is closed.
+impl Store {
     /// Compares what waits now with what waited before.
-    pub(crate) fn tell_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        if store.connection != Connection::Live {
-            return;
-        }
-        let now = waiting(&store.state);
-        self.take_back(|tag, since| window.is_window_active() || now.get(tag).is_none_or(|n| n.since != since), cx);
+    pub(crate) fn tell_news(&mut self, cx: &mut Context<Self>) {
+        let (now, is_watched) = (waiting(&self.state), self.told.is_watched);
+        self.take_back(|tag, since| is_watched || now.get(tag).is_none_or(|n| n.since != since), cx);
         let Some(before) = self.told.waiting.replace(now.clone()) else { return };
         let is_new = |(tag, news): &(String, News)| before.get(tag).is_none_or(|old| old.since != news.since);
         for (tag, news) in now.into_iter().filter(is_new) {
-            if window.is_window_active() {
+            if is_watched {
                 continue;
             }
-            cx.spawn_in(window, async move |shell, cx| {
+            cx.spawn(async move |store, cx| {
                 cx.background_executor().timer(SETTLES).await;
-                // The window may be gone.
-                let _ = shell.update_in(cx, |shell, window, cx| shell.tell(tag, news, window, cx));
+                // The application may have ended.
+                let _ = store.update(cx, |store, cx| store.tell(tag, news, cx));
             })
             .detach();
         }
     }
 
-    fn tell(&mut self, tag: String, news: News, window: &Window, cx: &mut Context<Self>) {
+    fn tell(&mut self, tag: String, news: News, cx: &mut Context<Self>) {
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&tag)) == Some(&news);
-        if window.is_window_active() || !still_waits {
+        if self.told.is_watched || !still_waits {
             return;
         }
         self.told.shown.insert(tag.clone(), news.since);
@@ -135,26 +135,53 @@ impl Shell {
         announce(Notice::Show(SystemNotification { tag: tag.into(), title, body, actions: Vec::new() }), cx);
     }
 
-    /// Whoever comes back to the window sees it there.
-    pub(crate) fn take_back(&mut self, is_over: impl Fn(&str, Millis) -> bool, cx: &mut Context<Self>) {
+    /// The window is in front now, or no longer. Whoever comes back to it sees there what they were told.
+    pub(crate) fn watch(&mut self, is_watched: bool, cx: &mut Context<Self>) {
+        self.told.is_watched = is_watched;
+        if is_watched {
+            self.take_back(|_, _| true, cx);
+        }
+    }
+
+    fn take_back(&mut self, is_over: impl Fn(&str, Millis) -> bool, cx: &mut Context<Self>) {
         let over: Vec<_> = self.told.shown.extract_if(|tag, since| is_over(tag, *since)).map(|(tag, _)| tag).collect();
         for tag in over {
             announce(Notice::TakeBack(tag.into()), cx);
         }
     }
+}
 
+/// What a notification is about.
+pub(crate) fn errand(tag: &str, state: &State) -> Errand {
+    if state.agents.iter().any(|agent| agent.id.as_str() == tag) {
+        Errand::Agent(AgentId::new(tag))
+    } else if state.teams.decisions.iter().any(|decision| decision.id.as_str() == tag) {
+        Errand::Decision(DecisionId::new(tag))
+    } else {
+        // It is over. The window is what is left of it.
+        Errand::Show
+    }
+}
+
+impl Shell {
     /// The user has clicked on a notification.
     pub fn answer_news(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let errand = errand(tag, &self.store.read(cx).state);
+        self.run_errand(&errand, window, cx);
+    }
+
+    /// Comes to the front, and to what the user has clicked on somewhere else.
+    pub(crate) fn run_errand(&mut self, errand: &Errand, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         // What it is about is still in the sidebar when the dialog is gone.
         if self.modal.is_some() {
             return;
         }
-        let state = &self.store.read(cx).state;
-        if state.agents.iter().any(|agent| agent.id.as_str() == tag) {
-            self.show_agent(&AgentId::new(tag), window, cx);
-        } else if state.teams.decisions.iter().any(|decision| decision.id.as_str() == tag) {
-            self.ask_decision(&DecisionId::new(tag), window, cx);
+        match errand {
+            Errand::Show => {}
+            Errand::Agent(id) => self.show_agent(id, window, cx),
+            Errand::Decision(id) => self.ask_decision(id, window, cx),
+            Errand::Quit => self.leave(window, cx),
         }
     }
 }

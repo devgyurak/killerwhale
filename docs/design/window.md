@@ -55,6 +55,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->
 - An entry that cannot be read is named with its line, and the others count. Only the first 20 are named. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
 - `[agents]` has `watch_conflicts` (`"off"`, `"show"`, `"tell"`), `go_on_after_limit`, `stay_awake` (`"off"`, `"agents"`, `"always"`), and `add_hooks`. <!-- sync: crates/kw-core/src/settings.rs::AgentCare -->
+- `[window]` has `menu_bar`, for the icon in the menu bar of macOS. <!-- sync: crates/kw-core/src/settings.rs::Presence -->
 - What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window --> What it kept in the database about agents is written into the file, and stays in the database until it was read and written. <!-- sync: crates/kw-app/src/settings.rs::take_over -->
 
 ### Shortcuts
@@ -157,8 +158,19 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Notifications
 
-- Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
+- Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
+- The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
+
+### Menu bar of macOS
+
+An icon at the right of the menu bar tells about the agents without the window. <!-- sync: crates/kw-gui/src/glance.rs::Glance -->
+
+- It is the logo in the color of the menu bar, followed by one mark of the window and how many there are: who needs the user, else who works, else who failed, else who is done. With none of them it is only the logo. <!-- sync: crates/kw-gui/src/menu_bar.rs::show -->
+- Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
+- While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
+- `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux.
+- It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs
 

@@ -123,7 +123,7 @@ Each worktree also shows whether its tests have passed with exactly these files.
 
 ### Agents and their subagents
 
-See who works, who is done, and who waits for you. The Agents tab draws who started whom, down to the subagents.
+See who works, who is done, and who waits for you, on macOS also in the menu bar while the window is closed. The Agents tab draws who started whom, down to the subagents.
 
 An agent can also coordinate others: it splits a goal into tasks and gives each one to a worker in a worktree of its own.
 

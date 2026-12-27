@@ -358,6 +358,13 @@ impl Shell {
         false
     }
 
+    /// Ends the application, unless something would be lost.
+    pub(crate) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_leave(window, cx) {
+            cx.quit();
+        }
+    }
+
     /// Closes the tab of a file, after a question when something in it is not saved.
     pub(crate) fn close_file(&mut self, tab: TabId, file: FileName, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
